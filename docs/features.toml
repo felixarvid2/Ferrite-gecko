@@ -265,7 +265,7 @@ note = "No italic face is bundled; no system font discovery"
 name = "`text-align`"
 status = "partial"
 note = "left, right, center, justify (word spaces only) and text-align-last; no justify-all or match-parent"
-demo = "text"
+demo = "paint"
 
 [[category.feature]]
 name = "`white-space`"
@@ -277,7 +277,7 @@ demo = "text"
 name = "`overflow-wrap` / `word-wrap`, `word-break`"
 status = "supported"
 note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`, `word-break: break-word`; breaks between shaped clusters, never under `nowrap` or `pre`"
-demo = "text"
+demo = "paint"
 
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
@@ -337,11 +337,13 @@ note = "Rectangular even with border-radius; not painted for inline elements"
 name = "`box-shadow` (outer, inset, blur, spread, several layers)"
 status = "supported"
 note = "Blur is three box passes approximating a Gaussian, capped at 100px; at most 16 layers; not painted for inline elements"
+demo = "paint"
 
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
 note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No repeating/radial/conic gradients, url() images or background-size/position/repeat/origin/clip; not painted on inline elements"
+demo = "paint"
 
 [[category.feature]]
 name = "Radial, conic and repeating gradients"

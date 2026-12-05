@@ -4,15 +4,15 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 769 passed,
   0 failed, 0 ignored.
-  - lode-css 217 (67 unit, 90 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
-    `tests/custom_properties.rs`), lode-dom 8,
-    lode-fuzz 17 (3 unit, 14 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness,
-    1 html5lib conformance harness), lode-layout 165, lode-paint 96, lode-text
-    10, lode-shell 8 (3 unit, 5 CLI), lodestone 74
-    (50 API tests, 12 border and outline tests in `tests/borders.rs`, 11 in
-    `tests/visibility_canvas.rs`, and 1 reftest harness over 5 pages).
+  - lode-css 240 (73 unit, 107 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
+    `tests/custom_properties.rs`), lode-dom 8, lode-fuzz 17 (3 unit, 14 in `tests/regressions.rs`),
+    lode-html 59 (24 unit, 34 robustness, 1 html5lib conformance harness), lode-layout 190,
+    lode-paint 130, lode-text 11, lode-shell 13 (6 unit, 7 CLI), lodestone 101 (52 API tests, 12
+    border and outline tests in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 14 in
+    `tests/gradients.rs`, 3 in `tests/justify.rs`, 11 in `tests/visibility_canvas.rs`, and 1
+    reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
