@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/gecko-dom",
+    "crates/gecko-text",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/felixarvid2/Ferrite-gecko"
+
+[workspace.dependencies]
+gecko-dom = { path = "crates/gecko-dom" }
+gecko-html = { path = "crates/gecko-html" }
+gecko-css = { path = "crates/gecko-css" }
+gecko-text = { path = "crates/gecko-text" }
+gecko-layout = { path = "crates/gecko-layout" }
+gecko-paint = { path = "crates/gecko-paint" }
+gecko = { path = "crates/gecko" }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+png = "0.18"
+ttf-parser = "0.25"
+rustybuzz = "0.20"
+unicode-linebreak = "0.1"
+url = "2.5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
