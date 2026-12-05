@@ -289,6 +289,8 @@ struct Page {
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
     display_list: lode_paint::DisplayList,
+    /// Spatial index of `display_list`, rebuilt with it.
+    display_index: lode_paint::DisplayIndex,
 }
 
 /// Where a history entry's content comes from.
@@ -415,6 +417,7 @@ impl View {
                 self.viewport.css_size(),
             );
             page.display_list = lode_paint::build_display_list(&page.layout);
+            page.display_index = lode_paint::DisplayIndex::build(&page.display_list);
         }
         self.clamp_scroll();
         self.events.push_back(ViewEvent::FrameInvalidated);
@@ -472,8 +475,9 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) => lode_paint::rasterize_viewport(
+            Some(page) => lode_paint::rasterize_viewport_indexed(
                 &page.display_list,
+                &page.display_index,
                 &self.fonts,
                 w,
                 h,
@@ -606,6 +610,7 @@ impl View {
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
         let display_list = lode_paint::build_display_list(&layout);
+        let display_index = lode_paint::DisplayIndex::build(&display_list);
         let html_errors = parsed.errors.len();
         let page = Page {
             url,
@@ -615,6 +620,7 @@ impl View {
             styles,
             layout,
             display_list,
+            display_index,
         };
         (page, html_errors, css_errors)
     }

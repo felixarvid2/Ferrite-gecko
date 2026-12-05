@@ -96,7 +96,12 @@ In place or being built:
 
 Known limits of these controls:
 
-- A display list is still linear in its size per frame. A spatial index is a follow-up.
+- The display-list spatial index (`lode_paint::DisplayIndex`) takes O(items) memory: four 4-byte
+  values per item with a bounded vertical extent and one `u32` per push/pop or NaN-extent item, so
+  at most about 20 bytes per item. It has no per-pixel structure and no bucket count that depends
+  on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
+  infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
+  layer and clip push/pop items, which are always visited.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
 - The sibling budget (512 steps per `~` match) makes `a ~ b` fail when the nearest `a` is more than
   512 siblings back. This is a deliberate deviation.
