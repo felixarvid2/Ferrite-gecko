@@ -843,6 +843,7 @@ dependencies = [
  "lode-layout",
  "lode-paint",
  "lode-text",
+ "png",
  "url",
 ]
 

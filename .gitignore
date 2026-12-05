@@ -1,2 +1,3 @@
 /target
 *.png.actual
+tests/reftests/*.actual.png

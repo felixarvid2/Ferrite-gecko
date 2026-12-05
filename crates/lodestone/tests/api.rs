@@ -1,0 +1,719 @@
+//! Tests of the public embedding API only.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use lodestone::{
+    AllowAll, EmbedderDelegate, Engine, EngineConfig, InputEvent, LoadError, NavigationCause,
+    NavigationDecision, NavigationRequest, Url, View, ViewConfig, ViewEvent,
+};
+
+fn engine() -> Engine {
+    Engine::new(EngineConfig::default())
+}
+
+fn view_with(engine: &Engine, width: u32, height: u32, scale: f32) -> View {
+    engine.create_view(
+        ViewConfig {
+            width,
+            height,
+            scale_factor: scale,
+        },
+        Box::new(AllowAll),
+    )
+}
+
+fn view(engine: &Engine) -> View {
+    view_with(engine, 400, 300, 1.0)
+}
+
+fn u(s: &str) -> Url {
+    Url::parse(s).unwrap()
+}
+
+fn pixel(frame: &lodestone::Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * frame.width + x) * 4) as usize;
+    frame.rgba[i..i + 4].try_into().unwrap()
+}
+
+fn temp_file(contents: &str) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "lodestone-api-test-{}-{}.html",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+fn file_engine(max: u64) -> Engine {
+    Engine::new(EngineConfig {
+        allow_file_urls: true,
+        max_document_bytes: max,
+    })
+}
+
+#[derive(Clone, Default)]
+struct Recorder {
+    seen: Rc<RefCell<Vec<(String, NavigationCause)>>>,
+    deny: bool,
+}
+
+impl EmbedderDelegate for Recorder {
+    fn navigation_request(&self, r: &NavigationRequest) -> NavigationDecision {
+        self.seen.borrow_mut().push((r.url.to_string(), r.cause));
+        if self.deny {
+            NavigationDecision::Deny
+        } else {
+            NavigationDecision::Allow
+        }
+    }
+}
+
+const TALL: &str = "<body style='margin:0'><div style='height:1000px;background:#00f'></div>";
+
+// ---- load_html ----
+
+#[test]
+fn load_html_event_sequence_with_title() {
+    let e = engine();
+    let mut v = view(&e);
+    let url = u("https://example.test/page");
+    v.load_html("<title>Hello</title><p>hi", url.clone());
+    assert_eq!(
+        v.drain_events(),
+        vec![
+            ViewEvent::NavigationStarted { url: url.clone() },
+            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::TitleChanged {
+                title: Some("Hello".into())
+            },
+            ViewEvent::FrameInvalidated,
+            ViewEvent::LoadFinished { url: url.clone() },
+        ]
+    );
+    assert_eq!(v.title().as_deref(), Some("Hello"));
+    assert_eq!(v.url(), Some(&url));
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn load_html_without_title_has_no_title_event() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>hi</p>", u("https://example.test/"));
+    let ev = v.drain_events();
+    assert!(
+        !ev.iter()
+            .any(|e| matches!(e, ViewEvent::TitleChanged { .. }))
+    );
+    assert_eq!(v.title(), None);
+}
+
+#[test]
+fn diagnostics_for_malformed_html() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>a</b></i><div><span></div>", u("https://example.test/"));
+    let ev = v.drain_events();
+    let diag = ev.iter().find_map(|e| match e {
+        ViewEvent::Diagnostics { html_errors, .. } => Some(*html_errors),
+        _ => None,
+    });
+    assert!(diag.is_some_and(|n| n > 0), "events: {ev:?}");
+}
+
+#[test]
+fn diagnostics_for_bad_css() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<style>p { color: ; } {{{ @@@ ??? } div { background: }</style><p>x",
+        u("https://example.test/"),
+    );
+    let ev = v.drain_events();
+    let diag = ev.iter().find_map(|e| match e {
+        ViewEvent::Diagnostics { css_errors, .. } => Some(*css_errors),
+        _ => None,
+    });
+    assert!(diag.is_some_and(|n| n > 0), "events: {ev:?}");
+}
+
+#[test]
+fn clean_document_has_no_diagnostics() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<!DOCTYPE html><html><head><title>t</title><style>p{color:red}</style></head><body><p>x</p></body></html>",
+        u("https://example.test/"),
+    );
+    assert!(
+        !v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::Diagnostics { .. }))
+    );
+}
+
+// ---- URL loading ----
+
+#[test]
+fn about_blank_loads() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_url("about:blank");
+    let ev = v.drain_events();
+    let url = u("about:blank");
+    assert_eq!(
+        ev,
+        vec![
+            ViewEvent::NavigationStarted { url: url.clone() },
+            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::FrameInvalidated,
+            ViewEvent::LoadFinished { url: url.clone() },
+        ]
+    );
+    assert_eq!(v.url(), Some(&url));
+    assert_eq!(v.html_source(), Some(""));
+}
+
+#[test]
+fn http_is_unsupported_and_history_unchanged() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_url("about:blank");
+    v.drain_events();
+    v.load_url("http://example.com");
+    assert_eq!(
+        v.drain_events(),
+        vec![ViewEvent::LoadFailed {
+            url: "http://example.com/".into(),
+            error: LoadError::UnsupportedScheme("http".into())
+        }]
+    );
+    assert_eq!(v.url(), Some(&u("about:blank")));
+    assert!(!v.can_go_back());
+    assert!(!v.can_go_forward());
+}
+
+#[test]
+fn unparsable_url_is_invalid() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_url("not a url");
+    let ev = v.drain_events();
+    assert_eq!(ev.len(), 1);
+    match &ev[0] {
+        ViewEvent::LoadFailed { url, error } => {
+            assert_eq!(url, "not a url");
+            assert!(matches!(error, LoadError::InvalidUrl(_)), "{error:?}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(v.url(), None);
+}
+
+#[test]
+fn file_urls_disabled_by_default() {
+    let path = temp_file("<p>secret");
+    let e = engine();
+    let mut v = view(&e);
+    let url = Url::from_file_path(&path).unwrap();
+    v.load_url(url.as_str());
+    assert_eq!(
+        v.drain_events(),
+        vec![ViewEvent::LoadFailed {
+            url: url.to_string(),
+            error: LoadError::FileAccessDisabled
+        }]
+    );
+    assert_eq!(v.url(), None);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn file_urls_load_when_enabled() {
+    let path = temp_file("<title>From file</title><p>hello");
+    let e = file_engine(1 << 20);
+    let mut v = view(&e);
+    let url = Url::from_file_path(&path).unwrap();
+    v.load_url(url.as_str());
+    assert_eq!(
+        v.drain_events(),
+        vec![
+            ViewEvent::NavigationStarted { url: url.clone() },
+            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::TitleChanged {
+                title: Some("From file".into())
+            },
+            ViewEvent::FrameInvalidated,
+            ViewEvent::LoadFinished { url: url.clone() },
+        ]
+    );
+    assert_eq!(v.html_source(), Some("<title>From file</title><p>hello"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn file_larger_than_limit_is_too_large() {
+    let path = temp_file(&"x".repeat(100));
+    let e = file_engine(50);
+    let mut v = view(&e);
+    let url = Url::from_file_path(&path).unwrap();
+    v.load_url(url.as_str());
+    let ev = v.drain_events();
+    assert_eq!(
+        ev.last(),
+        Some(&ViewEvent::LoadFailed {
+            url: url.to_string(),
+            error: LoadError::TooLarge { limit: 50 }
+        })
+    );
+    assert_eq!(v.url(), None);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn file_exactly_at_limit_loads() {
+    let path = temp_file(&"x".repeat(50));
+    let e = file_engine(50);
+    let mut v = view(&e);
+    v.load_url(Url::from_file_path(&path).unwrap().as_str());
+    assert!(
+        v.drain_events()
+            .iter()
+            .any(|e| matches!(e, ViewEvent::LoadFinished { .. }))
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn missing_file_is_io_error() {
+    let mut path = std::env::temp_dir();
+    path.push(format!(
+        "lodestone-does-not-exist-{}.html",
+        std::process::id()
+    ));
+    let e = file_engine(1 << 20);
+    let mut v = view(&e);
+    let url = Url::from_file_path(&path).unwrap();
+    v.load_url(url.as_str());
+    let ev = v.drain_events();
+    match ev.last() {
+        Some(ViewEvent::LoadFailed {
+            error: LoadError::Io(_),
+            ..
+        }) => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(v.url(), None);
+    assert!(!v.can_go_back());
+}
+
+// ---- delegate ----
+
+#[test]
+fn denying_delegate_commits_nothing() {
+    let e = engine();
+    let rec = Recorder {
+        deny: true,
+        ..Default::default()
+    };
+    let mut v = e.create_view(ViewConfig::default(), Box::new(rec.clone()));
+    v.load_html("<p>no", u("https://example.test/"));
+    assert_eq!(
+        v.drain_events(),
+        vec![ViewEvent::LoadFailed {
+            url: "https://example.test/".into(),
+            error: LoadError::Denied
+        }]
+    );
+    assert_eq!(v.url(), None);
+    assert_eq!(v.html_source(), None);
+    assert!(!v.can_go_back());
+    assert_eq!(rec.seen.borrow().len(), 1);
+}
+
+#[test]
+fn delegate_sees_navigation_causes() {
+    let e = engine();
+    let rec = Recorder::default();
+    let mut v = e.create_view(ViewConfig::default(), Box::new(rec.clone()));
+    v.load_html("<p>1", u("https://example.test/1"));
+    v.load_html("<p>2", u("https://example.test/2"));
+    v.go_back();
+    v.go_forward();
+    v.reload();
+    let seen = rec.seen.borrow().clone();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "https://example.test/1".to_string(),
+                NavigationCause::Embedder
+            ),
+            (
+                "https://example.test/2".to_string(),
+                NavigationCause::Embedder
+            ),
+            (
+                "https://example.test/1".to_string(),
+                NavigationCause::BackForward
+            ),
+            (
+                "https://example.test/2".to_string(),
+                NavigationCause::BackForward
+            ),
+            (
+                "https://example.test/2".to_string(),
+                NavigationCause::Reload
+            ),
+        ]
+    );
+}
+
+// ---- history ----
+
+#[test]
+fn history_back_forward() {
+    let e = engine();
+    let mut v = view(&e);
+    for i in 1..=3 {
+        v.load_html(&format!("<p>{i}"), u(&format!("https://example.test/{i}")));
+    }
+    assert!(v.can_go_back());
+    assert!(!v.can_go_forward());
+    v.go_back();
+    assert_eq!(v.url(), Some(&u("https://example.test/2")));
+    v.go_back();
+    assert_eq!(v.url(), Some(&u("https://example.test/1")));
+    assert!(!v.can_go_back());
+    assert!(v.can_go_forward());
+    v.go_back(); // no-op
+    assert_eq!(v.url(), Some(&u("https://example.test/1")));
+    v.go_forward();
+    assert_eq!(v.url(), Some(&u("https://example.test/2")));
+    assert!(v.can_go_back() && v.can_go_forward());
+    assert_eq!(v.html_source(), Some("<p>2"));
+}
+
+#[test]
+fn new_load_after_back_truncates_forward_history() {
+    let e = engine();
+    let mut v = view(&e);
+    for i in 1..=3 {
+        v.load_html("<p>", u(&format!("https://example.test/{i}")));
+    }
+    v.go_back();
+    v.go_back();
+    v.load_html("<p>", u("https://example.test/new"));
+    assert!(!v.can_go_forward());
+    assert!(v.can_go_back());
+    v.go_back();
+    assert_eq!(v.url(), Some(&u("https://example.test/1")));
+    assert!(!v.can_go_back());
+    v.go_forward();
+    assert_eq!(v.url(), Some(&u("https://example.test/new")));
+    assert!(!v.can_go_forward());
+}
+
+#[test]
+fn reload_keeps_index() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>1", u("https://example.test/1"));
+    v.load_html("<p>2", u("https://example.test/2"));
+    v.go_back();
+    v.drain_events();
+    v.reload();
+    assert_eq!(v.url(), Some(&u("https://example.test/1")));
+    assert!(!v.can_go_back());
+    assert!(v.can_go_forward());
+    let ev = v.drain_events();
+    assert!(matches!(
+        ev.first(),
+        Some(ViewEvent::NavigationStarted { .. })
+    ));
+    assert!(matches!(ev.last(), Some(ViewEvent::LoadFinished { .. })));
+}
+
+#[test]
+fn reload_and_traversal_without_history_do_nothing() {
+    let e = engine();
+    let mut v = view(&e);
+    v.reload();
+    v.go_back();
+    v.go_forward();
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn title_changed_event_on_back_navigation() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<title>A</title>", u("https://example.test/a"));
+    v.load_html("<title>B</title>", u("https://example.test/b"));
+    v.drain_events();
+    v.go_back();
+    assert!(v.drain_events().contains(&ViewEvent::TitleChanged {
+        title: Some("A".into())
+    }));
+}
+
+// ---- resize ----
+
+#[test]
+fn narrower_width_makes_document_taller() {
+    let e = engine();
+    let mut v = view_with(&e, 800, 600, 1.0);
+    let text = "word ".repeat(300);
+    v.load_html(&format!("<p>{text}</p>"), u("https://example.test/"));
+    let wide = v.document_height();
+    v.drain_events();
+    v.resize(ViewConfig {
+        width: 200,
+        height: 600,
+        scale_factor: 1.0,
+    });
+    assert!(
+        v.document_height() > wide,
+        "{} vs {wide}",
+        v.document_height()
+    );
+    assert_eq!(v.drain_events(), vec![ViewEvent::FrameInvalidated]);
+    assert_eq!(v.viewport().width, 200);
+}
+
+#[test]
+fn identical_resize_emits_nothing() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>x", u("https://example.test/"));
+    v.drain_events();
+    v.resize(v.viewport());
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn invalid_resize_values_do_not_panic() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>x", u("https://example.test/"));
+    for cfg in [
+        ViewConfig {
+            width: 0,
+            height: 0,
+            scale_factor: 1.0,
+        },
+        ViewConfig {
+            width: 100,
+            height: 100,
+            scale_factor: f32::NAN,
+        },
+        ViewConfig {
+            width: 100,
+            height: 100,
+            scale_factor: f32::INFINITY,
+        },
+        ViewConfig {
+            width: 100,
+            height: 100,
+            scale_factor: -2.0,
+        },
+        ViewConfig {
+            width: 100,
+            height: 100,
+            scale_factor: 0.0,
+        },
+        ViewConfig {
+            width: u32::MAX,
+            height: u32::MAX,
+            scale_factor: 1000.0,
+        },
+    ] {
+        v.resize(cfg);
+        let vp = v.viewport();
+        assert!(vp.width >= 1 && vp.height >= 1);
+        assert!(vp.scale_factor.is_finite() && vp.scale_factor > 0.0);
+    }
+    // Zero-size creation also copes.
+    let v2 = view_with(&e, 0, 0, f32::NAN);
+    assert_eq!((v2.viewport().width, v2.viewport().height), (1, 1));
+    let _ = v2.render();
+}
+
+// ---- scrolling ----
+
+#[test]
+fn wheel_scrolls_and_clamps() {
+    let e = engine();
+    let mut v = view(&e); // 400x300
+    v.load_html(TALL, u("https://example.test/"));
+    assert_eq!(v.document_height(), 1000.0);
+    v.drain_events();
+
+    v.send_input(InputEvent::Wheel { delta_y: 100.0 });
+    assert_eq!(v.scroll_y(), 100.0);
+    assert_eq!(v.drain_events(), vec![ViewEvent::FrameInvalidated]);
+
+    v.send_input(InputEvent::Wheel { delta_y: -500.0 });
+    assert_eq!(v.scroll_y(), 0.0);
+    v.drain_events();
+    // At the top already: no change, no event.
+    v.send_input(InputEvent::Wheel { delta_y: -5.0 });
+    assert_eq!(v.scroll_y(), 0.0);
+    assert!(v.drain_events().is_empty());
+
+    v.send_input(InputEvent::Wheel { delta_y: 99999.0 });
+    assert_eq!(v.scroll_y(), 700.0);
+    v.drain_events();
+    v.send_input(InputEvent::Wheel { delta_y: 10.0 });
+    assert_eq!(v.scroll_y(), 700.0);
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn scroll_clamped_after_resize_to_taller_viewport() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(TALL, u("https://example.test/"));
+    v.send_input(InputEvent::Wheel { delta_y: 99999.0 });
+    assert_eq!(v.scroll_y(), 700.0);
+    v.resize(ViewConfig {
+        width: 400,
+        height: 900,
+        scale_factor: 1.0,
+    });
+    assert_eq!(v.scroll_y(), 100.0);
+    v.resize(ViewConfig {
+        width: 400,
+        height: 1200,
+        scale_factor: 1.0,
+    });
+    assert_eq!(v.scroll_y(), 0.0);
+}
+
+#[test]
+fn non_finite_wheel_delta_is_ignored() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(TALL, u("https://example.test/"));
+    v.send_input(InputEvent::Wheel { delta_y: 50.0 });
+    v.drain_events();
+    for d in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        v.send_input(InputEvent::Wheel { delta_y: d });
+    }
+    assert_eq!(v.scroll_y(), 50.0);
+    assert!(v.drain_events().is_empty());
+}
+
+#[test]
+fn scroll_resets_on_new_load() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(TALL, u("https://example.test/a"));
+    v.send_input(InputEvent::Wheel { delta_y: 200.0 });
+    v.load_html(TALL, u("https://example.test/b"));
+    assert_eq!(v.scroll_y(), 0.0);
+}
+
+#[test]
+fn rendering_after_scroll_moves_content() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style='margin:0;background:#fff'><div style='height:200px;background:#f00'></div>\
+         <div style='height:800px;background:#00f'></div>",
+        u("https://example.test/"),
+    );
+    let before = v.render();
+    assert_eq!(pixel(&before, 10, 150), [255, 0, 0, 255]);
+    v.send_input(InputEvent::Wheel { delta_y: 100.0 });
+    let after = v.render();
+    assert_eq!(pixel(&after, 10, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel(&after, 10, 150), [0, 0, 255, 255]);
+    assert_ne!(before, after);
+}
+
+// ---- render ----
+
+#[test]
+fn frame_size_matches_viewport_device_pixels() {
+    let e = engine();
+    let v = view_with(&e, 320, 200, 1.0);
+    let f = v.render();
+    assert_eq!((f.width, f.height), (320, 200));
+    assert_eq!(f.rgba.len(), 320 * 200 * 4);
+    let v2 = view_with(&e, 320, 200, 2.0);
+    let f2 = v2.render();
+    assert_eq!((f2.width, f2.height), (320, 200));
+}
+
+#[test]
+fn scale_factor_two_doubles_css_px_in_frame() {
+    // Viewport is in device pixels, so at scale 2 a 100x100 CSS box covers
+    // 200x200 device pixels.
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 2.0);
+    v.load_html(
+        "<body style='margin:0'><div style='width:100px;height:100px;background:#f00'></div>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    assert_eq!((f.width, f.height), (400, 300));
+    assert_eq!(pixel(&f, 150, 150), [255, 0, 0, 255]);
+    assert_eq!(pixel(&f, 190, 190), [255, 0, 0, 255]);
+    assert_eq!(pixel(&f, 210, 150), [255, 255, 255, 255]);
+    assert_eq!(pixel(&f, 150, 210), [255, 255, 255, 255]);
+    let mut v1 = view_with(&e, 400, 300, 1.0);
+    v1.load_html(
+        "<body style='margin:0'><div style='width:100px;height:100px;background:#f00'></div>",
+        u("https://example.test/"),
+    );
+    assert_eq!(pixel(&v1.render(), 150, 50), [255, 255, 255, 255]);
+}
+
+#[test]
+fn red_body_renders_exact_pixels() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style=\"margin:0;background:#ff0000\">",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    assert_eq!(pixel(&f, 0, 0), [255, 0, 0, 255]);
+    assert_eq!(pixel(&f, 200, 150), [255, 0, 0, 255]);
+    assert_eq!(pixel(&f, 399, 299), [255, 0, 0, 255]);
+}
+
+#[test]
+fn empty_view_renders_white() {
+    let e = engine();
+    let v = view(&e);
+    let f = v.render();
+    assert!(f.rgba.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+}
+
+#[test]
+fn about_blank_renders_white() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_url("about:blank");
+    assert!(
+        v.render()
+            .rgba
+            .chunks_exact(4)
+            .all(|p| p == [255, 255, 255, 255])
+    );
+}
+
+#[test]
+fn frame_to_png_has_signature() {
+    let e = engine();
+    let v = view_with(&e, 16, 16, 1.0);
+    let png = v.render().to_png();
+    assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
+}
