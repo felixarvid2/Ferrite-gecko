@@ -113,7 +113,7 @@ fn fixed_box_is_placed_against_the_viewport() {
 }
 
 #[test]
-fn sticky_stays_in_flow_and_absolute_boxes_scroll_with_the_page() {
+fn sticky_boxes_and_absolute_boxes_scroll_with_the_page() {
     let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\
          #s{position:sticky;top:50px;height:20px;background:blue}\
@@ -123,8 +123,9 @@ fn sticky_stays_in_flow_and_absolute_boxes_scroll_with_the_page() {
         100,
     );
     let f = v.render();
-    assert_eq!(px(&f, 5, 5), BLUE, "sticky is a normal block");
-    assert_eq!(px(&f, 5, 60), WHITE);
+    // The inset 50 pushes the box down from its in-flow place (0) to 50..70.
+    assert_eq!(px(&f, 5, 5), WHITE);
+    assert_eq!(px(&f, 5, 60), BLUE);
     v.send_input(InputEvent::Wheel { delta_y: 100.0 });
     let f = v.render();
     assert_eq!(px(&f, 5, 55), RED, "absolute boxes scroll with the page");

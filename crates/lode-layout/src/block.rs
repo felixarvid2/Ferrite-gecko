@@ -523,7 +523,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let transformed = !style.transform.is_empty();
         let claims = match flow {
             Flow::Root => false,
-            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
+            Flow::Normal | Flow::Flex { .. } => {
+                matches!(style.position, Position::Relative | Position::Sticky) || transformed
+            }
             Flow::Atomic { .. } | Flow::Abs(_) => true,
         };
         // A transformed box is also the containing block of `fixed` descendants (CSS Transforms
@@ -816,7 +818,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
 /// An inset (`top`/`right`/`bottom`/`left`) in px; `None` for `auto`, and for a percentage
 /// (or `calc()` with one) of an indefinite basis, which computes to `auto`.
-fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),

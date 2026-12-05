@@ -136,7 +136,13 @@ impl Engine {
         let layout_time = t.elapsed();
 
         let t = Instant::now();
-        let display_list = lode_paint::build_display_list(&layout);
+        // Sticky boxes are placed for the top of the page.
+        let display_list = if lode_layout::has_sticky(&layout) {
+            let top = lode_layout::Point { x: 0.0, y: 0.0 };
+            lode_paint::build_display_list(&lode_layout::apply_sticky(&layout, top))
+        } else {
+            lode_paint::build_display_list(&layout)
+        };
         let display_index = lode_paint::DisplayIndex::build(&display_list);
         let paint = t.elapsed();
 
@@ -364,6 +370,27 @@ struct Page {
     display_index: lode_paint::DisplayIndex,
     /// Hit targets in paint order, rebuilt with `display_list`.
     hit_map: lode_paint::HitMap,
+    /// The layout has `position: sticky` boxes: `layout` holds them in flow and the display
+    /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
+    /// position changes, so painting and hit testing see the same geometry.
+    has_sticky: bool,
+}
+
+impl Page {
+    /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
+    /// `scroll_y`.
+    fn rebuild_paint(&mut self, scroll_y: f32) {
+        (self.display_list, self.hit_map) = if self.has_sticky {
+            let at = lode_layout::Point {
+                x: 0.0,
+                y: scroll_y,
+            };
+            lode_paint::build_display_list_with_hits(&lode_layout::apply_sticky(&self.layout, at))
+        } else {
+            lode_paint::build_display_list_with_hits(&self.layout)
+        };
+        self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
+    }
 }
 
 /// An opaque handle to a DOM element of the current document, as returned by
@@ -518,11 +545,13 @@ impl View {
                 &self.fonts,
                 self.viewport.css_size(),
             );
-            (page.display_list, page.hit_map) =
-                lode_paint::build_display_list_with_hits(&page.layout);
-            page.display_index = lode_paint::DisplayIndex::build(&page.display_list);
+            page.has_sticky = lode_layout::has_sticky(&page.layout);
         }
         self.clamp_scroll();
+        let scroll_y = self.scroll_y;
+        if let Some(page) = &mut self.page {
+            page.rebuild_paint(scroll_y);
+        }
         self.events.push_back(ViewEvent::FrameInvalidated);
     }
 
@@ -536,6 +565,10 @@ impl View {
                 self.scroll_y += delta_y;
                 self.clamp_scroll();
                 if self.scroll_y != before {
+                    let scroll_y = self.scroll_y;
+                    if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
+                        page.rebuild_paint(scroll_y);
+                    }
                     self.events.push_back(ViewEvent::FrameInvalidated);
                 }
             }
@@ -771,20 +804,24 @@ impl View {
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
-        let (display_list, hit_map) = lode_paint::build_display_list_with_hits(&layout);
-        let display_index = lode_paint::DisplayIndex::build(&display_list);
+        let has_sticky = lode_layout::has_sticky(&layout);
         let html_errors = parsed.errors.len();
-        let page = Page {
+        let mut page = Page {
             url,
             html,
             document,
             author,
             styles,
             layout,
-            display_list,
-            display_index,
-            hit_map,
+            display_list: lode_paint::DisplayList {
+                background: lode_css::Color::WHITE,
+                items: Vec::new(),
+            },
+            display_index: lode_paint::DisplayIndex::default(),
+            hit_map: lode_paint::HitMap::default(),
+            has_sticky,
         };
+        page.rebuild_paint(0.0);
         (page, html_errors, css_errors)
     }
 }

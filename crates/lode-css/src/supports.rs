@@ -188,8 +188,8 @@ mod tests {
         assert!(f("(display: table-cell)"));
         assert!(t("(position: absolute)"));
         assert!(t("(position: fixed)"));
-        assert!(f("(position: sticky)"));
-        assert!(f("(position: sticky !important)"));
+        assert!(t("(position: sticky)"));
+        assert!(t("(position: sticky !important)"));
         assert!(t("(text-align: justify)"));
         assert!(t("(display: block)"));
         assert!(t("(display: flow-root)"));
