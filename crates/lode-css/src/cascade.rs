@@ -7,7 +7,9 @@ use crate::properties::{
     DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
     Value,
 };
-use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specificity, matches};
+use crate::selector::{
+    AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
+};
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
 use crate::{
@@ -447,6 +449,7 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
     let index = RuleIndex::build(sheets);
+    let sibling_index = SiblingIndex::build(doc);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();
@@ -474,7 +477,7 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
                 filter.remove_all(&done.hashes);
             }
         }
-        path.push(ElementInfo::new(doc, el, data));
+        path.push(ElementInfo::new(doc, el, data, &sibling_index));
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut applicable: Vec<(CascadeKey, DeclValue, Prop)> = Vec::new();
         for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
