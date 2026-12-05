@@ -144,7 +144,8 @@ demo = "variables"
 
 [[category.feature]]
 name = "`@supports`"
-status = "planned"
+status = "supported"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts"
 
 [[category.feature]]
 name = "`@font-face`, `@property`, `@layer`, `@container`"

@@ -1062,3 +1062,21 @@ fn white_space_pre_line_and_pre_wrap_keep_line_breaks() {
     assert_eq!(pre_line, pre_wrap, "same four lines");
     assert_eq!(height("break-spaces"), pre_wrap);
 }
+
+#[test]
+fn supports_rules_apply_through_the_engine() {
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 1.0);
+    v.load_html(
+        "<style>body{margin:0;background:#00f} \
+         @supports (display: flex) and (--x: 1) and selector(body > div) { body{background:#0f0} } \
+         @supports (display: masonry) { body{background:#f00} } \
+         @supports not (color: notacolor) { div{height:100px;background:#fff} } \
+         @supports (color: red) and (a: b) or (c: d) { div{background:#f00} } \
+         @supports selector(:frobnicate) { div{background:#f00} }</style><div></div>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    assert_eq!(pixel(&f, 10, 50), [255, 255, 255, 255]);
+    assert_eq!(pixel(&f, 350, 250), [0, 255, 0, 255]);
+}

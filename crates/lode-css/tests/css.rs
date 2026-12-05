@@ -64,7 +64,7 @@ fn bad_declarations_are_dropped_up_to_semicolon() {
 
 #[test]
 fn unknown_at_rules_and_blocks_are_skipped() {
-    let css = "@import url(x.css); @supports (display: grid) { p { color: red } a { b: c } } \
+    let css = "@import url(x.css); @container (min-width: 1px) { p { color: red } a { b: c } } \
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);
@@ -2347,4 +2347,117 @@ fn visibility_values_inherit_and_reject_invalid() {
     assert_eq!(st.get(under_shown).unwrap().visibility, Visibility::Visible);
     assert_eq!(st.get(explicit).unwrap().visibility, Visibility::Hidden);
     assert_eq!(st.get(reset).unwrap().visibility, Visibility::Visible);
+}
+
+// ---------- @supports ----------
+
+#[test]
+fn supports_rules_apply_only_when_the_condition_holds() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(color: green)"));
+    assert!(red("(display: flex)"));
+    assert!(red("(--custom: whatever)"));
+    assert!(red("not (display: masonry)"));
+    assert!(red("(color: green) and (margin: 1px 2px)"));
+    assert!(red("(bogus: 1) or (color: green)"));
+    assert!(red("selector(p > a:first-child)"));
+    assert!(red("not selector(:frobnicate)"));
+    assert!(red("(not (bogus: 1))"));
+    // unsupported value, property, selector, unknown function: false
+    assert!(!red("(color: notacolor)"));
+    assert!(!red("(display: masonry)"));
+    assert!(!red("(bogus: 1)"));
+    assert!(!red("selector(:frobnicate)"));
+    assert!(!red("font-tech(color-COLRv1)"));
+    assert!(!red("(color: green) and (bogus: 1)"));
+    assert!(!red("not (color: green)"));
+    // mixing and/or without parentheses invalidates the rule (even though it would be true)
+    assert!(!red("(color: green) and (color: red) or (color: blue)"));
+    assert!(!red("not (bogus: 1) and (color: green)"));
+    assert!(!red(""));
+}
+
+#[test]
+fn supports_keeps_document_order_and_nests() {
+    let v = vp(800.0, 600.0);
+    let css = "@supports (color: red) { p { color: red } } p { color: blue }";
+    assert_eq!(p_color(css, v), BLUE);
+    let css = "p { color: blue } @supports (color: red) { @supports (display: block) { p { color: red } } }";
+    assert_eq!(p_color(css, v), RED);
+    let css =
+        "p { color: blue } @supports (color: red) { @supports (bogus: 1) { p { color: red } } }";
+    assert_eq!(p_color(css, v), BLUE);
+    // nested with @media in both orders
+    let css = "p { color: blue } @supports (color: red) { @media (min-width: 600px) { p { color: red } } }";
+    assert_eq!(p_color(css, vp(700.0, 500.0)), RED);
+    assert_eq!(p_color(css, vp(500.0, 500.0)), BLUE);
+    let css = "p { color: blue } @media (min-width: 600px) { @supports (color: red) { p { color: red } } }";
+    assert_eq!(p_color(css, vp(700.0, 500.0)), RED);
+    assert_eq!(p_color(css, vp(500.0, 500.0)), BLUE);
+    // a false @supports hides everything inside it, including nested @media
+    let css = "p { color: blue } @supports (bogus: 1) { @media screen { p { color: red } } }";
+    assert_eq!(p_color(css, v), BLUE);
+}
+
+#[test]
+fn supports_rules_follow_the_normal_cascade() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[("id", "a")]);
+    let s = author(
+        "#a { margin-left: 3px } @supports (color: red) { p { margin-left: 9px; color: red } }",
+    );
+    let st = compute_styles(&d, &[&s]);
+    // specificity still wins over the later position inside @supports
+    assert_eq!(st.get(p).unwrap().margin.left, px(3.0));
+    assert_eq!(st.get(p).unwrap().color, RED);
+    assert_eq!(s.rule_count(), 2);
+}
+
+#[test]
+fn supports_malformed_and_capped_input() {
+    let s = author(
+        "@supports (color: red) and (a: b) or (c: d) { p { color: red } } p { color: blue }",
+    );
+    assert_eq!(s.rule_count(), 1);
+    assert!(s.diagnostics().iter().any(|d| d.contains("@supports")));
+    let s = author("@supports (color: red);  p { color: blue }");
+    assert_eq!(s.rule_count(), 1);
+    let s = author("@supports (color: red)");
+    assert_eq!(s.rule_count(), 0);
+    // an unclosed block still yields its rules
+    let s = author("@supports (color: red) { p { color: red }");
+    assert_eq!(s.rule_count(), 1);
+    // the depth cap is shared with @media
+    let n = 40;
+    let css = format!(
+        "{}p {{ color: red }}{}",
+        "@supports (color: red) {".repeat(n),
+        "}".repeat(n)
+    );
+    assert_eq!(author(&css).rule_count(), 0);
+    let css = format!(
+        "{}p {{ color: red }}{}",
+        "@supports (color: red) {".repeat(10),
+        "}".repeat(10)
+    );
+    assert_eq!(author(&css).rule_count(), 1);
+    // hostile preludes do not panic
+    for q in [
+        "(((((",
+        ")))))",
+        "not not not",
+        "selector(",
+        "(color: red) and (",
+        "\\",
+        "((a:b)or(c:d))",
+    ] {
+        let _ = author(&format!("@supports {q} {{ p {{ color: red }} }}"));
+        let _ = author(&format!("@supports {q}"));
+    }
 }

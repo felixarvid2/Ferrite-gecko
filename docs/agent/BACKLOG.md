@@ -129,8 +129,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
   Done: `Visibility` (inherited) in lode-css; `TextFragment` / `InlineBoxFragment` carry `visible`;
   the painter skips a hidden box's own items but keeps its layer and clip.
-- [ ] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
+- [x] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
   against what the cascade really supports (an unsupported value must evaluate to false).
+  Done: `supports.rs` evaluates the condition at parse time with the cascade's own
+  `parse_declarations` / `parse_selector_list` (custom properties and `var()` values count as
+  supported); a true block's rules join the enclosing list in source order, a false one is skipped;
+  mixed `and`/`or` or a malformed condition drops the rule; unknown functions and `<general-enclosed>`
+  are false. Nests with `@media` (shared 16-level depth cap).
 - [x] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
   per Selectors 4. Done: S is a list of compound selectors (like `:is()`; a complex selector in S
   invalidates the rule); specificity is the pseudo-class plus the most specific compound of S; the

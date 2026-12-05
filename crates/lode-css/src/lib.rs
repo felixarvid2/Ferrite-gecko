@@ -13,6 +13,7 @@ mod media;
 mod parser;
 mod properties;
 mod selector;
+mod supports;
 mod tokenizer;
 mod ua;
 mod values;

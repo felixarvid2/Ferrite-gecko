@@ -132,6 +132,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
   resize. Not supported: color and resolution features, `<link media>`, and `@media` inside style
   rules.
+- `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
+  parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
+  `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
+  Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
+  `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
   weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
   subproperties. System font keywords are not supported.
