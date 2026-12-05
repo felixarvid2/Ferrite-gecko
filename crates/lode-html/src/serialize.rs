@@ -7,10 +7,24 @@ use std::fmt::Write;
 /// one `| ` line per node, two spaces of indentation per depth, attributes
 /// sorted by name on their own lines. There is no trailing newline.
 pub fn serialize_html5lib(doc: &Document) -> String {
+    serialize_children(doc, doc.root())
+}
+
+/// Serializes a fragment as [`crate::parse_fragment`] returns it: the children
+/// of the root `html` element at depth 0, in the same format as
+/// [`serialize_html5lib`].
+pub fn serialize_html5lib_fragment(doc: &Document) -> String {
+    match doc.document_element() {
+        Some(root) => serialize_children(doc, root),
+        None => String::new(),
+    }
+}
+
+fn serialize_children(doc: &Document, parent: NodeId) -> String {
     let mut out = String::new();
     // Explicit stack: no recursion, so a hand-built deep tree cannot overflow the call stack.
     let mut work: Vec<(NodeId, usize)> = doc
-        .children(doc.root())
+        .children(parent)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()

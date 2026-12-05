@@ -8,7 +8,7 @@ Last updated: 2026-12-05
   0 failed, 0 ignored.
   - lode-css 217 (67 unit, 90 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
     `tests/custom_properties.rs`), lode-dom 8,
-    lode-fuzz 17 (3 unit, 14 in `tests/regressions.rs`), lode-html 50 (24 unit, 25 robustness,
+    lode-fuzz 17 (3 unit, 14 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness,
     1 html5lib conformance harness), lode-layout 165, lode-paint 96, lode-text
     10, lode-shell 8 (3 unit, 5 CLI), lodestone 74
     (50 API tests, 12 border and outline tests in `tests/borders.rs`, 11 in
@@ -16,10 +16,10 @@ Last updated: 2026-12-05
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
-  web-platform-tests, plus 46 hand-written cases. Result: 1457 passed, 0 failed, 418 skipped.
+  web-platform-tests, plus 46 hand-written cases. Result: 1577 passed, 0 failed, 298 skipped.
 - Reftests (rendered PNG vs committed reference): **Implemented** (5 pages)
-- Robustness tests (random and malformed input, deep nesting): **Implemented** (20 tests in
-  `lode-html`; see Robustness below)
+- Robustness tests (random and malformed input, deep nesting): **Implemented** (34 tests in
+  `lode-html`, including fragment parsing; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
 - Focused WPT subset: **Planned**, only for supported areas
@@ -41,16 +41,19 @@ The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
 `html/syntax/parsing/resources/`) are vendored in `crates/lode-html/tests/html5lib/` (see its
 README), with 46 hand-written cases in `crates/lode-html/tests/conformance/`.
 
-Result: 1457 passed, 0 failed, 418 skipped. Skipped cases are those using
-`#document-fragment`, or an expected tree that contains an SVG or MathML element. `#script-on`
+Result: 1577 passed, 0 failed, 298 skipped. Skipped cases are those whose expected tree contains
+an SVG or MathML element, or fragment cases whose context element is an SVG or MathML element
+(foreign content is not implemented). `#document-fragment` cases with an HTML context element run
+through `parse_fragment_with_options`, serialized with `serialize_html5lib_fragment`. `#script-on`
 cases are parsed with `ParserOptions { scripting: true }` instead of being skipped. The four
 processing-instruction cases that used to fail now pass; see
 `crates/lode-html/tests/html5lib/FAILURES.md`.
 
-The tree builder is checked with a pass-count floor (`BASELINE = 1457`): the number of passing cases
+The tree builder is checked with a pass-count floor (`BASELINE = 1577`): the number of passing cases
 must not drop below the recorded value. The floor is raised when the count rises. History: 951, then
 1017, then 1319, then 1325, then 1337, then 1457 (the `template.dat` cases and one `tests18.dat`
-template case now run). This is a non-regression check, not a claim of conformance. No other WPT
+template case now run), then 1577 (the 120 `#document-fragment` cases with an HTML context element
+now run). This is a non-regression check, not a claim of conformance. No other WPT
 tests are run yet.
 
 ### Reftests

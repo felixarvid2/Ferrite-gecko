@@ -30,8 +30,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   and node insertion into the contents, and `</template>` closing the innermost template; style
   sheets and the document title ignore template contents. `template.dat` (121) and tests18 #15 pass:
   `BASELINE` is 1457, 0 failed, 418 skipped.
-- [ ] Fragment parsing algorithm (`parse_fragment(context, html)`): run the
+- [x] Fragment parsing algorithm (`parse_fragment(context, html)`): run the
   `#document-fragment` html5lib cases and raise `BASELINE`.
+  Done: `parse_fragment` / `parse_fragment_with_options` and `serialize_html5lib_fragment`; the
+  context element sets the tokenizer state and the insertion mode, a template context pushes
+  "in template" and counts as template contents for form start tags, and a `select` context ignores
+  `input` and `select` start tags ("fragment case"). The 120 `#document-fragment` cases with an HTML
+  context element run; the 49 foreign-context cases stay skipped (no foreign content). `BASELINE` is
+  1577, 0 failed, 298 skipped, plus 9 robustness tests for fragment parsing.
 - [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
   attribute and tag-name adjustments, and `<![CDATA[` in foreign content. Run the matching
   html5lib cases and raise `BASELINE`.

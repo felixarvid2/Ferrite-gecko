@@ -2,7 +2,9 @@
 
 use lode_dom::{Document, NodeData};
 use lode_html::{
-    MAX_OPEN_ELEMENTS, ParserOptions, parse, parse_document, parse_with_options, serialize_html5lib,
+    MAX_OPEN_ELEMENTS, ParserOptions, parse, parse_document, parse_fragment,
+    parse_fragment_with_options, parse_with_options, serialize_html5lib,
+    serialize_html5lib_fragment,
 };
 
 fn dump(s: &str) -> String {
@@ -543,4 +545,172 @@ fn noscript_raw_text_is_bounded() {
     assert_eq!(d.elements_by_tag_name(d.root(), "noscript").count(), 10_000);
     assert_eq!(d.elements_by_tag_name(d.root(), "b").count(), 0);
     assert!(start.elapsed().as_secs() < 5);
+}
+
+// ---- fragment parsing (section 13.4) ----
+
+fn dump_fragment(context: &str, s: &str) -> String {
+    serialize_html5lib_fragment(&parse_fragment(context, s).document)
+}
+
+#[test]
+fn fragment_context_sets_the_insertion_mode() {
+    // A table context starts in "in table": a `tr` implies a `tbody`.
+    assert_eq!(
+        dump_fragment("table", "<tr><td>x"),
+        "| <tbody>\n|   <tr>\n|     <td>\n|       \"x\""
+    );
+    // A row context starts in "in row": the stray end tag is ignored.
+    assert_eq!(dump_fragment("tr", "</tr><td>x"), "| <td>\n|   \"x\"");
+    // A cell context starts in "in cell": the stray `</table>` is ignored.
+    assert_eq!(dump_fragment("td", "</table><div>x"), "| <div>\n|   \"x\"");
+    // A body context starts in "in body".
+    assert_eq!(dump_fragment("body", "<body><p>x"), "| <p>\n|   \"x\"");
+    // A `div` context starts in "in body" and a `body` start tag is ignored.
+    assert_eq!(dump_fragment("div", "<span><body>"), "| <span>");
+    // An `html` context starts "before head", so the implied head and body exist.
+    assert_eq!(
+        dump_fragment("html", "<body>x"),
+        "| <head>\n| <body>\n|   \"x\""
+    );
+}
+
+#[test]
+fn fragment_context_sets_the_tokenizer_state() {
+    // RCDATA: tags are text.
+    assert_eq!(dump_fragment("title", "a<b>c"), "| \"a<b>c\"");
+    assert_eq!(dump_fragment("textarea", "<em>c</em>"), "| \"<em>c</em>\"");
+    // RAWTEXT: character references are not decoded.
+    assert_eq!(dump_fragment("style", "a&amp;b"), "| \"a&amp;b\"");
+    assert_eq!(dump_fragment("xmp", "a<b>"), "| \"a<b>\"");
+    // Script data: without a `<script>` start tag the end tag is only text.
+    assert_eq!(dump_fragment("script", "a</script>b"), "| \"a</script>b\"");
+    // PLAINTEXT: even its end tag is text.
+    assert_eq!(
+        dump_fragment("plaintext", "</plaintext>x"),
+        "| \"</plaintext>x\""
+    );
+    // Anything else starts in the data state.
+    assert_eq!(dump_fragment("div", "a<b>c"), "| \"a\"\n| <b>\n|   \"c\"");
+}
+
+#[test]
+fn fragment_context_select_ignores_input_and_select() {
+    // "Fragment case": `input` and `select` start tags are ignored, but other
+    // start tags are inserted (13.2.6.4.7).
+    assert_eq!(dump_fragment("select", "<input><option>"), "| <option>");
+    assert_eq!(dump_fragment("select", "<select><option>"), "| <option>");
+    assert_eq!(
+        dump_fragment("select", "<keygen><textarea><option>"),
+        "| <keygen>\n| <textarea>\n|   \"<option>\""
+    );
+}
+
+#[test]
+fn fragment_context_form_sets_the_form_element_pointer() {
+    // The context element is the form element pointer, so a nested form is a
+    // parse error and is ignored.
+    assert_eq!(
+        dump_fragment("form", "<form><input name=q>"),
+        "| <input>\n|   name=\"q\""
+    );
+}
+
+#[test]
+fn fragment_context_template_keeps_nested_forms() {
+    // The parser is parsing template contents, so form start tags do not set the
+    // form element pointer: a nested form is kept.
+    assert_eq!(
+        dump_fragment("template", "<form><form>"),
+        "| <form>\n|   <form>"
+    );
+    // A template in the input is inserted with its contents (the context itself
+    // is not part of the fragment output).
+    assert_eq!(
+        dump_fragment("template", "<template><div>x</div></template>"),
+        "| <template>\n|   content\n|     <div>\n|       \"x\""
+    );
+}
+
+#[test]
+fn fragment_null_characters() {
+    // "In body" ignores U+0000 NULLs in a run.
+    assert_eq!(dump_fragment("div", "\0a\0b"), "| \"ab\"");
+    // RCDATA and RAWTEXT replace them with U+FFFD.
+    assert_eq!(dump_fragment("textarea", "\0a"), "| \"\u{fffd}a\"");
+    assert_eq!(dump_fragment("style", "\0a"), "| \"\u{fffd}a\"");
+}
+
+#[test]
+fn fragment_scripting_option() {
+    // `noscript` is raw text only when scripting is enabled.
+    let on = ParserOptions { scripting: true };
+    let raw = serialize_html5lib_fragment(
+        &parse_fragment_with_options("noscript", "<b>x</b>", on).document,
+    );
+    assert_eq!(raw, "| \"<b>x</b>\"");
+    let parsed = serialize_html5lib_fragment(&parse_fragment("noscript", "<b>x</b>").document);
+    assert_eq!(parsed, "| <b>\n|   \"x\"");
+}
+
+#[test]
+fn fragment_deep_and_wide_input_is_bounded() {
+    // A very deep run of `div` start tags stays within the open-element cap and
+    // completes in bounded time.
+    let start = std::time::Instant::now();
+    let deep = "<div>".repeat(MAX_OPEN_ELEMENTS * 4);
+    let d = parse_fragment("div", &deep).document;
+    let max_depth = d
+        .descendants(d.root())
+        .map(|id| d.ancestors(id).count())
+        .max()
+        .unwrap_or(0);
+    assert!(max_depth <= MAX_OPEN_ELEMENTS + 4, "depth {max_depth}");
+
+    // A long unterminated raw-text run is one text node and creates no elements.
+    let raw = format!("<title>{}", "<b>".repeat(100_000));
+    let d = parse_fragment("title", &raw).document;
+    assert_eq!(d.elements_by_tag_name(d.root(), "b").count(), 0);
+    assert_eq!(d.text_content(d.document_element().unwrap()).len(), 300_007);
+
+    // Wide input: 10 000 rows in a table context, all appended in order.
+    let wide = "<tr><td>x".repeat(10_000);
+    let d = parse_fragment("table", &wide).document;
+    assert_eq!(d.elements_by_tag_name(d.root(), "tr").count(), 10_000);
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn fragment_stray_end_tags_do_not_panic() {
+    // End tags for elements that are not open, in every insertion mode, are
+    // recoverable parse errors, not panics.
+    for context in [
+        "div",
+        "table",
+        "tbody",
+        "tr",
+        "td",
+        "caption",
+        "colgroup",
+        "select",
+        "head",
+        "body",
+        "html",
+        "frameset",
+        "template",
+        "form",
+        "textarea",
+        "title",
+        "plaintext",
+        "xmp",
+    ] {
+        let input = "</table></tbody></tr></td></caption></colgroup></html></body></p></b></form>\
+                     </template></select></frameset>x";
+        let out = parse_fragment(context, input);
+        assert!(
+            out.errors.len() <= 1000,
+            "{context}: {} errors",
+            out.errors.len()
+        );
+    }
 }
