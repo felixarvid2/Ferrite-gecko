@@ -42,7 +42,7 @@ use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
-use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect, translate};
+use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative margin seen so far.
@@ -134,6 +134,173 @@ pub(crate) enum Flow {
     Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
+}
+
+/// The box model of one block, resolved before its content is laid out.
+struct Geometry {
+    h: Horizontal,
+    pt: f32,
+    pb: f32,
+    bt: f32,
+    bb: f32,
+    mt: f32,
+    mb: f32,
+    min_h: f32,
+    max_h: Option<f32>,
+    /// The used content height when it is definite.
+    specified_height: Option<f32>,
+    is_flex: bool,
+    separated_top: bool,
+    separated_bottom: bool,
+    /// Whether this box is the containing block of the out-of-flow boxes inside it.
+    claims: bool,
+    /// A transformed box is also the containing block of `fixed` descendants (CSS Transforms 1 §3).
+    takes_fixed: bool,
+}
+
+impl Geometry {
+    /// `h` clamped by `min-height` / `max-height`.
+    fn clamp_h(&self, h: f32) -> f32 {
+        let h = self.max_h.map_or(h, |m| h.min(m));
+        finite(h.max(self.min_h))
+    }
+}
+
+#[inline(never)]
+fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry {
+    let is_root = !matches!(flow, Flow::Normal);
+    let h = horizontal(style, cb, flow);
+    let cbw = cb.width;
+    let pt = resolve_lp(style.padding.top, cbw);
+    let pb = resolve_lp(style.padding.bottom, cbw);
+    let bt = non_negative(style.border_width.top);
+    let bb = non_negative(style.border_width.bottom);
+    let (mt, mb) = match flow {
+        Flow::Abs(a) => a.margin_v,
+        _ => (
+            resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
+            resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
+        ),
+    };
+    let vedges = pt + pb + bt + bb;
+    let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
+    // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
+    let min_h = hsize(style.min_height).unwrap_or(0.0);
+    let max_h = hsize(style.max_height);
+    let mut g = Geometry {
+        h,
+        pt,
+        pb,
+        bt,
+        bb,
+        mt,
+        mb,
+        min_h,
+        max_h,
+        specified_height: None,
+        is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
+        separated_top: false,
+        separated_bottom: false,
+        claims: false,
+        takes_fixed: false,
+    };
+    g.specified_height = match flow {
+        Flow::Flex {
+            height: Some(h), ..
+        } => Some(non_negative(h)),
+        Flow::Abs(a) => a.height,
+        _ => hsize(style.height).map(|h| g.clamp_h(h)),
+    };
+    // A flex container establishes an independent formatting context: its margins do not
+    // collapse with its children's.
+    g.separated_top = is_root || g.is_flex || pt > 0.0 || bt > 0.0;
+    g.separated_bottom = is_root || g.is_flex || pb > 0.0 || bb > 0.0;
+    let transformed = !style.transform.is_empty();
+    g.claims = match flow {
+        Flow::Root => false,
+        Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
+        Flow::Atomic { .. } | Flow::Abs(_) => true,
+    };
+    g.takes_fixed = transformed && !matches!(flow, Flow::Root);
+    g
+}
+
+/// What the layout of a box's content has produced so far.
+struct Flowed<'b> {
+    children: Vec<LayoutBox>,
+    lines: Vec<LineBox>,
+    abs: Vec<PendingAbs<'b>>,
+    /// Where the content box starts, once known.
+    content_y: Option<f32>,
+    /// Bottom of the in-flow content (border-box bottom of the last resolved child or last line).
+    cursor: f32,
+    /// Margins pending after the last in-flow content.
+    pending: CollapsedMargin,
+    has_content: bool,
+    baseline: Option<f32>,
+    first_baseline: Option<f32>,
+    /// Index of the next out-of-flow child of the box to record.
+    next_abs: usize,
+}
+
+impl<'b> Flowed<'b> {
+    fn new(g: &Geometry, y: f32, top_set: CollapsedMargin) -> Self {
+        let content_y = g
+            .separated_top
+            .then(|| finite(y + top_set.resolve() + g.bt + g.pt));
+        Flowed {
+            children: Vec::new(),
+            lines: Vec::new(),
+            abs: Vec::new(),
+            content_y,
+            cursor: content_y.unwrap_or(y),
+            pending: if g.separated_top {
+                CollapsedMargin::default()
+            } else {
+                top_set
+            },
+            has_content: false,
+            baseline: None,
+            first_baseline: None,
+            next_abs: 0,
+        }
+    }
+
+    /// Records the out-of-flow children of `b` anchored at or before `upto` (static position: the
+    /// content box's left edge, and `at_y`).
+    fn record_abs(&mut self, b: &'b BoxNode, g: &Geometry, upto: usize, at_y: f32) {
+        while let Some(a) = b.abs.get(self.next_abs).filter(|a| a.anchor <= upto) {
+            self.abs.push(PendingAbs {
+                node: &a.node,
+                x: g.h.content_x,
+                y: at_y,
+            });
+            self.next_abs += 1;
+        }
+    }
+
+    /// Takes the layout of the next in-flow block child.
+    fn absorb(&mut self, r: BlockResult<'b>, child_cb: ContainingBlock) {
+        self.abs.extend(r.abs);
+        let mut child_box = r.layout;
+        if r.baseline.is_some() {
+            self.baseline = r.baseline;
+        }
+        if !r.collapsed_through {
+            let border_box = child_box.dimensions.border_box();
+            if self.content_y.is_none() {
+                self.content_y = Some(border_box.y);
+            }
+            self.cursor = finite(border_box.y + border_box.height);
+            self.has_content = true;
+        }
+        self.pending = r.margin_out;
+        self.first_baseline = self.first_baseline.or(r.first_baseline);
+        // After the flow position was taken: siblings and the parent's height
+        // do not see the offset.
+        apply_relative(&mut child_box, child_cb);
+        self.children.push(child_box);
+    }
 }
 
 pub(crate) struct BlockResult<'b> {
@@ -358,6 +525,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
     /// top margin when they collapse) adjoining its top margin.
+    ///
+    /// Split into out-of-line steps so that only this thin frame and [`Self::flow_content`] stay on
+    /// the stack while the children are laid out: nested boxes cost little stack (see
+    /// docs/SECURITY_MODEL.md).
     pub fn layout_block<'b>(
         &self,
         b: &'b BoxNode,
@@ -366,246 +537,173 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> BlockResult<'b> {
-        let style = &b.style;
-        let is_root = !matches!(flow, Flow::Normal);
-        let h = horizontal(style, cb, flow);
-        let cbw = cb.width;
-        let pt = resolve_lp(style.padding.top, cbw);
-        let pb = resolve_lp(style.padding.bottom, cbw);
-        let bt = non_negative(style.border_width.top);
-        let bb = non_negative(style.border_width.bottom);
-        let (mt, mb) = match flow {
-            Flow::Abs(a) => a.margin_v,
-            _ => (
-                resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
-                resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
-            ),
-        };
-        let vedges = pt + pb + bt + bb;
-        let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
-        // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
-        let min_h = hsize(style.min_height).unwrap_or(0.0);
-        let max_h = hsize(style.max_height);
-        let clamp_h = |h: f32| {
-            let h = max_h.map_or(h, |m| h.min(m));
-            finite(h.max(min_h))
-        };
-        let specified_height = match flow {
-            Flow::Flex {
-                height: Some(h), ..
-            } => Some(non_negative(h)),
-            Flow::Abs(a) => a.height,
-            _ => hsize(style.height).map(clamp_h),
-        };
-        let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
+        let g = geometry(&b.style, cb, flow);
+        let top_set = incoming.join(g.mt);
+        let mut st = Flowed::new(&g, y, top_set);
+        self.flow_content(b, &g, y, top_set, &mut st);
+        self.close_block(b, &g, y, top_set, st)
+    }
 
-        // A flex container establishes an independent formatting context: its margins do not
-        // collapse with its children's.
-        let separated_top = is_root || is_flex || pt > 0.0 || bt > 0.0;
-        let separated_bottom = is_root || is_flex || pb > 0.0 || bb > 0.0;
-        let top_set = incoming.join(mt);
-
+    /// Lays out the content of `b` (flex items, block children or lines) into `st`.
+    #[inline(never)]
+    fn flow_content<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
         let child_cb = ContainingBlock {
-            x: h.content_x,
-            width: h.width,
-            height: specified_height,
+            x: g.h.content_x,
+            width: g.h.width,
+            height: g.specified_height,
         };
-        let mut children = Vec::new();
-        let mut lines = Vec::new();
-        // Where the content box starts, once known.
-        let mut content_y = separated_top.then(|| finite(y + top_set.resolve() + bt + pt));
-        // Bottom of the in-flow content (border-box bottom of the last resolved child or last line).
-        let mut cursor = content_y.unwrap_or(y);
-        // Margins pending after the last in-flow content.
-        let mut pending = if separated_top {
-            CollapsedMargin::default()
-        } else {
-            top_set
-        };
-        let mut has_content = false;
-        let mut baseline = None;
-        let mut first_baseline = None;
-        let mut abs: Vec<PendingAbs<'b>> = Vec::new();
-        // Records the out-of-flow children anchored at or before `upto` (static position: the
-        // content box's left edge, and `at_y`).
-        let mut next_abs = 0;
-        let mut record_abs = |upto: usize, at_y: f32, abs: &mut Vec<PendingAbs<'b>>| {
-            while let Some(a) = b.abs.get(next_abs).filter(|a| a.anchor <= upto) {
-                abs.push(PendingAbs {
-                    node: &a.node,
-                    x: h.content_x,
-                    y: at_y,
-                });
-                next_abs += 1;
-            }
-        };
-
         match &b.content {
-            BoxContent::Blocks(boxes) if is_flex => {
-                let start = content_y.unwrap_or(y);
+            BoxContent::Blocks(boxes) if g.is_flex => {
+                let start = st.content_y.unwrap_or(y);
+                st.record_abs(b, g, usize::MAX, start);
                 let out = self.layout_flex(
                     b,
                     boxes,
                     FlexArea {
-                        x: h.content_x,
+                        x: g.h.content_x,
                         y: start,
-                        width: h.width,
-                        height: specified_height,
-                        min_height: min_h,
-                        max_height: max_h,
+                        width: g.h.width,
+                        height: g.specified_height,
+                        min_height: g.min_h,
+                        max_height: g.max_h,
                     },
                 );
-                record_abs(usize::MAX, start, &mut abs);
-                abs.extend(out.abs);
-                children = out.children;
-                first_baseline = out.first_baseline;
-                baseline = out.first_baseline;
-                content_y = Some(start);
-                cursor = finite(start + out.height);
-                pending = CollapsedMargin::default();
+                st.abs.extend(out.abs);
+                st.children = out.children;
+                st.first_baseline = out.first_baseline;
+                st.baseline = out.first_baseline;
+                st.content_y = Some(start);
+                st.cursor = finite(start + out.height);
+                st.pending = CollapsedMargin::default();
                 // The container is never collapsed through: its height is final.
-                has_content = true;
+                st.has_content = true;
             }
             BoxContent::Blocks(boxes) => {
                 for (i, child) in boxes.iter().enumerate() {
-                    record_abs(i, finite(cursor + pending.resolve()), &mut abs);
-                    let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
-                    abs.extend(r.abs);
-                    let mut child_box = r.layout;
-                    if r.baseline.is_some() {
-                        baseline = r.baseline;
-                    }
-                    if !r.collapsed_through {
-                        let border_box = child_box.dimensions.border_box();
-                        if content_y.is_none() {
-                            content_y = Some(border_box.y);
-                        }
-                        cursor = finite(border_box.y + border_box.height);
-                        has_content = true;
-                    }
-                    pending = r.margin_out;
-                    first_baseline = first_baseline.or(r.first_baseline);
-                    // After the flow position was taken: siblings and the parent's height
-                    // do not see the offset.
-                    apply_relative(&mut child_box, child_cb);
-                    children.push(child_box);
+                    st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
+                    let r = self.layout_block(child, child_cb, st.cursor, st.pending, Flow::Normal);
+                    st.absorb(r, child_cb);
                 }
-                record_abs(usize::MAX, finite(cursor + pending.resolve()), &mut abs);
+                st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
             }
             BoxContent::Inline(items) => {
-                let start = content_y.unwrap_or_else(|| finite(y + top_set.resolve()));
-                record_abs(0, start, &mut abs);
-                lines = layout_inline(
+                let start = st
+                    .content_y
+                    .unwrap_or_else(|| finite(y + top_set.resolve()));
+                st.record_abs(b, g, 0, start);
+                st.lines = layout_inline(
                     items,
-                    style,
+                    &b.style,
                     self,
-                    h.content_x,
+                    g.h.content_x,
                     start,
-                    h.width,
-                    specified_height,
+                    g.h.width,
+                    g.specified_height,
                 );
-                first_baseline = lines.first().map(|l| l.baseline);
-                if let Some(last) = lines.last() {
-                    baseline = Some(last.baseline);
-                    content_y = Some(start);
-                    cursor = finite(last.rect.y + last.rect.height);
-                    pending = CollapsedMargin::default();
-                    has_content = true;
+                st.first_baseline = st.lines.first().map(|l| l.baseline);
+                if let Some(last) = st.lines.last() {
+                    st.baseline = Some(last.baseline);
+                    st.content_y = Some(start);
+                    st.cursor = finite(last.rect.y + last.rect.height);
+                    st.pending = CollapsedMargin::default();
+                    st.has_content = true;
                 }
-                record_abs(usize::MAX, finite(cursor.max(start)), &mut abs);
+                st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
             }
         }
-        // Whether this box is the containing block of the out-of-flow boxes inside it.
-        let transformed = !style.transform.is_empty();
-        let claims = match flow {
-            Flow::Root => false,
-            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
-            Flow::Atomic { .. } | Flow::Abs(_) => true,
-        };
-        // A transformed box is also the containing block of `fixed` descendants (CSS Transforms
-        // 1 §3).
-        let takes_fixed = transformed && !matches!(flow, Flow::Root);
+    }
 
-        let zero_height = specified_height.is_none_or(|h| h == 0.0) && min_h == 0.0;
-        if !has_content && !separated_top && !separated_bottom && zero_height {
+    /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
+    /// result.
+    #[inline(never)]
+    fn close_block<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        mut st: Flowed<'b>,
+    ) -> BlockResult<'b> {
+        let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
+        if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
             let border_y = finite(y + top_set.resolve());
-            let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
-            let marker = self.marker(b, &dims, first_baseline);
-            let abs = if claims {
-                self.claim(abs, dims.padding_box(), &mut children, takes_fixed)
-            } else {
-                abs
-            };
-            let layout = LayoutBox {
-                kind: b.kind,
-                node: b.node,
-                style: style.clone(),
-                dimensions: dims,
-                children,
-                lines,
-                marker,
-            };
-            return BlockResult {
-                layout,
-                baseline,
-                margin_out: pending.join(mb),
-                collapsed_through: true,
-                first_baseline,
-                abs,
-            };
+            let dims = dimensions(g, border_y, 0.0);
+            let margin_out = st.pending.join(g.mb);
+            return self.finish(b, dims, st, g, (margin_out, true));
         }
 
-        let content_y = match content_y {
+        let content_y = match st.content_y {
             Some(cy) => cy,
             None => {
                 // Not collapsing through but nothing resolved the top margins yet:
                 // they (including empty children's) resolve above this box.
-                let cy = finite(y + pending.resolve());
-                cursor = cy;
-                pending = CollapsedMargin::default();
+                let cy = finite(y + st.pending.resolve());
+                st.cursor = cy;
+                st.pending = CollapsedMargin::default();
                 cy
             }
         };
-
-        let (height, margin_out) = match specified_height {
-            Some(hgt) => (hgt, CollapsedMargin::new(mb)),
-            None if !separated_bottom && clamp_h(cursor - content_y) == cursor - content_y => {
+        let (cursor, pending) = (st.cursor, st.pending);
+        let (height, margin_out) = match g.specified_height {
+            Some(hgt) => (hgt, CollapsedMargin::new(g.mb)),
+            None if !g.separated_bottom && g.clamp_h(cursor - content_y) == cursor - content_y => {
                 // The last child's bottom margin collapses with ours.
                 (
                     cursor - content_y,
-                    pending.join_set(CollapsedMargin::new(mb)),
+                    pending.join_set(CollapsedMargin::new(g.mb)),
                 )
             }
             None => (
-                clamp_h(finite(cursor + pending.resolve() - content_y)),
-                CollapsedMargin::new(mb),
+                g.clamp_h(finite(cursor + pending.resolve() - content_y)),
+                CollapsedMargin::new(g.mb),
             ),
         };
-        let height = non_negative(height);
-        let border_y = finite(content_y - bt - pt);
-        let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
-        let marker = self.marker(b, &dims, first_baseline);
-        let abs = if claims {
-            self.claim(abs, dims.padding_box(), &mut children, takes_fixed)
+        let border_y = finite(content_y - g.bt - g.pt);
+        let dims = dimensions(g, border_y, non_negative(height));
+        self.finish(b, dims, st, g, (margin_out, false))
+    }
+
+    /// Builds the result of [`Self::layout_block`]: the marker, the claimed out-of-flow boxes and
+    /// the box itself. Out of line so the box under construction does not enlarge the frames of
+    /// the recursive block layout.
+    #[inline(never)]
+    fn finish<'b>(
+        &self,
+        b: &'b BoxNode,
+        dims: Dimensions,
+        mut st: Flowed<'b>,
+        g: &Geometry,
+        (margin_out, collapsed_through): (CollapsedMargin, bool),
+    ) -> BlockResult<'b> {
+        let marker = self.marker(b, &dims, st.first_baseline);
+        let abs = if g.claims {
+            self.claim(st.abs, dims.padding_box(), &mut st.children, g.takes_fixed)
         } else {
-            abs
+            st.abs
         };
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
                 node: b.node,
-                style: style.clone(),
+                style: b.style.clone(),
                 dimensions: dims,
-                children,
-                lines,
+                children: st.children,
+                lines: st.lines,
                 marker,
             },
-            baseline,
+            baseline: st.baseline,
             margin_out,
-            collapsed_through: false,
-            first_baseline,
+            collapsed_through,
+            first_baseline: st.first_baseline,
             abs,
         }
     }
@@ -851,14 +949,8 @@ pub(crate) fn apply_relative(b: &mut LayoutBox, cb: ContainingBlock) {
     }
 }
 
-fn dimensions(
-    h: &Horizontal,
-    border_y: f32,
-    height: f32,
-    padding: (f32, f32),
-    border: (f32, f32),
-    margin: (f32, f32),
-) -> Dimensions {
+fn dimensions(g: &Geometry, border_y: f32, height: f32) -> Dimensions {
+    let (h, padding, border, margin) = (&g.h, (g.pt, g.pb), (g.bt, g.bb), (g.mt, g.mb));
     Dimensions {
         content: Rect {
             x: h.content_x,

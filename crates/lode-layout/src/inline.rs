@@ -106,17 +106,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         return Vec::new();
     }
     let width = non_negative(width);
-    let atomics = if items.iter().any(|i| matches!(i, InlineItem::Atomic(_))) {
-        items
-            .iter()
-            .map(|i| match i {
-                InlineItem::Atomic(a) => Some(layout_atomic(engine, a, width, cb_height)),
-                _ => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let atomics = layout_atomics(engine, items, width, cb_height);
     let mut cx = InlineContext {
         items,
         text,
@@ -137,6 +127,27 @@ pub(crate) fn layout_inline<T: TextSystem>(
         cx.layout_paragraph(p);
     }
     cx.lines
+}
+
+/// The atomic inlines among `items` laid out by item index (empty when there are none). A plain
+/// loop in its own frame: iterator adapter chains cost several frames per nesting level.
+#[inline(never)]
+fn layout_atomics<T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    items: &[InlineItem],
+    width: f32,
+    cb_height: Option<f32>,
+) -> Vec<Option<Box<PlacedAtomic>>> {
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if let InlineItem::Atomic(a) = item {
+            if out.is_empty() {
+                out.resize_with(items.len(), || None);
+            }
+            out[i] = Some(layout_atomic(engine, a, width, cb_height));
+        }
+    }
+    out
 }
 
 /// `text-indent` in px against the block container's content width `base`; negative values are

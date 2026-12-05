@@ -3059,6 +3059,50 @@ fn deeply_nested_inline_blocks_are_bounded() {
     );
 }
 
+/// Nests `MAX_DEPTH` boxes of `display` (each with a text sibling) and lays them out on a thread
+/// with a `stack` byte stack.
+fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let mut parent = body;
+            for _ in 0..crate::MAX_DEPTH + 1 {
+                d.text(parent, "a b ");
+                parent = d.el(
+                    parent,
+                    "div",
+                    ComputedStyle {
+                        display,
+                        padding: Edges::all(LP::Px(1.0)),
+                        ..ComputedStyle::default()
+                    },
+                );
+            }
+            d.text(parent, "bottom");
+            assert_finite_box(d.layout().root.as_ref().unwrap());
+        })
+        .expect("spawn")
+        .join()
+}
+
+#[test]
+fn maximum_nesting_fits_in_a_two_mib_stack() {
+    // Library users lay out on ordinary threads (2 MiB by default for spawned ones): a debug
+    // build must hold MAX_DEPTH levels of each kind of nesting.
+    for display in [
+        Display::InlineBlock,
+        Display::Flex,
+        Display::InlineFlex,
+        Display::Block,
+    ] {
+        let kib = 2048;
+        layout_nested_on_stack(display, kib * 1024)
+            .unwrap_or_else(|_| panic!("{display:?} nesting overflowed a {kib} KiB stack"));
+    }
+}
+
 #[test]
 fn nested_inline_block_intrinsic_sizing_is_linear() {
     // Doubling the depth must not much more than double the work (quadratic
