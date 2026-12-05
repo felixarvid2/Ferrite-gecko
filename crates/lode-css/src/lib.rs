@@ -135,6 +135,12 @@ pub enum TextAlign {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
     Pre,
@@ -167,6 +173,15 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_width: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_width: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_height: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_height: LengthPercentageAuto,
+    pub box_sizing: BoxSizing,
 }
 
 impl Default for ComputedStyle {
@@ -189,6 +204,11 @@ impl Default for ComputedStyle {
             border_color: Edges::all(Color::BLACK),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
+            min_width: LengthPercentageAuto::Auto,
+            max_width: LengthPercentageAuto::Auto,
+            min_height: LengthPercentageAuto::Auto,
+            max_height: LengthPercentageAuto::Auto,
+            box_sizing: BoxSizing::ContentBox,
         }
     }
 }

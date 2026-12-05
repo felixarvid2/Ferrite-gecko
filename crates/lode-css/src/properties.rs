@@ -5,7 +5,7 @@ use crate::tokenizer::Token;
 use crate::values::{
     ColorValue, Length, Lp, Lpa, parse_color, parse_length, parse_lp, parse_lpa, parse_single_color,
 };
-use crate::{BorderStyle, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
+use crate::{BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -45,6 +45,11 @@ pub(crate) enum Prop {
     BorderLeftColor,
     Width,
     Height,
+    MinWidth,
+    MaxWidth,
+    MinHeight,
+    MaxHeight,
+    BoxSizing,
     FontSize,
     FontWeight,
     FontStyle,
@@ -154,6 +159,7 @@ pub(crate) enum Value {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    BoxSizing(BoxSizing),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -241,6 +247,11 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-left" => one_side(Side::Left),
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
+        "min-width" => vec![Prop::MinWidth],
+        "max-width" => vec![Prop::MaxWidth],
+        "min-height" => vec![Prop::MinHeight],
+        "max-height" => vec![Prop::MaxHeight],
+        "box-sizing" => vec![Prop::BoxSizing],
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
@@ -539,6 +550,18 @@ fn classify_named(name: &str) -> Option<GenericFamily> {
     }
 }
 
+/// `max-width` / `max-height`: `none` (stored as `Auto`, meaning no limit), a length or a
+/// percentage; `auto` itself is invalid.
+fn parse_max(tok: &Token) -> Option<Lpa> {
+    if let Token::Ident(i) = tok {
+        return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
+    }
+    match parse_lpa(tok, false)? {
+        Lpa::Auto => None,
+        v => Some(v),
+    }
+}
+
 fn parse_line_height(tok: &Token) -> Option<LineHeightValue> {
     if let Some(k) = kw(tok) {
         return (k == "normal").then_some(LineHeightValue::Normal);
@@ -689,6 +712,18 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(one()?, false)?)),
         "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(one()?, false)?)),
+        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(one()?, false)?)),
+        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(one()?, false)?)),
+        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max(one()?)?)),
+        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max(one()?)?)),
+        "box-sizing" => {
+            let b = match kw(one()?)?.as_str() {
+                "content-box" => BoxSizing::ContentBox,
+                "border-box" => BoxSizing::BorderBox,
+                _ => return None,
+            };
+            spec(out, Prop::BoxSizing, Value::BoxSizing(b));
+        }
         "font-size" => spec(
             out,
             Prop::FontSize,
