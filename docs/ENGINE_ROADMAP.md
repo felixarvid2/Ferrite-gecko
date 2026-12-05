@@ -204,7 +204,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see `linear-gradient()` under Paint), `@import`, `@font-face`, and
+- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 
@@ -334,7 +334,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds). Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only gradient backgrounds). Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -392,7 +392,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   colour, which clears the whole frame at any scroll position (white when neither has one); the
   element that supplied it does not paint it again. Only the colour propagates: a gradient on the
   root or `<body>` paints inside that element's own box.
-- `linear-gradient()` backgrounds (`background-image` and the `background` shorthand): **Partial**.
+- Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
+  `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
   `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
   with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
@@ -401,11 +402,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
   image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
   `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
-  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box.
-  Not supported (invalid in `background-image`): `repeating-linear-gradient()`, radial and conic
-  gradients, `url()` and `calc()` in stop positions. `background-origin`, `-clip`, `-size`,
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer).
+  `radial-gradient()` (CSS Images 3 §3.2): `circle | ellipse` with `closest-side | farthest-side |
+  closest-corner | farthest-corner` (the corner ellipses keep the side ellipse's aspect ratio) or
+  explicit non-negative sizes (one length for a circle, two lengths or percentages of the box for an
+  ellipse), `at <position>` with the one to four value forms; stops are fractions of the horizontal
+  radius; a zero radius becomes 0.001 px. `conic-gradient()` (CSS Images 4 §3.3): `from <angle>`,
+  `at <position>`, stops as angles or percentages of a turn; tiny-skia has no sweep shader, so each
+  pixel's colour is computed from its angle into a scratch pixmap (bounded by the surface) that fills
+  the box as a pattern, so conic edges between hard stops are not anti-aliased. `repeating-*`: the
+  stop pattern (first to last stop) repeats outward (conic: around); a period shorter than 0.01 px
+  (1e-4 turn), such as equal first and last stops, paints the average colour. Colours interpolate in
+  sRGB for all kinds. Not supported (invalid): `url()` and `calc()` in stop positions, `in <colorspace>`
+  interpolation. `background-origin`, `-clip`, `-size`,
   `-repeat`, `-position`, `-attachment` and the `background-blend-mode` are not properties; in the
-  `background` shorthand those components, `url()` and the unsupported gradient kinds still parse
+  `background` shorthand those components and `url()` still parse
   and are ignored (the layer paints no image). Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).

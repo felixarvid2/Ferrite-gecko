@@ -26,7 +26,7 @@
 mod gradient;
 pub mod transform;
 
-pub use gradient::ColorStop;
+pub use gradient::{ColorStop, GradientShape};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -245,19 +245,21 @@ pub enum DisplayItem {
         spread: f32,
         inset: bool,
     },
-    /// A `linear-gradient()` background layer: `tile` is the gradient image (the background
-    /// positioning area, the padding box), repeated in both directions and painted only inside
-    /// `rect` (the border box, the painting area), with the rounded corners `radii` (zero
-    /// for square corners). `start` and `end` are the gradient line of the tile at its place
-    /// in `tile`; `stops` run `0.0..=1.0` along it (non-decreasing, at least one) and are
+    /// A gradient background layer (linear, radial or conic, repeating or not): `tile` is the
+    /// gradient image (the background positioning area, the padding box), repeated in both
+    /// directions and painted only inside `rect` (the border box, the painting area), with the
+    /// rounded corners `radii` (zero for square corners). `shape` is the geometry of the tile at
+    /// its place in `tile`; `stops` run `0.0..=1.0` (non-decreasing, at least one) and are
     /// interpolated linearly in straight sRGB (premultiplied interpolation is already baked
-    /// in by subdividing the stops). At most [`MAX_GRADIENT_TILES`] tiles paint.
+    /// in by subdividing the stops). With `repeat` the linear or radial shape repeats the
+    /// stops outward instead of padding with the end colours (the stops are one period; a
+    /// conic shape carries its period itself). At most [`MAX_GRADIENT_TILES`] tiles paint.
     Gradient {
         rect: Rect,
         tile: Rect,
         radii: CornerRadii,
-        start: Point,
-        end: Point,
+        shape: GradientShape,
+        repeat: bool,
         stops: Vec<ColorStop>,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
@@ -1123,25 +1125,19 @@ fn push_shadows(
 /// A gradient layer of a box with border box `rect` and padding box `tile`. `None` when the
 /// padding box has no area (there is no image then).
 fn gradient_item(
-    g: &lode_css::LinearGradient,
+    g: &lode_css::Gradient,
     rect: Rect,
     tile: Rect,
     radii: CornerRadii,
 ) -> Option<DisplayItem> {
-    let (line, stops) = gradient::resolve(g, tile.width, tile.height)?;
+    let r = gradient::resolve(g, tile.width, tile.height)?;
     Some(DisplayItem::Gradient {
         rect,
         tile,
         radii,
-        start: Point {
-            x: tile.x + line.start.0,
-            y: tile.y + line.start.1,
-        },
-        end: Point {
-            x: tile.x + line.end.0,
-            y: tile.y + line.end.1,
-        },
-        stops,
+        shape: r.shape.translated(tile.x, tile.y),
+        repeat: r.repeat,
+        stops: r.stops,
     })
 }
 
@@ -2535,8 +2531,8 @@ struct GradientDraw<'a> {
     rect: Rect,
     tile: Rect,
     radii: &'a CornerRadii,
-    start: Point,
-    end: Point,
+    shape: GradientShape,
+    repeat: bool,
     stops: &'a [ColorStop],
     flat: f32,
 }
@@ -2555,29 +2551,15 @@ impl GradientDraw<'_> {
             tile.y,
             tile.width,
             tile.height,
-            self.start.x,
-            self.start.y,
-            self.end.x,
-            self.end.y,
         ]
         .iter()
-        .all(|v| v.is_finite());
+        .all(|v| v.is_finite())
+            && self.shape.is_finite();
         if !finite
             || !(tile.width > 0.0 && tile.height > 0.0 && rect.width > 0.0 && rect.height > 0.0)
         {
             return;
         }
-        let stops: Vec<tiny_skia::GradientStop> = self
-            .stops
-            .iter()
-            .map(|s| {
-                let c = fade(s.color, self.flat);
-                tiny_skia::GradientStop::new(
-                    s.offset,
-                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
-                )
-            })
-            .collect();
         // Tile indices (column, row) that overlap the painting area.
         let span = |origin: f32, size: f32, lo: f32, len: f32| {
             let a = ((lo - origin) / size).floor();
@@ -2587,7 +2569,8 @@ impl GradientDraw<'_> {
         let (c0, c1) = span(tile.x, tile.width, rect.x, rect.width);
         let (r0, r1) = span(tile.y, tile.height, rect.y, rect.height);
         let count = (c1 - c0) * (r1 - r0);
-        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
+        let tiled = count <= MAX_GRADIENT_TILES as f32;
+        let (cols, rows) = if tiled {
             ((c0, c1), (r0, r1))
         } else {
             ((0.0, 1.0), (0.0, 1.0))
@@ -2604,6 +2587,44 @@ impl GradientDraw<'_> {
             m.fill_path(&path, FillRule::Winding, true, ts);
             Some(m)
         };
+        if let GradientShape::Conic {
+            center,
+            from,
+            period,
+        } = self.shape
+        {
+            let area = if tiled {
+                tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+            } else {
+                tiny_skia::Rect::from_ltrb(
+                    rect.x.max(tile.x),
+                    rect.y.max(tile.y),
+                    (rect.x + rect.width).min(tile.x + tile.width),
+                    (rect.y + rect.height).min(tile.y + tile.height),
+                )
+            };
+            if let Some(area) = area {
+                self.draw_conic(pm, ts, mask.as_ref(), area, (center, from, period), tiled);
+            }
+            return;
+        }
+        let stops: Vec<tiny_skia::GradientStop> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                tiny_skia::GradientStop::new(
+                    s.offset,
+                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
+                )
+            })
+            .collect();
+        let mode = if self.repeat {
+            tiny_skia::SpreadMode::Repeat
+        } else {
+            tiny_skia::SpreadMode::Pad
+        };
+        let pt = |p: Point| tiny_skia::Point::from_xy(p.x, p.y);
         let mut c = cols.0;
         while c < cols.1 {
             let mut r = rows.0;
@@ -2616,13 +2637,30 @@ impl GradientDraw<'_> {
                 let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                     continue;
                 };
-                let Some(shader) = tiny_skia::LinearGradient::new(
-                    tiny_skia::Point::from_xy(self.start.x + dx, self.start.y + dy),
-                    tiny_skia::Point::from_xy(self.end.x + dx, self.end.y + dy),
-                    stops.clone(),
-                    tiny_skia::SpreadMode::Pad,
-                    Transform::identity(),
-                ) else {
+                let shader = match self.shape.translated(dx, dy) {
+                    GradientShape::Linear { start, end } => tiny_skia::LinearGradient::new(
+                        pt(start),
+                        pt(end),
+                        stops.clone(),
+                        mode,
+                        Transform::identity(),
+                    ),
+                    GradientShape::Radial { center, rx, ry } => {
+                        // A circle of radius `rx`, squashed vertically about the centre.
+                        let k = ry / rx;
+                        tiny_skia::RadialGradient::new(
+                            pt(center),
+                            0.0,
+                            pt(center),
+                            rx,
+                            stops.clone(),
+                            mode,
+                            Transform::from_row(1.0, 0.0, 0.0, k, 0.0, center.y * (1.0 - k)),
+                        )
+                    }
+                    GradientShape::Conic { .. } => None,
+                };
+                let Some(shader) = shader else {
                     continue;
                 };
                 let paint = Paint {
@@ -2634,6 +2672,104 @@ impl GradientDraw<'_> {
             }
             c += 1.0;
         }
+    }
+
+    /// Paints a conic gradient over `area` (user space): tiny-skia has no sweep shader, so the
+    /// colour of each device pixel in the area's bounding box (clipped to the surface, so the
+    /// work is bounded by the surface size) is computed from its angle around the centre into
+    /// a scratch pixmap, which then fills `area` as a pattern (anti-aliased edges, rounded
+    /// corner `mask`). With `tiled` the image repeats every tile.
+    fn draw_conic(
+        &self,
+        pm: &mut Pixmap,
+        ts: Transform,
+        mask: Option<&Mask>,
+        area: tiny_skia::Rect,
+        (center, from, period): (Point, f32, f32),
+        tiled: bool,
+    ) {
+        let Some(inv) = ts.invert() else { return };
+        let mut corners = [
+            tiny_skia::Point::from_xy(area.left(), area.top()),
+            tiny_skia::Point::from_xy(area.right(), area.top()),
+            tiny_skia::Point::from_xy(area.left(), area.bottom()),
+            tiny_skia::Point::from_xy(area.right(), area.bottom()),
+        ];
+        ts.map_points(&mut corners);
+        let lo = |f: fn(&tiny_skia::Point) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min);
+        let hi = |f: fn(&tiny_skia::Point) -> f32| corners.iter().map(f).fold(f32::MIN, f32::max);
+        let x0 = lo(|p| p.x).floor().max(0.0);
+        let y0 = lo(|p| p.y).floor().max(0.0);
+        let x1 = hi(|p| p.x).ceil().min(pm.width() as f32);
+        let y1 = hi(|p| p.y).ceil().min(pm.height() as f32);
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let Some(mut img) = Pixmap::new(w, h) else {
+            return;
+        };
+        // Stops as straight RGBA floats, with the layer's opacity applied.
+        let stops: Vec<(f32, [f32; 4])> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                (
+                    s.offset,
+                    [
+                        f32::from(c.r),
+                        f32::from(c.g),
+                        f32::from(c.b),
+                        f32::from(c.a),
+                    ],
+                )
+            })
+            .collect();
+        let tile = self.tile;
+        let (cx, cy) = (center.x - tile.x, center.y - tile.y);
+        let from_turns = from / 360.0;
+        let period = if period > 0.0 { period } else { 1.0 };
+        let width = w as usize;
+        for (row, line) in img.pixels_mut().chunks_mut(width).enumerate() {
+            let dy = y0 + row as f32 + 0.5;
+            for (col, px) in line.iter_mut().enumerate() {
+                let dx = x0 + col as f32 + 0.5;
+                let mut ux = inv.sx * dx + inv.kx * dy + inv.tx - tile.x;
+                let mut uy = inv.ky * dx + inv.sy * dy + inv.ty - tile.y;
+                if tiled {
+                    ux = ux.rem_euclid(tile.width);
+                    uy = uy.rem_euclid(tile.height);
+                }
+                let turns = (ux - cx).atan2(cy - uy) / std::f32::consts::TAU - from_turns;
+                let u = (turns.rem_euclid(1.0) / period).rem_euclid(1.0);
+                let k = stops.partition_point(|s| s.0 <= u);
+                let rgba = match (k.checked_sub(1).map(|i| &stops[i]), stops.get(k)) {
+                    (None, Some(s)) | (Some(s), None) => s.1,
+                    (Some(a), Some(b)) => {
+                        let t = (u - a.0) / (b.0 - a.0);
+                        std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
+                    }
+                    (None, None) => [0.0; 4],
+                };
+                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+                *px = tiny_skia::ColorU8::from_rgba(q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3]))
+                    .premultiply();
+            }
+        }
+        let shader = tiny_skia::Pattern::new(
+            img.as_ref(),
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Nearest,
+            1.0,
+            Transform::from_translate(x0, y0).post_concat(inv),
+        );
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pm.fill_rect(area, &paint, ts, mask);
     }
 }
 
@@ -3465,8 +3601,8 @@ fn rasterize_inner(
                 rect,
                 tile,
                 radii,
-                start,
-                end,
+                shape,
+                repeat,
                 stops,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
@@ -3478,8 +3614,8 @@ fn rasterize_inner(
                     rect: *rect,
                     tile: *tile,
                     radii,
-                    start: *start,
-                    end: *end,
+                    shape: *shape,
+                    repeat: *repeat,
                     stops,
                     flat,
                 };
@@ -4378,14 +4514,17 @@ mod tests {
             rect: rect_,
             tile,
             radii,
-            start: Point {
-                x: tile.x,
-                y: tile.y,
+            shape: GradientShape::Linear {
+                start: Point {
+                    x: tile.x,
+                    y: tile.y,
+                },
+                end: Point {
+                    x: tile.x + tile.width,
+                    y: tile.y,
+                },
             },
-            end: Point {
-                x: tile.x + tile.width,
-                y: tile.y,
-            },
+            repeat: false,
             stops: vec![
                 stop(0.0, Color::rgb(255, 0, 0)),
                 stop(1.0, Color::rgb(0, 0, 255)),
@@ -4498,6 +4637,590 @@ mod tests {
         assert!(img.pixel(21, 30)[0] > 220, "tile start is red");
         assert!(img.pixel(19, 30)[2] > 220, "previous tile's end is blue");
         assert!(img.pixel(41, 30)[0] > 220, "next tile starts red again");
+    }
+
+    // ---- radial, repeating and conic gradients ----
+
+    use lode_css::{
+        Gradient, GradientItem, GradientKind, GradientPoint, GradientPosition, RadialExtent,
+        RadialSize,
+    };
+
+    const LIME: Color = Color::rgb(0, 255, 0);
+    const YELLOW: Color = Color::rgb(255, 255, 0);
+    const BLUE_C: Color = Color::rgb(0, 0, 255);
+    const RED_C: Color = Color::rgb(255, 0, 0);
+
+    fn st(color: Color, pos: Option<GradientPosition>) -> GradientItem {
+        GradientItem::Stop {
+            color,
+            position: pos,
+        }
+    }
+
+    fn pct(v: f32) -> Option<GradientPosition> {
+        Some(GradientPosition::Percent(v))
+    }
+
+    fn pxp(v: f32) -> Option<GradientPosition> {
+        Some(GradientPosition::Px(v))
+    }
+
+    fn at(x_percent: f32, x_px: f32, y_percent: f32, y_px: f32) -> GradientPoint {
+        GradientPoint {
+            x_percent,
+            x_px,
+            y_percent,
+            y_px,
+        }
+    }
+
+    fn radial_g(
+        size: RadialSize,
+        center: GradientPoint,
+        repeating: bool,
+        items: Vec<GradientItem>,
+    ) -> Gradient {
+        Gradient {
+            kind: GradientKind::Radial { size, center },
+            repeating,
+            items,
+        }
+    }
+
+    fn conic_g(
+        from: f32,
+        center: GradientPoint,
+        repeating: bool,
+        items: Vec<GradientItem>,
+    ) -> Gradient {
+        Gradient {
+            kind: GradientKind::Conic { from, center },
+            repeating,
+            items,
+        }
+    }
+
+    fn linear_g(deg: f32, repeating: bool, items: Vec<GradientItem>) -> Gradient {
+        Gradient {
+            kind: GradientKind::Linear(lode_css::GradientDirection::Angle(deg)),
+            repeating,
+            items,
+        }
+    }
+
+    /// Paints `g` filling a `w` x `h` canvas (box = tile = canvas).
+    fn paint_g(g: &Gradient, w: u32, h: u32, radii: CornerRadii, scale: f32) -> Image {
+        let r = rect(0.0, 0.0, w as f32, h as f32);
+        let item = super::gradient_item(g, r, r, radii).expect("a gradient");
+        rasterize(
+            &list(vec![item]),
+            &fonts(),
+            (w as f32 * scale) as u32,
+            (h as f32 * scale) as u32,
+            scale,
+        )
+    }
+
+    fn near_px(img: &Image, x: u32, y: u32, want: [u8; 4], tol: i32) {
+        let got = img.pixel(x, y);
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= tol),
+            "({x}, {y}) is {got:?}, want {want:?}"
+        );
+    }
+
+    fn rb(t: f32) -> [u8; 4] {
+        [
+            (255.0 * (1.0 - t)).round() as u8,
+            0,
+            (255.0 * t).round() as u8,
+            255,
+        ]
+    }
+
+    const CIRCLE_CLOSEST: RadialSize = RadialSize::Extent {
+        circle: true,
+        extent: RadialExtent::ClosestSide,
+    };
+    const CENTER: GradientPoint = GradientPoint::CENTER;
+
+    #[test]
+    fn radial_circle_centre_and_edge_colours() {
+        // red at the centre to blue at the closest side (50 px), then padded blue.
+        let g = radial_g(
+            CIRCLE_CLOSEST,
+            CENTER,
+            false,
+            vec![st(RED_C, None), st(BLUE_C, None)],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 50, 50, [250, 0, 5, 255], 8);
+        near_px(&img, 75, 50, rb(0.5), 8);
+        near_px(&img, 50, 75, rb(0.5), 8);
+        near_px(&img, 98, 50, [8, 0, 247, 255], 12);
+        // Beyond the closest side the last colour is padded, also in the corners.
+        near_px(&img, 1, 1, BLUE_C_PX, 2);
+        near_px(&img, 98, 98, BLUE_C_PX, 2);
+    }
+
+    const BLUE_C_PX: [u8; 4] = [0, 0, 255, 255];
+
+    #[test]
+    fn radial_circle_versus_ellipse() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        // A 100x50 box: the ellipse reaches the sides at 50 and 25, the circle only 25.
+        let ellipse = radial_g(
+            RadialSize::Extent {
+                circle: false,
+                extent: RadialExtent::ClosestSide,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let circle = radial_g(CIRCLE_CLOSEST, CENTER, false, items());
+        let e = paint_g(&ellipse, 100, 50, CornerRadii::ZERO, 1.0);
+        let c = paint_g(&circle, 100, 50, CornerRadii::ZERO, 1.0);
+        // 30 px right of the centre: ellipse t = 0.6, circle past its edge (blue).
+        near_px(&e, 80, 25, rb(0.6), 8);
+        near_px(&c, 80, 25, BLUE_C_PX, 4);
+        // 20 px above the centre... both reach 0.8 vertically: the same colour.
+        near_px(&e, 50, 5, rb(0.8), 8);
+        near_px(&c, 50, 5, rb(0.8), 8);
+        // The ellipse is symmetric in its own axes: 25 px right is as far as 12.5 px down.
+        near_px(&e, 75, 25, rb(0.5), 8);
+        near_px(&e, 50, 37, rb(0.5), 14);
+    }
+
+    #[test]
+    fn radial_closest_and_farthest_side_with_an_offset_centre() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        let centre = at(0.0, 20.0, 50.0, 0.0);
+        let closest = radial_g(CIRCLE_CLOSEST, centre, false, items());
+        let farthest = radial_g(
+            RadialSize::Extent {
+                circle: true,
+                extent: RadialExtent::FarthestSide,
+            },
+            centre,
+            false,
+            items(),
+        );
+        let a = paint_g(&closest, 100, 100, CornerRadii::ZERO, 1.0);
+        let b = paint_g(&farthest, 100, 100, CornerRadii::ZERO, 1.0);
+        // Closest side is the left edge, 20 px away.
+        near_px(&a, 30, 50, rb(0.5), 14);
+        near_px(&a, 45, 50, BLUE_C_PX, 4);
+        near_px(&a, 20, 50, [252, 0, 3, 255], 20);
+        // Farthest side is the right edge, 80 px away.
+        near_px(&b, 60, 50, rb(0.5), 8);
+        near_px(&b, 40, 50, rb(0.25), 8);
+        near_px(&b, 98, 50, [0, 0, 255, 255], 8);
+    }
+
+    #[test]
+    fn radial_corner_sizes() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        // Centred in a 100x100 box: farthest-corner circle radius 70.7, closest-corner too.
+        let g = radial_g(
+            RadialSize::Extent {
+                circle: true,
+                extent: RadialExtent::FarthestCorner,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 50, 50, [252, 0, 3, 255], 6);
+        near_px(&img, 1, 1, [3, 0, 252, 255], 8);
+        // The ellipse form reaches the corner too, so the corner is nearly the last colour.
+        let e = radial_g(
+            RadialSize::Extent {
+                circle: false,
+                extent: RadialExtent::FarthestCorner,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let img = paint_g(&e, 100, 60, CornerRadii::ZERO, 1.0);
+        near_px(&img, 1, 1, [4, 0, 251, 255], 12);
+        near_px(&img, 98, 58, [4, 0, 251, 255], 12);
+    }
+
+    #[test]
+    fn radial_explicit_sizes_and_stop_lengths() {
+        // A circle of radius 40 with stops in px: red until 10px, blue from 30px.
+        let g = radial_g(
+            RadialSize::Circle(40.0),
+            CENTER,
+            false,
+            vec![st(RED_C, pxp(10.0)), st(BLUE_C, pxp(30.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 55, 50, RED_PX_C, 3);
+        near_px(&img, 70, 50, rb(0.5), 8);
+        near_px(&img, 85, 50, BLUE_C_PX, 3);
+        // A percentage ellipse: 20% x 40% of a 100x100 box is 20 by 40.
+        let g = radial_g(
+            RadialSize::Ellipse(
+                GradientPosition::Percent(20.0),
+                GradientPosition::Percent(40.0),
+            ),
+            CENTER,
+            false,
+            vec![st(RED_C, None), st(BLUE_C, None)],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 60, 50, rb(0.5), 8);
+        near_px(&img, 50, 70, rb(0.5), 8);
+        near_px(&img, 50, 95, BLUE_C_PX, 3);
+    }
+
+    const RED_PX_C: [u8; 4] = [255, 0, 0, 255];
+
+    #[test]
+    fn repeating_linear_gradient_repeats_its_pattern() {
+        // Period 10 px along x: red at 0, blue at 10.
+        let g = linear_g(90.0, true, vec![st(RED_C, pxp(0.0)), st(BLUE_C, pxp(10.0))]);
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        for k in 0..9 {
+            let x = k * 10;
+            near_px(&img, x, 10, rb(0.05), 8);
+            near_px(&img, x + 4, 10, rb(0.45), 8);
+            near_px(&img, x + 9, 10, rb(0.95), 8);
+        }
+        // A pattern that does not start at 0 (5px red, 15px blue) repeats backwards too.
+        let g = linear_g(90.0, true, vec![st(RED_C, pxp(5.0)), st(BLUE_C, pxp(15.0))]);
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        near_px(&img, 5, 10, rb(0.05), 8);
+        near_px(&img, 10, 10, rb(0.55), 8);
+        near_px(&img, 14, 10, rb(0.95), 8);
+        near_px(&img, 15, 10, rb(0.05), 8);
+        // Before the first stop: 2.5 px is 7.5 px into the previous period.
+        near_px(&img, 2, 10, rb(0.75), 12);
+        near_px(&img, 44, 10, rb(0.95), 8);
+        near_px(&img, 45, 10, rb(0.05), 8);
+    }
+
+    #[test]
+    fn repeating_pattern_with_hard_stops_and_percentages() {
+        // `repeating-linear-gradient(to right, red 0 10%, blue 10% 20%)` on 100 px: 20 px period.
+        let g = linear_g(
+            90.0,
+            true,
+            vec![
+                st(RED_C, pct(0.0)),
+                st(RED_C, pct(10.0)),
+                st(BLUE_C, pct(10.0)),
+                st(BLUE_C, pct(20.0)),
+            ],
+        );
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        for k in 0..5 {
+            near_px(&img, k * 20 + 5, 10, RED_PX_C, 2);
+            near_px(&img, k * 20 + 15, 10, BLUE_C_PX, 2);
+        }
+    }
+
+    #[test]
+    fn repeating_radial_gradient_repeats_rings() {
+        let g = radial_g(
+            RadialSize::Circle(10.0),
+            CENTER,
+            true,
+            vec![st(RED_C, pxp(0.0)), st(BLUE_C, pxp(10.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        for k in 0..4 {
+            near_px(&img, 50 + k * 10 + 5, 50, rb(0.5), 14);
+            near_px(&img, 50, 50 + k * 10 + 5, rb(0.5), 14);
+            near_px(&img, 50 - k * 10 - 5, 50, rb(0.5), 14);
+        }
+        // Not padded: far from the centre there are still rings.
+        near_px(&img, 50 + 44, 50, rb(0.4), 25);
+    }
+
+    #[test]
+    fn repeating_with_a_zero_period_is_the_average_colour() {
+        for g in [
+            linear_g(
+                90.0,
+                true,
+                vec![st(RED_C, pxp(10.0)), st(BLUE_C, pxp(10.0))],
+            ),
+            radial_g(
+                CIRCLE_CLOSEST,
+                CENTER,
+                true,
+                vec![st(RED_C, pxp(5.0)), st(BLUE_C, pxp(5.0))],
+            ),
+            conic_g(
+                0.0,
+                CENTER,
+                true,
+                vec![st(RED_C, pct(30.0)), st(BLUE_C, pct(30.0))],
+            ),
+        ] {
+            let img = paint_g(&g, 60, 60, CornerRadii::ZERO, 1.0);
+            for (x, y) in [(2, 2), (30, 30), (57, 40)] {
+                near_px(&img, x, y, [128, 0, 128, 255], 2);
+            }
+        }
+        // A non-repeating gradient with equal positions is a hard edge, not an average.
+        let g = linear_g(
+            90.0,
+            false,
+            vec![st(RED_C, pxp(30.0)), st(BLUE_C, pxp(30.0))],
+        );
+        let img = paint_g(&g, 60, 20, CornerRadii::ZERO, 1.0);
+        near_px(&img, 10, 10, RED_PX_C, 2);
+        near_px(&img, 50, 10, BLUE_C_PX, 2);
+    }
+
+    #[test]
+    fn conic_colours_at_the_cardinal_angles() {
+        // red at 0 degrees to blue at 180 degrees (50%), blue after.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(50.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 0 degrees: straight up, just right of the vertical axis.
+        near_px(&img, 51, 5, rb(0.0), 12);
+        // 90 degrees: straight right, halfway.
+        near_px(&img, 95, 51, rb(0.5), 8);
+        // 180 degrees: straight down, the end colour.
+        near_px(&img, 51, 95, rb(1.0), 12);
+        // 270 degrees: padded with the last colour.
+        near_px(&img, 5, 51, rb(1.0), 2);
+        // Just left of the top axis (359 degrees) is blue: the gradient does not wrap.
+        near_px(&img, 49, 5, rb(1.0), 2);
+        // The same angle at another radius has the same colour.
+        near_px(&img, 70, 51, img.pixel(95, 51), 6);
+    }
+
+    #[test]
+    fn conic_from_angle_and_position() {
+        // `from 90deg`: the colour at 0% starts pointing right.
+        let g = conic_g(
+            90.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 95, 52, rb(0.0), 12);
+        near_px(&img, 51, 95, rb(0.25), 8);
+        near_px(&img, 5, 51, rb(0.5), 8);
+        near_px(&img, 49, 5, rb(0.75), 8);
+        // `at 25% 25%`: straight right of that point is 90 degrees.
+        let g = conic_g(
+            0.0,
+            at(25.0, 0.0, 25.0, 0.0),
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 90, 26, rb(0.25), 8);
+        near_px(&img, 25, 90, rb(0.5), 8);
+        near_px(&img, 5, 26, rb(0.75), 8);
+        // A centre outside the box still works.
+        let g = conic_g(
+            0.0,
+            at(0.0, -50.0, 0.0, -50.0),
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // Down-right of the centre (135 degrees): 0.375.
+        near_px(&img, 50, 50, rb(0.375), 10);
+    }
+
+    #[test]
+    fn conic_hard_stops_make_quadrants() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![
+                st(RED_C, pct(0.0)),
+                st(RED_C, pct(25.0)),
+                st(LIME, pct(25.0)),
+                st(LIME, pct(50.0)),
+                st(BLUE_C, pct(50.0)),
+                st(BLUE_C, pct(75.0)),
+                st(YELLOW, pct(75.0)),
+            ],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 80, 20, RED_PX_C, 0);
+        near_px(&img, 80, 80, [0, 255, 0, 255], 0);
+        near_px(&img, 20, 80, BLUE_C_PX, 0);
+        near_px(&img, 20, 20, [255, 255, 0, 255], 0);
+    }
+
+    #[test]
+    fn repeating_conic_repeats_every_period() {
+        // red at 0 to blue at 25% (90 degrees), repeated four times.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            true,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(25.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 45 degrees into each quadrant: halfway.
+        for (x, y) in [(80, 20), (80, 80), (20, 80), (20, 20)] {
+            near_px(&img, x, y, rb(0.5), 8);
+        }
+        // Just after each quadrant boundary: red.
+        near_px(&img, 51, 5, rb(0.0), 14);
+        near_px(&img, 95, 51, rb(0.0), 14);
+        near_px(&img, 49, 95, rb(0.0), 14);
+        near_px(&img, 5, 49, rb(0.0), 14);
+        // Phase: a pattern starting at 10% repeats backwards.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            true,
+            vec![st(RED_C, pct(10.0)), st(BLUE_C, pct(35.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 5% (18 degrees) is 20% into the previous period.. i.e. 80% through: 0.8.
+        let (x, y) = (
+            50.0 + 40.0 * 18.0f32.to_radians().sin(),
+            50.0 - 40.0 * 18.0f32.to_radians().cos(),
+        );
+        near_px(&img, x as u32, y as u32, rb(0.8), 16);
+    }
+
+    #[test]
+    fn conic_is_clipped_by_rounded_corners_and_fades_with_opacity() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 80, 80, radii(30.0), 1.0);
+        assert_eq!(img.pixel(0, 0), WHITE_PX);
+        assert_eq!(img.pixel(79, 79), WHITE_PX);
+        assert_ne!(img.pixel(40, 40), WHITE_PX);
+        assert_ne!(img.pixel(40, 2), WHITE_PX);
+        // In a half-transparent layer the colours fade towards white.
+        let r = rect(0.0, 0.0, 80.0, 80.0);
+        let item = super::gradient_item(&g, r, r, CornerRadii::ZERO).unwrap();
+        let faded = rasterize(
+            &list(vec![
+                DisplayItem::PushLayer {
+                    bounds: r,
+                    opacity: 0.5,
+                },
+                item,
+                DisplayItem::PopLayer,
+            ]),
+            &fonts(),
+            80,
+            80,
+            1.0,
+        );
+        // Just right of the top axis the colour is red at 50%: pink.
+        near_px(&faded, 41, 5, [255, 128, 128, 255], 14);
+    }
+
+    #[test]
+    fn conic_tiles_repeat_and_scaled_output_keeps_the_angles() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        // A 20x20 tile at (20, 20) repeating into a 40x40 painting area at (10, 10).
+        let outer = rect(10.0, 10.0, 40.0, 40.0);
+        let tile = rect(20.0, 20.0, 20.0, 20.0);
+        let item = super::gradient_item(&g, outer, tile, CornerRadii::ZERO).unwrap();
+        let img = rasterize(&list(vec![item]), &fonts(), 80, 60, 1.0);
+        // The pixel left of the tile is the same place of the previous tile as its mirror.
+        assert_eq!(img.pixel(15, 25), img.pixel(35, 25));
+        assert_eq!(img.pixel(25, 15), img.pixel(25, 35));
+        assert_eq!(img.pixel(45, 45), img.pixel(25, 25));
+        assert_eq!(img.pixel(9, 25), WHITE_PX);
+        // Scale 2: the colour at 90 degrees is unchanged and the canvas is twice as big.
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 2.0);
+        near_px(&img, 190, 102, rb(0.25), 8);
+        near_px(&img, 102, 190, rb(0.5), 8);
+    }
+
+    #[test]
+    fn new_gradient_kinds_survive_hostile_input() {
+        let weird = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -5.0,
+            1e-30,
+            1e30,
+            f32::MAX,
+        ];
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        let r = rect(0.0, 0.0, 40.0, 40.0);
+        for v in weird {
+            let kinds = [
+                radial_g(RadialSize::Circle(v), at(v, v, v, v), false, items()),
+                radial_g(
+                    RadialSize::Ellipse(GradientPosition::Px(v), GradientPosition::Percent(v)),
+                    CENTER,
+                    true,
+                    items(),
+                ),
+                radial_g(
+                    CIRCLE_CLOSEST,
+                    at(50.0, 0.0, 0.0, v),
+                    true,
+                    vec![st(RED_C, pxp(v)), st(BLUE_C, pxp(-v))],
+                ),
+                conic_g(v, at(v, 0.0, 50.0, v), false, items()),
+                conic_g(
+                    v,
+                    CENTER,
+                    true,
+                    vec![st(RED_C, pct(v)), st(BLUE_C, pct(0.5))],
+                ),
+                conic_g(
+                    10.0,
+                    CENTER,
+                    true,
+                    vec![st(RED_C, pct(-v)), st(BLUE_C, pct(v))],
+                ),
+                linear_g(v, true, vec![st(RED_C, pxp(v)), st(BLUE_C, pxp(1.0))]),
+                linear_g(45.0, true, vec![st(RED_C, pct(v)), st(BLUE_C, pct(v))]),
+            ];
+            for g in &kinds {
+                for (w, h) in [(40.0, 40.0), (v, 40.0), (40.0, v), (0.0, 0.0)] {
+                    if let Some(item) = super::gradient_item(g, r, rect(0.0, 0.0, w, h), radii(5.0))
+                    {
+                        let _ = rasterize(&list(vec![item]), &fonts(), 40, 40, 1.0);
+                    }
+                }
+                if let Some(item) = super::gradient_item(g, r, r, CornerRadii::ZERO) {
+                    let _ = rasterize(&list(vec![item]), &fonts(), 40, 40, 1.0);
+                }
+            }
+        }
+        // A zero-size box has no gradient at all.
+        let g = conic_g(0.0, CENTER, false, items());
+        assert!(
+            super::gradient_item(&g, r, rect(0.0, 0.0, 0.0, 10.0), CornerRadii::ZERO).is_none()
+        );
     }
 
     #[test]

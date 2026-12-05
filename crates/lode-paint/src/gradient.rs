@@ -1,4 +1,9 @@
-//! `linear-gradient()` geometry and colour-stop resolution (CSS Images 3 §3.1.1, §3.4.3).
+//! Gradient geometry and colour-stop resolution (CSS Images 3 §3, §3.4.3; Images 4 §3.3):
+//! linear, radial and conic gradients and their repeating forms.
+//!
+//! A repeating gradient's stop pattern is normalised to one period: the stops are rotated so
+//! the pattern starts at its phase within `0..1`, and the shader (or the conic sampler) repeats
+//! that unit interval over the period `p1 - p0` (in gradient-line or ray lengths).
 //!
 //! The rasterizer's shader (tiny-skia) interpolates straight (non-premultiplied) colours between
 //! stops. CSS interpolates legacy-syntax colours in premultiplied sRGB, so a segment whose end
@@ -7,7 +12,11 @@
 //! one colour level of the exact result. A transition hint is subdivided into [`HINT_STEPS`]
 //! pieces along its exponential curve. Resolved stops are clipped to the gradient line `0..=1`.
 
-use lode_css::{Color, GradientDirection, GradientItem, GradientPosition, LinearGradient};
+use crate::Point;
+use lode_css::{
+    Color, Gradient, GradientDirection, GradientItem, GradientKind, GradientPoint,
+    GradientPosition, RadialExtent, RadialSize,
+};
 
 /// A resolved colour stop: `offset` is the fraction (`0.0..=1.0`, non-decreasing along a list)
 /// of the way from the gradient line's start to its end.
@@ -226,8 +235,19 @@ fn clip_to_unit(stops: Vec<(f32, Color)>) -> Vec<ColorStop> {
     let Some(k) = stops.iter().position(|s| s.0 > 0.0) else {
         return vec![stop(0.0, last_color), stop(1.0, last_color)];
     };
+    // Hard stops exactly at the end: the colour after the last one pads beyond the end.
+    let at_end = |from: usize| {
+        stops[from..]
+            .iter()
+            .take_while(|s| s.0 == 1.0)
+            .map(|s| stop(1.0, s.1))
+            .collect::<Vec<_>>()
+    };
     if k == 0 && first_pos >= 1.0 {
-        return vec![stop(0.0, first_color), stop(1.0, first_color)];
+        let mut out = vec![stop(0.0, first_color), stop(1.0, first_color)];
+        out.extend(at_end(0));
+        out.dedup();
+        return out;
     }
     let at =
         |lo: (f32, Color), hi: (f32, Color), x: f32| mix(lo.1, hi.1, (x - lo.0) / (hi.0 - lo.0));
@@ -244,22 +264,326 @@ fn clip_to_unit(stops: Vec<(f32, Color)>) -> Vec<ColorStop> {
     );
     if j < stops.len() && j > 0 {
         out.push(stop(1.0, at(stops[j - 1], stops[j], 1.0)));
+        out.extend(at_end(j));
     }
+    out.dedup();
     out
 }
 
-/// A gradient resolved for a `w` x `h` box: the line (relative to the box's top-left corner)
-/// and the stops along it. `None` when the box has no area.
-pub(crate) fn resolve(g: &LinearGradient, w: f32, h: f32) -> Option<(Line, Vec<ColorStop>)> {
+/// The geometry of a [`crate::DisplayItem::Gradient`] tile, in the units of the tile's
+/// coordinate space (CSS px).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientShape {
+    /// The shader's gradient line: stop offset `0.0` at `start`, `1.0` at `end`.
+    Linear { start: Point, end: Point },
+    /// An ellipse around `center` with radii `rx` and `ry` (positive, finite): offset `1.0` is
+    /// the ellipse.
+    Radial { center: Point, rx: f32, ry: f32 },
+    /// Angles around `center`, clockwise from "up" rotated by `from` degrees: a full turn is
+    /// `period` stop-offset units (`1.0` unless repeating).
+    Conic {
+        center: Point,
+        from: f32,
+        period: f32,
+    },
+}
+
+impl GradientShape {
+    /// The same shape moved by `(dx, dy)`.
+    pub(crate) fn translated(self, dx: f32, dy: f32) -> GradientShape {
+        let p = |q: Point| Point {
+            x: q.x + dx,
+            y: q.y + dy,
+        };
+        match self {
+            GradientShape::Linear { start, end } => GradientShape::Linear {
+                start: p(start),
+                end: p(end),
+            },
+            GradientShape::Radial { center, rx, ry } => GradientShape::Radial {
+                center: p(center),
+                rx,
+                ry,
+            },
+            GradientShape::Conic {
+                center,
+                from,
+                period,
+            } => GradientShape::Conic {
+                center: p(center),
+                from,
+                period,
+            },
+        }
+    }
+
+    /// Whether every coordinate is finite (tiny-skia's rasterizer can panic on others).
+    pub(crate) fn is_finite(&self) -> bool {
+        match *self {
+            GradientShape::Linear { start, end } => [start.x, start.y, end.x, end.y]
+                .iter()
+                .all(|v| v.is_finite()),
+            GradientShape::Radial { center, rx, ry } => {
+                [center.x, center.y, rx, ry].iter().all(|v| v.is_finite())
+            }
+            GradientShape::Conic {
+                center,
+                from,
+                period,
+            } => [center.x, center.y, from, period]
+                .iter()
+                .all(|v| v.is_finite()),
+        }
+    }
+}
+
+/// A gradient resolved for a box: geometry relative to the box's top-left corner and the
+/// stops. For linear and radial gradients `repeat` says the shader repeats the unit interval
+/// (the stops are one period); conic gradients carry their period in the shape.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Resolved {
+    pub shape: GradientShape,
+    pub repeat: bool,
+    pub stops: Vec<ColorStop>,
+}
+
+/// A repeating gradient whose period is shorter than this many px is painted as its average
+/// colour (CSS Images 3 §3.5.1 does the same for a zero period; finer patterns only alias).
+const MIN_PERIOD_PX: f32 = 0.01;
+/// The same for a conic gradient, in turns.
+const MIN_PERIOD_TURNS: f32 = 1e-4;
+/// Radii and the centre are clamped to this many px.
+const MAX_COORD: f32 = 1e7;
+/// The radius that stands in for zero (CSS Images 3 §3.2.3 asks for "an arbitrary very small
+/// number").
+const TINY_RADIUS: f32 = 1e-3;
+
+/// The colour at position `x` of `stops` (non-decreasing positions), at a hard stop the colour
+/// after it (`after`) or before it.
+fn colour_at(stops: &[(f32, Color)], x: f32, after: bool) -> Color {
+    let k = if after {
+        stops.partition_point(|s| s.0 <= x)
+    } else {
+        stops.partition_point(|s| s.0 < x)
+    };
+    match (k.checked_sub(1).map(|i| stops[i]), stops.get(k)) {
+        (None, Some(&(_, c))) | (Some((_, c)), None) => c,
+        (Some(lo), Some(&hi)) => mix(lo.1, hi.1, (x - lo.0) / (hi.0 - lo.0)),
+        (None, None) => Color::TRANSPARENT,
+    }
+}
+
+/// The stops within `lo..=hi` with the ends interpolated, positions shifted by `shift`.
+fn slice(stops: &[(f32, Color)], lo: f32, hi: f32, shift: f32) -> Vec<ColorStop> {
+    let stop = |offset: f32, color: Color| ColorStop {
+        offset: (offset + shift).clamp(0.0, 1.0),
+        color,
+    };
+    let mut out = vec![stop(lo, colour_at(stops, lo, true))];
+    out.extend(
+        stops
+            .iter()
+            .filter(|s| s.0 > lo && s.0 < hi)
+            .map(|s| stop(s.0, s.1)),
+    );
+    out.push(stop(hi, colour_at(stops, hi, false)));
+    out
+}
+
+/// The mean of the stop colours in premultiplied sRGB.
+fn average(fixed: &[Fixed]) -> Color {
+    let n = fixed.len().max(1) as f32;
+    let (mut r, mut g, mut b, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for f in fixed {
+        let al = f32::from(f.color.a) / 255.0;
+        r += f32::from(f.color.r) * al;
+        g += f32::from(f.color.g) * al;
+        b += f32::from(f.color.b) * al;
+        a += al;
+    }
+    if a <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let ch = |v: f32| (v / a).round().clamp(0.0, 255.0) as u8;
+    Color {
+        r: ch(r),
+        g: ch(g),
+        b: ch(b),
+        a: (a / n * 255.0).round().clamp(0.0, 255.0) as u8,
+    }
+}
+
+/// Stops for a gradient whose positions are fractions of a line of `length` units (`min_period`
+/// is the shortest repeating period, in the same fractions). Returns the stops (positions in
+/// `0..=1`), the period in line fractions (`1.0` unless repeating) and whether they repeat.
+fn build_stops(
+    items: &[GradientItem],
+    length: f32,
+    repeating: bool,
+    min_period: f32,
+) -> Option<(Vec<ColorStop>, f32, bool)> {
+    let fixed = fix_stops(items, length);
+    let (first, last) = (fixed.first()?, fixed.last()?);
+    if !repeating {
+        let stops = clip_to_unit(expand(&fixed));
+        return (!stops.is_empty()).then_some((stops, 1.0, false));
+    }
+    let (p0, p1) = (first.pos, last.pos);
+    let period = p1 - p0;
+    if !(period.is_finite() && period >= min_period) {
+        let c = average(&fixed);
+        let stop = |offset| ColorStop { offset, color: c };
+        return Some((vec![stop(0.0), stop(1.0)], 1.0, false));
+    }
+    // The pattern on a period-1 axis: q in [af, af + 1], rotated into 0..1 (the part past 1
+    // wraps to the start).
+    let (p0d, pd) = (f64::from(p0), f64::from(period));
+    let base = (p0d / pd).floor();
+    let af = (p0d / pd - base) as f32;
+    let q: Vec<(f32, Color)> = expand(&fixed)
+        .into_iter()
+        .map(|(pos, c)| {
+            let v = (f64::from(pos) / pd - base) as f32;
+            (v.clamp(af, af + 1.0), c)
+        })
+        .collect();
+    let mut stops = Vec::new();
+    if af > 0.0 {
+        stops.extend(slice(&q, 1.0, 1.0 + af, -1.0));
+    }
+    if af < 1.0 {
+        stops.extend(slice(&q, af, 1.0, 0.0));
+    }
+    (!stops.is_empty()).then_some((stops, period, true))
+}
+
+fn sane(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-MAX_COORD, MAX_COORD)
+    }
+}
+
+fn center_of(c: GradientPoint, w: f32, h: f32) -> (f32, f32) {
+    (
+        sane(c.x_percent / 100.0 * w + c.x_px),
+        sane(c.y_percent / 100.0 * h + c.y_px),
+    )
+}
+
+/// The ending shape's radii for centre `(cx, cy)` in a `w` x `h` box (CSS Images 3 §3.2.2):
+/// the keyword sizes, or the explicit ones (percentages of the box). A zero radius becomes a
+/// tiny one.
+fn radial_radii(size: RadialSize, cx: f32, cy: f32, w: f32, h: f32) -> (f32, f32) {
+    let (dl, dr, dt, db) = (cx.abs(), (w - cx).abs(), cy.abs(), (h - cy).abs());
+    let (near_x, near_y) = (dl.min(dr), dt.min(db));
+    let (far_x, far_y) = (dl.max(dr), dt.max(db));
+    let (rx, ry) = match size {
+        RadialSize::Extent { circle, extent } => {
+            let (sx, sy) = match extent {
+                RadialExtent::ClosestSide | RadialExtent::ClosestCorner => (near_x, near_y),
+                RadialExtent::FarthestSide | RadialExtent::FarthestCorner => (far_x, far_y),
+            };
+            let corner = matches!(
+                extent,
+                RadialExtent::ClosestCorner | RadialExtent::FarthestCorner
+            );
+            match (circle, corner) {
+                (true, false) => {
+                    let r = if extent == RadialExtent::ClosestSide {
+                        sx.min(sy)
+                    } else {
+                        sx.max(sy)
+                    };
+                    (r, r)
+                }
+                (true, true) => {
+                    let r = sx.hypot(sy);
+                    (r, r)
+                }
+                // The corner ellipse keeps the side ellipse's aspect ratio and passes through
+                // the corner (sx, sy), which scales both radii by sqrt 2.
+                (false, true) => (sx * std::f32::consts::SQRT_2, sy * std::f32::consts::SQRT_2),
+                (false, false) => (sx, sy),
+            }
+        }
+        RadialSize::Circle(r) => (r, r),
+        RadialSize::Ellipse(a, b) => {
+            let len = |p: GradientPosition, of: f32| match p {
+                GradientPosition::Px(px) => px,
+                GradientPosition::Percent(pc) => pc / 100.0 * of,
+            };
+            (len(a, w), len(b, h))
+        }
+    };
+    let fix = |r: f32| {
+        if r.is_nan() {
+            0.0
+        } else {
+            r.clamp(0.0, MAX_COORD)
+        }
+    };
+    let (rx, ry) = (fix(rx), fix(ry));
+    (rx.max(TINY_RADIUS), ry.max(TINY_RADIUS))
+}
+
+/// A gradient resolved for a `w` x `h` box (the gradient image; geometry relative to its
+/// top-left corner). `None` when the box has no area.
+pub(crate) fn resolve(g: &Gradient, w: f32, h: f32) -> Option<Resolved> {
     if !(w.is_finite() && w > 0.0 && h.is_finite() && h > 0.0) {
         return None;
     }
-    let l = line(g.direction, w, h);
-    if !(l.length.is_finite() && l.length > 0.0) {
-        return None;
+    let pt = |(x, y): (f32, f32)| Point { x, y };
+    match g.kind {
+        GradientKind::Linear(dir) => {
+            let l = line(dir, w, h);
+            if !(l.length.is_finite() && l.length > 0.0) {
+                return None;
+            }
+            let (stops, period, repeat) =
+                build_stops(&g.items, l.length, g.repeating, MIN_PERIOD_PX / l.length)?;
+            let end = (
+                l.start.0 + (l.end.0 - l.start.0) * period,
+                l.start.1 + (l.end.1 - l.start.1) * period,
+            );
+            Some(Resolved {
+                shape: GradientShape::Linear {
+                    start: pt(l.start),
+                    end: pt(end),
+                },
+                repeat,
+                stops,
+            })
+        }
+        GradientKind::Radial { size, center } => {
+            let (cx, cy) = center_of(center, w, h);
+            let (rx, ry) = radial_radii(size, cx, cy, w, h);
+            let (stops, period, repeat) =
+                build_stops(&g.items, rx, g.repeating, MIN_PERIOD_PX / rx)?;
+            Some(Resolved {
+                shape: GradientShape::Radial {
+                    center: pt((cx, cy)),
+                    rx: (rx * period).clamp(TINY_RADIUS, MAX_COORD),
+                    ry: (ry * period).clamp(TINY_RADIUS, MAX_COORD),
+                },
+                repeat,
+                stops,
+            })
+        }
+        GradientKind::Conic { from, center } => {
+            let (stops, period, _) = build_stops(&g.items, 1.0, g.repeating, MIN_PERIOD_TURNS)?;
+            Some(Resolved {
+                shape: GradientShape::Conic {
+                    center: pt(center_of(center, w, h)),
+                    from: if from.is_finite() { from % 360.0 } else { 0.0 },
+                    period,
+                },
+                repeat: false,
+                stops,
+            })
+        }
     }
-    let stops = clip_to_unit(expand(&fix_stops(&g.items, l.length)));
-    (!stops.is_empty()).then_some((l, stops))
 }
 
 #[cfg(test)]
@@ -466,16 +790,35 @@ mod tests {
         prev.color
     }
 
-    fn grad(items: Vec<GradientItem>) -> LinearGradient {
-        LinearGradient {
-            direction: GradientDirection::Angle(90.0),
+    fn grad(items: Vec<GradientItem>) -> Gradient {
+        Gradient {
+            kind: GradientKind::Linear(GradientDirection::Angle(90.0)),
+            repeating: false,
             items,
         }
     }
 
+    /// The old shape of `resolve` for the linear tests: the gradient line and the stops.
+    fn resolve_lin(g: &Gradient, w: f32, h: f32) -> Option<(Line, Vec<ColorStop>)> {
+        let r = resolve(g, w, h)?;
+        let GradientShape::Linear { start, end } = r.shape else {
+            return None;
+        };
+        let length = (end.x - start.x).hypot(end.y - start.y);
+        Some((
+            Line {
+                start: (start.x, start.y),
+                end: (end.x, end.y),
+                length,
+            },
+            r.stops,
+        ))
+    }
+
     #[test]
     fn resolve_plain_two_stop_gradient() {
-        let (l, stops) = resolve(&grad(vec![s(RED, None), s(BLUE, None)]), 100.0, 10.0).unwrap();
+        let (l, stops) =
+            resolve_lin(&grad(vec![s(RED, None), s(BLUE, None)]), 100.0, 10.0).unwrap();
         assert!(close(l.length, 100.0));
         assert_eq!(
             stops,
@@ -495,7 +838,7 @@ mod tests {
     #[test]
     fn resolve_clips_stops_to_the_line() {
         // Stops at -50% and 150%: at 0% and 100% the colour is a quarter and three quarters.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(BLACK, Some(Percent(-50.0))),
                 s(WHITE, Some(Percent(150.0))),
@@ -509,7 +852,7 @@ mod tests {
         assert_eq!(stops[0].color.r, 64);
         assert_eq!(stops[1].color.r, 191);
         // Everything beyond the end is the first colour.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(RED, Some(Percent(120.0))),
                 s(BLUE, Some(Percent(150.0))),
@@ -520,7 +863,7 @@ mod tests {
         .unwrap();
         assert!(stops.iter().all(|s| s.color == RED));
         // Everything before the start is the last colour.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(RED, Some(Percent(-50.0))),
                 s(BLUE, Some(Percent(-10.0))),
@@ -531,7 +874,7 @@ mod tests {
         .unwrap();
         assert!(stops.iter().all(|s| s.color == BLUE));
         // A hard stop exactly on the ends survives.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(RED, Some(Percent(0.0))),
                 s(BLUE, Some(Percent(0.0))),
@@ -548,7 +891,7 @@ mod tests {
 
     #[test]
     fn resolve_hard_stop_and_alpha_ramp() {
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(RED, None),
                 s(RED, Some(Percent(50.0))),
@@ -561,7 +904,7 @@ mod tests {
         .unwrap();
         assert_eq!(sample(&stops, 0.49), RED);
         assert_eq!(sample(&stops, 0.51), BLUE);
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![s(Color::TRANSPARENT, None), s(BLUE, None)]),
             100.0,
             10.0,
@@ -573,9 +916,48 @@ mod tests {
     }
 
     #[test]
+    fn hard_stops_at_the_end_pad_with_the_colour_after_them() {
+        const GREEN: Color = Color::rgb(0, 255, 0);
+        let (_, stops) = resolve_lin(
+            &grad(vec![
+                s(RED, None),
+                s(BLUE, Some(Percent(100.0))),
+                s(GREEN, Some(Percent(100.0))),
+            ]),
+            100.0,
+            10.0,
+        )
+        .unwrap();
+        // Blue up to the end, then green beyond it.
+        assert!(sample(&stops, 0.99).b > 240);
+        assert_eq!(stops.last().unwrap().color, GREEN);
+        assert_eq!(stops.last().unwrap().offset, 1.0);
+        // The first stop already at the end: the first colour inside, the last one beyond.
+        let (_, stops) = resolve_lin(
+            &grad(vec![
+                s(RED, Some(Percent(100.0))),
+                s(GREEN, Some(Percent(100.0))),
+            ]),
+            100.0,
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(stops.first().unwrap().color, RED);
+        assert_eq!(stops.last().unwrap().color, GREEN);
+        // Further stops beyond the end change nothing.
+        let (_, stops) = resolve_lin(
+            &grad(vec![s(RED, None), s(BLUE, Some(Percent(150.0)))]),
+            100.0,
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(stops.last().unwrap().offset, 1.0);
+    }
+
+    #[test]
     fn resolve_transition_hint() {
         // The colour at the hint is the midpoint between the stops.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(BLACK, None),
                 GradientItem::Hint(Percent(25.0)),
@@ -589,7 +971,7 @@ mod tests {
         assert!((i32::from(at_hint.r) - 128).abs() <= 3, "{at_hint:?}");
         assert!(sample(&stops, 0.1).r < sample(&stops, 0.4).r);
         // Hint on the first stop: an immediate jump; hint on the last: held until the end.
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(BLACK, None),
                 GradientItem::Hint(Percent(0.0)),
@@ -600,7 +982,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sample(&stops, 0.01), WHITE);
-        let (_, stops) = resolve(
+        let (_, stops) = resolve_lin(
             &grad(vec![
                 s(BLACK, None),
                 GradientItem::Hint(Percent(100.0)),
@@ -616,9 +998,9 @@ mod tests {
     #[test]
     fn degenerate_boxes_have_no_gradient() {
         let g = grad(vec![s(RED, None), s(BLUE, None)]);
-        assert!(resolve(&g, 0.0, 10.0).is_none());
-        assert!(resolve(&g, 10.0, f32::NAN).is_none());
-        assert!(resolve(&g, f32::INFINITY, 10.0).is_none());
+        assert!(resolve_lin(&g, 0.0, 10.0).is_none());
+        assert!(resolve_lin(&g, 10.0, f32::NAN).is_none());
+        assert!(resolve_lin(&g, f32::INFINITY, 10.0).is_none());
     }
 
     #[test]
@@ -630,7 +1012,7 @@ mod tests {
             s(BLUE, Some(Percent(90.0))),
             s(RED, Some(Percent(500.0))),
         ]);
-        let (_, stops) = resolve(&g, 77.0, 33.0).unwrap();
+        let (_, stops) = resolve_lin(&g, 77.0, 33.0).unwrap();
         assert!(stops.windows(2).all(|w| w[0].offset <= w[1].offset));
         assert!(stops.iter().all(|s| (0.0..=1.0).contains(&s.offset)));
     }

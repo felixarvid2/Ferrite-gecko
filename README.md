@@ -95,7 +95,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with string `content`, no `counter()`, `attr()` or images, are supported). `@import`,
-  `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
+  `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
   `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
