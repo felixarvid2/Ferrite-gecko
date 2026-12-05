@@ -634,6 +634,17 @@ pub struct BoxShadow {
     pub inset: bool,
 }
 
+/// One computed `text-shadow` layer (CSS Text Decoration 3 §4.1), lengths in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Never negative. Not capped here; the painter caps it.
+    pub blur: f32,
+    /// `None` is `currentcolor`, resolved against the text's own `color` when painting.
+    pub color: Option<Color>,
+}
+
 /// At most this many colour stops in one `linear-gradient()` (a two-position stop counts as
 /// two); a gradient with more is invalid.
 pub const MAX_GRADIENT_STOPS: usize = 256;
@@ -740,6 +751,9 @@ pub struct ComputedStyle {
     /// `box-shadow` layers, first (topmost) to last; empty for `none`; at most
     /// [`MAX_BOX_SHADOWS`] (not inherited).
     pub box_shadow: Vec<BoxShadow>,
+    /// `text-shadow` layers, first (topmost) to last; empty for `none`; at most
+    /// [`MAX_BOX_SHADOWS`] (inherited).
+    pub text_shadow: Vec<TextShadow>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -859,6 +873,7 @@ impl Default for ComputedStyle {
             outline_color: Color::BLACK,
             outline_offset: 0.0,
             box_shadow: Vec::new(),
+            text_shadow: Vec::new(),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
@@ -918,6 +933,7 @@ impl ComputedStyle {
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
             text_decorations: parent.text_decorations.clone(),
+            text_shadow: parent.text_shadow.clone(),
             ..ComputedStyle::default()
         }
     }

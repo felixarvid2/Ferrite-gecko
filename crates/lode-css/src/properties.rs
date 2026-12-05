@@ -116,9 +116,10 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     TextOverflow,
+    TextShadow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextShadow as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -190,6 +191,7 @@ impl Prop {
                 | Prop::Visibility
                 | Prop::WordBreak
                 | Prop::OverflowWrap
+                | Prop::TextShadow
         )
     }
 }
@@ -256,6 +258,9 @@ pub(crate) enum Value {
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
+    /// `text-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries (spread and inset
+    /// are always unset).
+    TextShadow(Vec<ShadowSpec>),
     WordBreak(WordBreak),
     OverflowWrap(OverflowWrap),
     FlexDirection(FlexDirection),
@@ -424,6 +429,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
         "box-shadow" => vec![Prop::BoxShadow],
+        "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
@@ -624,6 +630,16 @@ pub const MAX_BOX_SHADOWS: usize = 16;
 /// `<shadow> = <color>? && [<length>{2} <length [0,∞]>? <length>?] && inset?`: the lengths
 /// are contiguous, colour and `inset` may come before or after them, each at most once.
 fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    parse_shadow_list(toks, false)
+}
+
+/// `text-shadow: none | [<color>? && <length>{2,3}]#` (CSS Text Decoration 3 §4.1): like
+/// `box-shadow` without `inset` and spread; the shadow count is capped like `box-shadow`'s.
+fn parse_text_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    parse_shadow_list(toks, true)
+}
+
+fn parse_shadow_list(toks: &[Token], text: bool) -> Option<Vec<ShadowSpec>> {
     let parts = components(toks)?;
     if let [[t]] = parts.as_slice()
         && kw(t).as_deref() == Some("none")
@@ -632,7 +648,7 @@ fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
     }
     let mut out = Vec::new();
     for layer in parts.split(|p| matches!(p, [Token::Comma])) {
-        let spec = parse_shadow_layer(layer)?;
+        let spec = parse_shadow_layer(layer, text)?;
         if out.len() < MAX_BOX_SHADOWS {
             out.push(spec);
         }
@@ -640,13 +656,14 @@ fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
     Some(out)
 }
 
-fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
+fn parse_shadow_layer(parts: &[&[Token]], text: bool) -> Option<ShadowSpec> {
     let (mut color, mut inset) = (None, false);
     let mut lens: Vec<Lp> = Vec::new();
     // Whether the length run has ended (a colour or `inset` came after it).
     let mut closed = false;
     for part in parts {
         if let [t] = part
+            && !text
             && kw(t).as_deref() == Some("inset")
         {
             if inset {
@@ -665,7 +682,7 @@ fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
                 [t] => parse_length(t).map(Lp::Len),
                 _ => parse_calc_lp(part, false),
             }?;
-            if closed || lens.len() == 4 {
+            if closed || lens.len() == if text { 3 } else { 4 } {
                 return None;
             }
             lens.push(lp);
@@ -1700,6 +1717,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::BoxShadow,
             Value::BoxShadow(parse_box_shadow(toks)?),
+        ),
+        "text-shadow" => spec(
+            out,
+            Prop::TextShadow,
+            Value::TextShadow(parse_text_shadow(toks)?),
         ),
         "visibility" => {
             // `collapse` acts as `hidden` (there are no tables or flex items to collapse).

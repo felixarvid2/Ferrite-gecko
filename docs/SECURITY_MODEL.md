@@ -131,6 +131,16 @@ In place or being built:
   one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
   painted. Blur cost is linear in the mask size (three box passes in each direction, no
   per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- `text-shadow`: at most 16 layers per text (the `box-shadow` cap, `lode_css::MAX_BOX_SHADOWS`,
+  the first ones are kept) and the blur radius is capped at 100 CSS px like `box-shadow`
+  (`lode_paint::MAX_SHADOW_BLUR`; the display-list extent, `lode_paint::text_shadow_bounds`, uses
+  the capped value and the offset, so culling and offscreen layer bounds include the shadow). Each
+  layer is one display item per text fragment (holding a copy of the fragment's glyphs and decoration
+  lines, so memory is bounded by 16 times the fragment). It is rasterized only inside the visible
+  surface (frame or layer, and the open clip), padded by the blur reach, into a one-byte mask
+  bounded by `MAX_SHADOW_PIXELS` (2^26 pixels; a larger shadow is not painted), so the offscreen
+  surface per text run is bounded whatever the text size. Non-finite offsets and blurs are treated
+  as 0.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements

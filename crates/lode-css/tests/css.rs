@@ -2794,6 +2794,111 @@ fn box_shadow_list_is_capped() {
     assert_eq!(MAX_BOX_SHADOWS, 16);
 }
 
+fn tsh(x: f32, y: f32, blur: f32, color: Option<Color>) -> TextShadow {
+    TextShadow {
+        offset_x: x,
+        offset_y: y,
+        blur,
+        color,
+    }
+}
+
+#[test]
+fn text_shadow_initial_none_and_inherited() {
+    assert!(one("color: red").text_shadow.is_empty());
+    assert!(one("text-shadow: none").text_shadow.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-shadow: 1px 1px red")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let reset = el(&mut d, outer, "div", &[("style", "text-shadow: none")]);
+    let initial = el(&mut d, outer, "div", &[("style", "text-shadow: initial")]);
+    let deep = el(&mut d, reset, "span", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().text_shadow.len(), 1);
+    // Inherited, also by a child of the element and by `none` descendants' children.
+    assert_eq!(
+        st.get(inner).unwrap().text_shadow,
+        st.get(outer).unwrap().text_shadow
+    );
+    assert!(st.get(reset).unwrap().text_shadow.is_empty());
+    assert!(st.get(deep).unwrap().text_shadow.is_empty());
+    assert!(st.get(initial).unwrap().text_shadow.is_empty());
+}
+
+#[test]
+fn text_shadow_forms() {
+    let red = Some(Color::rgb(255, 0, 0));
+    assert_eq!(
+        one("text-shadow: 2px 3px").text_shadow,
+        vec![tsh(2.0, 3.0, 0.0, None)]
+    );
+    assert_eq!(
+        one("text-shadow: 2px 3px 4px red").text_shadow,
+        vec![tsh(2.0, 3.0, 4.0, red)]
+    );
+    // Colour first or last, negative offsets, unitless 0, calc and font-relative units.
+    assert_eq!(
+        one("text-shadow: -2px 0 3px red").text_shadow,
+        vec![tsh(-2.0, 0.0, 3.0, red)]
+    );
+    assert_eq!(
+        one("text-shadow: red 1em calc(1px + 2px); font-size: 10px").text_shadow,
+        vec![tsh(10.0, 3.0, 0.0, red)]
+    );
+    assert_eq!(
+        one("text-shadow: rgb(255, 0, 0) 1px 2px").text_shadow,
+        vec![tsh(1.0, 2.0, 0.0, red)]
+    );
+    // Several layers keep their order (first paints on top).
+    let s = one("text-shadow: 1px 1px red, 2px 2px blue , 0 0 1px");
+    assert_eq!(s.text_shadow.len(), 3);
+    assert_eq!(s.text_shadow[0].offset_x, 1.0);
+    assert_eq!(s.text_shadow[1].color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(s.text_shadow[2].blur, 1.0);
+    assert_eq!(
+        one("text-shadow: 1px 1px currentcolor").text_shadow[0].color,
+        None
+    );
+}
+
+#[test]
+fn text_shadow_invalid_values_are_dropped() {
+    let keep = "text-shadow: 1px 1px red; ";
+    for bad in [
+        "1px",                    // too few lengths
+        "red",                    // no lengths
+        "1px 2px -3px red",       // negative blur
+        "1px 2px 3px 4px",        // spread is not allowed
+        "1px red 2px",            // lengths not contiguous
+        "1px 2px red blue",       // two colours
+        "inset 1px 2px",          // inset is not allowed
+        "1px 2px inset",          // inset is not allowed
+        "1px 2px 5%",             // percentage
+        "1 2",                    // unitless
+        "1px 2px,",               // trailing comma
+        ", 1px 2px",              // leading comma
+        "none, 1px 2px",          // none inside a list
+        "1px 2px notacolor",      // unknown keyword
+        "1px 2px calc(1px + 5%)", // percentage in calc
+        "",
+    ] {
+        let s = one(&format!("{keep}text-shadow: {bad}"));
+        assert_eq!(s.text_shadow.len(), 1, "{bad:?} must be invalid");
+    }
+}
+
+#[test]
+fn text_shadow_list_is_capped_like_box_shadow() {
+    let layers = vec!["1px 1px red"; 40].join(", ");
+    let s = one(&format!("text-shadow: {layers}"));
+    assert_eq!(s.text_shadow.len(), MAX_BOX_SHADOWS);
+}
+
 // ---------- @supports ----------
 
 #[test]
@@ -2809,6 +2914,8 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(display: block)"));
     assert!(red("not (display: grid)"));
     assert!(red("(display: flex)"));
+    assert!(red("(text-shadow: 1px 1px 2px red)"));
+    assert!(!red("(text-shadow: inset 1px 1px red)"));
     assert!(!red("(display: grid)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));

@@ -26,8 +26,8 @@ use crate::{
     CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
     OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
-    TextDecorationLine, TextOverflow, TextTransform, TransformFunction, TransformOrigin,
-    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    TextDecorationLine, TextOverflow, TextShadow, TextTransform, TransformFunction,
+    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -997,6 +997,28 @@ fn compute_element(
                         ColorValue::CurrentColor => None,
                     },
                     inset: sh.inset,
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.text_shadow = match act(cascaded, Prop::TextShadow) {
+        Act::Inherit => parent.text_shadow.clone(),
+        Act::Value(Value::TextShadow(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|sh| TextShadow {
+                    offset_x: clamp_length(px(&sh.x)),
+                    offset_y: clamp_length(px(&sh.y)),
+                    blur: clamp_non_negative(px(&sh.blur)),
+                    color: match sh.color {
+                        ColorValue::Color(c) => Some(c),
+                        ColorValue::CurrentColor => None,
+                    },
                 })
                 .collect()
         }

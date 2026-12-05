@@ -177,6 +177,9 @@ pub struct TextFragment {
     /// a 1 px minimum. Simplification: a decoration set on an ancestor uses each fragment's
     /// own font and size rather than the decorating box's.
     pub decorations: Vec<DecorationLine>,
+    /// `text-shadow` layers in effect (inherited), first (topmost) to last; they also cover
+    /// the decorations. A `None` colour is `currentcolor`, the fragment's `color`.
+    pub shadows: Vec<lode_css::TextShadow>,
     /// Product of the `opacity` of the inline elements around this text (1 outside any); the
     /// opacity of block-level boxes is applied by the painter as a group.
     pub opacity: f32,

@@ -71,6 +71,38 @@ fn shadow_reach(blur: f32) -> f32 {
     1.5 * blur.clamp(0.0, MAX_SHADOW_BLUR) + 4.0
 }
 
+/// The area a [`DisplayItem::TextShadow`] can paint, in document px: the generous extent of
+/// the text (as culled by the rasterizer) and of its decoration `lines`, moved by `offset` and
+/// grown by the blur reach (which uses the capped blur).
+pub fn text_shadow_bounds(
+    origin: Point,
+    font_size: f32,
+    glyphs: &[ShapedGlyph],
+    lines: &[Rect],
+    offset: Point,
+    blur: f32,
+) -> Rect {
+    let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+    let mut e = Extent {
+        x0: origin.x - 0.5 * font_size,
+        y0: origin.y - 2.0 * font_size,
+        x1: origin.x + advance + 0.5 * font_size,
+        y1: origin.y + font_size,
+    };
+    for l in lines {
+        if let Some(r) = Extent::of_rect(*l) {
+            e = e.union(r);
+        }
+    }
+    let reach = shadow_reach(blur);
+    Rect {
+        x: e.x0 + offset.x - reach,
+        y: e.y0 + offset.y - reach,
+        width: e.x1 - e.x0 + 2.0 * reach,
+        height: e.y1 - e.y0 + 2.0 * reach,
+    }
+}
+
 /// The area a [`DisplayItem::BoxShadow`] can paint, in document px: for an outer shadow the
 /// border box moved by the offset and grown by spread and blur reach, for an inset one the
 /// border box. Used for culling, layer bounds and the [`DisplayIndex`]; NaN inputs give NaN.
@@ -274,6 +306,22 @@ pub enum DisplayItem {
         font_size: f32,
         color: Color,
         glyphs: Vec<ShapedGlyph>,
+    },
+    /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
+    /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
+    /// too), moved by `offset`, blurred like a box shadow (`blur` is the CSS blur radius,
+    /// capped at [`MAX_SHADOW_BLUR`]) and tinted with `color`. Emitted below the fragment's
+    /// underlines, overlines and text, the last layer of the list first; see
+    /// [`text_shadow_bounds`] for the area an item can touch.
+    TextShadow {
+        origin: Point,
+        font: FontId,
+        font_size: f32,
+        glyphs: Vec<ShapedGlyph>,
+        lines: Vec<Rect>,
+        color: Color,
+        offset: Point,
+        blur: f32,
     },
     /// One text decoration line (a solid rectangle spanning a text fragment). Underlines and
     /// overlines are emitted before the fragment's text, line-throughs after it.
@@ -1245,6 +1293,46 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
             );
         }
     };
+    if !f.shadows.is_empty() {
+        let lines: Vec<Rect> = f
+            .decorations
+            .iter()
+            .map(|d| Rect {
+                x: f.origin.x,
+                y: d.y,
+                width: f.width,
+                height: d.thickness,
+            })
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .collect();
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        // The first shadow is on top, so the last one is painted first.
+        for sh in f.shadows.iter().rev() {
+            let color = fade(sh.color.unwrap_or(f.color), opacity);
+            if color.is_transparent() {
+                continue;
+            }
+            let offset = Point {
+                x: finite(sh.offset_x),
+                y: finite(sh.offset_y),
+            };
+            let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+            let b = text_shadow_bounds(f.origin, f.font_size, &f.glyphs, &lines, offset, blur);
+            out.push(
+                DisplayItem::TextShadow {
+                    origin: f.origin,
+                    font: f.font,
+                    font_size: f.font_size,
+                    glyphs: f.glyphs.clone(),
+                    lines: lines.clone(),
+                    color,
+                    offset,
+                    blur,
+                },
+                Extent::of_rect(b),
+            );
+        }
+    }
     for d in f
         .decorations
         .iter()
@@ -2525,6 +2613,110 @@ fn draw_box_shadow(
     );
 }
 
+/// A [`DisplayItem::TextShadow`] to draw.
+struct TextShadowDraw<'a> {
+    run: &'a GlyphRun<'a>,
+    lines: &'a [Rect],
+    offset: Point,
+    blur: f32,
+}
+
+/// Paints one text shadow onto `target` (whose origin is `origin` in main-frame device px)
+/// within `region` (main-frame device px, already inside the clip and the surface).
+///
+/// The glyphs and decoration lines, moved by the offset, are rendered into an alpha mask
+/// padded by the blur reach, blurred like a box shadow and tinted with `color`. The mask
+/// covers only `region`, the visible part of the shadow's bounds; a shadow whose mask would
+/// exceed [`MAX_SHADOW_PIXELS`] is skipped.
+#[allow(clippy::too_many_arguments)]
+fn draw_text_shadow(
+    target: &mut Pixmap,
+    origin: (i32, i32),
+    region: IRect,
+    base_ts: Transform,
+    scale: f32,
+    sh: &TextShadowDraw<'_>,
+    color: Color,
+    cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+    fonts: &lode_text::FontContext,
+) {
+    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let blur = clean(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+    let (dx, dy) = (clean(sh.offset.x), clean(sh.offset.y));
+    let blur_radii = box_blur_radii(blur / 2.0 * scale);
+    let pad = blur_radii.iter().sum::<usize>() as i64;
+    let (rw, rh) = (
+        i64::from(region.x1 - region.x0),
+        i64::from(region.y1 - region.y0),
+    );
+    let (pw, ph) = (rw + 2 * pad, rh + 2 * pad);
+    if rw <= 0 || rh <= 0 || (pw as u64).saturating_mul(ph as u64) > MAX_SHADOW_PIXELS {
+        return;
+    }
+    let (rw, rh, pw, ph, pad) = (
+        rw as usize,
+        rh as usize,
+        pw as usize,
+        ph as usize,
+        pad as usize,
+    );
+    let Some(mut mask) = Mask::new(pw as u32, ph as u32) else {
+        return;
+    };
+    let ts = base_ts
+        .post_translate(
+            -(region.x0 as f32) + pad as f32,
+            -(region.y0 as f32) + pad as f32,
+        )
+        .pre_translate(dx, dy);
+    let run = sh.run;
+    let mut pen = 0.0f32;
+    for g in run.glyphs {
+        let key = (run.font, g.glyph_id, run.size.to_bits());
+        let path = cache
+            .entry(key)
+            .or_insert_with(|| glyph_path(fonts, run.font, g.glyph_id, run.size));
+        if let Some(path) = path {
+            let x = run.origin.x + pen + g.x_offset;
+            let y = run.origin.y - g.y_offset;
+            mask.fill_path(path, FillRule::Winding, true, ts.pre_translate(x, y));
+        }
+        pen += g.x_advance;
+    }
+    for l in sh.lines {
+        if let Some(r) = tiny_skia::Rect::from_xywh(l.x, l.y, l.width, l.height) {
+            mask.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, ts);
+        }
+    }
+    if blur_radii.iter().any(|&r| r > 0) {
+        let mut tmp = vec![0u8; pw * ph];
+        for r in blur_radii.into_iter().filter(|&r| r > 0) {
+            box_blur_h(mask.data(), &mut tmp, pw, ph, r);
+            box_blur_v(&tmp, mask.data_mut(), pw, ph, r);
+        }
+    }
+    let Some(mut out) = Pixmap::new(rw as u32, rh as u32) else {
+        return;
+    };
+    let m = mask.data();
+    let ca = u32::from(color.a);
+    for (y, row) in out.data_mut().chunks_exact_mut(rw * 4).enumerate() {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let a = u32::from(m[(y + pad) * pw + x + pad]) * ca / 255;
+            let ch = |v: u8| (u32::from(v) * a / 255) as u8;
+            px.copy_from_slice(&[ch(color.r), ch(color.g), ch(color.b), a as u8]);
+        }
+    }
+    target.draw_pixmap(
+        region.x0 - origin.0,
+        region.y0 - origin.1,
+        out.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
 /// At most this many repeats of a gradient image are painted for one
 /// [`DisplayItem::Gradient`] (more are only needed when the border is far wider than the padding
 /// box); beyond it only the tile at the padding box paints.
@@ -2975,6 +3167,18 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         DisplayItem::Text {
             origin, font_size, ..
         } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+        DisplayItem::TextShadow {
+            origin,
+            font_size,
+            glyphs,
+            lines,
+            offset,
+            blur,
+            ..
+        } => {
+            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+            Some((b.y, b.y + b.height))
+        }
     }
 }
 
@@ -3383,6 +3587,62 @@ fn rasterize_inner(
                 };
                 draw_box_shadow(target, (ox, oy), region, base_ts, scale, &shadow, color);
             }
+            DisplayItem::TextShadow {
+                origin,
+                font,
+                font_size,
+                glyphs,
+                lines,
+                color,
+                offset,
+                blur,
+            } => {
+                let color = fade(*color, flat);
+                let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+                if color.is_transparent()
+                    || !overlaps(b.x, b.x + b.width, vx0, vx1)
+                    || !overlaps(b.y, b.y + b.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(b.x, b.y, b.x + b.width, b.y + b.height);
+                let mut region = IRect {
+                    x0: d.x0.floor() as i32,
+                    y0: d.y0.floor() as i32,
+                    x1: d.x1.ceil() as i32,
+                    y1: d.y1.ceil() as i32,
+                }
+                .intersect(surface);
+                if let Some(c) = clip {
+                    region = region.intersect(c);
+                }
+                if region.is_empty() {
+                    continue;
+                }
+                let run = GlyphRun {
+                    origin: *origin,
+                    font: *font,
+                    size: *font_size,
+                    glyphs,
+                };
+                let shadow = TextShadowDraw {
+                    run: &run,
+                    lines,
+                    offset: *offset,
+                    blur: *blur,
+                };
+                draw_text_shadow(
+                    target,
+                    (ox, oy),
+                    region,
+                    base_ts,
+                    scale,
+                    &shadow,
+                    color,
+                    &mut cache,
+                    fonts,
+                );
+            }
             DisplayItem::Bullet { shape, rect, color } => {
                 let color = fade(*color, flat);
                 if color.is_transparent()
@@ -3739,6 +3999,7 @@ mod tests {
                 y_offset: 0.0,
             }],
             width: 8.0,
+            shadows: vec![],
             decorations: vec![],
             opacity: 1.0,
             visible: true,
@@ -3781,6 +4042,7 @@ mod tests {
                 DisplayItem::PushLayer { .. } => "push".into(),
                 DisplayItem::PopLayer => "pop".into(),
                 DisplayItem::PushClip { .. } => "pushclip".into(),
+                DisplayItem::TextShadow { .. } => "textshadow".into(),
                 DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),

@@ -577,3 +577,359 @@ fn shadows_scale_with_the_device_scale() {
     assert_eq!(dark(&img, 70, 40), 255);
     assert_eq!(img.pixel(82, 40), WHITE_PX);
 }
+
+// ---------- text-shadow ----------
+
+mod text_shadow {
+    use super::*;
+    use lode_css::TextShadow;
+    use lode_layout::{DecorationLine, LineBox, TextFragment};
+    use lode_text::{Family, FontQuery};
+
+    const SIZE: f32 = 40.0;
+    const ORIGIN: Point = Point { x: 20.0, y: 60.0 };
+
+    fn fonts() -> FontContext {
+        FontContext::with_bundled_fonts()
+    }
+
+    fn shaped(f: &FontContext, s: &str) -> (FontId, lode_text::ShapedRun) {
+        let font = f.select(&FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        });
+        (font, f.shape(font, SIZE, s))
+    }
+
+    fn shadow_only(
+        f: &FontContext,
+        s: &str,
+        color: Color,
+        offset: (f32, f32),
+        blur: f32,
+        lines: Vec<Rect>,
+    ) -> DisplayItem {
+        let (font, run) = shaped(f, s);
+        DisplayItem::TextShadow {
+            origin: ORIGIN,
+            font,
+            font_size: SIZE,
+            glyphs: run.glyphs,
+            lines,
+            color,
+            offset: Point {
+                x: offset.0,
+                y: offset.1,
+            },
+            blur,
+        }
+    }
+
+    fn text_at(f: &FontContext, s: &str, origin: Point) -> DisplayItem {
+        let (font, run) = shaped(f, s);
+        DisplayItem::Text {
+            origin,
+            font,
+            font_size: SIZE,
+            color: Color::BLACK,
+            glyphs: run.glyphs,
+        }
+    }
+
+    fn total_dark(img: &Image) -> u64 {
+        let mut n = 0;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                n += u64::from(dark(img, x, y));
+            }
+        }
+        n
+    }
+
+    fn peak(img: &Image) -> u8 {
+        let mut m = 0;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                m = m.max(dark(img, x, y));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn hard_shadow_equals_the_text_moved_by_the_offset() {
+        let f = fonts();
+        let shadow = render_items(
+            vec![shadow_only(&f, "Hg", Color::BLACK, (7.0, 5.0), 0.0, vec![])],
+            120,
+            100,
+        );
+        let moved_to = Point {
+            x: ORIGIN.x + 7.0,
+            y: ORIGIN.y + 5.0,
+        };
+        let moved = render_items(vec![text_at(&f, "Hg", moved_to)], 120, 100);
+        assert!(total_dark(&shadow) > 1000, "the shadow is painted");
+        for y in 0..100 {
+            for x in 0..120 {
+                let (a, b) = (shadow.pixel(x, y), moved.pixel(x, y));
+                for c in 0..3 {
+                    assert!(a[c].abs_diff(b[c]) <= 2, "at ({x},{y}): {a:?} vs {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blurred_shadow_spreads_and_keeps_its_mass() {
+        let f = fonts();
+        let item = |blur| vec![shadow_only(&f, "H", Color::BLACK, (0.0, 0.0), blur, vec![])];
+        let hard = render_items(item(0.0), 120, 100);
+        let soft = render_items(item(8.0), 120, 100);
+        let (a, b) = (total_dark(&hard) as f64, total_dark(&soft) as f64);
+        assert!((a - b).abs() / a < 0.05, "mass {a} vs {b}");
+        // Soft: pixels left of the glyph get some ink, and the peak is lower.
+        assert!((12..19).any(|x| dark(&soft, x, 45) > 0));
+        assert!((12..19).all(|x| dark(&hard, x, 45) == 0));
+        assert!(peak(&soft) < peak(&hard));
+    }
+
+    #[test]
+    fn colour_alpha_tints_the_shadow() {
+        let f = fonts();
+        let color = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 128,
+        };
+        let img = render_items(
+            vec![shadow_only(&f, "H", color, (0.0, 0.0), 0.0, vec![])],
+            120,
+            100,
+        );
+        // Somewhere in the H is solid ink at half alpha red over white.
+        let found = (0..100)
+            .flat_map(|y| (0..120).map(move |x| (x, y)))
+            .map(|(x, y)| img.pixel(x, y))
+            .any(|p| p[0] == 255 && (110..145).contains(&p[1]) && p[1] == p[2]);
+        assert!(found);
+    }
+
+    fn fragment(
+        f: &FontContext,
+        shadows: Vec<TextShadow>,
+        lines: Vec<DecorationLine>,
+    ) -> LayoutBox {
+        let (font, run) = shaped(f, "HH");
+        let mut b = styled_box(r(0.0, 0.0, 150.0, 100.0), vec![]);
+        b.style.background_color = Color::TRANSPARENT;
+        b.lines = vec![LineBox {
+            rect: r(20.0, 20.0, run.width, 50.0),
+            baseline: ORIGIN.y,
+            fragments: vec![TextFragment {
+                node: lode_dom::Document::new().root(),
+                text: "HH".into(),
+                font,
+                font_size: SIZE,
+                color: Color::BLACK,
+                origin: ORIGIN,
+                glyphs: run.glyphs,
+                width: run.width,
+                decorations: lines,
+                shadows,
+                opacity: 1.0,
+                visible: true,
+            }],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        b
+    }
+
+    fn ts(x: f32, y: f32, blur: f32, color: Option<Color>) -> TextShadow {
+        TextShadow {
+            offset_x: x,
+            offset_y: y,
+            blur,
+            color,
+        }
+    }
+
+    const RED: Color = Color::rgb(255, 0, 0);
+    const BLUE: Color = Color::rgb(0, 0, 255);
+
+    fn render_list(l: &DisplayList, w: u32, h: u32) -> Image {
+        rasterize(l, &fonts(), w, h, 1.0)
+    }
+
+    #[test]
+    fn several_shadows_paint_first_on_top_below_the_text() {
+        let f = fonts();
+        let b = fragment(
+            &f,
+            vec![
+                ts(60.0, 0.0, 0.0, Some(RED)),
+                ts(60.0, 0.0, 0.0, Some(BLUE)),
+            ],
+            vec![],
+        );
+        let list = build_display_list(&tree(b));
+        let kinds: Vec<&str> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::TextShadow { color, .. } if *color == RED => "red",
+                DisplayItem::TextShadow { .. } => "blue",
+                DisplayItem::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["blue", "red", "text"]);
+        let img = render_list(&list, 200, 100);
+        let (mut red, mut blue) = (0, 0);
+        for y in 0..100 {
+            for x in 0..200 {
+                let p = img.pixel(x, y);
+                if p == [255, 0, 0, 255] {
+                    red += 1;
+                }
+                if p[2] > 200 && p[0] < 50 {
+                    blue += 1;
+                }
+            }
+        }
+        assert!(red > 100, "the first shadow is on top: {red}");
+        assert_eq!(blue, 0, "the second one is fully covered");
+    }
+
+    #[test]
+    fn missing_colour_is_the_text_colour() {
+        let f = fonts();
+        let mut b = fragment(&f, vec![ts(60.0, 0.0, 0.0, None)], vec![]);
+        b.lines[0].fragments[0].color = BLUE;
+        let list = build_display_list(&tree(b));
+        let Some(DisplayItem::TextShadow { color, .. }) = list.items.first() else {
+            panic!("{:?}", list.items);
+        };
+        assert_eq!(*color, BLUE);
+    }
+
+    #[test]
+    fn shadow_covers_the_underline() {
+        let f = fonts();
+        let line = DecorationLine {
+            kind: DecorationKind::Underline,
+            color: Color::BLACK,
+            y: 66.0,
+            thickness: 2.0,
+        };
+        let b = fragment(&f, vec![ts(0.0, 10.0, 0.0, Some(BLUE))], vec![line]);
+        let list = build_display_list(&tree(b));
+        let Some(DisplayItem::TextShadow { lines, .. }) = list.items.first() else {
+            panic!("{:?}", list.items);
+        };
+        assert_eq!(lines.len(), 1);
+        let img = render_list(&list, 200, 100);
+        // The underline is at y 66..68; its shadow at y 76..78, where the glyph shadows (which
+        // end at the baseline + 10 = 70) do not reach.
+        assert_eq!(img.pixel(40, 77), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(40, 73), WHITE_PX);
+        assert_eq!(img.pixel(40, 67), [0, 0, 0, 255], "the underline itself");
+    }
+
+    #[test]
+    fn a_shadow_outside_the_viewport_is_kept_when_only_it_reaches_in() {
+        let f = fonts();
+        // The text is at y 60 and the shadow 100 px below it: viewport y 110..170 sees only
+        // the shadow.
+        let list = DisplayList {
+            background: Color::WHITE,
+            items: vec![
+                shadow_only(&f, "H", Color::BLACK, (0.0, 100.0), 0.0, vec![]),
+                text_at(&f, "H", ORIGIN),
+            ],
+        };
+        let ix = DisplayIndex::build(&list);
+        let at = Point { x: 0.0, y: 110.0 };
+        let a = rasterize_viewport(&list, &f, 100, 60, 1.0, at);
+        let b = rasterize_viewport_indexed(&list, &ix, &f, 100, 60, 1.0, at);
+        assert!(a == b);
+        assert!(total_dark(&a) > 500, "the shadow is painted");
+        assert_eq!(ix.query(110.0, 170.0).items, [0]);
+        // A blur reaching into the viewport from above it is kept as well.
+        let blurred = DisplayList {
+            background: Color::WHITE,
+            items: vec![shadow_only(&f, "H", Color::BLACK, (0.0, 0.0), 30.0, vec![])],
+        };
+        let ix = DisplayIndex::build(&blurred);
+        // The culling box of the text ends at y 100; the blur reach (49 px) adds to it.
+        assert_eq!(ix.query(120.0, 140.0).items, [0]);
+        assert!(ix.query(200.0, 220.0).items.is_empty());
+    }
+
+    #[test]
+    fn shadow_extent_is_included_in_layer_bounds() {
+        let f = fonts();
+        let mut b = fragment(&f, vec![ts(30.0, 25.0, 2.0, Some(RED))], vec![]);
+        b.style.opacity = 0.5;
+        let list = build_display_list(&tree(b));
+        let Some(DisplayItem::PushLayer { bounds, .. }) = list.items.first() else {
+            panic!("{:?}", list.items);
+        };
+        let Some(DisplayItem::TextShadow {
+            origin,
+            font_size,
+            glyphs,
+            lines,
+            offset,
+            blur,
+            ..
+        }) = list
+            .items
+            .iter()
+            .find(|i| matches!(i, DisplayItem::TextShadow { .. }))
+        else {
+            panic!("{:?}", list.items);
+        };
+        let s = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+        assert!(bounds.x <= s.x && bounds.y <= s.y);
+        assert!(bounds.x + bounds.width >= s.x + s.width);
+        assert!(bounds.y + bounds.height >= s.y + s.height);
+        let img = render_list(&list, 200, 140);
+        // Half opacity: red at half over white.
+        let found = (0..140)
+            .flat_map(|y| (0..200).map(move |x| (x, y)))
+            .map(|(x, y)| img.pixel(x, y))
+            .any(|p| p[0] >= 250 && p[1] < 200 && p[1] == p[2]);
+        assert!(found);
+    }
+
+    #[test]
+    fn blur_and_mask_size_are_bounded() {
+        let f = fonts();
+        let b = fragment(&f, vec![ts(0.0, 0.0, 1.0e9, Some(RED))], vec![]);
+        let list = build_display_list(&tree(b));
+        let Some(DisplayItem::TextShadow { blur, .. }) = list.items.first() else {
+            panic!("{:?}", list.items);
+        };
+        assert_eq!(*blur, MAX_SHADOW_BLUR);
+        let img = render_list(&list, 300, 200);
+        assert_eq!(img.width, 300);
+        // A mask over the pixel cap is skipped, not painted or allocated.
+        let big = DisplayList {
+            background: Color::WHITE,
+            items: vec![shadow_only(
+                &f,
+                "H",
+                Color::BLACK,
+                (0.0, 0.0),
+                0.0,
+                vec![r(0.0, 0.0, 8200.0, 8200.0)],
+            )],
+        };
+        let img = rasterize(&big, &f, 8200, 8200, 1.0);
+        assert_eq!(img.pixel(100, 100), WHITE_PX);
+    }
+}

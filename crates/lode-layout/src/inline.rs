@@ -937,6 +937,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             glyphs: run.glyphs,
             width: run.width,
             decorations: Vec::new(),
+            shadows: style.text_shadow.clone(),
             opacity: 1.0,
             visible: style.visibility == lode_css::Visibility::Visible,
         });
@@ -1084,6 +1085,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 glyphs,
                 width,
                 decorations,
+                shadows: style.text_shadow.clone(),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
             });
