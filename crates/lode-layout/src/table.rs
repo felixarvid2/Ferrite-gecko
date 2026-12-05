@@ -216,6 +216,30 @@ fn internal_style(node: &BoxNode) -> Box<ComputedStyle> {
 }
 
 impl<'b> RowOut<'b> {
+    #[inline(never)]
+    fn new(row: &RowRef<'b>) -> Self {
+        RowOut {
+            cells: Vec::with_capacity(row.cells.len()),
+            height: min_border_height(&row.node.style, 0.0),
+            abs: Vec::new(),
+            baseline: None,
+        }
+    }
+
+    /// Stretches every cell to the row's height (top aligned content) and adds the row's own
+    /// absolutely positioned children. Out of line: off the recursive frame of `layout_row`.
+    #[inline(never)]
+    fn finish_row(&mut self, row: &RowRef<'b>, grid_x: f32, y: f32) {
+        for cell in &mut self.cells {
+            let bb = cell.dimensions.border_box();
+            cell.dimensions.content.height =
+                finite(cell.dimensions.content.height + non_negative(self.height - bb.height));
+        }
+        for a in &row.node.abs {
+            self.abs.push(PendingAbs::new(&a.node, grid_x, y));
+        }
+    }
+
     /// Takes the layout `r` of `cell`, which sits in the column `cb`.
     #[inline(never)]
     fn absorb(&mut self, r: BlockResult<'b>, cell: &BoxNode, cb: ContainingBlock) {
@@ -523,42 +547,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         sx: f32,
     ) -> RowOut<'b> {
         let mut x = grid_x;
-        let mut out = RowOut {
-            cells: Vec::with_capacity(row.cells.len()),
-            height: min_border_height(&row.node.style, 0.0),
-            abs: Vec::new(),
-            baseline: None,
-        };
+        let mut out = RowOut::new(row);
         for (cell, &w) in row.cells.iter().zip(colw) {
-            let cb = ContainingBlock {
-                x,
-                width: w,
-                height: None,
-            };
-            self.layout_cell(cell, cb, y, &mut out);
+            self.layout_cell(cell, (x, w), y, &mut out);
             x = finite(x + w + sx);
         }
-        // Stretch every cell to the row's height (top aligned content).
-        for cell in &mut out.cells {
-            let bb = cell.dimensions.border_box();
-            cell.dimensions.content.height =
-                finite(cell.dimensions.content.height + non_negative(out.height - bb.height));
-        }
-        for a in &row.node.abs {
-            out.abs.push(PendingAbs::new(&a.node, grid_x, y));
-        }
+        out.finish_row(row, grid_x, y);
         out
     }
 
-    /// Lays out one cell in the column described by `cb` and adds it to `row`.
+    /// Lays out one cell in the column at `column` (x, width) and adds it to `row`.
     #[inline(never)]
-    fn layout_cell<'b>(
-        &self,
-        cell: &'b BoxNode,
-        cb: ContainingBlock,
-        y: f32,
-        row: &mut RowOut<'b>,
-    ) {
+    fn layout_cell<'b>(&self, cell: &'b BoxNode, column: (f32, f32), y: f32, row: &mut RowOut<'b>) {
+        let cb = ContainingBlock {
+            x: column.0,
+            width: column.1,
+            height: None,
+        };
         let r = self.layout_block(
             cell,
             cb,

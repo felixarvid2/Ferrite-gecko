@@ -73,7 +73,7 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
     horizontal_edges, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -244,6 +244,26 @@ fn layout_atomic<T: TextSystem>(
     cbw: f32,
     cb_height: Option<f32>,
 ) -> Box<PlacedAtomic> {
+    let width = atomic_width(engine, a, cbw);
+    let cb = ContainingBlock {
+        x: 0.0,
+        width: cbw,
+        height: cb_height,
+    };
+    let r = engine.layout_block(
+        &a.node,
+        cb,
+        0.0,
+        CollapsedMargin::default(),
+        Flow::Atomic { width },
+    );
+    place_atomic(&a.node.style, r)
+}
+
+/// The used content width of an atomic inline in a line of width `cbw`. Out of line so that
+/// its locals stay off the recursive frame of [`layout_atomic`].
+#[inline(never)]
+fn atomic_width<T: TextSystem>(engine: &BlockLayout<'_, T>, a: &AtomicItem, cbw: f32) -> f32 {
     let style = &a.node.style;
     let edges = horizontal_edges(style, cbw);
     let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
@@ -264,19 +284,12 @@ fn layout_atomic<T: TextSystem>(
     } else {
         width
     };
-    let width = clamp_size(width, limits);
-    let cb = ContainingBlock {
-        x: 0.0,
-        width: cbw,
-        height: cb_height,
-    };
-    let r = engine.layout_block(
-        &a.node,
-        cb,
-        0.0,
-        CollapsedMargin::default(),
-        Flow::Atomic { width },
-    );
+    clamp_size(width, limits)
+}
+
+/// The placed atomic inline for the laid-out box `r`.
+#[inline(never)]
+fn place_atomic(style: &ComputedStyle, r: BlockResult<'_>) -> Box<PlacedAtomic> {
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
     // CSS 2.1 §10.8.1: with `overflow` other than `visible` the baseline is the bottom margin edge.
