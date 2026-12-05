@@ -1257,14 +1257,78 @@ fn flex_text_is_an_anonymous_item_and_inline_flex_is_atomic() {
 }
 
 #[test]
-fn flex_wrap_is_not_supported_and_supports_reports_it() {
+fn supports_reports_flex_wrap_but_not_grid() {
     let f = render_flex(
         "<style>.a{color:red}@supports (display:flex){.a{background:#0f0}}\
          @supports (display:grid){.a{background:#00f}}\
-         @supports (flex-wrap:wrap){.a{background:#f00}}</style>\
-         <div class=a style='height:20px'></div>",
+         @supports not (flex-wrap:wrap){.a{background:#f00}}\
+         @supports (gap:4px) and (order:1){.b{background:#0f0}}</style>\
+         <div class=a style='height:20px'></div>\
+         <div class=b style='height:20px'></div>",
     );
     assert_eq!(pixel(&f, 5, 5), GREEN);
+    assert_eq!(pixel(&f, 5, 25), GREEN);
+}
+
+#[test]
+fn flex_wrap_gap_and_align_content_lay_out_lines() {
+    // Three 60x20 boxes in a 150px wide container with a 10px column gap and a 6px row gap:
+    // two fit in the first line (60 + 10 + 60), the third wraps. The container is 100px
+    // tall and `align-content: flex-start` keeps the lines at the top.
+    let f = render_flex(
+        "<div style='display:flex;flex-wrap:wrap;width:150px;height:100px;gap:6px 10px;\
+         align-content:flex-start'>\
+         <div style='width:60px;height:20px;background:#f00'></div>\
+         <div style='width:60px;height:20px;background:#0f0'></div>\
+         <div style='width:60px;height:20px;background:#00f'></div></div>",
+    );
+    assert_eq!(bounds_of(&f, [255, 0, 0]).unwrap(), (0, 59, 0, 19));
+    assert_eq!(bounds_of(&f, [0, 255, 0]).unwrap(), (70, 129, 0, 19));
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (0, 59, 26, 45));
+    assert_eq!(pixel(&f, 65, 10), WHITE, "the column gap");
+    assert_eq!(pixel(&f, 30, 22), WHITE, "the row gap");
+    assert_eq!(pixel(&f, 30, 60), WHITE, "below the lines");
+}
+
+#[test]
+fn flex_wrap_reverse_and_order_change_the_painted_positions() {
+    let f = render_flex(
+        "<div style='display:flex;flex-flow:wrap-reverse;width:150px'>\
+         <div style='width:100px;height:20px;background:#f00;order:2'></div>\
+         <div style='width:100px;height:20px;background:#0f0;order:1'></div>\
+         <div style='width:100px;height:20px;background:#00f;order:-1'></div></div>",
+    );
+    // Order: blue, green, red; each is on its own line and the first line is the lowest.
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (0, 99, 40, 59));
+    assert_eq!(bounds_of(&f, [0, 255, 0]).unwrap(), (0, 99, 20, 39));
+    assert_eq!(bounds_of(&f, [255, 0, 0]).unwrap(), (0, 99, 0, 19));
+}
+
+#[test]
+fn flex_order_sets_paint_order_and_pseudo_elements_and_absolute_children_keep_working() {
+    // Overlapping items (negative margin): the later one in `order` paints on top, whatever
+    // the DOM order is.
+    let f = render_flex(
+        "<div style='display:flex;width:200px'>\
+         <div style='width:60px;height:20px;background:#f00;order:1'></div>\
+         <div style='width:60px;height:20px;background:#0f0;margin-left:-30px'></div></div>",
+    );
+    // Green is first in `order`, so red sits to its right and paints over the overlap.
+    assert_eq!(pixel(&f, 10, 10), GREEN);
+    assert_eq!(pixel(&f, 70, 10), RED);
+    assert_eq!(pixel(&f, 40, 10), RED);
+    // `::before` / `::after` are items and take part in `order`; an absolute child is not.
+    let f = render_flex(
+        "<style>.c::before{content:'';display:block;width:30px;height:10px;background:#f00;order:2}\
+         .c::after{content:'';display:block;width:30px;height:10px;background:#00f;order:-1}</style>\
+         <div class=c style='display:flex;position:relative;width:200px;height:30px'>\
+         <div style='width:30px;height:10px;background:#0f0'></div>\
+         <div style='position:absolute;left:150px;top:15px;width:20px;height:10px;background:#ff0;order:-9'></div></div>",
+    );
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (0, 29, 0, 9));
+    assert_eq!(bounds_of(&f, [0, 255, 0]).unwrap(), (30, 59, 0, 9));
+    assert_eq!(bounds_of(&f, [255, 0, 0]).unwrap(), (60, 89, 0, 9));
+    assert_eq!(bounds_of(&f, [255, 255, 0]).unwrap(), (150, 169, 15, 24));
 }
 
 #[test]

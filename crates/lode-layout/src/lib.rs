@@ -8,7 +8,7 @@
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
 //! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
-//! (single line, CSS Flexbox 1 §9); [`intrinsic`] computes the min-/max-content widths
+//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`); [`intrinsic`] computes the min-/max-content widths
 //! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
@@ -46,7 +46,7 @@
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
 //! Not supported in milestone 1: floats, `inline-grid` /
-//! `inline-table` (they compute to `inline`), flex wrapping, `order` and `gap`, tables,
+//! `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline

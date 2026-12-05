@@ -288,8 +288,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `inline-flex` as an atomic inline); `flex-flow` accepts `nowrap` only, `flex-wrap`, `order`,
   `gap`, `left`/`right`/`stretch` for `justify-content` and `last baseline` are invalid.
   Capped by `MAX_FLEX_RELAYOUTS` (1024 item re-layouts per pass).
-- [ ] (claimed: claude) Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
-  `row-gap`, `column-gap`.
+- [x] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
+  `row-gap`, `column-gap`. Done: `flex-wrap: nowrap | wrap | wrap-reverse` (also in `flex-flow`,
+  either order), lines collected per CSS Flexbox 1 §9.3 (outer hypothetical sizes plus gaps),
+  the flexible lengths resolved per line, cross sizes per line (§9.4), `align-content` (all
+  values, `stretch` is the default, no effect on `nowrap`), `wrap-reverse` swapping
+  `flex-start` / `flex-end` for `align-items` / `align-content`, `order` (integer, stable sort
+  before layout, so layout-tree, paint and hit-test order follow it; `::before` / `::after` text
+  takes the pseudo-element's `order`; absolute children stay outside the items), and `gap` /
+  `row-gap` / `column-gap` (`normal` or non-negative length-percentage; percentages against the
+  content box, a row gap against an indefinite height counts 0). Intrinsic widths include
+  column gaps, and a wrapping row is only as narrow as its widest item. `@supports (display: grid)`
+  stays false. Same `MAX_FLEX_RELAYOUTS` cap bounds the extra layouts of wrapping columns.
 - [ ] (claimed: claude) Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
   objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
   §17.5.2.2), with `border-spacing`.
