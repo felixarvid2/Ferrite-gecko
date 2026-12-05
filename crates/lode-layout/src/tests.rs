@@ -3817,3 +3817,340 @@ fn text_indent_with_text_align_and_intrinsic_width() {
         42.0
     );
 }
+
+// ---------------------------------------------------------------- inline element boxes
+
+const RED: Color = Color::rgb(255, 0, 0);
+
+/// An inline element with `pad` px padding on every side, `border` px solid border and a red
+/// background, in the fake font (16 px: 8 px per character, ascent 12.8, descent 3.2).
+fn boxed_inline(pad: f32, border: f32) -> ComputedStyle {
+    ComputedStyle {
+        background_color: RED,
+        padding: Edges {
+            top: LP::Px(pad),
+            right: LP::Px(pad),
+            bottom: LP::Px(pad),
+            left: LP::Px(pad),
+        },
+        border_width: Edges::all(border),
+        border_style: Edges::all(lode_css::BorderStyle::Solid),
+        ..inline()
+    }
+}
+
+/// Like [`boxed_inline`] with horizontal padding `pad` and a 2 px border, no vertical padding.
+fn wide_edges(pad: f32) -> ComputedStyle {
+    ComputedStyle {
+        padding: Edges {
+            top: LP::Px(0.0),
+            right: LP::Px(pad),
+            bottom: LP::Px(0.0),
+            left: LP::Px(pad),
+        },
+        ..boxed_inline(0.0, 2.0)
+    }
+}
+
+/// `<p width><span style>{text}</span></p>`; returns (document, p, span).
+fn span_in_p(width: f32, style: ComputedStyle, text: &str) -> (Doc, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(width));
+    let s = d.el(p, "span", style);
+    d.text(s, text);
+    (d, p, s)
+}
+
+#[test]
+fn inline_box_single_line_geometry() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "ab ");
+    let s = d.el(p, "span", boxed_inline(2.0, 1.0));
+    d.text(s, "cd");
+    d.text(p, " ef");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.inline_boxes.len(), 1);
+    let b = &line.inline_boxes[0];
+    assert_eq!(b.node, s);
+    assert_eq!(b.before_fragment, 1);
+    // "ab " is 24 px; the box starts there, 3 px of padding + border before "cd" (16 px).
+    assert!(approx(b.rect.x, 24.0) && approx(b.rect.width, 3.0 + 16.0 + 3.0));
+    let frag = |text: &str| line.fragments.iter().find(|f| f.text == text).unwrap();
+    assert!(approx(frag("cd").origin.x, 27.0));
+    assert!(approx(frag(" ef").origin.x, 46.0));
+    // Ascent 12.8 above and descent 3.2 below the baseline, plus padding and border.
+    assert!(approx(b.rect.y, line.baseline - 12.8 - 3.0));
+    assert!(approx(b.rect.height, 16.0 + 6.0));
+    assert_eq!(
+        b.border,
+        crate::EdgeSizes {
+            top: 1.0,
+            right: 1.0,
+            bottom: 1.0,
+            left: 1.0
+        }
+    );
+    // Vertical padding and border do not change the line height.
+    assert!(approx(line.rect.height, 19.2));
+}
+
+#[test]
+fn inline_box_split_over_two_lines_slices_the_edges() {
+    // Edges are 10 padding + 2 border = 12 px each side.
+    let (d, p, _) = span_in_p(60.0, wide_edges(10.0), "aa bb cc");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines.len(), 2);
+    let (a, b) = (&lines[0].inline_boxes[0], &lines[1].inline_boxes[0]);
+    // Line 1: start edge only; it ends at the end of "bb" (the space hangs).
+    assert!(approx(a.rect.x, 0.0) && approx(a.rect.width, 12.0 + 24.0 + 16.0));
+    assert_eq!((a.border.left, a.border.right), (2.0, 0.0));
+    // Line 2: end edge only; it starts at the line start.
+    assert!(approx(b.rect.x, 0.0) && approx(b.rect.width, 16.0 + 12.0));
+    assert_eq!((b.border.left, b.border.right), (0.0, 2.0));
+    assert!(
+        approx(lines[1].fragments[0].origin.x, 0.0),
+        "no start edge on line 2"
+    );
+    assert!(b.rect.y > a.rect.y);
+}
+
+#[test]
+fn inline_box_split_over_three_lines_has_a_plain_middle_fragment() {
+    let (d, p, _) = span_in_p(40.0, wide_edges(10.0), "aa bb cc dd");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines.len(), 3, "{:?}", line_texts(get(&t, p)));
+    let b: Vec<_> = lines.iter().map(|l| &l.inline_boxes[0]).collect();
+    assert_eq!((b[0].border.left, b[0].border.right), (2.0, 0.0));
+    assert_eq!((b[1].border.left, b[1].border.right), (0.0, 0.0));
+    assert!(approx(b[1].rect.width, 40.0), "'bb cc' with no edges");
+    assert_eq!((b[2].border.left, b[2].border.right), (0.0, 2.0));
+    assert!(approx(b[2].rect.width, 16.0 + 12.0));
+}
+
+#[test]
+fn nested_inline_boxes_are_listed_outer_first() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let outer = d.el(p, "span", boxed_inline(3.0, 0.0));
+    let inner = d.el(outer, "b", boxed_inline(5.0, 0.0));
+    d.text(inner, "x");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    let nodes: Vec<NodeId> = line.inline_boxes.iter().map(|b| b.node).collect();
+    assert_eq!(nodes, [outer, inner]);
+    assert!(approx(
+        line.inline_boxes[0].rect.width,
+        3.0 + 5.0 + 8.0 + 5.0 + 3.0
+    ));
+    assert!(approx(line.inline_boxes[1].rect.x, 3.0));
+    assert!(approx(line.inline_boxes[1].rect.width, 18.0));
+    // Same font: the inner box is taller by its larger padding.
+    assert!(approx(line.inline_boxes[1].rect.height, 16.0 + 10.0));
+    assert!(approx(line.inline_boxes[0].rect.height, 16.0 + 6.0));
+}
+
+#[test]
+fn inline_padding_affects_line_breaking() {
+    // "aaaa bb" is 56 px: it fits in 56 px without padding.
+    let build = |pad: f32| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(56.0));
+        d.text(p, "aaaa ");
+        let style = ComputedStyle {
+            padding: Edges {
+                top: LP::Px(0.0),
+                right: LP::Px(pad),
+                bottom: LP::Px(0.0),
+                left: LP::Px(pad),
+            },
+            ..inline()
+        };
+        let s = d.el(p, "span", style);
+        d.text(s, "bb");
+        (d, p)
+    };
+    let (d, p) = build(0.0);
+    assert_eq!(get(&d.layout(), p).lines.len(), 1);
+    let (d, p) = build(4.0);
+    let t = d.layout();
+    assert_eq!(get(&t, p).lines.len(), 2, "padding pushes 'bb' to line 2");
+    // The start edge goes with its text: "bb" starts after 4 px of padding on line 2.
+    assert!(approx(get(&t, p).lines[1].fragments[0].origin.x, 4.0));
+}
+
+#[test]
+fn inline_edges_stick_to_their_text() {
+    // No break opportunity between "a" and the span's "b", whatever the margin.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(20.0));
+    d.text(p, "a");
+    let style = ComputedStyle {
+        margin: Edges {
+            top: LPA::Px(0.0),
+            right: LPA::Px(0.0),
+            bottom: LPA::Px(0.0),
+            left: LPA::Px(30.0),
+        },
+        ..inline()
+    };
+    let s = d.el(p, "span", style);
+    d.text(s, "b");
+    let t = d.layout();
+    let b = get(&t, p);
+    assert_eq!(b.lines.len(), 1);
+    assert!(approx(b.lines[0].fragments[1].origin.x, 8.0 + 30.0));
+}
+
+#[test]
+fn inline_edges_widen_inline_block_intrinsic_widths() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let b = d.el(p, "div", ib());
+    let style = ComputedStyle {
+        margin: Edges {
+            top: LPA::Px(0.0),
+            right: LPA::Px(2.0),
+            bottom: LPA::Px(0.0),
+            left: LPA::Px(2.0),
+        },
+        ..wide_edges(5.0)
+    };
+    let s = d.el(b, "span", style);
+    d.text(s, "ab");
+    let t = d.layout();
+    // Max-content: 16 px of text + 2 * (5 padding + 2 border + 2 margin).
+    assert!(approx(get_any(&t, b).dimensions.content.width, 34.0));
+
+    // Min-content (the line is far too narrow): "ab" with the start edge, and "cd" with the end.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(1.0));
+    let b = d.el(p, "div", ib());
+    let s = d.el(b, "span", boxed_inline(4.0, 0.0));
+    d.text(s, "ab cd");
+    let t = d.layout();
+    assert!(approx(get_any(&t, b).dimensions.content.width, 4.0 + 16.0));
+}
+
+#[test]
+fn empty_inline_element_with_padding_makes_a_fragment() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "a");
+    let s = d.el(p, "span", boxed_inline(6.0, 0.0));
+    d.text(p, "b");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.inline_boxes.len(), 1);
+    assert_eq!(line.inline_boxes[0].node, s);
+    assert!(approx(line.inline_boxes[0].rect.x, 8.0));
+    assert!(approx(line.inline_boxes[0].rect.width, 12.0));
+    assert!(approx(line.fragments[1].origin.x, 8.0 + 12.0));
+
+    // Alone in its paragraph it still makes a line.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.el(p, "span", boxed_inline(6.0, 0.0));
+    let t = d.layout();
+    let b = get(&t, p);
+    assert_eq!(b.lines.len(), 1);
+    assert_eq!(b.lines[0].inline_boxes.len(), 1);
+    assert!(b.lines[0].fragments.is_empty());
+}
+
+#[test]
+fn br_inside_an_inline_box_splits_its_fragments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let s = d.el(p, "span", boxed_inline(3.0, 0.0));
+    d.text(s, "aa");
+    d.el(s, "br", inline());
+    d.text(s, "bb");
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines.len(), 2);
+    let (a, b) = (&lines[0].inline_boxes[0], &lines[1].inline_boxes[0]);
+    // Line 1 has the start edge (3 px padding), line 2 the end edge, after "bb".
+    assert!(approx(a.rect.x, 0.0) && approx(a.rect.width, 3.0 + 16.0));
+    assert!(approx(b.rect.x, 0.0) && approx(b.rect.width, 16.0 + 3.0));
+    assert!(approx(lines[0].fragments[0].origin.x, 3.0));
+    assert!(approx(lines[1].fragments[0].origin.x, 0.0));
+
+    // A <br> right before the end of the element adds no line, and the end edge stays on line 1.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let s = d.el(p, "span", boxed_inline(3.0, 0.0));
+    d.text(s, "aa");
+    d.el(s, "br", inline());
+    let t = d.layout();
+    let lines = &get(&t, p).lines;
+    assert_eq!(lines.len(), 1);
+    assert!(approx(
+        lines[0].inline_boxes[0].rect.width,
+        3.0 + 16.0 + 3.0
+    ));
+}
+
+#[test]
+fn inline_box_opacity_and_unpainted_elements() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let faded = ComputedStyle {
+        opacity: 0.5,
+        ..boxed_inline(1.0, 0.0)
+    };
+    let s = d.el(p, "span", faded);
+    d.text(s, "x");
+    // Padding without a background or border takes space but gets no fragment.
+    let plain = ComputedStyle {
+        padding: Edges {
+            top: LP::Px(0.0),
+            right: LP::Px(4.0),
+            bottom: LP::Px(0.0),
+            left: LP::Px(4.0),
+        },
+        ..inline()
+    };
+    let q = d.el(p, "span", plain);
+    d.text(q, "y");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.inline_boxes.len(), 1);
+    assert_eq!(line.inline_boxes[0].opacity, 0.5);
+    assert_eq!(line.fragments[0].opacity, 0.5);
+    assert!(approx(line.fragments[1].origin.x, 1.0 + 8.0 + 1.0 + 4.0));
+}
+
+#[test]
+fn inline_box_moves_with_a_relatively_positioned_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let style = ComputedStyle {
+        display: Display::Block,
+        ..relative(LPA::Px(10.0), LPA::Auto, LPA::Auto, LPA::Px(7.0))
+    };
+    let p = d.el(body, "p", style);
+    let s = d.el(p, "span", boxed_inline(0.0, 1.0));
+    d.text(s, "x");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    let b = &line.inline_boxes[0];
+    assert!(approx(b.rect.x, 7.0));
+    assert!(approx(b.rect.y, line.baseline - 12.8 - 1.0));
+    assert!(approx(line.fragments[0].origin.x, 8.0));
+}

@@ -176,6 +176,32 @@ pub struct LineBox {
     /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
     /// order.
     pub atomics: Vec<AtomicInline>,
+    /// The line's share of every inline element that paints a background or border, outer
+    /// elements first (tree order); see [`InlineBoxFragment`].
+    pub inline_boxes: Vec<InlineBoxFragment>,
+}
+
+/// The part of an inline element's box on one line (CSS 2.1 §10.8; `box-decoration-break:
+/// slice`): its start edge (left padding, border) exists only on the element's first fragment and
+/// its end edge only on the last. Only elements that paint a background or border get one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineBoxFragment {
+    /// The element.
+    pub node: NodeId,
+    /// Tree order relative to the line's text: paint after the first `before_fragment` text
+    /// fragments and before the rest (before any atomic inline at the same position).
+    pub before_fragment: usize,
+    /// Border box of this fragment, absolute px: from the font's ascent above to its descent
+    /// below the baseline (the content area), grown by the padding and border.
+    pub rect: Rect,
+    /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
+    pub border: EdgeSizes,
+    pub background_color: Color,
+    pub border_color: lode_css::Edges<Color>,
+    pub border_style: lode_css::Edges<lode_css::BorderStyle>,
+    /// Product of the `opacity` of the element and the inline elements around it, applied to the
+    /// background and border like [`TextFragment::opacity`].
+    pub opacity: f32,
 }
 
 /// An atomic inline-level box placed on a line.
@@ -340,6 +366,10 @@ pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
             line.baseline = finite(line.baseline + dy);
             for f in &mut line.fragments {
                 shift_fragment(f, dx, dy);
+            }
+            for ib in &mut line.inline_boxes {
+                ib.rect.x = finite(ib.rect.x + dx);
+                ib.rect.y = finite(ib.rect.y + dy);
             }
             stack.extend(line.atomics.iter_mut().map(|a| &mut a.layout));
         }
