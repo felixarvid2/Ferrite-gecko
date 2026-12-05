@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/gecko-dom",
+    "crates/gecko-html",
     "crates/gecko-text",
 ]
 
