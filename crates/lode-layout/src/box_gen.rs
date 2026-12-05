@@ -45,6 +45,8 @@ pub(crate) enum BoxContent {
 
 /// One item of an inline formatting context.
 #[derive(Debug)]
+// `ComputedStyle` crossed clippy's size threshold with `border_radius`; line breaks are rare.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum InlineItem {
     /// A text node; `style` carries the inherited properties of its nearest element.
     Text { node: NodeId, style: ComputedStyle },

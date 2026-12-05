@@ -84,6 +84,39 @@ pub enum LengthPercentage {
     Percent(f32),
 }
 
+/// The computed radii of one corner (CSS Backgrounds 3 §5.1). Percentages are of the border
+/// box width (`horizontal`) and height (`vertical`); both are non-negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CornerRadius {
+    pub horizontal: LengthPercentage,
+    pub vertical: LengthPercentage,
+}
+
+impl CornerRadius {
+    pub const ZERO: CornerRadius = CornerRadius {
+        horizontal: LengthPercentage::Px(0.0),
+        vertical: LengthPercentage::Px(0.0),
+    };
+}
+
+/// The four computed corner radii (`border-radius`), before overlap scaling (§5.5).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BorderRadius {
+    pub top_left: CornerRadius,
+    pub top_right: CornerRadius,
+    pub bottom_right: CornerRadius,
+    pub bottom_left: CornerRadius,
+}
+
+impl BorderRadius {
+    pub const ZERO: BorderRadius = BorderRadius {
+        top_left: CornerRadius::ZERO,
+        top_right: CornerRadius::ZERO,
+        bottom_right: CornerRadius::ZERO,
+        bottom_left: CornerRadius::ZERO,
+    };
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
@@ -165,6 +198,7 @@ pub struct ComputedStyle {
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
+    pub border_radius: BorderRadius,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
 }
@@ -187,6 +221,7 @@ impl Default for ComputedStyle {
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
+            border_radius: BorderRadius::ZERO,
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
         }

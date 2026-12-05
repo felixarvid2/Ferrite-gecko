@@ -52,9 +52,21 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     WhiteSpace,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::WhiteSpace as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BorderBottomLeftRadius as usize + 1;
+
+/// Corners in `border-radius` shorthand order.
+pub(crate) const CORNER_PROPS: [Prop; 4] = [
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+];
 
 impl Prop {
     pub(crate) fn margin(s: Side) -> Prop {
@@ -145,6 +157,8 @@ pub(crate) enum Value {
     Color(ColorValue),
     Lpa(Lpa),
     Lp(Lp),
+    /// Horizontal and vertical radius of one corner.
+    Radius(Lp, Lp),
     BorderWidth(Length),
     BorderStyle(BorderStyle),
     FontSize(FontSizeValue),
@@ -239,6 +253,11 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-right" => one_side(Side::Right),
         "border-bottom" => one_side(Side::Bottom),
         "border-left" => one_side(Side::Left),
+        "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
+        "border-top-right-radius" => vec![Prop::BorderTopRightRadius],
+        "border-bottom-right-radius" => vec![Prop::BorderBottomRightRadius],
+        "border-bottom-left-radius" => vec![Prop::BorderBottomLeftRadius],
+        "border-radius" => CORNER_PROPS.to_vec(),
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
         "font-size" => vec![Prop::FontSize],
@@ -276,6 +295,26 @@ fn border_width_one(tok: &Token) -> Option<Length> {
         };
     }
     parse_length(tok).filter(|l| !l.is_negative())
+}
+
+fn radius_one(tok: &Token) -> Option<Lp> {
+    parse_lp(tok, false)
+}
+
+/// `border-radius` shorthand: 1..=4 horizontal radii, optionally `/` and 1..=4 vertical radii.
+/// Returns the corners in top-left, top-right, bottom-right, bottom-left order.
+fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
+    let slash = toks.iter().position(|t| matches!(t, Token::Delim('/')));
+    let (h, v) = match slash {
+        Some(i) => (&toks[..i], Some(&toks[i + 1..])),
+        None => (toks, None),
+    };
+    let h = box_values(h, radius_one)?;
+    let v = match v {
+        Some(v) => box_values(v, radius_one)?,
+        None => h,
+    };
+    Some([(h[0], v[0]), (h[1], v[1]), (h[2], v[2]), (h[3], v[3])])
 }
 
 fn border_style_one(tok: &Token) -> Option<BorderStyle> {
@@ -685,6 +724,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(out, Prop::border_width(side), Value::BorderWidth(w));
                 spec(out, Prop::border_style(side), Value::BorderStyle(s));
                 spec(out, Prop::border_color(side), Value::Color(c));
+            }
+        }
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => {
+            let p = longhands_of(name)?[0];
+            let (h, v) = match toks {
+                [a] => (radius_one(a)?, radius_one(a)?),
+                [a, b] => (radius_one(a)?, radius_one(b)?),
+                _ => return None,
+            };
+            spec(out, p, Value::Radius(h, v));
+        }
+        "border-radius" => {
+            let v = border_radius_values(toks)?;
+            for (p, (h, v)) in CORNER_PROPS.into_iter().zip(v) {
+                spec(out, p, Value::Radius(h, v));
             }
         }
         "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(one()?, false)?)),
