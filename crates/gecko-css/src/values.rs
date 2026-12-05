@@ -1,0 +1,478 @@
+//! Specified-value types and value parsers (lengths, colours).
+//!
+//! All parsers work on whitespace-free token slices. `calc()` and other math functions are
+//! not supported (the declaration is invalid); `vw`, `vh`, `ch`, `ex`, ... units likewise.
+
+use crate::Color;
+use crate::tokenizer::Token;
+
+/// A length whose conversion to px may depend on font sizes.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Length {
+    Px(f32),
+    Em(f32),
+    Rem(f32),
+}
+
+impl Length {
+    pub(crate) fn resolve(self, font_size: f32, rem: f32) -> f32 {
+        match self {
+            Length::Px(v) => v,
+            Length::Em(v) => v * font_size,
+            Length::Rem(v) => v * rem,
+        }
+    }
+    pub(crate) fn is_negative(self) -> bool {
+        match self {
+            Length::Px(v) | Length::Em(v) | Length::Rem(v) => v < 0.0,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Lp {
+    Len(Length),
+    Percent(f32),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Lpa {
+    Len(Length),
+    Percent(f32),
+    Auto,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum ColorValue {
+    Color(Color),
+    CurrentColor,
+}
+
+/// Parses one token as a length. Unitless `0` is accepted; other unitless numbers are not.
+pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
+    match tok {
+        Token::Number { value, .. } if *value == 0.0 => Some(Length::Px(0.0)),
+        Token::Dimension { value, unit, .. } => {
+            let v = *value as f32;
+            Some(match unit.to_ascii_lowercase().as_str() {
+                "px" => Length::Px(v),
+                "em" => Length::Em(v),
+                "rem" => Length::Rem(v),
+                "pt" => Length::Px(v * 4.0 / 3.0),
+                "pc" => Length::Px(v * 16.0),
+                "in" => Length::Px(v * 96.0),
+                "cm" => Length::Px(v * 96.0 / 2.54),
+                "mm" => Length::Px(v * 96.0 / 25.4),
+                "q" => Length::Px(v * 96.0 / 101.6),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_lp(tok: &Token, allow_negative: bool) -> Option<Lp> {
+    let v = match tok {
+        Token::Percentage(p) => Lp::Percent(*p as f32),
+        t => Lp::Len(parse_length(t)?),
+    };
+    let neg = match v {
+        Lp::Percent(p) => p < 0.0,
+        Lp::Len(l) => l.is_negative(),
+    };
+    if neg && !allow_negative {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+pub(crate) fn parse_lpa(tok: &Token, allow_negative: bool) -> Option<Lpa> {
+    if let Token::Ident(i) = tok {
+        return i.eq_ignore_ascii_case("auto").then_some(Lpa::Auto);
+    }
+    Some(match parse_lp(tok, allow_negative)? {
+        Lp::Len(l) => Lpa::Len(l),
+        Lp::Percent(p) => Lpa::Percent(p),
+    })
+}
+
+const NAMED_COLORS: &[(&str, u32)] = &[
+    ("aliceblue", 0xf0f8ff),
+    ("antiquewhite", 0xfaebd7),
+    ("aqua", 0x00ffff),
+    ("aquamarine", 0x7fffd4),
+    ("azure", 0xf0ffff),
+    ("beige", 0xf5f5dc),
+    ("bisque", 0xffe4c4),
+    ("black", 0x000000),
+    ("blanchedalmond", 0xffebcd),
+    ("blue", 0x0000ff),
+    ("blueviolet", 0x8a2be2),
+    ("brown", 0xa52a2a),
+    ("burlywood", 0xdeb887),
+    ("cadetblue", 0x5f9ea0),
+    ("chartreuse", 0x7fff00),
+    ("chocolate", 0xd2691e),
+    ("coral", 0xff7f50),
+    ("cornflowerblue", 0x6495ed),
+    ("cornsilk", 0xfff8dc),
+    ("crimson", 0xdc143c),
+    ("cyan", 0x00ffff),
+    ("darkblue", 0x00008b),
+    ("darkcyan", 0x008b8b),
+    ("darkgoldenrod", 0xb8860b),
+    ("darkgray", 0xa9a9a9),
+    ("darkgreen", 0x006400),
+    ("darkgrey", 0xa9a9a9),
+    ("darkkhaki", 0xbdb76b),
+    ("darkmagenta", 0x8b008b),
+    ("darkolivegreen", 0x556b2f),
+    ("darkorange", 0xff8c00),
+    ("darkorchid", 0x9932cc),
+    ("darkred", 0x8b0000),
+    ("darksalmon", 0xe9967a),
+    ("darkseagreen", 0x8fbc8f),
+    ("darkslateblue", 0x483d8b),
+    ("darkslategray", 0x2f4f4f),
+    ("darkslategrey", 0x2f4f4f),
+    ("darkturquoise", 0x00ced1),
+    ("darkviolet", 0x9400d3),
+    ("deeppink", 0xff1493),
+    ("deepskyblue", 0x00bfff),
+    ("dimgray", 0x696969),
+    ("dimgrey", 0x696969),
+    ("dodgerblue", 0x1e90ff),
+    ("firebrick", 0xb22222),
+    ("floralwhite", 0xfffaf0),
+    ("forestgreen", 0x228b22),
+    ("fuchsia", 0xff00ff),
+    ("gainsboro", 0xdcdcdc),
+    ("ghostwhite", 0xf8f8ff),
+    ("gold", 0xffd700),
+    ("goldenrod", 0xdaa520),
+    ("gray", 0x808080),
+    ("green", 0x008000),
+    ("greenyellow", 0xadff2f),
+    ("grey", 0x808080),
+    ("honeydew", 0xf0fff0),
+    ("hotpink", 0xff69b4),
+    ("indianred", 0xcd5c5c),
+    ("indigo", 0x4b0082),
+    ("ivory", 0xfffff0),
+    ("khaki", 0xf0e68c),
+    ("lavender", 0xe6e6fa),
+    ("lavenderblush", 0xfff0f5),
+    ("lawngreen", 0x7cfc00),
+    ("lemonchiffon", 0xfffacd),
+    ("lightblue", 0xadd8e6),
+    ("lightcoral", 0xf08080),
+    ("lightcyan", 0xe0ffff),
+    ("lightgoldenrodyellow", 0xfafad2),
+    ("lightgray", 0xd3d3d3),
+    ("lightgreen", 0x90ee90),
+    ("lightgrey", 0xd3d3d3),
+    ("lightpink", 0xffb6c1),
+    ("lightsalmon", 0xffa07a),
+    ("lightseagreen", 0x20b2aa),
+    ("lightskyblue", 0x87cefa),
+    ("lightslategray", 0x778899),
+    ("lightslategrey", 0x778899),
+    ("lightsteelblue", 0xb0c4de),
+    ("lightyellow", 0xffffe0),
+    ("lime", 0x00ff00),
+    ("limegreen", 0x32cd32),
+    ("linen", 0xfaf0e6),
+    ("magenta", 0xff00ff),
+    ("maroon", 0x800000),
+    ("mediumaquamarine", 0x66cdaa),
+    ("mediumblue", 0x0000cd),
+    ("mediumorchid", 0xba55d3),
+    ("mediumpurple", 0x9370db),
+    ("mediumseagreen", 0x3cb371),
+    ("mediumslateblue", 0x7b68ee),
+    ("mediumspringgreen", 0x00fa9a),
+    ("mediumturquoise", 0x48d1cc),
+    ("mediumvioletred", 0xc71585),
+    ("midnightblue", 0x191970),
+    ("mintcream", 0xf5fffa),
+    ("mistyrose", 0xffe4e1),
+    ("moccasin", 0xffe4b5),
+    ("navajowhite", 0xffdead),
+    ("navy", 0x000080),
+    ("oldlace", 0xfdf5e6),
+    ("olive", 0x808000),
+    ("olivedrab", 0x6b8e23),
+    ("orange", 0xffa500),
+    ("orangered", 0xff4500),
+    ("orchid", 0xda70d6),
+    ("palegoldenrod", 0xeee8aa),
+    ("palegreen", 0x98fb98),
+    ("paleturquoise", 0xafeeee),
+    ("palevioletred", 0xdb7093),
+    ("papayawhip", 0xffefd5),
+    ("peachpuff", 0xffdab9),
+    ("peru", 0xcd853f),
+    ("pink", 0xffc0cb),
+    ("plum", 0xdda0dd),
+    ("powderblue", 0xb0e0e6),
+    ("purple", 0x800080),
+    ("rebeccapurple", 0x663399),
+    ("red", 0xff0000),
+    ("rosybrown", 0xbc8f8f),
+    ("royalblue", 0x4169e1),
+    ("saddlebrown", 0x8b4513),
+    ("salmon", 0xfa8072),
+    ("sandybrown", 0xf4a460),
+    ("seagreen", 0x2e8b57),
+    ("seashell", 0xfff5ee),
+    ("sienna", 0xa0522d),
+    ("silver", 0xc0c0c0),
+    ("skyblue", 0x87ceeb),
+    ("slateblue", 0x6a5acd),
+    ("slategray", 0x708090),
+    ("slategrey", 0x708090),
+    ("snow", 0xfffafa),
+    ("springgreen", 0x00ff7f),
+    ("steelblue", 0x4682b4),
+    ("tan", 0xd2b48c),
+    ("teal", 0x008080),
+    ("thistle", 0xd8bfd8),
+    ("tomato", 0xff6347),
+    ("turquoise", 0x40e0d0),
+    ("violet", 0xee82ee),
+    ("wheat", 0xf5deb3),
+    ("white", 0xffffff),
+    ("whitesmoke", 0xf5f5f5),
+    ("yellow", 0xffff00),
+    ("yellowgreen", 0x9acd32),
+];
+
+#[cfg(test)]
+pub(crate) fn named_color_count() -> usize {
+    NAMED_COLORS.len()
+}
+
+fn named_color(name: &str) -> Option<Color> {
+    let lower = name.to_ascii_lowercase();
+    NAMED_COLORS
+        .iter()
+        .find(|(n, _)| *n == lower)
+        .map(|&(_, v)| {
+            Color::rgb(
+                ((v >> 16) & 0xff) as u8,
+                ((v >> 8) & 0xff) as u8,
+                (v & 0xff) as u8,
+            )
+        })
+}
+
+fn parse_hex(s: &str) -> Option<Color> {
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let d: Vec<u8> = s
+        .chars()
+        .filter_map(|c| c.to_digit(16))
+        .map(|d| d as u8)
+        .collect();
+    let (r, g, b, a) = match d.len() {
+        3 => (d[0] * 17, d[1] * 17, d[2] * 17, 255),
+        4 => (d[0] * 17, d[1] * 17, d[2] * 17, d[3] * 17),
+        6 => (d[0] * 16 + d[1], d[2] * 16 + d[3], d[4] * 16 + d[5], 255),
+        8 => (
+            d[0] * 16 + d[1],
+            d[2] * 16 + d[3],
+            d[4] * 16 + d[5],
+            d[6] * 16 + d[7],
+        ),
+        _ => return None,
+    };
+    Some(Color { r, g, b, a })
+}
+
+fn clamp_u8(v: f64) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
+}
+
+fn parse_alpha(tok: &Token) -> Option<u8> {
+    match tok {
+        Token::Number { value, .. } => Some(clamp_u8(value.clamp(0.0, 1.0) * 255.0)),
+        Token::Percentage(p) => Some(clamp_u8(p.clamp(0.0, 100.0) / 100.0 * 255.0)),
+        _ => None,
+    }
+}
+
+fn hue_to_rgb(t1: f64, t2: f64, mut h: f64) -> f64 {
+    if h < 0.0 {
+        h += 1.0;
+    }
+    if h > 1.0 {
+        h -= 1.0;
+    }
+    if h * 6.0 < 1.0 {
+        t1 + (t2 - t1) * h * 6.0
+    } else if h * 2.0 < 1.0 {
+        t2
+    } else if h * 3.0 < 2.0 {
+        t1 + (t2 - t1) * (2.0 / 3.0 - h) * 6.0
+    } else {
+        t1
+    }
+}
+
+fn parse_hue(tok: &Token) -> Option<f64> {
+    match tok {
+        Token::Number { value, .. } => Some(*value),
+        Token::Dimension { value, unit, .. } => match unit.to_ascii_lowercase().as_str() {
+            "deg" => Some(*value),
+            "grad" => Some(*value * 0.9),
+            "rad" => Some(value.to_degrees()),
+            "turn" => Some(*value * 360.0),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Splits colour-function arguments into channel tokens and an optional alpha token.
+fn split_args(inner: &[Token]) -> Option<(Vec<&Token>, Option<&Token>)> {
+    if inner.iter().any(|t| matches!(t, Token::Comma)) {
+        let mut groups: Vec<&Token> = Vec::new();
+        let mut expect_value = true;
+        for t in inner {
+            match (expect_value, t) {
+                (true, Token::Comma) => return None,
+                (true, t) => {
+                    groups.push(t);
+                    expect_value = false;
+                }
+                (false, Token::Comma) => expect_value = true,
+                (false, _) => return None,
+            }
+        }
+        if expect_value {
+            return None;
+        }
+        match groups.len() {
+            3 => Some((groups, None)),
+            4 => {
+                let a = groups.pop();
+                Some((groups, a))
+            }
+            _ => None,
+        }
+    } else if let Some(slash) = inner.iter().position(|t| matches!(t, Token::Delim('/'))) {
+        let (head, tail) = (&inner[..slash], &inner[slash + 1..]);
+        (head.len() == 3 && tail.len() == 1).then(|| (head.iter().collect(), tail.first()))
+    } else {
+        (inner.len() == 3).then(|| (inner.iter().collect(), None))
+    }
+}
+
+fn parse_color_function(name: &str, inner: &[Token]) -> Option<Color> {
+    let legacy = inner.iter().any(|t| matches!(t, Token::Comma));
+    let (ch, alpha) = split_args(inner)?;
+    let a = match alpha {
+        Some(t) => parse_alpha(t)?,
+        None => 255,
+    };
+    match name {
+        "rgb" | "rgba" => {
+            let all_pct = ch.iter().all(|t| matches!(t, Token::Percentage(_)));
+            let all_num = ch.iter().all(|t| matches!(t, Token::Number { .. }));
+            if legacy && !(all_pct || all_num) {
+                return None;
+            }
+            let mut v = [0u8; 3];
+            for (o, t) in v.iter_mut().zip(&ch) {
+                *o = match t {
+                    Token::Number { value, .. } => clamp_u8(*value),
+                    Token::Percentage(p) => clamp_u8(*p / 100.0 * 255.0),
+                    _ => return None,
+                };
+            }
+            Some(Color {
+                r: v[0],
+                g: v[1],
+                b: v[2],
+                a,
+            })
+        }
+        "hsl" | "hsla" => {
+            let h = parse_hue(ch[0])?;
+            let pct = |t: &Token| match t {
+                Token::Percentage(p) => Some(p.clamp(0.0, 100.0) / 100.0),
+                _ => None,
+            };
+            let (s, l) = (pct(ch[1])?, pct(ch[2])?);
+            let h = h.rem_euclid(360.0) / 360.0;
+            let t2 = if l <= 0.5 {
+                l * (s + 1.0)
+            } else {
+                l + s - l * s
+            };
+            let t1 = l * 2.0 - t2;
+            Some(Color {
+                r: clamp_u8(hue_to_rgb(t1, t2, h + 1.0 / 3.0) * 255.0),
+                g: clamp_u8(hue_to_rgb(t1, t2, h) * 255.0),
+                b: clamp_u8(hue_to_rgb(t1, t2, h - 1.0 / 3.0) * 255.0),
+                a,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Parses a colour at the start of `toks`; returns it and the number of tokens consumed.
+pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
+    match toks.first()? {
+        Token::Ident(i) => {
+            if i.eq_ignore_ascii_case("currentcolor") {
+                Some((ColorValue::CurrentColor, 1))
+            } else if i.eq_ignore_ascii_case("transparent") {
+                Some((ColorValue::Color(Color::TRANSPARENT), 1))
+            } else {
+                named_color(i).map(|c| (ColorValue::Color(c), 1))
+            }
+        }
+        Token::Hash { value, .. } => parse_hex(value).map(|c| (ColorValue::Color(c), 1)),
+        Token::Function(name) => {
+            let end = toks.iter().position(|t| matches!(t, Token::RParen))?;
+            let inner = &toks[1..end];
+            if inner.iter().any(|t| {
+                matches!(
+                    t,
+                    Token::Function(_) | Token::LParen | Token::LBracket | Token::LBrace
+                )
+            }) {
+                return None;
+            }
+            let c = parse_color_function(&name.to_ascii_lowercase(), inner)?;
+            Some((ColorValue::Color(c), end + 1))
+        }
+        _ => None,
+    }
+}
+
+/// Parses a value that must be exactly one colour.
+pub(crate) fn parse_single_color(toks: &[Token]) -> Option<ColorValue> {
+    match parse_color(toks) {
+        Some((c, n)) if n == toks.len() => Some(c),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_are_148_named_colours() {
+        assert_eq!(named_color_count(), 148);
+        let mut names: Vec<_> = NAMED_COLORS.iter().map(|c| c.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 148);
+    }
+}

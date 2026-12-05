@@ -1,0 +1,838 @@
+use gecko_css::*;
+use gecko_dom::{Attribute, Document, NodeId};
+
+fn el(doc: &mut Document, parent: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+    let n = doc.create_element(name, a);
+    doc.append_child(parent, n).unwrap();
+    n
+}
+
+/// html > (head > style, body). Returns (doc, html, head, body).
+fn skeleton(css: &str) -> (Document, NodeId, NodeId, NodeId) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let head = el(&mut d, html, "head", &[]);
+    let style = el(&mut d, head, "style", &[]);
+    d.append_text(style, css);
+    let body = el(&mut d, html, "body", &[]);
+    (d, html, head, body)
+}
+
+fn styled(d: &Document) -> StyledDocument {
+    let author = author_stylesheets(d);
+    let mut sheets: Vec<&Stylesheet> = vec![user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    compute_styles(d, &sheets)
+}
+
+fn author(css: &str) -> Stylesheet {
+    parse_stylesheet(css, Origin::Author)
+}
+
+/// Computes styles with only the given author sheet (no UA) over `d`.
+fn only(d: &Document, css: &str) -> StyledDocument {
+    let s = author(css);
+    compute_styles(d, &[&s])
+}
+
+fn px(v: f32) -> LengthPercentageAuto {
+    LengthPercentageAuto::Px(v)
+}
+
+// ---------- parser ----------
+
+#[test]
+fn bad_declarations_are_dropped_up_to_semicolon() {
+    let s = author("p { color: red; width: ; bogus: 1; margin-top: 3px 4px; padding-top: 2px }");
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 3, "{:?}", s.diagnostics());
+    let (d, _, _, body) = skeleton("");
+    let mut d = d;
+    let p = el(&mut d, body, "p", &[]);
+    let st = only(
+        &d,
+        "p { color: red; width: ; bogus: 1; margin-top: 3px 4px; padding-top: 2px }",
+    );
+    let s = st.get(p).unwrap();
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert_eq!(s.margin.top, px(0.0));
+    assert_eq!(s.padding.top, LengthPercentage::Px(2.0));
+}
+
+#[test]
+fn unknown_at_rules_and_blocks_are_skipped() {
+    let css = "@import url(x.css); @media screen { p { color: red } a { b: c } } \
+               @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
+    let s = author(css);
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 4);
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    assert_eq!(only(&d, css).get(p).unwrap().color, Color::rgb(0, 0, 255));
+}
+
+#[test]
+fn unclosed_blocks_still_yield_rule() {
+    let css = "p { color: red; margin-left: 5px";
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let st = only(&d, css);
+    assert_eq!(st.get(p).unwrap().color, Color::rgb(255, 0, 0));
+    assert_eq!(st.get(p).unwrap().margin.left, px(5.0));
+}
+
+#[test]
+fn rule_after_garbage_survives() {
+    let s = author("}} p { color: red } @media x { ( } p { color: green }");
+    // `}}` start a (bad) qualified rule that never gets a block ... then everything is prelude.
+    assert!(s.rule_count() <= 1);
+    let s = author("p { color: red } \n <!-- --> q { color: blue } r { color: red");
+    assert_eq!(s.rule_count(), 3);
+}
+
+#[test]
+fn important_and_declaration_list() {
+    let b =
+        parse_declaration_list("color: red !important; margin: 1px; bogus; width: 5px ! IMPORTANT");
+    assert_eq!(b.declarations.len(), 1 + 4 + 1);
+    assert_eq!(b.diagnostics.len(), 1);
+}
+
+#[test]
+fn pathological_input_does_not_panic() {
+    let deep = "{".repeat(100_000);
+    let s = author(&deep);
+    assert_eq!(s.rule_count(), 0);
+    let mixed = "a{".to_string() + &"{[(".repeat(50_000);
+    let _ = author(&mixed);
+    let _ = author(&"(".repeat(100_000));
+    let _ = author(&"a { color: red; ".repeat(10_000));
+    let list = vec!["div.a > p"; 20_000].join(",") + "{color:red}";
+    let s = author(&list);
+    assert_eq!(s.rule_count(), 1);
+    let long = vec!["a"; 5_000].join(" ") + "{color:red}";
+    let s = author(&long);
+    assert_eq!(s.rule_count(), 0, "overly complex selector is dropped");
+    assert!(!s.diagnostics().is_empty());
+    let _ = parse_declaration_list(&"{".repeat(100_000));
+}
+
+#[test]
+fn deep_tree_with_descendant_selectors_is_fast() {
+    let (mut d, _, _, body) = skeleton("");
+    let mut cur = body;
+    for _ in 0..2000 {
+        cur = el(&mut d, cur, "a", &[]);
+    }
+    let st = only(&d, "a a a a a a a a a a a a a a a a b { color: red }");
+    assert!(st.get(cur).is_some());
+}
+
+// ---------- selectors ----------
+
+fn tree() -> (Document, NodeId, NodeId, NodeId, NodeId) {
+    let (mut d, _, _, body) = skeleton("");
+    let div = el(
+        &mut d,
+        body,
+        "div",
+        &[("id", "main"), ("class", "box wide"), ("data-x", "a b")],
+    );
+    let p = el(&mut d, div, "p", &[("class", "t")]);
+    let span = el(&mut d, p, "span", &[]);
+    (d, div, p, span, body)
+}
+
+#[test]
+fn descendant_vs_child() {
+    let (d, _, p, span, _) = tree();
+    let st = only(
+        &d,
+        "div span { color: red } div > span { width: 1px } div > p { height: 2px }",
+    );
+    assert_eq!(st.get(span).unwrap().color, Color::rgb(255, 0, 0));
+    assert_eq!(st.get(span).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(p).unwrap().height, px(2.0));
+}
+
+#[test]
+fn compound_attribute_and_case() {
+    let (d, div, p, _, _) = tree();
+    let css = "DIV#main.box.wide { width: 1px } .box.nope { height: 1px } \
+               [data-x~=b] { margin-top: 2px } [data-x=\"a b\"] { margin-bottom: 3px } \
+               [data-x=a] { margin-left: 4px } [class] { padding-top: 5px } p.t[class=t] { padding-left: 6px }";
+    let st = only(&d, css);
+    let s = st.get(div).unwrap();
+    assert_eq!(s.width, px(1.0));
+    assert_eq!(s.height, LengthPercentageAuto::Auto);
+    assert_eq!(s.margin.top, px(2.0));
+    assert_eq!(s.margin.bottom, px(3.0));
+    assert_eq!(s.margin.left, px(0.0));
+    assert_eq!(s.padding.top, LengthPercentage::Px(5.0));
+    assert_eq!(st.get(p).unwrap().padding.left, LengthPercentage::Px(6.0));
+}
+
+#[test]
+fn root_and_first_child() {
+    let (mut d, div, p, _, body) = tree();
+    let div2 = el(&mut d, body, "div", &[]);
+    let st = only(
+        &d,
+        ":root { width: 9px } div:first-child { height: 7px } * > p:first-child { margin-top: 1px }",
+    );
+    let html = d.document_element().unwrap();
+    assert_eq!(st.get(html).unwrap().width, px(9.0));
+    assert_eq!(st.get(body).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(div).unwrap().height, px(7.0));
+    assert_eq!(st.get(div2).unwrap().height, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(p).unwrap().margin.top, px(1.0));
+}
+
+#[test]
+fn invalid_selector_drops_whole_rule() {
+    for bad in [
+        "p, a:hover { color: red }",
+        "p::before { color: red }",
+        "p + p { color: red }",
+        "p ~ p { color: red }",
+        "a:not(.x) { color: red }",
+        "p, { color: red }",
+        "> p { color: red }",
+        "p > { color: red }",
+        "[a^=b] { color: red }",
+        "#1a { color: red }",
+        "p..x { color: red }",
+    ] {
+        let s = author(bad);
+        assert_eq!(s.rule_count(), 0, "{bad}");
+        assert_eq!(s.diagnostics().len(), 1, "{bad}");
+    }
+    assert_eq!(author("p, a { color: red }").rule_count(), 1);
+}
+
+#[test]
+fn specificity_ordering() {
+    let (d, div, _, _, _) = tree();
+    // id beats class beats type, regardless of source order.
+    let st = only(
+        &d,
+        "#main { color: #010101 } .box { color: #020202 } div { color: #030303 }",
+    );
+    assert_eq!(st.get(div).unwrap().color, Color::rgb(1, 1, 1));
+    let st = only(
+        &d,
+        "div.box { color: #020202 } .box.wide { color: #030303 } div { color: #040404 }",
+    );
+    assert_eq!(st.get(div).unwrap().color, Color::rgb(3, 3, 3)); // (0,2,0) beats (0,1,1) and (0,0,1)
+    // Equal specificity: later wins.
+    let st = only(&d, ".box { color: #020202 } .wide { color: #030303 }");
+    assert_eq!(st.get(div).unwrap().color, Color::rgb(3, 3, 3));
+    // A selector list uses the matching selector's specificity.
+    let st = only(
+        &d,
+        "#nomatch, div { color: #010101 } .box { color: #020202 }",
+    );
+    assert_eq!(st.get(div).unwrap().color, Color::rgb(2, 2, 2));
+}
+
+// ---------- cascade ----------
+
+#[test]
+fn origins_and_important() {
+    let (mut d, _, _, body) = skeleton("p { margin-top: 20px; color: red !important } ");
+    let p = el(&mut d, body, "p", &[]);
+    let st = styled(&d);
+    // UA says p margin 1em; author wins.
+    assert_eq!(st.get(p).unwrap().margin.top, px(20.0));
+    assert_eq!(st.get(p).unwrap().margin.bottom, px(16.0));
+    // UA !important beats author !important, author !important beats UA normal.
+    let ua = parse_stylesheet(
+        "p { color: green !important; width: 1px !important; height: 1px }",
+        Origin::UserAgent,
+    );
+    let au = parse_stylesheet(
+        "p { color: red !important; width: 9px !important; height: 9px }",
+        Origin::Author,
+    );
+    let st = compute_styles(&d, &[&ua, &au]);
+    let s = st.get(p).unwrap();
+    assert_eq!(s.color, Color::rgb(0, 128, 0));
+    assert_eq!(s.width, px(1.0));
+    assert_eq!(s.height, px(9.0));
+}
+
+#[test]
+fn important_beats_specificity_and_order() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[("id", "x")]);
+    let st = only(
+        &d,
+        "p { color: #010101 !important } #x { color: #020202 } p { color: #030303 }",
+    );
+    assert_eq!(st.get(p).unwrap().color, Color::rgb(1, 1, 1));
+}
+
+#[test]
+fn style_attribute_beats_rules_but_not_important_rules() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[
+            ("id", "x"),
+            (
+                "style",
+                "color: #0a0a0a; width: 3px; height: 3px !important",
+            ),
+        ],
+    );
+    let st = only(
+        &d,
+        "#x { color: #010101; width: 1px !important; height: 1px }",
+    );
+    let s = st.get(p).unwrap();
+    assert_eq!(s.color, Color::rgb(10, 10, 10));
+    assert_eq!(s.width, px(1.0)); // important rule beats normal style attribute
+    assert_eq!(s.height, px(3.0)); // important style attribute beats important? same level: style wins
+}
+
+#[test]
+fn source_order_across_sheets() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let a = author("p { color: #010101 }");
+    let b = author("p { color: #020202 }");
+    assert_eq!(
+        compute_styles(&d, &[&a, &b]).get(p).unwrap().color,
+        Color::rgb(2, 2, 2)
+    );
+    assert_eq!(
+        compute_styles(&d, &[&b, &a]).get(p).unwrap().color,
+        Color::rgb(1, 1, 1)
+    );
+}
+
+#[test]
+fn author_stylesheets_in_tree_order() {
+    let (mut d, _, head, body) = skeleton("p { color: #010101 }");
+    let s2 = el(&mut d, head, "style", &[]);
+    d.append_text(s2, "p { color: #020202 }");
+    let p = el(&mut d, body, "p", &[]);
+    assert_eq!(author_stylesheets(&d).len(), 2);
+    assert_eq!(styled(&d).get(p).unwrap().color, Color::rgb(2, 2, 2));
+}
+
+// ---------- inheritance & keywords ----------
+
+#[test]
+fn inheritance_vs_non_inheritance() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = only(
+        &d,
+        "div { color: red; font-size: 20px; margin-top: 5px; background-color: blue; font-weight: bold; text-align: center }",
+    );
+    let s = st.get(inner).unwrap();
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.text_align, TextAlign::Center);
+    assert_eq!(s.margin.top, px(0.0));
+    assert!(s.background_color.is_transparent());
+}
+
+#[test]
+fn css_wide_keywords() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let a = el(&mut d, outer, "p", &[("id", "a")]);
+    let b = el(&mut d, outer, "p", &[("id", "b")]);
+    let c = el(&mut d, outer, "p", &[("id", "c")]);
+    let st = only(
+        &d,
+        "div { color: red; margin-top: 7px; font-size: 20px } \
+         #a { color: blue; margin-top: inherit; font-size: initial } \
+         #b { color: initial; margin-top: unset; font-size: unset } \
+         #c { color: unset; margin: inherit }",
+    );
+    let (sa, sb, sc) = (st.get(a).unwrap(), st.get(b).unwrap(), st.get(c).unwrap());
+    assert_eq!(sa.margin.top, px(7.0));
+    assert_eq!(sa.font_size, 16.0);
+    assert_eq!(sb.color, Color::BLACK);
+    assert_eq!(sb.margin.top, px(0.0));
+    assert_eq!(sb.font_size, 20.0);
+    assert_eq!(sc.color, Color::rgb(255, 0, 0));
+    assert_eq!(sc.margin.top, px(7.0));
+}
+
+// ---------- values ----------
+
+fn one(css_decl: &str) -> ComputedStyle {
+    let (mut d, _, _, body) = skeleton("");
+    let n = el(&mut d, body, "div", &[("style", css_decl)]);
+    styled_only_style(&d).get(n).unwrap().clone()
+}
+
+fn styled_only_style(d: &Document) -> StyledDocument {
+    compute_styles(d, &[])
+}
+
+#[test]
+fn em_rem_percent_resolution() {
+    let (mut d, html, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "font-size: 20px")]);
+    let inner = el(
+        &mut d,
+        outer,
+        "div",
+        &[(
+            "style",
+            "font-size: 50%; margin-left: 2em; padding-top: 1rem; width: 10%; line-height: 1.5",
+        )],
+    );
+    let st = only(&d, "html { font-size: 10px }");
+    assert_eq!(st.get(html).unwrap().font_size, 10.0);
+    let s = st.get(inner).unwrap();
+    assert_eq!(s.font_size, 10.0);
+    assert_eq!(s.margin.left, px(20.0));
+    assert_eq!(s.padding.top, LengthPercentage::Px(10.0));
+    assert_eq!(s.width, LengthPercentageAuto::Percent(10.0));
+    assert_eq!(s.line_height, LineHeight::Px(15.0));
+    // em font-size relative to the parent's.
+    let s = one("font-size: 2em");
+    assert_eq!(s.font_size, 32.0);
+    let s = one("font-size: 1.5em; margin-top: 1em");
+    assert_eq!(s.margin.top, px(24.0));
+}
+
+#[test]
+fn line_height_number_inherits_as_number() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "line-height: 2; font-size: 10px")],
+    );
+    let inner = el(&mut d, outer, "div", &[("style", "font-size: 20px")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(outer).unwrap().line_height, LineHeight::Px(20.0));
+    assert_eq!(st.get(inner).unwrap().line_height, LineHeight::Px(40.0));
+    assert_eq!(one("line-height: normal").line_height, LineHeight::Normal);
+    assert_eq!(one("line-height: 150%").line_height, LineHeight::Px(24.0));
+    assert_eq!(one("line-height: 30px").line_height, LineHeight::Px(30.0));
+}
+
+#[test]
+fn units() {
+    let s = one("margin: 12pt 1in 2pc 25.4mm");
+    assert_eq!(s.margin.top, px(16.0));
+    assert_eq!(s.margin.right, px(96.0));
+    assert_eq!(s.margin.bottom, px(32.0));
+    assert_eq!(s.margin.left, px(96.0));
+    let s = one("width: 2.54cm; height: 101.6q");
+    assert_eq!(s.width, px(96.0));
+    assert_eq!(s.height, px(96.0));
+    // Unsupported: invalid declaration, so the initial value remains.
+    for bad in [
+        "width: 10vw",
+        "width: calc(1px + 2px)",
+        "width: 5ex",
+        "width: 5",
+        "padding-top: -1px",
+        "border-width: -2px",
+        "width: -1px",
+    ] {
+        assert_eq!(one(bad).width, LengthPercentageAuto::Auto, "{bad}");
+    }
+    assert_eq!(
+        one("padding-top: -1px").padding.top,
+        LengthPercentage::Px(0.0)
+    );
+    assert_eq!(one("margin-top: -4px").margin.top, px(-4.0));
+    assert_eq!(one("width: 0").width, px(0.0));
+}
+
+#[test]
+fn colours() {
+    let c = |v: &str| one(&format!("color: {v}")).color;
+    assert_eq!(c("red"), Color::rgb(255, 0, 0));
+    assert_eq!(c("RebeccaPurple"), Color::rgb(0x66, 0x33, 0x99));
+    assert_eq!(c("#abc"), Color::rgb(0xaa, 0xbb, 0xcc));
+    assert_eq!(
+        c("#abcd"),
+        Color {
+            r: 0xaa,
+            g: 0xbb,
+            b: 0xcc,
+            a: 0xdd
+        }
+    );
+    assert_eq!(c("#112233"), Color::rgb(0x11, 0x22, 0x33));
+    assert_eq!(
+        c("#11223344"),
+        Color {
+            r: 0x11,
+            g: 0x22,
+            b: 0x33,
+            a: 0x44
+        }
+    );
+    assert_eq!(c("rgb(1, 2, 3)"), Color::rgb(1, 2, 3));
+    assert_eq!(c("rgb(1 2 3)"), Color::rgb(1, 2, 3));
+    assert_eq!(c("rgb(100% 0% 50%)"), Color::rgb(255, 0, 128));
+    assert_eq!(
+        c("rgba(1, 2, 3, 0.5)"),
+        Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 128
+        }
+    );
+    assert_eq!(
+        c("rgb(1 2 3 / 50%)"),
+        Color {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 128
+        }
+    );
+    assert_eq!(c("rgb(300, -4, 3)"), Color::rgb(255, 0, 3));
+    assert_eq!(c("hsl(120, 100%, 50%)"), Color::rgb(0, 255, 0));
+    assert_eq!(c("hsl(0deg 100% 25%)"), Color::rgb(128, 0, 0));
+    assert_eq!(
+        c("hsla(240, 100%, 50%, 0.5)"),
+        Color {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 128
+        }
+    );
+    assert_eq!(c("transparent"), Color::TRANSPARENT);
+    // Invalid colours leave the initial value.
+    for bad in [
+        "#12",
+        "#ggg",
+        "rgb(1,2)",
+        "rgb(1, 2%, 3)",
+        "nonsense",
+        "rgb(calc(1) 2 3)",
+        "rgb(1,2,3,4,5)",
+    ] {
+        assert_eq!(c(bad), Color::BLACK, "{bad}");
+    }
+}
+
+#[test]
+fn all_148_named_colours_parse() {
+    assert_eq!(gecko_css_named_color_count(), 148);
+}
+
+fn gecko_css_named_color_count() -> usize {
+    // Distinct names covered by the table, probed through the public API.
+    let names = include_str!("named_colors.txt");
+    let mut n = 0;
+    for name in names.split_whitespace() {
+        let s = one(&format!("background-color: {name}"));
+        assert!(
+            !s.background_color.is_transparent() || name == "transparent",
+            "{name}"
+        );
+        n += 1;
+    }
+    n
+}
+
+#[test]
+fn currentcolor_and_border_color_default() {
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "color: red; border: 2px solid")],
+    );
+    let b = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "color: red; border: 2px solid blue; border-left-color: currentcolor; background-color: currentColor",
+        )],
+    );
+    let c = el(
+        &mut d,
+        a,
+        "div",
+        &[(
+            "style",
+            "color: green; border-style: solid; border-width: inherit; border-color: inherit",
+        )],
+    );
+    let st = compute_styles(&d, &[]);
+    let sa = st.get(a).unwrap();
+    assert_eq!(sa.border_color.top, Color::rgb(255, 0, 0));
+    assert_eq!(sa.border_width, Edges::all(2.0));
+    let sb = st.get(b).unwrap();
+    assert_eq!(sb.border_color.top, Color::rgb(0, 0, 255));
+    assert_eq!(sb.border_color.left, Color::rgb(255, 0, 0));
+    assert_eq!(sb.background_color, Color::rgb(255, 0, 0));
+    // `border-color: inherit` of a currentcolor parent resolves against the child's colour.
+    let sc = st.get(c).unwrap();
+    assert_eq!(sc.border_color.top, Color::rgb(0, 128, 0));
+    assert_eq!(sc.border_width.top, 2.0);
+    // Without any border declaration the colour still tracks `color`.
+    let s = one("color: #123456");
+    assert_eq!(s.border_color, Edges::all(Color::rgb(0x12, 0x34, 0x56)));
+}
+
+#[test]
+fn border_shorthands() {
+    let s = one("border: solid 1px red");
+    assert_eq!(s.border_width, Edges::all(1.0));
+    assert_eq!(s.border_style, Edges::all(BorderStyle::Solid));
+    assert_eq!(s.border_color, Edges::all(Color::rgb(255, 0, 0)));
+    let s = one("border: thick dashed");
+    assert_eq!(s.border_width.top, 5.0);
+    assert_eq!(s.border_style.top, BorderStyle::Solid);
+    let s = one("border-width: thin; border-style: dotted; border-top: none");
+    assert_eq!(s.border_width.top, 0.0);
+    assert_eq!(s.border_width.left, 1.0);
+    let s = one("border-width: 1px 2px 3px 4px; border-style: solid hidden");
+    assert_eq!(
+        s.border_width,
+        Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 3.0,
+            left: 0.0
+        }
+    );
+    let s = one("border: 3px");
+    assert_eq!(s.border_width, Edges::all(0.0)); // style none => 0
+    let s = one("border: 1px solid red blue");
+    assert_eq!(s.border_style, Edges::all(BorderStyle::None));
+    let s = one("border-bottom: 2px solid; border-bottom-color: #010203");
+    assert_eq!(s.border_width.bottom, 2.0);
+    assert_eq!(s.border_color.bottom, Color::rgb(1, 2, 3));
+}
+
+#[test]
+fn box_shorthands() {
+    let s = one("margin: 1px 2px 3px 4px");
+    assert_eq!(
+        s.margin,
+        Edges {
+            top: px(1.0),
+            right: px(2.0),
+            bottom: px(3.0),
+            left: px(4.0)
+        }
+    );
+    let s = one("margin: 1px 2px 3px");
+    assert_eq!(
+        s.margin,
+        Edges {
+            top: px(1.0),
+            right: px(2.0),
+            bottom: px(3.0),
+            left: px(2.0)
+        }
+    );
+    let s = one("margin: auto 10%");
+    assert_eq!(s.margin.top, LengthPercentageAuto::Auto);
+    assert_eq!(s.margin.left, LengthPercentageAuto::Percent(10.0));
+    let s = one("padding: 5px 6px; padding-left: 1px");
+    assert_eq!(s.padding.right, LengthPercentage::Px(6.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(1.0));
+    // 5 values are invalid.
+    assert_eq!(
+        one("margin: 1px 1px 1px 1px 1px").margin,
+        Edges::all(px(0.0))
+    );
+}
+
+#[test]
+fn background_shorthand() {
+    assert_eq!(
+        one("background: red").background_color,
+        Color::rgb(255, 0, 0)
+    );
+    assert_eq!(
+        one("background: url(a.png) no-repeat center #00ff00").background_color,
+        Color::rgb(0, 255, 0)
+    );
+    assert_eq!(
+        one("background: linear-gradient(red, blue) 0 0 / cover").background_color,
+        Color::TRANSPARENT
+    );
+    assert_eq!(
+        one("background-color: blue; background: none").background_color,
+        Color::TRANSPARENT
+    );
+    // Unparseable component invalidates the whole declaration.
+    assert_eq!(
+        one("background-color: blue; background: red banana").background_color,
+        Color::rgb(0, 0, 255)
+    );
+    // A colour is only allowed in the final layer of a multi-layer background.
+    assert_eq!(
+        one("background-color: blue; background: red, url(x.png)").background_color,
+        Color::rgb(0, 0, 255)
+    );
+}
+
+#[test]
+fn font_properties() {
+    assert_eq!(one("font-size: medium").font_size, 16.0);
+    assert_eq!(one("font-size: xx-small").font_size, 9.0);
+    assert_eq!(one("font-size: xxx-large").font_size, 48.0);
+    assert_eq!(one("font-size: 12pt").font_size, 16.0);
+    assert!((one("font-size: larger").font_size - 19.2).abs() < 1e-4);
+    assert!((one("font-size: smaller").font_size - 16.0 / 1.2).abs() < 1e-4);
+    assert_eq!(one("font-size: -1px").font_size, 16.0);
+
+    assert_eq!(one("font-weight: bold").font_weight, 700);
+    assert_eq!(one("font-weight: bolder").font_weight, 700);
+    assert_eq!(one("font-weight: lighter").font_weight, 100);
+    assert_eq!(one("font-weight: 1").font_weight, 100);
+    assert_eq!(one("font-weight: 1000").font_weight, 900);
+    assert_eq!(one("font-weight: 650").font_weight, 650);
+    assert_eq!(one("font-weight: 1001").font_weight, 400);
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(&mut d, body, "div", &[("style", "font-weight: 600")]);
+    let b = el(&mut d, a, "div", &[("style", "font-weight: bolder")]);
+    let c = el(&mut d, a, "div", &[("style", "font-weight: lighter")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(b).unwrap().font_weight, 900);
+    assert_eq!(st.get(c).unwrap().font_weight, 400);
+
+    assert_eq!(one("font-style: oblique").font_style, FontStyle::Italic);
+    assert_eq!(one("font-style: italic").font_style, FontStyle::Italic);
+
+    assert_eq!(one("font-family: serif").font_family, GenericFamily::Serif);
+    assert_eq!(
+        one("font-family: 'Courier New', serif").font_family,
+        GenericFamily::Monospace
+    );
+    assert_eq!(
+        one("font-family: Foo Bar, Times New Roman, monospace").font_family,
+        GenericFamily::Serif
+    );
+    assert_eq!(
+        one("font-family: Arial, Helvetica").font_family,
+        GenericFamily::SansSerif
+    );
+    assert_eq!(
+        one("font-family: DejaVu Sans Mono").font_family,
+        GenericFamily::Monospace
+    );
+    assert_eq!(
+        one("font-family: Georgia, serif").font_family,
+        GenericFamily::Serif
+    );
+    assert_eq!(
+        one("font-family: serif,").font_family,
+        GenericFamily::SansSerif
+    );
+
+    assert_eq!(one("text-align: center").text_align, TextAlign::Center);
+    assert_eq!(one("text-align: end").text_align, TextAlign::Right);
+    assert_eq!(one("text-align: start").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: justify").text_align, TextAlign::Left);
+    assert_eq!(one("white-space: pre-wrap").white_space, WhiteSpace::Pre);
+    assert_eq!(one("white-space: pre-line").white_space, WhiteSpace::Normal);
+    assert_eq!(one("white-space: nowrap").white_space, WhiteSpace::Nowrap);
+}
+
+#[test]
+fn display_values() {
+    assert_eq!(one("display: none").display, Display::None);
+    assert_eq!(one("display: list-item").display, Display::ListItem);
+    assert_eq!(one("display: flex").display, Display::Block);
+    assert_eq!(one("display: table-cell").display, Display::Block);
+    assert_eq!(one("display: inline-block").display, Display::Inline);
+    assert_eq!(
+        one("display: block; display: contents").display,
+        Display::Block
+    );
+}
+
+// ---------- UA ----------
+
+#[test]
+fn ua_defaults() {
+    let (mut d, html, head, body) = skeleton("");
+    let h1 = el(&mut d, body, "h1", &[]);
+    let p = el(&mut d, body, "p", &[]);
+    let b = el(&mut d, p, "b", &[]);
+    let nested_b = el(&mut d, b, "strong", &[]);
+    let a = el(&mut d, p, "a", &[("href", "/")]);
+    let a_no = el(&mut d, p, "a", &[]);
+    let pre = el(&mut d, body, "pre", &[]);
+    let li = el(&mut d, body, "li", &[]);
+    let hidden = el(&mut d, body, "div", &[("hidden", "")]);
+    let under_hidden = el(&mut d, hidden, "span", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(body).unwrap().margin, Edges::all(px(8.0)));
+    assert_eq!(st.get(head).unwrap().display, Display::None);
+    assert_eq!(st.get(html).unwrap().display, Display::Block);
+    let h = st.get(h1).unwrap();
+    assert_eq!(h.font_size, 32.0);
+    assert_eq!(h.font_weight, 700);
+    assert_eq!(h.margin.top, px(32.0 * 0.67));
+    assert_eq!(st.get(p).unwrap().margin.top, px(16.0));
+    assert_eq!(st.get(b).unwrap().font_weight, 700);
+    assert_eq!(st.get(nested_b).unwrap().font_weight, 900);
+    assert_eq!(st.get(a).unwrap().color, Color::rgb(0, 0, 0xEE));
+    assert_eq!(st.get(a_no).unwrap().color, Color::BLACK);
+    assert_eq!(st.get(pre).unwrap().font_family, GenericFamily::Monospace);
+    assert_eq!(st.get(pre).unwrap().white_space, WhiteSpace::Pre);
+    assert_eq!(st.get(li).unwrap().display, Display::ListItem);
+    assert_eq!(st.get(hidden).unwrap().display, Display::None);
+    // Elements below display:none are still styled.
+    assert_eq!(st.get(under_hidden).unwrap().display, Display::Inline);
+    assert!(
+        user_agent_stylesheet().diagnostics().is_empty(),
+        "{:?}",
+        user_agent_stylesheet().diagnostics()
+    );
+}
+
+#[test]
+fn root_is_blockified_and_detached_not_styled() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "x-root", &[]);
+    let child = el(&mut d, html, "span", &[]);
+    let loose = d.create_element("div", vec![]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(html).unwrap().display, Display::Block);
+    assert_eq!(st.get(child).unwrap().display, Display::Inline);
+    assert!(st.get(loose).is_none());
+    assert!(st.get(root).is_none());
+    // display:none on the root stays none.
+    let st = only(&d, "x-root { display: none }");
+    assert_eq!(st.get(html).unwrap().display, Display::None);
+}
+
+#[test]
+fn hr_ua_style() {
+    let (mut d, _, _, body) = skeleton("");
+    let hr = el(&mut d, body, "hr", &[]);
+    let st = styled(&d);
+    let s = st.get(hr).unwrap();
+    assert_eq!(s.border_width, Edges::all(1.0));
+    assert_eq!(s.border_color.top, Color::rgb(128, 128, 128));
+    assert_eq!(s.margin.left, LengthPercentageAuto::Auto);
+    assert_eq!(s.margin.top, px(8.0));
+}

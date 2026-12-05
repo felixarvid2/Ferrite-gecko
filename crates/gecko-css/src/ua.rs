@@ -1,0 +1,41 @@
+//! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
+//!
+//! Limitations: no pseudo-classes, so links use `a[href]` instead of `:any-link`; `sub`/`sup`
+//! and tables are not styled; `big`/`small` use `larger`/`smaller` (x1.2).
+
+pub(crate) const UA_CSS: &str = r#"
+head, script, style, title, meta, link, base, template, noscript, [hidden] { display: none }
+
+html, body, address, article, aside, blockquote, center, details, dialog, dd, dl, dt, div,
+figure, figcaption, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, main, menu, nav,
+ol, p, pre, section, summary, ul, legend, fieldset { display: block }
+
+li { display: list-item }
+
+body { margin: 8px }
+
+p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }
+blockquote { margin: 1em 40px }
+dd { margin-left: 40px }
+ul, ol { padding-left: 40px }
+
+h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em }
+h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em }
+h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em }
+h4 { font-size: 1em; margin-top: 1.33em; margin-bottom: 1.33em }
+h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em }
+h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em }
+h1, h2, h3, h4, h5, h6 { font-weight: bold }
+
+b, strong { font-weight: bolder }
+i, em, cite, var, dfn { font-style: italic }
+a[href] { color: #0000EE }
+
+pre, code, kbd, samp, tt { font-family: monospace }
+pre { white-space: pre }
+
+hr { border: 1px solid gray; margin: 0.5em auto }
+center { text-align: center }
+big { font-size: larger }
+small { font-size: smaller }
+"#;
