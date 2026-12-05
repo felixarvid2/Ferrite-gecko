@@ -1,6 +1,6 @@
 [package]
-name = "gecko-shell"
-description = "Ferrite Gecko: standalone test host."
+name = "lode-shell"
+description = "Lodestone: standalone test host."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-gecko.workspace = true
+lodestone.workspace = true
 winit = "0.30"
 softbuffer = "0.4"

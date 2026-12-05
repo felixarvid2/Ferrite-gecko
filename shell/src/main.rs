@@ -1,4 +1,4 @@
-//! Ferrite Gecko test host: renders a page to a PNG or shows it in a window.
+//! Lodestone test host: renders a page to a PNG or shows it in a window.
 //!
 //! This is a local test tool, not a browser. It enables `file:` URLs
 //! (`EngineConfig::allow_file_urls`) because loading local fixtures is its whole
@@ -9,7 +9,7 @@ mod window;
 
 use std::process::ExitCode;
 
-use gecko::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent};
+use lodestone::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent};
 
 use cli::{Command, Options};
 
@@ -25,18 +25,18 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
-            println!("gecko-shell {}", env!("CARGO_PKG_VERSION"));
+            println!("lode-shell {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(message) => {
-            eprintln!("gecko-shell: {message}\nTry 'gecko-shell --help'.");
+            eprintln!("lode-shell: {message}\nTry 'lode-shell --help'.");
             return ExitCode::FAILURE;
         }
     };
     match run(&options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("gecko-shell: {message}");
+            eprintln!("lode-shell: {message}");
             ExitCode::FAILURE
         }
     }

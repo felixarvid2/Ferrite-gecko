@@ -24,7 +24,7 @@ Last updated: 2026-12-05
 ## Milestone 1: minimal pipeline
 
 Goal: load a local HTML file, parse it to a DOM, parse a CSS subset, compute styles, run block
-layout, and render one frame with Gecko's own pipeline. Show that no Chromium, CEF or WebView
+layout, and render one frame with Lodestone's own pipeline. Show that no Chromium, CEF or WebView
 code is involved.
 
 Milestone 1 covers phases 1 to 5 in minimal form.
@@ -32,15 +32,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | Task | Content | Status |
 |---|---|---|
 | M1.1 | Skeleton, CI, docs | **In progress** |
-| M1.2 | DOM (`gecko-dom`) | **Implemented** (6 unit tests) |
-| M1.3 | Tokenizer (`gecko-html`) | **In progress** |
-| M1.4 | Tree builder (`gecko-html`) | **In progress** |
-| M1.5 | CSS parser (`gecko-css`) | **In progress** |
-| M1.6 | Cascade and computed style (`gecko-css`) | **In progress** |
-| M1.7 | Text (`gecko-text`) | **In progress** |
-| M1.8 | Layout (`gecko-layout`) | **In progress** |
-| M1.9 | Paint and reftests (`gecko-paint`) | **In progress** |
-| M1.10 | Engine API (`gecko`) and shell (`gecko-shell`) | **Planned** |
+| M1.2 | DOM (`lode-dom`) | **Implemented** (6 unit tests) |
+| M1.3 | Tokenizer (`lode-html`) | **In progress** |
+| M1.4 | Tree builder (`lode-html`) | **In progress** |
+| M1.5 | CSS parser (`lode-css`) | **In progress** |
+| M1.6 | Cascade and computed style (`lode-css`) | **In progress** |
+| M1.7 | Text (`lode-text`) | **In progress** |
+| M1.8 | Layout (`lode-layout`) | **In progress** |
+| M1.9 | Paint and reftests (`lode-paint`) | **In progress** |
+| M1.10 | Engine API (`lodestone`) and shell (`lode-shell`) | **Planned** |
 | M1.11 | Independence proof (cargo-deny bans, `cargo tree` check in CI) | **Planned** |
 
 ## Feature status by area
@@ -95,13 +95,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - `Engine`, `View`, `load_html`, `load_file`, `resize`, `render`, event queue: **Planned**
 - `EmbedderDelegate` decision methods: **Planned**
-- `gecko-shell` PNG output: **Planned**
+- `lode-shell` PNG output: **Planned**
 - Window mode in the shell: **Planned**
 
 ### Later phases
 
-- Resource loading and networking (`gecko-net`): **Planned** (phase 6)
+- Resource loading and networking (`lode-net`): **Planned** (phase 6)
 - URL validation, origin model, TLS verification, limits, `file:` restrictions: **Planned**
   (phase 6, see [SECURITY_MODEL.md](SECURITY_MODEL.md))
-- JavaScript (`gecko-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
+- JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)

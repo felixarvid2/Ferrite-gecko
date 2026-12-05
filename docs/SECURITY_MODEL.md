@@ -49,7 +49,7 @@ In place or being built:
 - Parsers do not panic on malformed input. **In progress**
 - Bounded parsing: open-element stack cap, depth caps, non-recursive CSS block parsing,
   image size clamp. **In progress**
-- DOM iterators are iterative. **Implemented** in `gecko-dom` (verify with tests before relying on it)
+- DOM iterators are iterative. **Implemented** in `lode-dom` (verify with tests before relying on it)
 
 Planned, for the phases that need them:
 

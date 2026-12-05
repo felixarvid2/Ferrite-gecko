@@ -1,0 +1,21 @@
+[package]
+name = "lode-paint"
+description = "Lodestone: display lists and rasterization."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lode-layout.workspace = true
+lode-css.workspace = true
+lode-text.workspace = true
+tiny-skia.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+lode-dom.workspace = true

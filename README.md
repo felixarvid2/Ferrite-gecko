@@ -1,9 +1,9 @@
-# Ferrite Gecko
+# Lodestone
 
-Ferrite Gecko is a new browser engine written in Rust. HTML and CSS parsing, the DOM, style
+Lodestone is a new browser engine written in Rust. HTML and CSS parsing, the DOM, style
 computation, layout and painting are implemented in this repository. It does not use Chromium,
-Blink, CEF, WebKit or a system WebView. It does not reuse Mozilla's Gecko code or copy its
-architecture; "Gecko" is only the name of the project.
+Blink, CEF, WebKit or a system WebView. Lodestone is an independent engine; it does not reuse code
+from or copy the architecture of other browser engines.
 
 The engine is at an early stage. It is not a general-purpose browser engine and must not be used
 for general web browsing.
@@ -18,20 +18,20 @@ Last updated: 2026-12-05
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `gecko-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (6 unit tests) |
-| `gecko-html` | HTML tokenizer and simplified tree builder | **In progress** |
-| `gecko-css` | CSS tokenizer, parser, cascade, computed values | **In progress** |
-| `gecko-text` | Bundled fonts, shaping, metrics, line breaking | **In progress** |
-| `gecko-layout` | Box generation and CSS 2.1 block layout | **In progress** |
-| `gecko-paint` | Display list and CPU rasterization (tiny-skia), PNG | **In progress** |
-| `gecko` | Public embedding API | **Planned** |
-| `gecko-shell` | Test host (render HTML to PNG) | **Planned** |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (6 unit tests) |
+| `lode-html` | HTML tokenizer and simplified tree builder | **In progress** |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **In progress** |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **In progress** |
+| `lode-layout` | Box generation and CSS 2.1 block layout | **In progress** |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **In progress** |
+| `lodestone` | Public embedding API | **Planned** |
+| `lode-shell` | Test host (render HTML to PNG) | **Planned** |
 
 ## Pipeline
 
 ```
-HTML text -> gecko-html -> Document -> gecko-css (UA + <style> sheets) -> StyledDocument
-          -> gecko-layout (+ gecko-text) -> LayoutTree -> gecko-paint -> DisplayList -> Image (RGBA / PNG)
+HTML text -> lode-html -> Document -> lode-css (UA + <style> sheets) -> StyledDocument
+          -> lode-layout (+ lode-text) -> LayoutTree -> lode-paint -> DisplayList -> Image (RGBA / PNG)
 ```
 
 See [docs/ENGINE_ARCHITECTURE.md](docs/ENGINE_ARCHITECTURE.md) for crate boundaries.
@@ -55,7 +55,7 @@ crate. See [docs/ENGINE_TESTING.md](docs/ENGINE_TESTING.md).
 The shell is not implemented yet. The intended usage is:
 
 ```sh
-cargo run -p gecko-shell -- <file.html> --png out.png
+cargo run -p lode-shell -- <file.html> --png out.png
 ```
 
 This renders a local HTML file with the engine and writes a PNG. An optional window mode is
@@ -91,10 +91,10 @@ in its current state.
 ## Relationship to Ferrite
 
 Ferrite (https://github.com/felixarvid2/Ferrite) is a desktop browser written in Rust on
-CEF/Chromium. Ferrite Gecko is a separate project in a separate repository. It does not depend on
+CEF/Chromium. Lodestone is a separate project in a separate repository. It does not depend on
 any Ferrite crate and is usable on its own.
 
-Integration of Ferrite Gecko into Ferrite is phase 8 of the roadmap. It requires explicit
+Integration of Lodestone into Ferrite is phase 8 of the roadmap. It requires explicit
 approval. CEF remains in Ferrite as the fallback engine. See
 [docs/ENGINE_ARCHITECTURE.md](docs/ENGINE_ARCHITECTURE.md) for the integration notes.
 
@@ -102,6 +102,6 @@ approval. CEF remains in Ferrite as the fallback engine. See
 
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
 Bundled fonts (DejaVu) are under the Bitstream Vera licence; see
-`crates/gecko-text/fonts/LICENSE-DejaVu.txt`.
+`crates/lode-text/fonts/LICENSE-DejaVu.txt`.
 
 TODO: `LICENSE-MIT` and `LICENSE-APACHE` are not in the repository yet.

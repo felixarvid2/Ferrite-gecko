@@ -1,13 +1,13 @@
-//! End-to-end tests of the `gecko-shell` binary.
+//! End-to-end tests of the `lode-shell` binary.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn shell(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_gecko-shell"))
+    Command::new(env!("CARGO_BIN_EXE_lode-shell"))
         .args(args)
         .output()
-        .expect("run gecko-shell")
+        .expect("run lode-shell")
 }
 
 fn fixture() -> String {
@@ -18,7 +18,7 @@ fn fixture() -> String {
 }
 
 fn temp_png(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("gecko-shell-{}-{name}.png", std::process::id()))
+    std::env::temp_dir().join(format!("lode-shell-{}-{name}.png", std::process::id()))
 }
 
 /// (width, height) from a PNG's signature and IHDR chunk.

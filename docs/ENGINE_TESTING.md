@@ -4,7 +4,7 @@
 
 Last updated: 2026-12-05
 
-- Unit tests: `gecko-dom` **Implemented** (6 tests). Other crates **In progress**.
+- Unit tests: `lode-dom` **Implemented** (6 tests). Other crates **In progress**.
 - html5lib-tests subset (tree construction): **Planned** (M1.4)
 - Reftests (rendered PNG vs committed reference): **Planned** (M1.9)
 - Robustness tests (random input, 100 000-deep nesting): **Planned**
@@ -21,7 +21,7 @@ Each crate has unit tests for its own behaviour. Run with `cargo test --workspac
 
 ### html5lib-tests (tree construction)
 
-A subset of html5lib-tests is vendored in `gecko-html`. The tree builder is checked against it
+A subset of html5lib-tests is vendored in `lode-html`. The tree builder is checked against it
 with a pass-count floor: the number of passing cases must not drop below the recorded value.
 The floor is raised when the count rises. This is a non-regression check, not a claim of
 conformance.
@@ -31,7 +31,7 @@ conformance.
 The engine renders a test page to RGBA and compares it with a committed PNG reference. The
 comparison uses a small per-pixel tolerance. Rendering is CPU-only (tiny-skia), so output is
 deterministic on the same platform and the bundled DejaVu fonts are used. Image diff tools live in
-`gecko-paint`.
+`lode-paint`.
 
 TODO: record the tolerance value once the reftest harness exists.
 
@@ -58,7 +58,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check bans licenses sources
-cargo run -p gecko-shell -- <file.html> --png out.png   # Planned: gecko-shell is not implemented yet
+cargo run -p lode-shell -- <file.html> --png out.png   # Planned: lode-shell is not implemented yet
 ```
 
 Independence check (planned, M1.11): `cargo tree` must not contain any browser engine or WebView

@@ -21,24 +21,24 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "warn"
 deny = [
-    # Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView.
-    { crate = "cef", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "cef-dll-sys", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "cef-sys", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "wry", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "tao", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "webkit2gtk", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "webkit2gtk-sys", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "webview2-com", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "webview2-com-sys", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "tauri", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "tauri-runtime-wry", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    { crate = "servo", reason = "Ferrite Gecko must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
-    # HTML/CSS parsing is implemented by Ferrite Gecko itself.
-    { crate = "html5ever", reason = "HTML/CSS parsing is implemented by Ferrite Gecko itself" },
-    { crate = "cssparser", reason = "HTML/CSS parsing is implemented by Ferrite Gecko itself" },
-    { crate = "selectors", reason = "HTML/CSS parsing is implemented by Ferrite Gecko itself" },
-    { crate = "markup5ever", reason = "HTML/CSS parsing is implemented by Ferrite Gecko itself" },
+    # Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView.
+    { crate = "cef", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "cef-dll-sys", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "cef-sys", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "wry", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "tao", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "webkit2gtk", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "webkit2gtk-sys", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "webview2-com", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "webview2-com-sys", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "tauri", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "tauri-runtime-wry", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    { crate = "servo", reason = "Lodestone must not delegate rendering to Chromium/Blink/CEF or a system WebView" },
+    # HTML/CSS parsing is implemented by Lodestone itself.
+    { crate = "html5ever", reason = "HTML/CSS parsing is implemented by Lodestone itself" },
+    { crate = "cssparser", reason = "HTML/CSS parsing is implemented by Lodestone itself" },
+    { crate = "selectors", reason = "HTML/CSS parsing is implemented by Lodestone itself" },
+    { crate = "markup5ever", reason = "HTML/CSS parsing is implemented by Lodestone itself" },
 ]
 
 [sources]

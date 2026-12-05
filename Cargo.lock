@@ -491,76 +491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gecko"
-version = "0.1.0"
-dependencies = [
- "gecko-css",
- "gecko-dom",
- "gecko-html",
- "gecko-layout",
- "gecko-paint",
- "gecko-text",
- "url",
-]
-
-[[package]]
-name = "gecko-css"
-version = "0.1.0"
-dependencies = [
- "gecko-dom",
-]
-
-[[package]]
-name = "gecko-dom"
-version = "0.1.0"
-
-[[package]]
-name = "gecko-html"
-version = "0.1.0"
-dependencies = [
- "gecko-dom",
-]
-
-[[package]]
-name = "gecko-layout"
-version = "0.1.0"
-dependencies = [
- "gecko-css",
- "gecko-dom",
- "gecko-text",
-]
-
-[[package]]
-name = "gecko-paint"
-version = "0.1.0"
-dependencies = [
- "gecko-css",
- "gecko-dom",
- "gecko-layout",
- "gecko-text",
- "png",
- "tiny-skia 0.12.0",
-]
-
-[[package]]
-name = "gecko-shell"
-version = "0.1.0"
-dependencies = [
- "gecko",
- "softbuffer",
- "winit",
-]
-
-[[package]]
-name = "gecko-text"
-version = "0.1.0"
-dependencies = [
- "rustybuzz",
- "ttf-parser",
- "unicode-linebreak",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -845,6 +775,76 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "lode-css"
+version = "0.1.0"
+dependencies = [
+ "lode-dom",
+]
+
+[[package]]
+name = "lode-dom"
+version = "0.1.0"
+
+[[package]]
+name = "lode-html"
+version = "0.1.0"
+dependencies = [
+ "lode-dom",
+]
+
+[[package]]
+name = "lode-layout"
+version = "0.1.0"
+dependencies = [
+ "lode-css",
+ "lode-dom",
+ "lode-text",
+]
+
+[[package]]
+name = "lode-paint"
+version = "0.1.0"
+dependencies = [
+ "lode-css",
+ "lode-dom",
+ "lode-layout",
+ "lode-text",
+ "png",
+ "tiny-skia 0.12.0",
+]
+
+[[package]]
+name = "lode-shell"
+version = "0.1.0"
+dependencies = [
+ "lodestone",
+ "softbuffer",
+ "winit",
+]
+
+[[package]]
+name = "lode-text"
+version = "0.1.0"
+dependencies = [
+ "rustybuzz",
+ "ttf-parser",
+ "unicode-linebreak",
+]
+
+[[package]]
+name = "lodestone"
+version = "0.1.0"
+dependencies = [
+ "lode-css",
+ "lode-dom",
+ "lode-html",
+ "lode-layout",
+ "lode-paint",
+ "lode-text",
+ "url",
+]
 
 [[package]]
 name = "log"

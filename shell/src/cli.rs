@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use gecko::Url;
+use lodestone::Url;
 
 pub const HELP: &str = "\
-Ferrite Gecko test host
+Lodestone test host
 
-Usage: gecko-shell [OPTIONS] <FILE.html | URL>
+Usage: lode-shell [OPTIONS] <FILE.html | URL>
 
 Options:
   --png <OUT>     Render once, write a PNG and exit (headless)

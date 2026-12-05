@@ -23,10 +23,10 @@ revised by adding a new entry that supersedes it; old entries are kept.
 
 Date: 2026-12-05
 
-**Context.** Ferrite is a browser on CEF/Chromium. Ferrite Gecko is meant to become an
+**Context.** Ferrite is a browser on CEF/Chromium. Lodestone is meant to become an
 independent engine that can be evaluated on its own.
 
-**Decision.** Ferrite Gecko lives in its own repository. No crate in it depends on a Ferrite
+**Decision.** Lodestone lives in its own repository. No crate in it depends on a Ferrite
 crate. Integration into Ferrite is phase 8 and needs explicit approval.
 
 **Consequences.** The engine can be built, tested and used without Ferrite. Integration work will
@@ -53,7 +53,7 @@ Date: 2026-12-05
 **Context.** A DOM in Rust usually uses `Rc<RefCell<_>>` or raw pointers, which are awkward to
 reason about and to traverse without recursion.
 
-**Decision.** `gecko-dom` stores all nodes in one arena. Nodes refer to each other by `NodeId`
+**Decision.** `lode-dom` stores all nodes in one arena. Nodes refer to each other by `NodeId`
 indices. There is no `Rc` or `RefCell`. Detached nodes stay in the arena.
 
 **Consequences.** Ownership is simple, side tables (style, layout) are cheap to key by `NodeId`,
@@ -92,7 +92,7 @@ Date: 2026-12-05
 
 **Context.** Every crate adds boundaries and maintenance.
 
-**Decision.** Seven engine crates plus the shell. `gecko-net`, `gecko-platform` and `gecko-js` are
+**Decision.** Seven engine crates plus the shell. `lode-net`, `lode-platform` and `lode-js` are
 created only when phases 6 and 7 need them.
 
 **Consequences.** Fewer crates to maintain now. Some code may need to move later when those

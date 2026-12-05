@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
-use gecko::{InputEvent, View, ViewConfig};
+use lodestone::{InputEvent, View, ViewConfig};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -47,12 +47,11 @@ impl App {
     fn sync_events(&mut self) {
         if let Err(e) = crate::report_events(&mut self.view, self.print_events) {
             // Keep the window open on a failed navigation; just report it.
-            eprintln!("gecko-shell: {e}");
+            eprintln!("lode-shell: {e}");
         }
         if let Some(gfx) = &self.gfx {
             let title = self.view.title().unwrap_or_default();
-            gfx.window
-                .set_title(&format!("{title} \u{2014} Ferrite Gecko"));
+            gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
             gfx.window.request_redraw();
         }
     }
@@ -148,7 +147,7 @@ impl ApplicationHandler for App {
         }
         let vp = self.view.viewport();
         let attrs = Window::default_attributes()
-            .with_title("Ferrite Gecko")
+            .with_title("Lodestone")
             .with_inner_size(winit::dpi::LogicalSize::new(
                 f64::from(vp.width) / f64::from(vp.scale_factor),
                 f64::from(vp.height) / f64::from(vp.scale_factor),
