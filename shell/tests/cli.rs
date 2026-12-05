@@ -82,3 +82,39 @@ fn full_page_is_at_least_viewport_height() {
     assert_eq!(w, 800);
     assert!(h >= 600);
 }
+
+#[test]
+fn bench_prints_stage_table() {
+    let out = shell(&["--bench", "200", "--bench-iterations", "1"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "elements:      200",
+        "dom nodes:",
+        "display items:",
+        "stage",
+        "min (ms)",
+        "median (ms)",
+    ] {
+        assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
+    }
+    for stage in ["parse", "style", "layout", "paint", "raster", "total"] {
+        let row = text
+            .lines()
+            .find(|l| l.starts_with(stage))
+            .unwrap_or_else(|| panic!("no {stage} row in:\n{text}"));
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells.len(), 3, "{row}");
+        assert!(cells[1].parse::<f64>().is_ok() && cells[2].parse::<f64>().is_ok());
+    }
+}
+
+#[test]
+fn bench_rejects_oversized_count() {
+    let out = shell(&["--bench", "1000001"]);
+    assert_eq!(out.status.code(), Some(1));
+}

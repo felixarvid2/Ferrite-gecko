@@ -4,6 +4,7 @@
 //! (`EngineConfig::allow_file_urls`) because loading local fixtures is its whole
 //! purpose; an embedder that loads untrusted content must not do that.
 
+mod bench;
 mod cli;
 mod window;
 
@@ -43,6 +44,16 @@ fn main() -> ExitCode {
 }
 
 fn run(options: &Options) -> Result<(), String> {
+    if let Some(elements) = options.bench {
+        let report = bench::run(
+            elements,
+            options.bench_iterations,
+            options.width,
+            options.height,
+        )?;
+        print!("{report}");
+        return Ok(());
+    }
     let url = cli::resolve_target(&options.target)?;
     // Local test host: allow file: URLs (see module docs).
     let engine = Engine::new(EngineConfig {

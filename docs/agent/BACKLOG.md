@@ -178,5 +178,5 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Quality, part 2
 
-- [ ] Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
-  generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`.
+- [x] Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
+  generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`. Done: `lode-shell --bench [N] [--bench-iterations n]` (N 4..=1 000 000, default 10 000; iterations 1..=1000, default 5) times parse, style, layout, paint (display list + index) and raster through the new `Engine::time_pipeline`, and prints min/median per stage; numbers are in the Performance section of `docs/ENGINE_TESTING.md`.

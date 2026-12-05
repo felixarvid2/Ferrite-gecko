@@ -79,6 +79,8 @@ In place or being built:
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
   - Frame size clamped to 1..=16384 px per side.
+  - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
+    1..=1000; larger values are rejected before any page is generated (local test tool).
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
