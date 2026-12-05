@@ -5,7 +5,8 @@
 
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
-    LengthPercentageAuto as LPA, LineHeight, StyledDocument, TextAlign, WhiteSpace,
+    LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
+    WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -2028,4 +2029,339 @@ fn opacity_zero_keeps_layout() {
     let tree = d.layout();
     assert_eq!(get(&tree, a).dimensions.content.height, 30.0);
     assert_eq!(get(&tree, b).dimensions.content.y, 30.0);
+}
+
+// ---------------------------------------------------------------- positioning
+
+fn relative(top: LPA, right: LPA, bottom: LPA, left: LPA) -> ComputedStyle {
+    ComputedStyle {
+        position: Position::Relative,
+        inset: Edges {
+            top,
+            right,
+            bottom,
+            left,
+        },
+        ..sized(20.0)
+    }
+}
+
+/// Body with `a` (10 px), `b` (the box under test, 20 px) and `c` (10 px).
+fn abc(style_b: ComputedStyle) -> (LayoutTree, NodeId, NodeId, NodeId, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", sized(10.0));
+    let b = d.el(body, "div", style_b);
+    let c = d.el(body, "div", sized(10.0));
+    (d.layout(), body, a, b, c)
+}
+
+#[test]
+fn relative_offsets_the_box_but_not_its_siblings_or_parent() {
+    let (t, body, a, b, c) = abc(relative(LPA::Px(7.0), LPA::Auto, LPA::Auto, LPA::Px(5.0)));
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y, bb.width, bb.height), (5.0, 17.0, 800.0, 20.0));
+    assert_eq!(get(&t, a).dimensions.content.y, 0.0);
+    assert_eq!(get(&t, c).dimensions.content.y, 30.0);
+    assert_eq!(get(&t, body).dimensions.content.height, 40.0);
+}
+
+#[test]
+fn right_and_bottom_move_the_box_the_other_way() {
+    let (t, _, _, b, _) = abc(relative(LPA::Auto, LPA::Px(12.0), LPA::Px(3.0), LPA::Auto));
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y), (-12.0, 7.0));
+}
+
+#[test]
+fn left_beats_right_and_top_beats_bottom() {
+    let (t, _, _, b, _) = abc(relative(
+        LPA::Px(1.0),
+        LPA::Px(50.0),
+        LPA::Px(40.0),
+        LPA::Px(2.0),
+    ));
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y), (2.0, 11.0));
+}
+
+#[test]
+fn negative_offsets_and_static_ignores_offsets() {
+    let (t, _, _, b, _) = abc(relative(LPA::Px(-4.0), LPA::Auto, LPA::Auto, LPA::Px(-6.0)));
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y), (-6.0, 6.0));
+    let mut st = relative(LPA::Px(9.0), LPA::Auto, LPA::Auto, LPA::Px(9.0));
+    st.position = Position::Static;
+    let (t, _, _, b, _) = abc(st);
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y), (0.0, 10.0));
+}
+
+#[test]
+fn percentage_offsets_resolve_against_the_containing_block() {
+    // Body is 800 wide and has auto height: top/bottom percentages are auto.
+    let (t, _, _, b, _) = abc(relative(
+        LPA::Percent(50.0),
+        LPA::Auto,
+        LPA::Auto,
+        LPA::Percent(10.0),
+    ));
+    let bb = get(&t, b).dimensions.content;
+    assert_eq!((bb.x, bb.y), (80.0, 10.0));
+    let (t, _, _, b, _) = abc(relative(
+        LPA::Auto,
+        LPA::Auto,
+        LPA::Percent(50.0),
+        LPA::Auto,
+    ));
+    assert_eq!(get(&t, b).dimensions.content.y, 10.0);
+
+    // A definite containing-block height resolves top/bottom.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrap = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            ..sized(100.0)
+        },
+    );
+    let inner = d.el(
+        wrap,
+        "div",
+        relative(LPA::Percent(10.0), LPA::Auto, LPA::Auto, LPA::Percent(25.0)),
+    );
+    let bb = get(&d.layout(), inner).dimensions.content;
+    assert_eq!((bb.x, bb.y), (50.0, 10.0));
+}
+
+#[test]
+fn calc_offsets_resolve_like_other_lengths() {
+    let calc = lode_css::Calc {
+        value: lode_css::Linear {
+            px: 10.0,
+            percent: 50.0,
+        },
+        ..Default::default()
+    };
+    let (t, _, _, b, _) = abc(relative(
+        LPA::Calc(calc),
+        LPA::Auto,
+        LPA::Auto,
+        LPA::Calc(calc),
+    ));
+    let bb = get(&t, b).dimensions.content;
+    // Left: 10 + 50% of 800; top has an indefinite basis and is auto.
+    assert_eq!((bb.x, bb.y), (410.0, 10.0));
+}
+
+#[test]
+fn the_whole_subtree_moves_with_a_relative_box() {
+    let build = |position: Position| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                position,
+                inset: Edges {
+                    top: LPA::Px(13.0),
+                    right: LPA::Auto,
+                    bottom: LPA::Auto,
+                    left: LPA::Px(21.0),
+                },
+                ..block()
+            },
+        );
+        let text_box = d.el(
+            outer,
+            "div",
+            ComputedStyle {
+                padding: Edges::all(LP::Px(3.0)),
+                ..block()
+            },
+        );
+        let p = d.el(
+            text_box,
+            "p",
+            ComputedStyle {
+                text_decorations: vec![deco(true, false, false, Color::BLACK)],
+                ..block()
+            },
+        );
+        d.text(p, "hello world");
+        let after = d.el(body, "div", sized(5.0));
+        (d.layout(), outer, text_box, p, after)
+    };
+    let (moved, outer, text_box, p, after) = build(Position::Relative);
+    let (base, ..) = build(Position::Static);
+    for n in [outer, text_box, p] {
+        let (m, s) = (get(&moved, n), get(&base, n));
+        assert!(approx(
+            m.dimensions.content.x,
+            s.dimensions.content.x + 21.0
+        ));
+        assert!(approx(
+            m.dimensions.content.y,
+            s.dimensions.content.y + 13.0
+        ));
+        assert_eq!(m.dimensions.content.width, s.dimensions.content.width);
+    }
+    let (m, s) = (get(&moved, p), get(&base, p));
+    assert!(!m.lines.is_empty());
+    for (ml, sl) in m.lines.iter().zip(&s.lines) {
+        assert!(approx(ml.rect.x, sl.rect.x + 21.0));
+        assert!(approx(ml.rect.y, sl.rect.y + 13.0));
+        assert!(approx(ml.baseline, sl.baseline + 13.0));
+        for (mf, sf) in ml.fragments.iter().zip(&sl.fragments) {
+            assert!(approx(mf.origin.x, sf.origin.x + 21.0));
+            assert!(approx(mf.origin.y, sf.origin.y + 13.0));
+            assert!(!mf.decorations.is_empty());
+            for (md, sd) in mf.decorations.iter().zip(&sf.decorations) {
+                assert!(approx(md.y, sd.y + 13.0));
+            }
+        }
+    }
+    assert_eq!(
+        get(&moved, after).dimensions.content,
+        get(&base, after).dimensions.content
+    );
+}
+
+#[test]
+fn nested_relative_offsets_accumulate() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        relative(LPA::Px(10.0), LPA::Auto, LPA::Auto, LPA::Px(10.0)),
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        relative(LPA::Px(5.0), LPA::Auto, LPA::Auto, LPA::Px(2.0)),
+    );
+    let t = d.layout();
+    let o = get(&t, outer).dimensions.content;
+    let i = get(&t, inner).dimensions.content;
+    assert_eq!((o.x, o.y), (10.0, 10.0));
+    assert_eq!((i.x, i.y), (12.0, 15.0));
+}
+
+#[test]
+fn a_relative_root_is_offset_too() {
+    let mut d = Doc::new();
+    let root = d.doc.root();
+    let html = d.el(
+        root,
+        "html",
+        relative(LPA::Px(3.0), LPA::Auto, LPA::Auto, LPA::Px(4.0)),
+    );
+    let t = d.layout();
+    let h = get(&t, html).dimensions.content;
+    assert_eq!((h.x, h.y), (4.0, 3.0));
+}
+
+#[test]
+fn huge_and_non_finite_offsets_stay_finite() {
+    for v in [1e30, f32::MAX, f32::INFINITY, f32::NAN, -1e30, f32::MIN] {
+        let (t, _, _, b, c) = abc(relative(LPA::Px(v), LPA::Px(v), LPA::Px(v), LPA::Px(v)));
+        let bb = get(&t, b).dimensions.content;
+        for x in [bb.x, bb.y, bb.width, bb.height] {
+            assert!(x.is_finite() && x.abs() <= 1e9, "{v}: {x}");
+        }
+        assert_eq!(get(&t, c).dimensions.content.y, 30.0);
+        assert!(t.document_height.is_finite());
+    }
+    let calc = lode_css::Calc {
+        value: lode_css::Linear {
+            px: f32::MAX,
+            percent: f32::MAX,
+        },
+        ..Default::default()
+    };
+    let (t, _, _, b, _) = abc(relative(
+        LPA::Calc(calc),
+        LPA::Auto,
+        LPA::Auto,
+        LPA::Calc(calc),
+    ));
+    let bb = get(&t, b).dimensions.content;
+    assert!(bb.x.is_finite() && bb.y.is_finite());
+}
+
+#[test]
+fn deeply_nested_relative_boxes_do_not_overflow_the_stack() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let mut parent = body;
+    let mut last = body;
+    for _ in 0..200 {
+        last = d.el(
+            parent,
+            "div",
+            relative(LPA::Px(1e8), LPA::Auto, LPA::Auto, LPA::Px(1e8)),
+        );
+        parent = last;
+    }
+    let t = d.layout();
+    let b = get(&t, last).dimensions.content;
+    assert!(b.x.is_finite() && b.y.is_finite());
+    assert!(b.x.abs() <= 1e9 && b.y.abs() <= 1e9);
+}
+
+// -------------------------------------------------------------------- overflow
+
+#[test]
+fn overflow_on_the_root_and_body_belongs_to_the_viewport() {
+    let hidden = |s: ComputedStyle| ComputedStyle {
+        overflow: Overflow::Hidden,
+        ..s
+    };
+    // Body only: it propagates and the body box does not clip.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.styles.set(body, hidden(block()));
+    let div = d.el(body, "div", hidden(sized(10.0)));
+    let t = d.layout();
+    assert_eq!(get(&t, body).style.overflow, Overflow::Visible);
+    assert_eq!(get(&t, div).style.overflow, Overflow::Hidden);
+
+    // Root and body: the root's propagates, the body's applies to the body.
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    d.styles.set(html, hidden(block()));
+    d.styles.set(body, hidden(block()));
+    let t = d.layout();
+    assert_eq!(get(&t, html).style.overflow, Overflow::Visible);
+    assert_eq!(get(&t, body).style.overflow, Overflow::Hidden);
+}
+
+#[test]
+fn overflow_does_not_change_layout() {
+    let build = |o: Overflow| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let div = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                overflow: o,
+                ..sized(10.0)
+            },
+        );
+        let big = d.el(div, "div", sized(500.0));
+        let after = d.el(body, "div", sized(1.0));
+        let t = d.layout();
+        (
+            get(&t, div).dimensions,
+            get(&t, big).dimensions,
+            get(&t, after).dimensions,
+        )
+    };
+    assert_eq!(build(Overflow::Visible), build(Overflow::Hidden));
+    assert_eq!(build(Overflow::Visible), build(Overflow::Clip));
 }

@@ -15,8 +15,9 @@ use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::{
     BorderStyle, BoxSizing, Calc, Color, ComputedStyle, Display, Edges, FontStyle,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, StyledDocument, Stylesheet,
-    TextDecoration, TextDecorationLine, Viewport, accumulate_decorations,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
+    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, Viewport,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -450,6 +451,32 @@ fn compute_element(
         Act::Value(Value::Opacity(o)) => clamp_to(*o, 0.0, 1.0),
         Act::Value(_) => 1.0,
     };
+
+    s.position = match act(cascaded, Prop::Position) {
+        Act::Inherit => parent.position,
+        Act::Initial => Position::Static,
+        Act::Value(Value::Position(v)) => *v,
+        Act::Value(_) => Position::Static,
+    };
+    s.overflow = match act(cascaded, Prop::Overflow) {
+        Act::Inherit => parent.overflow,
+        Act::Initial => Overflow::Visible,
+        Act::Value(Value::Overflow(v)) => *v,
+        Act::Value(_) => Overflow::Visible,
+    };
+    for (side, prop) in [
+        (Side::Top, Prop::Top),
+        (Side::Right, Prop::Right),
+        (Side::Bottom, Prop::Bottom),
+        (Side::Left, Prop::Left),
+    ] {
+        *pick(&mut s.inset, side) = match act(cascaded, prop) {
+            Act::Inherit => get(&parent.inset, side),
+            Act::Initial => LengthPercentageAuto::Auto,
+            Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+            Act::Value(_) => LengthPercentageAuto::Auto,
+        };
+    }
 
     s.line_height = match act(cascaded, Prop::LineHeight) {
         Act::Inherit => match pextra.line_height_factor {

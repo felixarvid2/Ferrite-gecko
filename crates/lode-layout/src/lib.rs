@@ -14,8 +14,21 @@
 //! `Calc` resolves against the same basis as a percentage would.
 //! The root's containing block is the viewport (initial containing block).
 //!
-//! Not supported in milestone 1: floats, positioning, `inline-block`, tables,
-//! list markers, overflow and clipping, replaced elements (`<img>`), painting of
+//! Positioning: `position: relative` with `top`/`right`/`bottom`/`left` (CSS 2.1 §9.4.3) offsets
+//! a box and its whole subtree (line boxes, text, decorations) after layout; siblings and the
+//! parent's height are computed from the unshifted position. Only block-level boxes are
+//! offset (a relatively positioned inline element's text is not). `absolute`, `fixed` and `sticky`
+//! compute to `static` (a deliberate deviation: the box stays in normal flow). There is no
+//! z-index: relatively positioned boxes paint in normal tree order (CSS 2.1 Appendix E
+//! would paint them above in-flow non-positioned content).
+//!
+//! Overflow: `overflow` is carried in the computed style and painted as a clip to the padding
+//! box (see lode-paint); layout itself is unaffected, the root's and (for an HTML root) the
+//! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
+//! scrollbars: `scroll` and `auto` behave like `hidden`.
+//!
+//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-block`,
+//! tables, list markers, scrollable overflow, replaced elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
 //! elements are ignored), `vertical-align` other than baseline, bidi and vertical writing modes.
 
@@ -28,7 +41,7 @@ mod whitespace;
 #[cfg(test)]
 mod tests;
 
-use lode_css::{Color, ComputedStyle};
+use lode_css::{Color, ComputedStyle, Overflow};
 use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
@@ -219,12 +232,17 @@ pub(crate) fn layout_with<T: TextSystem>(
             height: Some(viewport.height),
         };
         let engine = BlockLayout { doc, text };
-        engine
+        let mut laid_out = engine
             .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), true)
-            .layout
+            .layout;
+        block::apply_relative(&mut laid_out, cb);
+        laid_out
     });
     let canvas_background = match root.as_mut() {
-        Some(r) => propagate_background(doc, styles, r),
+        Some(r) => {
+            propagate_overflow(doc, styles, r);
+            propagate_background(doc, styles, r)
+        }
         None => Color::WHITE,
     };
     let content_bottom = root.as_ref().map_or(0.0, |r| {
@@ -237,6 +255,30 @@ pub(crate) fn layout_with<T: TextSystem>(
         viewport,
         document_height,
         canvas_background,
+    }
+}
+
+/// CSS Overflow 3 §3.3: the root's `overflow` (else, for an HTML root, the `<body>`'s) belongs
+/// to the viewport, which is the only thing that scrolls here, so the box that supplied it
+/// computes to `visible` in this tree and does not clip.
+fn propagate_overflow(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    root_box: &mut LayoutBox,
+) {
+    if root_box.style.overflow != Overflow::Visible {
+        root_box.style.overflow = Overflow::Visible;
+        return;
+    }
+    if let Some(root) = doc.document_element()
+        && doc.is_element(root, "html")
+        && let Some(body) = doc.body()
+        && styles
+            .get(body)
+            .is_some_and(|s| s.overflow != Overflow::Visible)
+        && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
+    {
+        b.style.overflow = Overflow::Visible;
     }
 }
 

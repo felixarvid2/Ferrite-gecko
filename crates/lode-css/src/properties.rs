@@ -10,8 +10,8 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, TextDecorationLine,
-    WhiteSpace,
+    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, Overflow, Position, TextAlign,
+    TextDecorationLine, WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -67,9 +67,15 @@ pub(crate) enum Prop {
     TextDecorationLine,
     TextDecorationColor,
     Opacity,
+    Position,
+    Top,
+    Right,
+    Bottom,
+    Left,
+    Overflow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Opacity as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Overflow as usize + 1;
 
 impl Prop {
     pub(crate) fn margin(s: Side) -> Prop {
@@ -176,6 +182,8 @@ pub(crate) enum Value {
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
     Opacity(f32),
+    Position(Position),
+    Overflow(Overflow),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -279,6 +287,12 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "opacity" => vec![Prop::Opacity],
+        "position" => vec![Prop::Position],
+        "top" => vec![Prop::Top],
+        "right" => vec![Prop::Right],
+        "bottom" => vec![Prop::Bottom],
+        "left" => vec![Prop::Left],
+        "overflow" => vec![Prop::Overflow],
         _ => return None,
     })
 }
@@ -691,6 +705,31 @@ fn parse_opacity(tok: &Token) -> Option<f32> {
     Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
 }
 
+fn overflow_keyword(tok: &Token) -> Option<Overflow> {
+    Some(match kw(tok)?.as_str() {
+        "visible" => Overflow::Visible,
+        "hidden" | "scroll" | "auto" => Overflow::Hidden,
+        "clip" => Overflow::Clip,
+        _ => return None,
+    })
+}
+
+/// `overflow`: one or two keywords (see [`Overflow`] for how a pair is merged).
+fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
+    match toks {
+        [a] => overflow_keyword(a),
+        [a, b] => {
+            let (a, b) = (overflow_keyword(a)?, overflow_keyword(b)?);
+            Some(match (a, b) {
+                (Overflow::Visible, Overflow::Visible) => Overflow::Visible,
+                (Overflow::Clip, Overflow::Clip) => Overflow::Clip,
+                _ => Overflow::Hidden,
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Parses the value of declaration `name` (lower-case) and expands it to longhands into `out`.
 /// `toks` must contain no whitespace tokens. Returns an error message when the property is
 /// unknown or the value invalid; `out` is only extended on success.
@@ -901,6 +940,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::TextDecorationColor, Value::Color(color));
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
+        "position" => {
+            let v = match kw(one()?)?.as_str() {
+                "static" | "absolute" | "fixed" | "sticky" => Position::Static,
+                "relative" => Position::Relative,
+                _ => return None,
+            };
+            spec(out, Prop::Position, Value::Position(v));
+        }
+        "top" | "right" | "bottom" | "left" => {
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
+        }
+        "overflow" => spec(out, Prop::Overflow, Value::Overflow(parse_overflow(toks)?)),
         _ => return None,
     }
     Some(())

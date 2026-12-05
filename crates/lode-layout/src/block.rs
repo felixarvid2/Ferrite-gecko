@@ -14,7 +14,7 @@
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
 //! margin inside the box.
 
-use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto};
+use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto, Position};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
@@ -275,8 +275,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(boxes) => {
                 for child in boxes {
                     let r = self.layout_block(child, child_cb, cursor, pending, false);
+                    let mut child_box = r.layout;
                     if !r.collapsed_through {
-                        let border_box = r.layout.dimensions.border_box();
+                        let border_box = child_box.dimensions.border_box();
                         if content_y.is_none() {
                             content_y = Some(border_box.y);
                         }
@@ -284,7 +285,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         has_content = true;
                     }
                     pending = r.margin_out;
-                    children.push(r.layout);
+                    // After the flow position was taken: siblings and the parent's height
+                    // do not see the offset.
+                    apply_relative(&mut child_box, child_cb);
+                    children.push(child_box);
                 }
             }
             BoxContent::Inline(items) => {
@@ -369,6 +373,72 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_out,
             collapsed_through: false,
         }
+    }
+}
+
+/// An inset (`top`/`right`/`bottom`/`left`) in px; `None` for `auto`, and for a percentage
+/// (or `calc()` with one) of an indefinite basis, which computes to `auto`.
+fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+    match v {
+        LengthPercentageAuto::Px(px) => Some(finite(px)),
+        LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
+        LengthPercentageAuto::Calc(c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Auto => None,
+    }
+}
+
+/// The offset of a relatively positioned box (CSS 2.1 §9.4.3). `left` and `right` resolve
+/// against the containing block's width, `top` and `bottom` against its height (`auto` when
+/// that is indefinite). Both set: `left` wins (`direction` is always `ltr`) and `top` wins.
+/// Only one set: `right` moves the box by `-right`, `bottom` by `-bottom`.
+fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
+    let axis = |start: LengthPercentageAuto, end: LengthPercentageAuto, base: Option<f32>| match (
+        resolve_inset(start, base),
+        resolve_inset(end, base),
+    ) {
+        (Some(s), _) => s,
+        (None, Some(e)) => -e,
+        (None, None) => 0.0,
+    };
+    (
+        axis(style.inset.left, style.inset.right, Some(cb.width)),
+        axis(style.inset.top, style.inset.bottom, cb.height),
+    )
+}
+
+/// Moves a `position: relative` box with its whole subtree by its offset. A no-op otherwise.
+#[inline(never)]
+pub(crate) fn apply_relative(b: &mut LayoutBox, cb: ContainingBlock) {
+    if b.style.position == Position::Relative {
+        let (dx, dy) = relative_offset(&b.style, cb);
+        if dx != 0.0 || dy != 0.0 {
+            translate(b, dx, dy);
+        }
+    }
+}
+
+/// Translates a box, its descendants, line boxes, text fragments and decorations. Iterative,
+/// so deep trees cannot overflow the stack; coordinates stay finite and clamped.
+fn translate(root: &mut LayoutBox, dx: f32, dy: f32) {
+    let (dx, dy) = (finite(dx), finite(dy));
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        let c = &mut b.dimensions.content;
+        c.x = finite(c.x + dx);
+        c.y = finite(c.y + dy);
+        for line in &mut b.lines {
+            line.rect.x = finite(line.rect.x + dx);
+            line.rect.y = finite(line.rect.y + dy);
+            line.baseline = finite(line.baseline + dy);
+            for f in &mut line.fragments {
+                f.origin.x = finite(f.origin.x + dx);
+                f.origin.y = finite(f.origin.y + dy);
+                for d in &mut f.decorations {
+                    d.y = finite(d.y + dy);
+                }
+            }
+        }
+        stack.extend(b.children.iter_mut());
     }
 }
 
