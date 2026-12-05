@@ -218,7 +218,9 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     let transformed = !style.transform.is_empty();
     g.claims = match flow {
         Flow::Root => false,
-        Flow::Normal | Flow::Flex { .. } => matches!(style.position, Position::Relative | Position::Sticky) || transformed,
+        Flow::Normal | Flow::Flex { .. } => {
+            matches!(style.position, Position::Relative | Position::Sticky) || transformed
+        }
         Flow::Atomic { .. } | Flow::Abs(_) => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
