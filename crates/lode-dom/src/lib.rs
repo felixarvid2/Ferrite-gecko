@@ -114,6 +114,11 @@ pub enum NodeData {
     Element(ElementData),
     Text(String),
     Comment(String),
+    /// A processing instruction (`<?target data?>`). `target` keeps its case.
+    ProcessingInstruction {
+        target: String,
+        data: String,
+    },
 }
 
 /// A node and its tree links.
@@ -266,6 +271,18 @@ impl Document {
     /// Creates a detached comment node.
     pub fn create_comment(&mut self, text: impl Into<String>) -> NodeId {
         self.push(NodeData::Comment(text.into()))
+    }
+
+    /// Creates a detached processing instruction node.
+    pub fn create_processing_instruction(
+        &mut self,
+        target: impl Into<String>,
+        data: impl Into<String>,
+    ) -> NodeId {
+        self.push(NodeData::ProcessingInstruction {
+            target: target.into(),
+            data: data.into(),
+        })
     }
 
     /// Creates a detached doctype node.
@@ -552,6 +569,9 @@ mod tests {
             NodeData::Element(e) => e.name.clone(),
             NodeData::Text(t) => format!("\"{t}\""),
             NodeData::Comment(c) => format!("<!--{c}-->"),
+            NodeData::ProcessingInstruction { target, data } => {
+                format!("<?{target} {data}?>")
+            }
             NodeData::Document => "#document".into(),
             NodeData::Doctype { name, .. } => format!("<!DOCTYPE {name}>"),
         })
@@ -636,6 +656,24 @@ mod tests {
         let mut e = e;
         e.set_attr("Title", "x");
         assert_eq!(e.attr("title"), Some("x"));
+    }
+
+    #[test]
+    fn processing_instruction_node() {
+        let mut d = Document::new();
+        let html = el(&mut d, "html");
+        d.append_child(d.root(), html).unwrap();
+        let pi = d.create_processing_instruction("target", "data");
+        d.append_child(html, pi).unwrap();
+        match d.data(pi) {
+            NodeData::ProcessingInstruction { target, data } => {
+                assert_eq!(target, "target");
+                assert_eq!(data, "data");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(d.text_content(html), "", "a PI is not text");
+        assert_eq!(names(&d, d.descendants(html)), ["html", "<?target data?>"]);
     }
 
     #[test]

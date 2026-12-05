@@ -7,7 +7,8 @@
 //! - `block` and `list-item` generate a block box; a `list-item` also carries its
 //!   marker (see [`crate::list`]). The root element always generates a block box
 //!   (it is blockified).
-//! - Inline elements are flattened: their text becomes inline items styled by
+//! - Inline elements are flattened (their `opacity` is multiplied into the text items they
+//!   contain): their text becomes inline items styled by
 //!   the nearest element; their own boxes (background, border, padding, margin)
 //!   are not represented (milestone-1 simplification).
 //! - `<br>` (with `display: inline`) becomes a forced line break.
@@ -35,7 +36,9 @@ pub const MAX_DEPTH: usize = 256;
 pub(crate) struct BoxNode {
     pub kind: BoxKind,
     pub node: Option<NodeId>,
-    pub style: ComputedStyle,
+    /// Boxed: `ComputedStyle` is large (inline `calc()` data), and box generation recurses
+    /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
+    pub style: Box<ComputedStyle>,
     pub content: BoxContent,
     /// The outside list marker of a `list-item`, if any.
     pub marker: Option<MarkerSpec>,
@@ -50,8 +53,13 @@ pub(crate) enum BoxContent {
 /// One item of an inline formatting context.
 #[derive(Debug)]
 pub(crate) enum InlineItem {
-    /// A text node; `style` carries the inherited properties of its nearest element.
-    Text { node: NodeId, style: ComputedStyle },
+    /// A text node; `style` carries the inherited properties of its nearest element (including
+    /// the propagated text decorations) and, as `opacity`, the product of the opacities of the
+    /// inline elements between the text and its block container.
+    Text {
+        node: NodeId,
+        style: Box<ComputedStyle>,
+    },
     /// A forced line break (`<br>`).
     LineBreak,
 }
@@ -81,11 +89,11 @@ impl Builder<'_> {
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         let mut children = Vec::new();
         let mut counter = ListCounter::for_element(self.doc, self.styles, el);
-        self.collect(el, style, depth, &mut children, &mut counter);
+        self.collect(el, style, 1.0, depth, &mut children, &mut counter);
         BoxNode {
             kind: BoxKind::Block,
             node: Some(el),
-            style: style.clone(),
+            style: boxed_clone(style),
             content: group(children, style, self.doc),
             marker: None,
         }
@@ -96,6 +104,7 @@ impl Builder<'_> {
         &self,
         parent: NodeId,
         style: &ComputedStyle,
+        alpha: f32,
         depth: usize,
         out: &mut Vec<Child>,
         counter: &mut ListCounter,
@@ -107,7 +116,7 @@ impl Builder<'_> {
             match self.doc.data(c) {
                 NodeData::Text(_) => out.push(Child::Inline(InlineItem::Text {
                     node: c,
-                    style: ComputedStyle::inherit_from(style),
+                    style: boxed_text_style(style, alpha),
                 })),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.get(c) else {
@@ -130,13 +139,36 @@ impl Builder<'_> {
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
                         }
-                        Display::Inline => self.collect(c, cs, depth + 1, out, counter),
+                        Display::Inline => {
+                            let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                            self.collect(c, cs, a, depth + 1, out, counter);
+                        }
                     }
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in
+/// this frame and not in the recursive ones.
+#[inline(never)]
+fn boxed_clone(style: &ComputedStyle) -> Box<ComputedStyle> {
+    Box::new(style.clone())
+}
+
+#[inline(never)]
+fn boxed_inherit(style: &ComputedStyle) -> Box<ComputedStyle> {
+    Box::new(ComputedStyle::inherit_from(style))
+}
+
+/// The style of a text item: inherited from its element, with the accumulated inline opacity.
+#[inline(never)]
+fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> Box<ComputedStyle> {
+    let mut s = boxed_inherit(style);
+    s.opacity = alpha;
+    s
 }
 
 /// Turns a mixed child list into block content, wrapping inline runs in
@@ -167,7 +199,7 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
         blocks.push(BoxNode {
             kind: BoxKind::AnonymousBlock,
             node: None,
-            style: ComputedStyle::inherit_from(style),
+            style: boxed_inherit(style),
             content: BoxContent::Inline(items),
             marker: None,
         });

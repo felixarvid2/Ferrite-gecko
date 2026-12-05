@@ -4,11 +4,13 @@
 //! `1.2 * size`), and lines may break after spaces.
 
 use lode_css::{
-    Color, ComputedStyle, Display, Edges, LengthPercentage as LP, LengthPercentageAuto as LPA,
-    LineHeight, StyledDocument, TextAlign, WhiteSpace,
+    BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    LengthPercentageAuto as LPA, LineHeight, StyledDocument, TextAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
-use lode_text::{BreakOpportunity, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun};
+use lode_text::{
+    BreakOpportunity, DecorationMetrics, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun,
+};
 
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
@@ -24,6 +26,14 @@ impl TextSystem for FakeText {
             ascent: 0.8 * size,
             descent: 0.2 * size,
             line_gap: 0.2 * size,
+        }
+    }
+    fn decoration_metrics(&self, _font: FontId, size: f32) -> DecorationMetrics {
+        DecorationMetrics {
+            underline_offset: 0.15 * size,
+            underline_thickness: 0.1 * size,
+            strikeout_offset: -0.3 * size,
+            strikeout_thickness: 0.1 * size,
         }
     }
     fn shape(&self, _font: FontId, size: f32, text: &str) -> ShapedRun {
@@ -1967,4 +1977,526 @@ mod list_markers {
         let t = d.layout();
         assert!(t.document_height.is_finite());
     }
+}
+// ---------- min/max sizes and box-sizing ----------
+
+fn lone_div(style: ComputedStyle) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(body, "div", style);
+    get(&d.layout(), div).clone()
+}
+
+fn w(width: LPA, min: LPA, max: LPA) -> ComputedStyle {
+    ComputedStyle {
+        width,
+        min_width: min,
+        max_width: max,
+        ..block()
+    }
+}
+
+fn hh(height: LPA, min: LPA, max: LPA) -> ComputedStyle {
+    ComputedStyle {
+        height,
+        min_height: min,
+        max_height: max,
+        ..block()
+    }
+}
+
+fn centred(style: ComputedStyle) -> ComputedStyle {
+    ComputedStyle {
+        margin: Edges {
+            left: LPA::Auto,
+            right: LPA::Auto,
+            ..Edges::all(LPA::Px(0.0))
+        },
+        ..style
+    }
+}
+
+#[test]
+fn max_width_limits_width_and_min_width_raises_it() {
+    let b = lone_div(w(LPA::Px(500.0), LPA::Auto, LPA::Px(300.0)));
+    assert_eq!(b.dimensions.content.width, 300.0);
+    // Auto width fills 800 but is capped; margin-right absorbs the rest.
+    let b = lone_div(w(LPA::Auto, LPA::Auto, LPA::Px(300.0)));
+    assert_eq!(b.dimensions.content.width, 300.0);
+    assert_eq!(b.dimensions.margin.right, 500.0);
+    let b = lone_div(w(LPA::Px(100.0), LPA::Px(250.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 250.0);
+    let b = lone_div(w(LPA::Auto, LPA::Px(1000.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 1000.0);
+    // Constraints that do not bite leave the width alone.
+    let b = lone_div(w(LPA::Px(100.0), LPA::Px(50.0), LPA::Px(200.0)));
+    assert_eq!(b.dimensions.content.width, 100.0);
+}
+
+#[test]
+fn min_width_beats_max_width() {
+    let b = lone_div(w(LPA::Auto, LPA::Px(400.0), LPA::Px(100.0)));
+    assert_eq!(b.dimensions.content.width, 400.0);
+    let b = lone_div(w(LPA::Px(50.0), LPA::Px(400.0), LPA::Px(100.0)));
+    assert_eq!(b.dimensions.content.width, 400.0);
+}
+
+#[test]
+fn width_percentages_for_min_and_max() {
+    let b = lone_div(w(LPA::Auto, LPA::Auto, LPA::Percent(25.0)));
+    assert_eq!(b.dimensions.content.width, 200.0);
+    let b = lone_div(w(LPA::Px(10.0), LPA::Percent(50.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 400.0);
+}
+
+#[test]
+fn max_width_with_auto_margins_centres() {
+    let b = lone_div(centred(w(LPA::Auto, LPA::Auto, LPA::Px(200.0))));
+    assert_eq!(b.dimensions.content.width, 200.0);
+    assert_eq!(b.dimensions.content.x, 300.0);
+    assert_eq!(b.dimensions.margin.left, 300.0);
+    assert_eq!(b.dimensions.margin.right, 300.0);
+    // An explicit width capped by max-width centres too.
+    let b = lone_div(centred(w(LPA::Px(700.0), LPA::Auto, LPA::Px(400.0))));
+    assert_eq!(b.dimensions.content.x, 200.0);
+}
+
+#[test]
+fn min_and_max_height_clamp_auto_and_specified_heights() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let auto_min = d.el(body, "div", hh(LPA::Auto, LPA::Px(80.0), LPA::Auto));
+    let fixed_max = d.el(body, "div", hh(LPA::Px(100.0), LPA::Auto, LPA::Px(60.0)));
+    let fixed_min = d.el(body, "div", hh(LPA::Px(10.0), LPA::Px(30.0), LPA::Auto));
+    let both = d.el(body, "div", hh(LPA::Auto, LPA::Px(70.0), LPA::Px(20.0)));
+    let capped = d.el(body, "div", hh(LPA::Auto, LPA::Auto, LPA::Px(15.0)));
+    d.el(capped, "div", sized(50.0));
+    let t = d.layout();
+    assert_eq!(get(&t, auto_min).dimensions.content.height, 80.0);
+    assert_eq!(get(&t, fixed_max).dimensions.content.height, 60.0);
+    assert_eq!(get(&t, fixed_min).dimensions.content.height, 30.0);
+    assert_eq!(get(&t, both).dimensions.content.height, 70.0);
+    assert_eq!(get(&t, capped).dimensions.content.height, 15.0);
+    // Stacked: 80 + 60 + 30 + 70 = 240.
+    assert_eq!(get(&t, capped).dimensions.content.y, 240.0);
+}
+
+#[test]
+fn height_percentages_against_indefinite_height_are_ignored() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // Body has auto height, so its child's percentage min/max are 0 / none.
+    let child = d.el(
+        body,
+        "div",
+        hh(LPA::Px(40.0), LPA::Percent(50.0), LPA::Percent(10.0)),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, child).dimensions.content.height, 40.0);
+
+    // Against a definite height they resolve.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let parent = d.el(body, "div", sized(200.0));
+    let min = d.el(
+        parent,
+        "div",
+        hh(LPA::Px(10.0), LPA::Percent(50.0), LPA::Auto),
+    );
+    let max = d.el(
+        parent,
+        "div",
+        hh(LPA::Px(500.0), LPA::Auto, LPA::Percent(25.0)),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, min).dimensions.content.height, 100.0);
+    assert_eq!(get(&t, max).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn min_height_prevents_collapsing_through() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized(10.0));
+    let empty = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            margin: margins(20.0, 20.0),
+            min_height: LPA::Px(5.0),
+            ..block()
+        },
+    );
+    let last = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    let e = get(&t, empty).dimensions;
+    assert_eq!((e.content.y, e.content.height), (30.0, 5.0));
+    assert_eq!(get(&t, last).dimensions.content.y, 55.0);
+}
+
+#[test]
+fn border_box_width_and_height_subtract_padding_and_border() {
+    let style = ComputedStyle {
+        width: LPA::Px(200.0),
+        height: LPA::Px(100.0),
+        padding: Edges::all(LP::Px(10.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 170.0);
+    assert_eq!(b.dimensions.content.height, 70.0);
+    assert_eq!(b.dimensions.border_box().width, 200.0);
+    assert_eq!(b.dimensions.border_box().height, 100.0);
+}
+
+#[test]
+fn border_box_applies_to_min_and_max() {
+    let base = ComputedStyle {
+        padding: Edges::all(LP::Px(10.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(ComputedStyle {
+        max_width: LPA::Px(130.0),
+        max_height: LPA::Px(60.0),
+        height: LPA::Px(500.0),
+        ..base.clone()
+    });
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.content.height, 30.0);
+    let b = lone_div(ComputedStyle {
+        width: LPA::Px(40.0),
+        min_width: LPA::Px(130.0),
+        min_height: LPA::Px(60.0),
+        ..base
+    });
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.border_box().width, 130.0);
+    assert_eq!(b.dimensions.content.height, 30.0);
+}
+
+#[test]
+fn border_box_smaller_than_padding_and_border_floors_at_zero() {
+    let style = ComputedStyle {
+        width: LPA::Px(10.0),
+        height: LPA::Px(10.0),
+        padding: Edges::all(LP::Px(20.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 0.0);
+    assert_eq!(b.dimensions.content.height, 0.0);
+    assert_eq!(b.dimensions.border_box().width, 50.0);
+    assert_eq!(b.dimensions.border_box().height, 50.0);
+}
+
+#[test]
+fn content_box_ignores_padding_in_sizes() {
+    let style = ComputedStyle {
+        width: LPA::Px(200.0),
+        padding: Edges::all(LP::Px(10.0)),
+        max_width: LPA::Px(150.0),
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 150.0);
+    assert_eq!(b.dimensions.border_box().width, 170.0);
+}
+
+// ---- calc() ----
+
+fn calc_lp(px: f32, percent: f32) -> lode_css::Calc {
+    lode_css::Calc {
+        value: lode_css::Linear { px, percent },
+        ..lode_css::Calc::default()
+    }
+}
+
+#[test]
+fn calc_percent_plus_px_resolves_against_containing_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            // 50% - 100px of the 800px viewport.
+            width: LPA::Calc(calc_lp(-100.0, 50.0)),
+            ..block()
+        },
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        ComputedStyle {
+            // 100% - 20px of the 300px parent content width.
+            width: LPA::Calc(calc_lp(-20.0, 100.0)),
+            padding: Edges {
+                left: LP::Calc(calc_lp(5.0, 10.0)),
+                ..Edges::all(LP::Px(0.0))
+            },
+            margin: Edges {
+                left: LPA::Calc(calc_lp(-10.0, 10.0)),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, outer).dimensions.content.width, 300.0);
+    let dims = get(&t, inner).dimensions;
+    assert_eq!(dims.content.width, 280.0);
+    assert_eq!(dims.padding.left, 35.0);
+    assert_eq!(dims.margin.left, 20.0);
+}
+
+#[test]
+fn calc_min_max_clamp_use_the_layout_basis() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let lin = |px, percent| lode_css::Linear { px, percent };
+    // min(100%, 500px) on an 800px basis, then on a 300px one.
+    let min = lode_css::Calc {
+        value: lin(0.0, 100.0),
+        hi: [Some(lin(500.0, 0.0)), None],
+        ..lode_css::Calc::default()
+    };
+    let wide = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let narrow_parent = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(300.0),
+            ..block()
+        },
+    );
+    let narrow = d.el(
+        narrow_parent,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, wide).dimensions.content.width, 500.0);
+    assert_eq!(get(&t, narrow).dimensions.content.width, 300.0);
+}
+
+#[test]
+fn calc_height_with_percent_is_auto_when_the_basis_is_unknown() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let auto_parent = d.el(body, "div", block());
+    let child = d.el(
+        auto_parent,
+        "div",
+        ComputedStyle {
+            height: LPA::Calc(calc_lp(10.0, 50.0)),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, child).dimensions.content.height, 0.0);
+}
+
+#[test]
+fn calc_extremes_never_produce_non_finite_boxes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let huge = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(calc_lp(f32::MAX, f32::MAX)),
+            margin: Edges::all(LPA::Calc(calc_lp(f32::NAN, f32::INFINITY))),
+            padding: Edges::all(LP::Calc(calc_lp(-1e30, 1e30))),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let dims = get(&t, huge).dimensions;
+    assert!(dims.content.width.is_finite() && dims.content.x.is_finite());
+    assert!(dims.padding.left.is_finite() && dims.margin.top.is_finite());
+}
+
+// ------------------------------------------------- text decoration and opacity
+
+use crate::DecorationKind;
+use lode_css::{TextDecoration, TextDecorationLine};
+
+fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
+    TextDecoration {
+        line: TextDecorationLine {
+            underline: u,
+            overline: o,
+            line_through: l,
+        },
+        color,
+    }
+}
+
+fn first_fragment(b: &LayoutBox) -> &crate::TextFragment {
+    b.lines[0].fragments.first().expect("fragment")
+}
+
+#[test]
+fn decorations_reach_text_of_a_block_and_are_positioned_from_metrics() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let red = Color::rgb(255, 0, 0);
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            text_decorations: vec![deco(true, true, true, red)],
+            ..block()
+        },
+    );
+    d.text(p, "hello");
+    let tree = d.layout();
+    let f = first_fragment(get(&tree, p));
+    assert_eq!(f.decorations.len(), 3);
+    let base = f.origin.y;
+    let find = |k| f.decorations.iter().find(|l| l.kind == k).unwrap();
+    // Fake metrics at 16px: underline top 2.4 below, strike top 4.8 above, ascent 12.8,
+    // thickness 1.6 -> 2 whole px.
+    let u = find(DecorationKind::Underline);
+    assert_eq!(
+        (u.y, u.thickness, u.color),
+        ((base + 2.4).round(), 2.0, red)
+    );
+    let s = find(DecorationKind::LineThrough);
+    assert_eq!((s.y, s.thickness), ((base - 4.8).round(), 2.0));
+    let o = find(DecorationKind::Overline);
+    assert_eq!((o.y, o.thickness), ((base - 12.8).round(), 2.0));
+}
+
+#[test]
+fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let blue = Color::rgb(0, 0, 255);
+    let p = d.el(body, "p", block());
+    d.text(p, "plain ");
+    let span = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(span, "under ");
+    // A descendant whose own line is `none` still carries the ancestor's decoration.
+    let inner = d.el(
+        span,
+        "b",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(inner, "nested");
+    let tree = d.layout();
+    let frags = &get(&tree, p).lines[0].fragments;
+    let with: Vec<(&str, usize)> = frags
+        .iter()
+        .map(|f| (f.text.as_str(), f.decorations.len()))
+        .collect();
+    assert_eq!(with, vec![("plain ", 0), ("under ", 1), ("nested", 1)]);
+    assert!(frags[1].width > 0.0);
+}
+
+#[test]
+fn decoration_thickness_is_at_least_one_pixel_and_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            font_size: 4.0,
+            text_decorations: vec![deco(true, false, false, Color::BLACK)],
+            ..block()
+        },
+    );
+    d.text(p, "tiny");
+    let tree = d.layout();
+    let l = first_fragment(get(&tree, p)).decorations[0];
+    assert_eq!(l.thickness, 1.0);
+    assert_eq!(l.y, l.y.round());
+}
+
+#[test]
+fn undecorated_text_has_no_decorations() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "text");
+    let tree = d.layout();
+    assert!(first_fragment(get(&tree, p)).decorations.is_empty());
+}
+
+#[test]
+fn inline_opacity_multiplies_into_fragments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let outer = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(outer, "b");
+    let inner = d.el(
+        outer,
+        "i",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(inner, "c");
+    let tree = d.layout();
+    let ops: Vec<f32> = get(&tree, p).lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.opacity)
+        .collect();
+    assert_eq!(ops, vec![1.0, 0.5, 0.25]);
+}
+
+#[test]
+fn opacity_zero_keeps_layout() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            opacity: 0.0,
+            ..sized(30.0)
+        },
+    );
+    let b = d.el(body, "div", sized(10.0));
+    let tree = d.layout();
+    assert_eq!(get(&tree, a).dimensions.content.height, 30.0);
+    assert_eq!(get(&tree, b).dimensions.content.y, 30.0);
 }

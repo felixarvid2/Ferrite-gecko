@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use lode_css::{BorderStyle, Color, Edges};
-use lode_layout::{BulletShape, EdgeSizes, ListMarker, Point, Rect};
+use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -39,6 +39,24 @@ pub enum DisplayItem {
         color: Color,
         glyphs: Vec<ShapedGlyph>,
     },
+    /// One text decoration line (a solid rectangle spanning a text fragment). Underlines and
+    /// overlines are emitted before the fragment's text, line-throughs after it.
+    Decoration {
+        kind: DecorationKind,
+        rect: Rect,
+        color: Color,
+    },
+    /// Starts a group painted into an offscreen layer and composited with `opacity`
+    /// (`0.0..1.0`) at the matching [`DisplayItem::PopLayer`]. `bounds` covers everything the
+    /// group paints; the rasterizer allocates no more than `bounds` intersected with the
+    /// visible region. Groups nest. See [`MAX_LAYER_DEPTH`] for the nesting bound.
+    PushLayer {
+        bounds: Rect,
+        opacity: f32,
+    },
+    /// Ends the innermost open [`DisplayItem::PushLayer`]. An unmatched pop is ignored and
+    /// layers still open at the end of the list are closed there.
+    PopLayer,
 }
 
 /// Paint commands in painting order, in document coordinates (px).
@@ -74,20 +92,147 @@ impl Image {
     }
 }
 
+/// Bounding box accumulator for the items of one open layer.
+#[derive(Copy, Clone)]
+struct Extent {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl Extent {
+    fn of(x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Extent> {
+        [x0, y0, x1, y1]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(Extent { x0, y0, x1, y1 })
+    }
+    fn of_rect(r: Rect) -> Option<Extent> {
+        Extent::of(r.x, r.y, r.x + r.width, r.y + r.height)
+    }
+    fn union(self, o: Extent) -> Extent {
+        Extent {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+    fn rect(self) -> Rect {
+        Rect {
+            x: self.x0,
+            y: self.y0,
+            width: self.x1 - self.x0,
+            height: self.y1 - self.y0,
+        }
+    }
+}
+
+/// An opacity made safe for painting: NaN is 1, the rest is clamped to `0..=1`.
+fn sane_opacity(o: f32) -> f32 {
+    if o.is_nan() { 1.0 } else { o.clamp(0.0, 1.0) }
+}
+
+/// `c` with its alpha multiplied by `f` (`0..=1`).
+fn fade(c: Color, f: f32) -> Color {
+    if f >= 1.0 {
+        return c;
+    }
+    Color {
+        a: (f32::from(c.a) * f.max(0.0)).round().clamp(0.0, 255.0) as u8,
+        ..c
+    }
+}
+
+/// Collects display items and tracks the extent of every open layer, so layer bounds cost
+/// O(1) per item however deeply layers nest.
+struct ListBuilder {
+    items: Vec<DisplayItem>,
+    /// Open layers: index of the `PushLayer` item and the extent of what it contains so far.
+    open: Vec<(usize, Option<Extent>)>,
+}
+
+impl ListBuilder {
+    fn push(&mut self, item: DisplayItem, extent: Option<Extent>) {
+        if let (Some(e), Some(top)) = (extent, self.open.last_mut()) {
+            top.1 = Some(top.1.map_or(e, |t| t.union(e)));
+        }
+        self.items.push(item);
+    }
+
+    fn push_layer(&mut self, opacity: f32) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushLayer {
+            bounds: Rect::default(),
+            opacity,
+        });
+    }
+
+    /// Closes the innermost layer; a layer that painted nothing is removed.
+    fn pop_layer(&mut self) {
+        let Some((idx, extent)) = self.open.pop() else {
+            return;
+        };
+        let Some(e) = extent else {
+            self.items.truncate(idx);
+            return;
+        };
+        if let Some(DisplayItem::PushLayer { bounds, .. }) = self.items.get_mut(idx) {
+            *bounds = e.rect();
+        }
+        self.items.push(DisplayItem::PopLayer);
+        if let Some(parent) = self.open.last_mut() {
+            parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
+        }
+    }
+}
+
+enum Work<'a> {
+    Box(&'a lode_layout::LayoutBox),
+    PopLayer,
+}
+
 /// Builds the display list from a layout tree (CSS painting order, simplified:
 /// for each block in tree order: background, border, then its text, then children).
+/// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
+/// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
+/// Text decorations: underline and overline lines precede the fragment's text, line-through
+/// follows it. Inline opacity (`TextFragment::opacity`) is applied to the fragment's own
+/// colours rather than as a group.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    let mut items = Vec::new();
-    let mut stack: Vec<&lode_layout::LayoutBox> = tree.root.iter().collect();
-    while let Some(b) = stack.pop() {
+    let mut out = ListBuilder {
+        items: Vec::new(),
+        open: Vec::new(),
+    };
+    let mut stack: Vec<Work> = tree.root.iter().map(Work::Box).collect();
+    while let Some(work) = stack.pop() {
+        let b = match work {
+            Work::Box(b) => b,
+            Work::PopLayer => {
+                out.pop_layer();
+                continue;
+            }
+        };
+        let opacity = sane_opacity(b.style.opacity);
+        if opacity <= 0.0 {
+            continue;
+        }
+        if opacity < 1.0 {
+            out.push_layer(opacity);
+            stack.push(Work::PopLayer);
+        }
         let rect = b.dimensions.border_box();
         let has_area = rect.width > 0.0 && rect.height > 0.0;
         if has_area && !b.style.background_color.is_transparent() {
-            items.push(DisplayItem::SolidRect {
-                rect,
-                color: b.style.background_color,
-            });
+            out.push(
+                DisplayItem::SolidRect {
+                    rect,
+                    color: b.style.background_color,
+                },
+                Extent::of_rect(rect),
+            );
         }
         let w = b.style.border_width;
         let styles = b.style.border_style;
@@ -98,51 +243,102 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 || solid(w.bottom, styles.bottom)
                 || solid(w.left, styles.left))
         {
-            items.push(DisplayItem::Border {
-                rect,
-                widths: b.dimensions.border,
-                colors: b.style.border_color,
-                styles,
-            });
+            out.push(
+                DisplayItem::Border {
+                    rect,
+                    widths: b.dimensions.border,
+                    colors: b.style.border_color,
+                    styles,
+                },
+                Extent::of_rect(rect),
+            );
         }
         match &b.marker {
             Some(ListMarker::Bullet { shape, rect, color }) => {
-                items.push(DisplayItem::Bullet {
-                    shape: *shape,
-                    rect: *rect,
-                    color: *color,
-                });
+                out.push(
+                    DisplayItem::Bullet {
+                        shape: *shape,
+                        rect: *rect,
+                        color: *color,
+                    },
+                    Extent::of_rect(*rect),
+                );
             }
-            Some(ListMarker::Text(f)) if !f.glyphs.is_empty() => {
-                items.push(DisplayItem::Text {
-                    origin: f.origin,
-                    font: f.font,
-                    font_size: f.font_size,
-                    color: f.color,
-                    glyphs: f.glyphs.clone(),
-                });
-            }
-            _ => {}
+            Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
+            None => {}
         }
         for line in &b.lines {
             for f in &line.fragments {
-                if f.glyphs.is_empty() {
-                    continue;
-                }
-                items.push(DisplayItem::Text {
-                    origin: f.origin,
-                    font: f.font,
-                    font_size: f.font_size,
-                    color: f.color,
-                    glyphs: f.glyphs.clone(),
-                });
+                push_fragment(&mut out, f);
             }
         }
-        stack.extend(b.children.iter().rev());
+        stack.extend(b.children.iter().rev().map(Work::Box));
+    }
+    while !out.open.is_empty() {
+        out.pop_layer();
     }
     DisplayList {
         background: tree.canvas_background,
-        items,
+        items: out.items,
+    }
+}
+
+fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
+    let opacity = sane_opacity(f.opacity);
+    if f.glyphs.is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
+        let color = fade(d.color, opacity);
+        let rect = Rect {
+            x: f.origin.x,
+            y: d.y,
+            width: f.width,
+            height: d.thickness,
+        };
+        if !color.is_transparent() && rect.width > 0.0 && rect.height > 0.0 {
+            out.push(
+                DisplayItem::Decoration {
+                    kind: d.kind,
+                    rect,
+                    color,
+                },
+                Extent::of_rect(rect),
+            );
+        }
+    };
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind != DecorationKind::LineThrough)
+    {
+        decoration(out, d);
+    }
+    let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+    let size = f.font_size;
+    // Generous: glyphs overshoot their advance box a little and rise up to about an em.
+    let extent = Extent::of(
+        f.origin.x - 0.5 * size,
+        f.origin.y - 1.5 * size,
+        f.origin.x + advance + 0.5 * size,
+        f.origin.y + 0.75 * size,
+    );
+    out.push(
+        DisplayItem::Text {
+            origin: f.origin,
+            font: f.font,
+            font_size: f.font_size,
+            color: fade(f.color, opacity),
+            glyphs: f.glyphs.clone(),
+        },
+        extent,
+    );
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind == DecorationKind::LineThrough)
+    {
+        decoration(out, d);
     }
 }
 
@@ -228,6 +424,163 @@ fn draw_border(
             && let Some(path) = polygon(&pts)
         {
             pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, None);
+        }
+    }
+}
+
+/// Offscreen layers nested deeper than this are flattened: the group is painted straight onto
+/// the layer below with every colour's alpha multiplied by the group's opacity. That equals
+/// group compositing wherever the group's own content does not overlap itself; overlapping
+/// content (for example a child over its parent's background) shows through, which is the
+/// documented deviation. Only the nesting depth of real offscreen surfaces is bounded, so
+/// deeply nested opacity costs time linear in the list, not memory per level.
+pub const MAX_LAYER_DEPTH: usize = 32;
+
+/// Upper bound on the pixels of all live offscreen layers (about 512 MiB); a group that would
+/// exceed it is flattened like one nested too deeply.
+const MAX_LAYER_PIXELS: u64 = 1 << 27;
+
+/// An offscreen layer: `ox`, `oy` are its top-left in main-frame device px.
+struct Surface {
+    pm: Pixmap,
+    ox: i32,
+    oy: i32,
+    opacity: f32,
+}
+
+enum Group {
+    Layer,
+    /// Painted straight into the layer below; restores `flat` on exit.
+    Flat(f32),
+    /// Paints nothing (opacity 0 or an empty clip).
+    Skip,
+}
+
+struct LayerStack {
+    surfaces: Vec<Surface>,
+    groups: Vec<Group>,
+    /// Product of the opacities of the flattened groups currently open.
+    flat: f32,
+    skipping: usize,
+    live_pixels: u64,
+}
+
+impl Default for LayerStack {
+    fn default() -> Self {
+        LayerStack {
+            surfaces: Vec::new(),
+            groups: Vec::new(),
+            flat: 1.0,
+            skipping: 0,
+            live_pixels: 0,
+        }
+    }
+}
+
+impl LayerStack {
+    /// The surface to draw on and its origin in main-frame device px.
+    fn target<'a>(&'a mut self, main: &'a mut Pixmap) -> (&'a mut Pixmap, i32, i32) {
+        match self.surfaces.last_mut() {
+            Some(s) => (&mut s.pm, s.ox, s.oy),
+            None => (main, 0, 0),
+        }
+    }
+
+    fn push(&mut self, main: &Pixmap, bounds: Rect, opacity: f32, scale: f32, scroll: (f32, f32)) {
+        let opacity = sane_opacity(opacity);
+        if self.skipping > 0 || opacity <= 0.0 {
+            self.skipping += 1;
+            self.groups.push(Group::Skip);
+            return;
+        }
+        if opacity >= 1.0 {
+            self.groups.push(Group::Flat(self.flat));
+            return;
+        }
+        // Device rectangle of the layer, inside the surface it will be composited onto.
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        let (x0, y0, x1, y1) = if finite {
+            let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+            let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+            (
+                (dx(bounds.x).floor() as i32).max(px0),
+                (dy(bounds.y).floor() as i32).max(py0),
+                (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+                (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+            )
+        } else {
+            (px0, py0, px1, py1)
+        };
+        if x1 <= x0 || y1 <= y0 {
+            self.skipping += 1;
+            self.groups.push(Group::Skip);
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        if let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() {
+            self.live_pixels += pixels;
+            self.surfaces.push(Surface {
+                pm,
+                ox: x0,
+                oy: y0,
+                opacity,
+            });
+            self.groups.push(Group::Layer);
+        } else {
+            self.groups.push(Group::Flat(self.flat));
+            self.flat *= opacity;
+        }
+    }
+
+    /// Closes the innermost group, compositing it if it was an offscreen layer. Returns
+    /// whether there was one.
+    fn pop(&mut self, main: &mut Pixmap) -> bool {
+        match self.groups.pop() {
+            None => false,
+            Some(Group::Skip) => {
+                self.skipping = self.skipping.saturating_sub(1);
+                true
+            }
+            Some(Group::Flat(prev)) => {
+                self.flat = prev;
+                true
+            }
+            Some(Group::Layer) => {
+                if let Some(layer) = self.surfaces.pop() {
+                    self.live_pixels = self
+                        .live_pixels
+                        .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
+                    let (parent, pox, poy) = self.target(main);
+                    let paint = tiny_skia::PixmapPaint {
+                        opacity: layer.opacity,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: tiny_skia::FilterQuality::Nearest,
+                    };
+                    parent.draw_pixmap(
+                        layer.ox - pox,
+                        layer.oy - poy,
+                        layer.pm.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                true
+            }
         }
     }
 }
@@ -342,10 +695,32 @@ pub fn rasterize_viewport(
         sy + pm.height() as f32 / scale,
     );
     let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
+    let base_ts = ts;
+    let mut layers = LayerStack::default();
 
     for item in &list.items {
         match item {
-            DisplayItem::SolidRect { rect, color } => {
+            DisplayItem::PushLayer { bounds, opacity } => {
+                layers.push(&pm, *bounds, *opacity, scale, (sx, sy));
+                continue;
+            }
+            DisplayItem::PopLayer => {
+                layers.pop(&mut pm);
+                continue;
+            }
+            _ => {}
+        }
+        if layers.skipping > 0 {
+            continue;
+        }
+        let flat = layers.flat;
+        let (target, ox, oy) = layers.target(&mut pm);
+        let ts = base_ts.post_translate(-(ox as f32), -(oy as f32));
+        match item {
+            DisplayItem::PushLayer { .. } | DisplayItem::PopLayer => {}
+            DisplayItem::SolidRect { rect, color }
+            | DisplayItem::Decoration { rect, color, .. } => {
+                let color = fade(*color, flat);
                 if color.is_transparent()
                     || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
@@ -354,8 +729,18 @@ pub fn rasterize_viewport(
                 }
                 if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
                 {
-                    pm.fill_rect(r, &paint_for(*color), ts, None);
+                    target.fill_rect(r, &paint_for(color), ts, None);
                 }
+            }
+            DisplayItem::Bullet { shape, rect, color } => {
+                let color = fade(*color, flat);
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                draw_bullet(target, ts, *shape, *rect, color);
             }
             DisplayItem::Border {
                 rect,
@@ -368,16 +753,13 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                draw_border(&mut pm, ts, *rect, *widths, *colors, *styles);
-            }
-            DisplayItem::Bullet { shape, rect, color } => {
-                if color.is_transparent()
-                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
-                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
-                {
-                    continue;
-                }
-                draw_bullet(&mut pm, ts, *shape, *rect, *color);
+                let faded = Edges {
+                    top: fade(colors.top, flat),
+                    right: fade(colors.right, flat),
+                    bottom: fade(colors.bottom, flat),
+                    left: fade(colors.left, flat),
+                };
+                draw_border(target, ts, *rect, *widths, faded, *styles);
             }
             DisplayItem::Text {
                 origin,
@@ -386,6 +768,7 @@ pub fn rasterize_viewport(
                 color,
                 glyphs,
             } => {
+                let color = fade(*color, flat);
                 if color.is_transparent() {
                     continue;
                 }
@@ -395,7 +778,7 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                let paint = paint_for(*color);
+                let paint = paint_for(color);
                 let mut pen = 0.0f32;
                 for g in glyphs {
                     let key = (*font, g.glyph_id, font_size.to_bits());
@@ -405,7 +788,7 @@ pub fn rasterize_viewport(
                     if let Some(path) = path {
                         let x = origin.x + pen + g.x_offset;
                         let y = origin.y - g.y_offset;
-                        pm.fill_path(
+                        target.fill_path(
                             path,
                             &paint,
                             FillRule::Winding,
@@ -418,6 +801,7 @@ pub fn rasterize_viewport(
             }
         }
     }
+    while layers.pop(&mut pm) {}
 
     let mut rgba = Vec::with_capacity(pm.pixels().len() * 4);
     for p in pm.pixels() {
@@ -549,7 +933,7 @@ mod tests {
         LayoutBox {
             kind: BoxKind::Block,
             node: None,
-            style,
+            style: Box::new(style),
             dimensions: Dimensions {
                 content: rect,
                 ..Default::default()
@@ -597,6 +981,8 @@ mod tests {
                 y_offset: 0.0,
             }],
             width: 8.0,
+            decorations: vec![],
+            opacity: 1.0,
         }
     }
 
@@ -628,6 +1014,9 @@ mod tests {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
                 DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::Decoration { .. } => "decoration".into(),
+                DisplayItem::PushLayer { .. } => "push".into(),
+                DisplayItem::PopLayer => "pop".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
             })
             .collect();
@@ -956,6 +1345,460 @@ mod tests {
             }
         }
         assert_eq!(img, rasterize(&l, &f, 200, 100, 1.0));
+    }
+
+    // ---------------------------------------- text decoration and opacity
+
+    use lode_layout::DecorationLine;
+
+    fn decorated_fragment(lines: Vec<DecorationLine>) -> TextFragment {
+        TextFragment {
+            decorations: lines,
+            ..fragment("a")
+        }
+    }
+
+    fn dline(kind: DecorationKind, y: f32, color: Color) -> DecorationLine {
+        DecorationLine {
+            kind,
+            color,
+            y,
+            thickness: 2.0,
+        }
+    }
+
+    fn with_opacity(mut b: LayoutBox, o: f32) -> LayoutBox {
+        b.style.opacity = o;
+        b
+    }
+
+    #[test]
+    fn decorations_surround_text_in_paint_order() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![decorated_fragment(vec![
+                dline(DecorationKind::LineThrough, 15.0, GREEN),
+                dline(DecorationKind::Underline, 22.0, RED),
+                dline(DecorationKind::Overline, 8.0, BLUE),
+            ])],
+        }];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::Decoration { kind, rect, color } => {
+                    format!(
+                        "{kind:?}@{},{},{}x{}/{}",
+                        rect.x, rect.y, rect.width, rect.height, color.r
+                    )
+                }
+                DisplayItem::Text { .. } => "text".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // One line per decoration, spanning the fragment (x 5, width 8); underline and overline
+        // under the text, line-through over it.
+        assert_eq!(
+            kinds,
+            [
+                "Underline@5,22,8x2/255",
+                "Overline@5,8,8x2/0",
+                "text",
+                "LineThrough@5,15,8x2/0",
+            ]
+        );
+    }
+
+    #[test]
+    fn invisible_decorations_and_fragments_are_not_emitted() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut hidden = decorated_fragment(vec![dline(DecorationKind::Underline, 22.0, RED)]);
+        hidden.opacity = 0.0;
+        let transparent = decorated_fragment(vec![dline(
+            DecorationKind::Underline,
+            22.0,
+            Color::TRANSPARENT,
+        )]);
+        let mut empty_width = decorated_fragment(vec![dline(DecorationKind::Underline, 1.0, RED)]);
+        empty_width.width = 0.0;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![hidden, transparent, empty_width],
+        }];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<&str> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::Decoration { .. } => "decoration",
+                DisplayItem::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["text", "text"]);
+    }
+
+    #[test]
+    fn inline_opacity_fades_text_and_decoration_colours() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut f = decorated_fragment(vec![dline(DecorationKind::Underline, 22.0, RED)]);
+        f.opacity = 0.5;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![f],
+        }];
+        let list = build_display_list(&tree(root));
+        match (&list.items[0], &list.items[1]) {
+            (DisplayItem::Decoration { color: d, .. }, DisplayItem::Text { color: t, .. }) => {
+                assert_eq!(d.a, 128);
+                assert_eq!(t.a, 128);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn opacity_wraps_a_box_and_its_subtree_in_a_layer() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut group = with_opacity(lbox(rect(10.0, 10.0, 30.0, 20.0), RED), 0.5);
+        group.children = vec![lbox(rect(20.0, 15.0, 40.0, 40.0), BLUE)];
+        let after = lbox(rect(70.0, 70.0, 5.0, 5.0), GREEN);
+        root.children = vec![group, after];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 5, "{:?}", list.items);
+        // Bounds are the union of everything painted inside the group (not the siblings).
+        assert_eq!(
+            list.items[0],
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 50.0, 45.0),
+                opacity: 0.5
+            }
+        );
+        assert!(matches!(list.items[1], DisplayItem::SolidRect { color, .. } if color == RED));
+        assert!(matches!(list.items[2], DisplayItem::SolidRect { color, .. } if color == BLUE));
+        assert_eq!(list.items[3], DisplayItem::PopLayer);
+        assert!(matches!(list.items[4], DisplayItem::SolidRect { color, .. } if color == GREEN));
+    }
+
+    #[test]
+    fn opacity_zero_paints_nothing_and_full_opacity_makes_no_layer() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut hidden = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.0);
+        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)];
+        let opaque = with_opacity(lbox(rect(20.0, 0.0, 10.0, 10.0), GREEN), 1.0);
+        root.children = vec![hidden, opaque];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 1);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == GREEN));
+        // NaN opacity is treated as 1.
+        let mut nan = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
+        nan.style.opacity = f32::NAN;
+        assert_eq!(build_display_list(&tree(nan)).items.len(), 1);
+    }
+
+    #[test]
+    fn empty_layers_are_dropped_and_nested_bounds_propagate() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let empty = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
+        let mut outer = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
+        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)];
+        root.children = vec![empty, outer];
+        let list = build_display_list(&tree(root));
+        let pushes: Vec<Rect> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::PushLayer { bounds, .. } => Some(*bounds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pushes,
+            [rect(30.0, 40.0, 10.0, 10.0), rect(30.0, 40.0, 10.0, 10.0)]
+        );
+        let pops = list
+            .items
+            .iter()
+            .filter(|i| **i == DisplayItem::PopLayer)
+            .count();
+        assert_eq!(pops, 2);
+    }
+
+    fn pixel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+        a.iter()
+            .zip(&b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn underline_renders_as_a_crisp_line() {
+        let l = list(vec![DisplayItem::Decoration {
+            kind: DecorationKind::Underline,
+            rect: rect(10.0, 20.0, 30.0, 2.0),
+            color: Color::rgb(0, 0, 200),
+        }]);
+        let img = rasterize(&l, &fonts(), 60, 40, 1.0);
+        for x in [10, 25, 39] {
+            assert_eq!(img.pixel(x, 20), [0, 0, 200, 255], "x={x}");
+            assert_eq!(img.pixel(x, 21), [0, 0, 200, 255], "x={x}");
+            assert_eq!(img.pixel(x, 19), [255, 255, 255, 255], "above, x={x}");
+            assert_eq!(img.pixel(x, 22), [255, 255, 255, 255], "below, x={x}");
+        }
+        assert_eq!(img.pixel(9, 20), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(40, 20), [255, 255, 255, 255]);
+    }
+
+    fn red_group(opacity: f32) -> Vec<DisplayItem> {
+        vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ]
+    }
+
+    #[test]
+    fn layer_blends_with_the_backdrop() {
+        let img = rasterize(&list(red_group(0.5)), &fonts(), 40, 40, 1.0);
+        let p = img.pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert_eq!(img.pixel(5, 5), [255, 255, 255, 255]);
+        let p = rasterize(&list(red_group(0.25)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [255, 191, 191, 255]) <= 2, "{p:?}");
+        // Over a coloured backdrop.
+        let mut items = vec![DisplayItem::SolidRect {
+            rect: rect(0.0, 0.0, 40.0, 40.0),
+            color: BLUE,
+        }];
+        items.extend(red_group(0.5));
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [128, 0, 128, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn opacity_one_and_zero_layers() {
+        let p = rasterize(&list(red_group(1.0)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 0, 0, 255]);
+        let p = rasterize(&list(red_group(0.0)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 255, 255, 255]);
+        let p = rasterize(&list(red_group(f32::NAN)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn group_opacity_composites_the_group_once() {
+        // Blue square fully covered by a red one inside a 50% group: the blue must not show
+        // through (that would be per-item opacity).
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: BLUE,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ];
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn nested_layers_multiply() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 40.0, 40.0),
+                opacity: 0.5,
+            },
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: Color::BLACK,
+            },
+            DisplayItem::PopLayer,
+            DisplayItem::PopLayer,
+        ];
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [191, 191, 191, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn layers_respect_scale_scroll_and_clip_to_bounds() {
+        // Scroll moves the layer; a rect larger than the bounds is clipped to them.
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 110.0, 10.0, 10.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(0.0, 100.0, 100.0, 100.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ];
+        let img = rasterize_viewport(
+            &list(items),
+            &fonts(),
+            40,
+            40,
+            2.0,
+            Point { x: 0.0, y: 100.0 },
+        );
+        // Bounds at device (20..40, 20..40).
+        assert!(pixel_diff(img.pixel(30, 30), [255, 128, 128, 255]) <= 2);
+        assert_eq!(img.pixel(10, 10), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(10, 30), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(30, 10), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn layers_outside_the_viewport_and_odd_bounds_are_harmless() {
+        let mut items = Vec::new();
+        for bounds in [
+            rect(1e6, 1e6, 10.0, 10.0),
+            rect(-1e9, -1e9, 2e9, 2e9),
+            rect(f32::NAN, 0.0, 10.0, 10.0),
+            rect(0.0, 0.0, f32::INFINITY, 10.0),
+            rect(5.0, 5.0, -10.0, -10.0),
+        ] {
+            items.push(DisplayItem::PushLayer {
+                bounds,
+                opacity: 0.5,
+            });
+            items.push(DisplayItem::SolidRect {
+                rect: rect(0.0, 0.0, 5.0, 5.0),
+                color: RED,
+            });
+            items.push(DisplayItem::PopLayer);
+        }
+        // Unmatched pop and unclosed push.
+        items.insert(0, DisplayItem::PopLayer);
+        items.push(DisplayItem::PushLayer {
+            bounds: rect(0.0, 0.0, 10.0, 10.0),
+            opacity: 0.5,
+        });
+        items.push(DisplayItem::SolidRect {
+            rect: rect(30.0, 30.0, 5.0, 5.0),
+            color: BLUE,
+        });
+        let img = rasterize(&list(items), &fonts(), 40, 40, 1.0);
+        assert_eq!((img.width, img.height), (40, 40));
+        // The unclosed layer was clipped to its bounds, so the blue square (outside) is gone.
+        assert_eq!(img.pixel(32, 32), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn deeply_nested_layers_are_flattened_without_blowup() {
+        // 100k nested 99% groups around one black rect: far beyond MAX_LAYER_DEPTH.
+        let n = 100_000;
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 200.0, 200.0),
+                opacity: 0.99,
+            });
+        }
+        items.push(DisplayItem::SolidRect {
+            rect: rect(10.0, 10.0, 20.0, 20.0),
+            color: Color::BLACK,
+        });
+        items.extend(std::iter::repeat_n(DisplayItem::PopLayer, n));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        // 0.99^100000 is 0: the flattened levels fade the rect out completely, leaving the
+        // white backdrop (no panic, no stack or memory blow-up).
+        let p = img.pixel(20, 20);
+        assert_eq!(p[3], 255);
+        assert!(p[0] >= 200, "{p:?}");
+        // Around the bound, real layers and flattened ones agree to within rounding.
+        let mk = |depth: usize| {
+            let mut items = Vec::new();
+            for _ in 0..depth {
+                items.push(DisplayItem::PushLayer {
+                    bounds: rect(0.0, 0.0, 40.0, 40.0),
+                    opacity: 0.9,
+                });
+            }
+            items.push(DisplayItem::SolidRect {
+                rect: rect(0.0, 0.0, 40.0, 40.0),
+                color: Color::BLACK,
+            });
+            items.extend(std::iter::repeat_n(DisplayItem::PopLayer, depth));
+            rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20)
+        };
+        let expected = |depth: i32| (255.0 * (1.0 - 0.9f32.powi(depth))).round() as i32;
+        for depth in [1usize, 5, 32, 33, 40, 100] {
+            let got = i32::from(mk(depth)[0]);
+            // A stack of real layers rounds to 8 bits at every level; allow a few levels.
+            assert!(
+                (got - expected(depth as i32)).abs() <= depth.min(32) as i32 + 1,
+                "depth {depth}: {got} vs {}",
+                expected(depth as i32)
+            );
+        }
+    }
+
+    #[test]
+    fn deeply_nested_opacity_boxes_build_and_render() {
+        let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
+        for _ in 0..30_000 {
+            let mut p = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.999);
+            p.children = vec![b];
+            b = p;
+        }
+        let t = tree(b);
+        let l = build_display_list(&t);
+        assert_eq!(l.items.len(), 30_001 + 2 * 30_000);
+        let img = rasterize(&l, &fonts(), 20, 20, 1.0);
+        assert_eq!(img.pixel(5, 5)[3], 255);
+        std::mem::forget(t);
+    }
+
+    #[test]
+    fn huge_page_with_an_opacity_group_only_paints_the_viewport() {
+        let mut root = lbox(rect(0.0, 0.0, 1000.0, 5_000_000.0), Color::TRANSPARENT);
+        let mut group = with_opacity(lbox(rect(0.0, 0.0, 1000.0, 5_000_000.0), RED), 0.5);
+        group.children = (0..20_000)
+            .map(|i| lbox(rect(0.0, i as f32 * 250.0, 1000.0, 100.0), BLUE))
+            .collect();
+        root.children = vec![group];
+        let l = build_display_list(&tree(root));
+        // The layer is 5e6 px tall, but the rasterizer only allocates the visible part.
+        let img = rasterize_viewport(
+            &l,
+            &fonts(),
+            300,
+            300,
+            1.0,
+            Point {
+                x: 0.0,
+                y: 2_500_000.0,
+            },
+        );
+        assert_eq!((img.width, img.height), (300, 300));
+        let p = img.pixel(10, 50);
+        assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        let p = img.pixel(10, 150);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
     }
 
     fn bullet_list(shape: BulletShape) -> DisplayList {
