@@ -432,5 +432,9 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
 - [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
+- [ ] (claimed: claude) Block formatting contexts for margin collapsing: boxes with `overflow`
+  other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
+  cells, absolutely positioned and transformed/filtered boxes establish a BFC, so their margins
+  do not collapse with their children's (CSS 2.1 §8.3.1, CSS Display 3).
 - [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
   widths and backgrounds, borders and padding on rows and row groups.
