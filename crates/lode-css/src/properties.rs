@@ -12,7 +12,8 @@ use crate::values::{
 };
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, Visibility, WhiteSpace,
+    Overflow, Position, TextAlign, TextAlignLast, TextDecorationLine, TextTransform, Visibility,
+    WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub(crate) enum Prop {
     FontFamily,
     LineHeight,
     TextAlign,
+    TextAlignLast,
     WhiteSpace,
     ListStyleType,
     ListStylePosition,
@@ -152,6 +154,7 @@ impl Prop {
                 | Prop::FontFamily
                 | Prop::LineHeight
                 | Prop::TextAlign
+                | Prop::TextAlignLast
                 | Prop::WhiteSpace
                 | Prop::TextTransform
                 | Prop::LetterSpacing
@@ -208,6 +211,7 @@ pub(crate) enum Value {
     FontFamily(GenericFamily),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    TextAlignLast(TextAlignLast),
     WhiteSpace(WhiteSpace),
     Visibility(Visibility),
     ListStyleType(ListStyleType),
@@ -340,6 +344,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
+        "text-align-last" => vec![Prop::TextAlignLast],
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
         "text-transform" => vec![Prop::TextTransform],
@@ -1258,12 +1263,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         ),
         "text-align" => {
             let a = match kw(one()?)?.as_str() {
-                "left" | "start" | "justify" => TextAlign::Left,
+                "left" | "start" => TextAlign::Left,
                 "right" | "end" => TextAlign::Right,
                 "center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
                 _ => return None,
             };
             spec(out, Prop::TextAlign, Value::TextAlign(a));
+        }
+        "text-align-last" => {
+            let a = match kw(one()?)?.as_str() {
+                "auto" => TextAlignLast::Auto,
+                "left" | "start" => TextAlignLast::Left,
+                "right" | "end" => TextAlignLast::Right,
+                "center" => TextAlignLast::Center,
+                "justify" => TextAlignLast::Justify,
+                _ => return None,
+            };
+            spec(out, Prop::TextAlignLast, Value::TextAlignLast(a));
         }
         "white-space" => {
             let w = match kw(one()?)?.as_str() {

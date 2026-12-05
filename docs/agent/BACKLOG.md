@@ -156,8 +156,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   including the stacking contexts that `opacity < 1` creates.
 - [ ] `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
   `visible`/`clip` computed-value rules); clip each axis independently.
-- [ ] `text-align: justify` (distribute space between words on all lines but the last, and before
-  forced breaks).
+- [x] `text-align: justify` (distribute space between words on all lines but the last, and before
+  forced breaks). Done: `TextAlign::Justify` and an inherited `text-align-last` (`auto | start |
+  end | left | right | center | justify`). Soft-wrapped lines widen the glyph advance of each U+0020 /
+  U+00A0 cluster by an equal share of the free space (also preserved `pre-wrap` spaces, not hanging
+  trailing ones), so painting, decorations and inline element backgrounds follow; the last line and
+  lines before a forced break use `text-align-last` (`auto`: start). Overflowing lines and lines
+  without a separator stay start-aligned. Not done: `justify-all`, `match-parent`, other
+  word-separator characters, inter-character justification.
 
 ## Paint, part 2
 

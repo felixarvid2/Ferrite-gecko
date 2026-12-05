@@ -109,7 +109,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
     unconditional (spec: conditional), tab stops are counted in characters, and `tab-size`,
-    `overflow-wrap` and `word-break` are not supported. `justify` computes as `left`.
+    `overflow-wrap` and `word-break` are not supported.
+  - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
+    excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
+    `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
