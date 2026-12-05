@@ -174,7 +174,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -281,14 +281,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats, `sticky` positioning.
+- Not supported: floats.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: `sticky` computes to `static`
-  (**Planned**); only block-level boxes are offset (a relatively
+  layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
   positioned inline element or `inline-block` is not offset itself; it moves with a relatively
   positioned block ancestor).
+- `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
+  stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
+  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box with
+  zero scroll, inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
+  when over-constrained) without leaving the parent's content box (margin box). Deviations: block-level
+  boxes only (an inline element or `inline-block` is not moved); `View` rebuilds the display list
+  and hit map from a copy of the layout tree on every scroll change of a page with sticky boxes
+  (cost linear in the page); `direction` is always `ltr`.
 - `position: absolute` and `fixed`: **Implemented** (part 1). Out-of-flow boxes (display blockified)
   leave normal flow and are laid out against the padding box of the nearest positioned ancestor
   (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7

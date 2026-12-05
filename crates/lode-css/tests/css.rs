@@ -2173,12 +2173,12 @@ fn position_relative_and_offsets_parse() {
 }
 
 #[test]
-fn sticky_and_static_compute_to_static_without_diagnostics() {
-    for v in ["sticky", "static"] {
+fn sticky_and_static_compute_without_diagnostics() {
+    for (v, want) in [("sticky", Position::Sticky), ("static", Position::Static)] {
         let css = format!("div {{ position: relative }} div {{ position: {v} }}");
         let sheet = author(&css);
         assert!(sheet.diagnostics().is_empty(), "{v}");
-        assert_eq!(one_div_style(&css).position, Position::Static, "{v}");
+        assert_eq!(one_div_style(&css).position, want, "{v}");
     }
     assert!(!author("div { position: bogus }").diagnostics().is_empty());
 }
@@ -2812,7 +2812,7 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(!red("(display: grid)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
-    assert!(!red("(position: sticky)"));
+    assert!(red("(position: sticky)"));
     assert!(red("(--custom: whatever)"));
     assert!(red("not (display: masonry)"));
     assert!(red("(color: green) and (margin: 1px 2px)"));

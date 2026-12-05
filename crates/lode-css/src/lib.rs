@@ -359,8 +359,8 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `position`. `sticky` is parsed but computes to `Static` (documented deviation: sticky
-/// positioning is not implemented, so such boxes stay in normal flow). `absolute` and `fixed`
+/// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
+/// for the current scroll position is applied by `lode_layout::apply_sticky`. `absolute` and `fixed`
 /// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
 /// like `absolute` against the initial containing block and scrolls with the page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -368,6 +368,7 @@ pub enum Position {
     #[default]
     Static,
     Relative,
+    Sticky,
     Absolute,
     Fixed,
 }
@@ -722,12 +723,12 @@ pub struct ComputedStyle {
     pub text_decorations: Vec<TextDecoration>,
     /// `0.0..=1.0` (not inherited).
     pub opacity: f32,
-    /// `static` or `relative` (not inherited).
+    /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
-    /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
+    /// `top`/`right`/`bottom`/`left`, used when `position` is not `Static` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
     /// `flex-direction` (not inherited; only used by flex containers). There is no `flex-wrap`

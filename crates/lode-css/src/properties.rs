@@ -1343,26 +1343,23 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables) and `outline-style: auto`.
-const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
-    (
-        "display",
-        &[
-            "grid",
-            "inline-grid",
-            "table",
-            "inline-table",
-            "table-row",
-            "table-cell",
-            "table-row-group",
-            "table-header-group",
-            "table-footer-group",
-            "table-column",
-            "table-column-group",
-            "table-caption",
-        ],
-    ),
-    ("position", &["sticky"]),
-];
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[(
+    "display",
+    &[
+        "grid",
+        "inline-grid",
+        "table",
+        "inline-table",
+        "table-row",
+        "table-cell",
+        "table-row-group",
+        "table-header-group",
+        "table-footer-group",
+        "table-column",
+        "table-column-group",
+        "table-caption",
+    ],
+)];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
 /// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
@@ -1772,7 +1769,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
-                "static" | "sticky" => Position::Static,
+                "static" => Position::Static,
+                "sticky" => Position::Sticky,
                 "relative" => Position::Relative,
                 "absolute" => Position::Absolute,
                 "fixed" => Position::Fixed,

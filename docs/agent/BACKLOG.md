@@ -178,7 +178,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   or inline lines), min/max sizes; appended to the containing block's `children` (paint after its
   in-flow content, clipped by its `overflow` and its ancestors' only, §11.1.1). `fixed` is
   absolute against the initial containing block and scrolls with the page; at most 10 000
-  out-of-flow boxes per document; `sticky` unchanged. `@supports (position: absolute | fixed)` is
+  out-of-flow boxes per document; `sticky` followed later. `@supports (position: absolute | fixed)` is
   true now.
 - [x] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates. Done: `z-index: auto | <integer>`
@@ -295,8 +295,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   §17.5.2.2), with `border-spacing`.
 - [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
   resolution), `caption-side`, `vertical-align` in cells.
-- [ ] (claimed: claude) `position: sticky` (offset within the scrollport and the containing block, painted at the
-  sticky position for the current scroll offset).
+- [x] `position: sticky` (offset within the scrollport and the containing block, painted at the
+  sticky position for the current scroll offset). Done: layout places the box in flow like
+  `relative` and makes it a containing block and a stacking context; `lode_layout::apply_sticky`
+  clones the tree and moves each sticky box (outermost first) for a scroll offset, using the
+  viewport, or the padding box of an `overflow: hidden | scroll | auto` ancestor (zero scroll),
+  as scrollport. `top`/`bottom` (`left`/`right`) inset the view rectangle (start edge wins), the
+  margin box stays in the parent's content box. `View` rebuilds display list, index and hit map
+  from the moved tree on scroll, resize and load (only for pages with sticky boxes), so paint and
+  `hit_test` agree. Block-level boxes only; `@supports (position: sticky)` is true.
 
 ## Platform, part 3
 

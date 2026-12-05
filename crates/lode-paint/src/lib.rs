@@ -676,11 +676,13 @@ enum Work<'a> {
     PopClip,
 }
 
-/// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, or any box
-/// with `opacity < 1` or a `transform` other than `none` (CSS Transforms 1 §3).
+/// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
+/// `position: sticky` box (CSS Positioned Layout 3 §3.4), or any box with `opacity < 1` or a
+/// `transform` other than `none` (CSS Transforms 1 §3).
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
+        || b.style.position == lode_css::Position::Sticky
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
 }
 

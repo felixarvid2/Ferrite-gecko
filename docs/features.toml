@@ -148,7 +148,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, sticky) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid) are false"
 
 [[category.feature]]
 name = "`@layer`"
@@ -215,8 +215,8 @@ demo = "layout"
 
 [[category.feature]]
 name = "`position: sticky`"
-status = "planned"
-note = "Computes to `static`"
+status = "supported"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor with zero scroll) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
