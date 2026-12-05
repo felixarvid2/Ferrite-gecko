@@ -43,7 +43,7 @@
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use lode_css::{
@@ -53,7 +53,8 @@ use lode_css::{
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::list::{ListCounter, MarkerSpec, marker_spec, parse_html_int};
+use crate::counters::Counters;
+use crate::list::{MarkerSpec, list_info, marker_spec};
 use crate::whitespace::is_collapsible_ws;
 
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
@@ -158,16 +159,38 @@ pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxN
     if style.display == Display::None {
         return None;
     }
-    let builder = Builder { doc, styles };
+    let builder = Builder {
+        doc,
+        styles,
+        counters: RefCell::new(Counters::new()),
+    };
+    builder.enter(root, style);
     Some(builder.block(root, style, 1))
 }
 
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyledDocument,
+    /// Counter and quote state. Boxes are generated in tree order exactly once, which is the
+    /// order counters are defined in (see [`crate::counters`]).
+    counters: RefCell<Counters>,
 }
 
 impl Builder<'_> {
+    /// Applies the counter properties of an element that generates a box (before its
+    /// `::before` and its children) and returns its `list-item` counter, the number of its
+    /// marker.
+    #[inline(never)]
+    fn enter(&self, el: NodeId, style: &ComputedStyle) -> i32 {
+        let info = list_info(self.doc, self.styles, el, style.display);
+        self.counters.borrow_mut().apply(
+            &style.counter_reset,
+            &style.counter_increment,
+            &style.counter_set,
+            &info,
+        )
+    }
+
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         self.container(BoxKind::Block, el, style, depth)
     }
@@ -187,8 +210,7 @@ impl Builder<'_> {
             _ => {}
         }
         let mut children = Vec::new();
-        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
-        self.collect(el, style, 1.0, depth, &mut children, &mut counter);
+        self.collect(el, style, 1.0, depth, &mut children);
         let (content, abs) = group(children, style, self.doc);
         BoxNode {
             kind,
@@ -240,8 +262,8 @@ impl Builder<'_> {
     ) -> BoxNode {
         let mut items = Vec::new();
         let mut abs: Vec<AbsChild> = Vec::new();
-        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
         if depth < MAX_DEPTH {
+            self.counters.borrow_mut().enter_frame();
             let mut run: Vec<InlineItem> = Vec::new();
             self.flex_generated(el, PseudoElement::Before, style, &mut run, &mut items);
             for c in self.doc.children(el) {
@@ -260,7 +282,8 @@ impl Builder<'_> {
                         {
                             continue;
                         }
-                        let b = self.flex_item(c, cs, &mut counter, depth + 1);
+                        let n = self.enter(c, cs);
+                        let b = self.flex_item(c, cs, n, depth + 1);
                         if is_out_of_flow(cs) {
                             // CSS Flexbox §4.1: not a flex item. Its static position is the
                             // start of the container's content box (anchor 0).
@@ -275,6 +298,7 @@ impl Builder<'_> {
             }
             flush_anonymous(&mut run, &mut items, style, self.doc);
             self.flex_generated(el, PseudoElement::After, style, &mut run, &mut items);
+            self.counters.borrow_mut().exit_frame();
         }
         BoxNode {
             kind,
@@ -336,13 +360,7 @@ impl Builder<'_> {
 
     /// One element flex item: its `display` blockified (CSS Display 3 §2.7).
     #[inline(never)]
-    fn flex_item(
-        &self,
-        c: NodeId,
-        cs: &ComputedStyle,
-        counter: &mut ListCounter,
-        depth: usize,
-    ) -> BoxNode {
+    fn flex_item(&self, c: NodeId, cs: &ComputedStyle, ordinal: i32, depth: usize) -> BoxNode {
         let mut item_style = boxed_clone(cs);
         item_style.display = match cs.display {
             Display::Inline | Display::InlineBlock => Display::Block,
@@ -360,11 +378,7 @@ impl Builder<'_> {
         };
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
         if cs.display == Display::ListItem {
-            let value = match self.doc.data(c) {
-                NodeData::Element(e) if e.name == "li" => e.attr("value").and_then(parse_html_int),
-                _ => None,
-            };
-            b.marker = marker_spec(cs.list_style_type, counter.next_value(value));
+            b.marker = marker_spec(cs.list_style_type, ordinal);
         }
         b
     }
@@ -398,11 +412,11 @@ impl Builder<'_> {
         alpha: f32,
         depth: usize,
         out: &mut Vec<Child>,
-        counter: &mut ListCounter,
     ) {
         if depth >= MAX_DEPTH {
             return;
         }
+        self.counters.borrow_mut().enter_frame();
         self.generated(parent, PseudoElement::Before, style, alpha, out);
         for c in self.doc.children(parent) {
             match self.doc.data(c) {
@@ -415,6 +429,10 @@ impl Builder<'_> {
                     let Some(cs) = self.styles.get(c) else {
                         continue;
                     };
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    let ordinal = self.enter(c, cs);
                     match cs.display {
                         Display::None => {}
                         Display::Block => {
@@ -426,12 +444,8 @@ impl Builder<'_> {
                             });
                         }
                         Display::ListItem => {
-                            let value = (e.name == "li")
-                                .then(|| e.attr("value").and_then(parse_html_int))
-                                .flatten();
-                            let n = counter.next_value(value);
                             let mut b = self.block(c, cs, depth + 1);
-                            b.marker = marker_spec(cs.list_style_type, n);
+                            b.marker = marker_spec(cs.list_style_type, ordinal);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
@@ -447,7 +461,7 @@ impl Builder<'_> {
                             if boxed {
                                 out.push(Child::Inline(open_item(c, cs, a)));
                             }
-                            self.collect(c, cs, a, depth + 1, out, counter);
+                            self.collect(c, cs, a, depth + 1, out);
                             if boxed {
                                 out.push(Child::Inline(InlineItem::Close));
                             }
@@ -480,6 +494,7 @@ impl Builder<'_> {
             }
         }
         self.generated(parent, PseudoElement::After, style, alpha, out);
+        self.counters.borrow_mut().exit_frame();
     }
 
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.
@@ -495,13 +510,30 @@ impl Builder<'_> {
         let Some(ps) = self.styles.pseudo(el, which) else {
             return;
         };
-        let Some(text) = ps.content.as_ref() else {
+        let Some(items) = ps.content.as_ref() else {
             return;
         };
         // `<br>` has no content to put the box in.
-        if self.doc.element(el).is_some_and(|e| e.name == "br") {
+        let element = self.doc.element(el);
+        if ps.display == Display::None || element.is_some_and(|e| e.name == "br") {
             return;
         }
+        // The pseudo-element is a box in tree order: its counter properties apply, then its
+        // content is evaluated against the counters and quote depth at this point.
+        let text: Arc<str> = {
+            let mut state = self.counters.borrow_mut();
+            let info = crate::counters::ListInfo {
+                item: ps.display == Display::ListItem,
+                ..Default::default()
+            };
+            state.apply(
+                &ps.counter_reset,
+                &ps.counter_increment,
+                &ps.counter_set,
+                &info,
+            );
+            Arc::from(state.render(items, &ps.quotes, |n| element.and_then(|e| e.attr(n))))
+        };
         let run = |opacity: f32| -> Vec<Child> {
             if text.is_empty() {
                 return Vec::new();

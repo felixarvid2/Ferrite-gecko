@@ -57,6 +57,7 @@
 
 mod block;
 mod box_gen;
+mod counters;
 mod flex;
 mod inline;
 mod intrinsic;

@@ -95,18 +95,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
-    `content: normal | none | <string>+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
+    `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
+    no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
     **Implemented** (partial). They parse only at the end of a complex selector (not inside
     `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
     rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
-    when `content` is a string (an empty one counts) and `display` is not `none`; it inherits from
+    when `content` is not `normal` / `none` (an empty string counts) and `display` is not `none`; it inherits from
     its originating element and is the first (`::before`) or last (`::after`) child, inline,
     `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
-    pseudo styles from `StyledDocument::pseudo`). `counter()`, `attr()`, `url()`, quotes,
+    pseudo styles from `StyledDocument::pseudo`). `url()`, `attr()` with a type or fallback,
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
-    strings are cut) and 4 MiB of generated text per document (later pseudo-elements generate no
-    box). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -255,10 +256,36 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
   decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
   `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
-  laid out as outside). `list-style-image` is not supported.
+  laid out as outside). `list-style-image` is not supported. The markers are the value of the
+  implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
+  list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
+  interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
+  by `::before` / `::after` increments the counter but has no marker.
+- CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
+  `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
+  64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
+  `counters()` in `content` with the supported `list-style-type`s as counter styles (`disc`,
+  `circle` and `square` give •, ◦, ▪; `none` gives nothing; negative values and values outside
+  the alphabetic and roman ranges fall back to decimal), `attr(<name>)` (string form: the
+  originating element's attribute, empty when missing), `open-quote`, `close-quote`,
+  `no-open-quote`, `no-close-quote` and `quotes: auto | none | [<string> <string>]+` (inherited;
+  `auto` is the English “ ” ‘ ’, the language is not consulted; deeper levels reuse the last
+  pair; `close-quote` at depth 0 generates nothing). `<q>` generates quotes through the
+  user-agent sheet. Counters are computed in box generation, not in the cascade: they depend on
+  the tree order of elements that generate boxes (`display: none` subtrees, and the
+  pseudo-elements of `display: none` elements, neither reset nor increment), which the cascade
+  does not know, and generation is already the single document-order walk. A counter lives in
+  its parent's child list (the element, later siblings, their descendants, and the parent's
+  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
+  supported: `reversed()`, `attr()` with a type or fallback, custom `@counter-style`, other
+  counter styles (e.g. `lower-greek`), and counters on elements deeper than the 256-level box
+  generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
+  items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
+  most 256 nested counters (one per frame), 4 MiB of computed generated text per document
+  (later computed items generate nothing).
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
-  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
-  fresh list counter. `inline-grid` still computes as inline.
+  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
+  shares the counters in scope (CSS counters scope like any other box). `inline-grid` still computes as inline.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
