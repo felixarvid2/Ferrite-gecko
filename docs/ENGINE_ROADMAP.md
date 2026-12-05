@@ -361,6 +361,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
   box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
   inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
+- `text-shadow` (`none | [<color>? && <length>{2,3}]#`, inherited, colour defaulting to
+  `currentcolor`, `calc()` and all supported units): **Implemented**. Each layer paints the glyphs
+  and the decoration lines (underline, overline, line-through) of the fragment, moved by the offset
+  and blurred like `box-shadow` (three box blurs approximating a Gaussian of standard deviation
+  `blur / 2`), below the text and its underlines and overlines, the first layer on top; the
+  ellipsis of `text-overflow` has its own shadow from the block's `text-shadow`. Culling, layer and
+  transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
+  at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
+  painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
+  **Deviations:** the box blur is an approximation; `::first-line` / `::first-letter` do not exist
+  here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. Decoration styles other than solid are painted

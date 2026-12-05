@@ -253,6 +253,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 glyphs: shaped.glyphs,
                 width,
                 decorations: Vec::new(),
+                shadows: style.text_shadow.clone(),
                 opacity: 1.0,
                 visible: style.visibility == lode_css::Visibility::Visible,
             }))

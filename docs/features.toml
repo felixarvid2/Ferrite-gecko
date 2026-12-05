@@ -369,6 +369,12 @@ note = "Blur is three box passes approximating a Gaussian, capped at 100px; at m
 demo = "paint"
 
 [[category.feature]]
+name = "`text-shadow` (offset, blur, colour, several layers)"
+status = "supported"
+note = "Inherited; covers underlines and the ellipsis; blur capped at 100px, at most 16 layers"
+demo = "paint"
+
+[[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
 note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No repeating/radial/conic gradients, url() images or background-size/position/repeat/origin/clip; not painted on inline elements"

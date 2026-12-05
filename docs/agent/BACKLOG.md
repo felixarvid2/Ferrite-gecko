@@ -365,8 +365,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
   bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
   layout, paint and hit testing.
-- [ ] (claimed: claude) `text-shadow` (one or more shadows with offset, blur and colour, painted
+- [x] `text-shadow` (one or more shadows with offset, blur and colour, painted
   below the text and its decorations; blur capped like `box-shadow`).
+  Done: `text-shadow: none | [<color>? && <length>{2,3}]#` in `lode-css` (inherited, `currentcolor` kept
+  symbolic, negative blur / spread / `inset` / percentages invalid, at most `MAX_BOX_SHADOWS` layers,
+  `@supports` reports it). Layout copies the style's shadows into each `TextFragment` (also the ellipsis
+  and list marker text); `lode-paint` emits one `DisplayItem::TextShadow` per layer below the fragment's
+  underlines and text, last layer first, holding the glyphs and all decoration lines, and rasterizes it
+  into a blurred alpha mask bounded by `MAX_SHADOW_PIXELS`. `text_shadow_bounds` (offset and blur reach)
+  feeds the layer bounds and `DisplayIndex` culling. Not supported: shadows on `::first-letter`, shadow
+  on synthetic italic (added by the italic task, if it lands first the shadow follows the upright glyphs).
 - [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
   `auto && <ratio>`), with min/max clamping.
 - [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
