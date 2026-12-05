@@ -249,6 +249,22 @@ pub enum TextAlignLast {
     Justify,
 }
 
+/// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
+/// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
+/// box when positive and lowering it when negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    Length(LengthPercentage),
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BoxSizing {
     ContentBox,
@@ -522,6 +538,8 @@ pub struct ComputedStyle {
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
+    /// `vertical-align` (not inherited).
+    pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     // Not inherited
@@ -618,6 +636,7 @@ impl Default for ComputedStyle {
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             text_indent: LengthPercentage::Px(0.0),
+            vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
