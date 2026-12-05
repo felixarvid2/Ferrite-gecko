@@ -147,13 +147,18 @@ In place or being built:
   generate no box), so text layout stays linear in the input however many elements a page
   styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
   match per element and pseudo-element, charged to the same match budget.
-- Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
+- Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
   each segment with differing alpha into 16 pieces and each transition hint into 32, so a display
   item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
   most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
   paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
+  gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
+  a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
+  target surface (clipped to it), so its work and memory are bounded by the surface size per
+  layer (at most 16 layers); the other kinds are shader-based.
 
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear

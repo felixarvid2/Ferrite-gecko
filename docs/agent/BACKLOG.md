@@ -227,7 +227,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   tiny-skia shaders. Done: `background-image` and the `background` shorthand (layers, first on top);
   angles, sides, magic corners, stop fixup, transition hints, premultiplied interpolation; image sized
   to the padding box, repeated into the border box, clipped to the rounded border box. At most 256
-  stops, 16 layers, 64 tiles. `repeating-*`, radial, conic and `url()` stay invalid; the other
+  stops, 16 layers, 64 tiles. `url()` stays invalid; the other
   `background-*` longhands do not exist; inline elements paint colour only.
 
 ## Quality, part 2
@@ -356,9 +356,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.
-- [ ] (claimed: claude) `radial-gradient()`, `repeating-linear-gradient()`,
+- [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
-  colour-stop rules as `linear-gradient()`.
+  colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |
+  ellipse`, `closest-side | farthest-side | closest-corner | farthest-corner` or explicit lengths /
+  percentages (a circle takes one length), `at <position>` (1 to 4 values, edge offsets), tiny-skia
+  radial shader with a squash transform for ellipses. Conic: `from <angle>`, `at <position>`, angle and
+  percentage stops, painted per pixel into a scratch pixmap bounded by the surface (tiny-skia has no
+  sweep shader). Repeating: the stop pattern is rotated to one period and the shader repeats it (conic
+  repeats the angle); a period under 0.01 px (1e-4 turn) paints the average colour. Fixed on the way:
+  a hard stop exactly at 100% now pads with the colour after it. `calc()` in stop
+  positions, `url()` and colour-space interpolation stay unsupported; interpolation is sRGB as for linear.
 - [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
   `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
   `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).

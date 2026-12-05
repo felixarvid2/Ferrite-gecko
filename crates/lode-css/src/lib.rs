@@ -673,7 +673,7 @@ pub struct TextShadow {
     pub color: Option<Color>,
 }
 
-/// At most this many colour stops in one `linear-gradient()` (a two-position stop counts as
+/// At most this many colour stops in one gradient function (a two-position stop counts as
 /// two); a gradient with more is invalid.
 pub const MAX_GRADIENT_STOPS: usize = 256;
 
@@ -713,11 +713,71 @@ pub enum GradientDirection {
     Corner { right: bool, bottom: bool },
 }
 
-/// A computed `linear-gradient()` (CSS Images 3 §3.1). At least two `Stop`s, at most
-/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other.
+/// A point of a gradient (`at <position>`) as `percent * size + px` on each axis, relative to
+/// the gradient box's top-left corner: `right 10px` is `x_percent: 100, x_px: -10`. Finite.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GradientPoint {
+    pub x_percent: f32,
+    pub x_px: f32,
+    pub y_percent: f32,
+    pub y_px: f32,
+}
+
+impl GradientPoint {
+    /// `center`, the default position.
+    pub const CENTER: GradientPoint = GradientPoint {
+        x_percent: 50.0,
+        x_px: 0.0,
+        y_percent: 50.0,
+        y_px: 0.0,
+    };
+}
+
+/// Which side or corner a `radial-gradient()` keyword size ends at (CSS Images 3 §3.2.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RadialExtent {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+}
+
+/// The ending shape and size of a `radial-gradient()`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    /// A keyword size, as a circle (`circle: true`) or an ellipse.
+    Extent { circle: bool, extent: RadialExtent },
+    /// A circle of this radius in px (not negative).
+    Circle(f32),
+    /// An ellipse of horizontal and vertical radius: px, or a percentage of the box's width
+    /// and height (not negative).
+    Ellipse(GradientPosition, GradientPosition),
+}
+
+/// The geometry of a gradient function.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientKind {
+    /// `linear-gradient()` and `repeating-linear-gradient()`.
+    Linear(GradientDirection),
+    /// `radial-gradient()` and `repeating-radial-gradient()`.
+    Radial {
+        size: RadialSize,
+        center: GradientPoint,
+    },
+    /// `conic-gradient()` and `repeating-conic-gradient()`: `from` is the start angle in
+    /// degrees clockwise from "up" (finite). Stop positions are percentages of a full turn.
+    Conic { from: f32, center: GradientPoint },
+}
+
+/// A computed gradient image (CSS Images 3 §3, Images 4 §3.3): at least two `Stop`s, at most
+/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other. Conic stops are
+/// always `Percent` (angles are converted); linear and radial stops are px or percentages of
+/// the gradient line / ray.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LinearGradient {
-    pub direction: GradientDirection,
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// `repeating-*-gradient()`: the stop pattern repeats.
+    pub repeating: bool,
     pub items: Vec<GradientItem>,
 }
 
@@ -757,9 +817,9 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
-    /// `background-image` layers, top-most first (`none` layers are dropped). `linear-gradient()`
-    /// is the only image type; at most [`MAX_BACKGROUND_LAYERS`].
-    pub background_image: Vec<LinearGradient>,
+    /// `background-image` layers, top-most first (`none` layers are dropped). Gradients are the
+    /// only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    pub background_image: Vec<Gradient>,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
     /// px; already 0 where the side's style is `none`.

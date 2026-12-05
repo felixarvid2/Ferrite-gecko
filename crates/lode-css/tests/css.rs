@@ -904,7 +904,7 @@ fn background_shorthand() {
     );
 }
 
-fn gradients(decl: &str) -> Vec<LinearGradient> {
+fn gradients(decl: &str) -> Vec<Gradient> {
     one(decl).background_image
 }
 
@@ -920,8 +920,9 @@ fn linear_gradient_default_direction_and_stops() {
     let g = gradients("background-image: linear-gradient(red, blue)");
     assert_eq!(
         g,
-        vec![LinearGradient {
-            direction: GradientDirection::Angle(180.0),
+        vec![Gradient {
+            kind: GradientKind::Linear(GradientDirection::Angle(180.0)),
+            repeating: false,
             items: vec![stop(RED, None), stop(BLUE, None)],
         }]
     );
@@ -959,7 +960,10 @@ fn linear_gradient_directions() {
             "background-image: linear-gradient({css}, red, blue)"
         ))
         .first()
-        .map(|g| g.direction)
+        .map(|g| match g.kind {
+            GradientKind::Linear(d) => d,
+            k => panic!("{k:?}"),
+        })
     };
     let a = |v: f32| Some(GradientDirection::Angle(v));
     assert_eq!(dir("45deg"), a(45.0));
@@ -1048,9 +1052,6 @@ fn linear_gradient_invalid() {
         "linear-gradient(red, blue) red",
         "linear-gradient(red, blue), none, url(a.png)",
         "url(a.png)",
-        "repeating-linear-gradient(red, blue)",
-        "radial-gradient(red, blue)",
-        "conic-gradient(red, blue)",
         "linear-gradient(red, blue) linear-gradient(red, blue)",
         "red",
         "none none",
@@ -1067,14 +1068,391 @@ fn linear_gradient_invalid() {
     }
 }
 
+fn kind_of(value: &str) -> Option<GradientKind> {
+    gradients(&format!("background-image: {value}"))
+        .first()
+        .map(|g| g.kind)
+}
+
+fn radial(value: &str) -> Option<(RadialSize, GradientPoint)> {
+    match kind_of(value)? {
+        GradientKind::Radial { size, center } => Some((size, center)),
+        k => panic!("{k:?}"),
+    }
+}
+
+fn point(x_percent: f32, x_px: f32, y_percent: f32, y_px: f32) -> GradientPoint {
+    GradientPoint {
+        x_percent,
+        x_px,
+        y_percent,
+        y_px,
+    }
+}
+
+#[test]
+fn radial_gradient_shape_size_and_position() {
+    use RadialExtent::*;
+    let ext = |circle, extent| RadialSize::Extent { circle, extent };
+    let c = GradientPoint::CENTER;
+    // Defaults: an ellipse reaching the farthest corner, centred.
+    assert_eq!(
+        radial("radial-gradient(red, blue)"),
+        Some((ext(false, FarthestCorner), c))
+    );
+    assert_eq!(
+        radial("radial-gradient(circle, red, blue)"),
+        Some((ext(true, FarthestCorner), c))
+    );
+    assert_eq!(
+        radial("radial-gradient(ellipse, red, blue)"),
+        Some((ext(false, FarthestCorner), c))
+    );
+    for (kw, e) in [
+        ("closest-side", ClosestSide),
+        ("farthest-side", FarthestSide),
+        ("closest-corner", ClosestCorner),
+        ("farthest-corner", FarthestCorner),
+    ] {
+        assert_eq!(
+            radial(&format!("radial-gradient({kw}, red, blue)")),
+            Some((ext(false, e), c))
+        );
+        // Shape and size in either order, any case.
+        for css in [
+            format!("radial-gradient(circle {kw}, red, blue)"),
+            format!("radial-gradient({kw} CIRCLE, red, blue)"),
+        ] {
+            assert_eq!(radial(&css), Some((ext(true, e), c)), "{css}");
+        }
+        assert_eq!(
+            radial(&format!("radial-gradient(ellipse {kw}, red, blue)")),
+            Some((ext(false, e), c))
+        );
+    }
+    // Explicit sizes: a circle takes one length, an ellipse two lengths or percentages.
+    assert_eq!(
+        radial("radial-gradient(30px, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(30.0))
+    );
+    assert_eq!(
+        radial("radial-gradient(circle 2em, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(32.0))
+    );
+    assert_eq!(
+        radial("radial-gradient(0, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(0.0))
+    );
+    use GradientPosition::{Percent, Px};
+    assert_eq!(
+        radial("radial-gradient(20px 50%, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Px(20.0), Percent(50.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(ellipse 10% 20%, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Percent(10.0), Percent(20.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(10px 5px ellipse, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Px(10.0), Px(5.0)))
+    );
+    // Positions: all the forms.
+    let at = |p: &str| radial(&format!("radial-gradient(at {p}, red, blue)")).map(|r| r.1);
+    assert_eq!(at("center"), Some(c));
+    assert_eq!(at("left"), Some(point(0.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("right"), Some(point(100.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("top"), Some(point(50.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("bottom"), Some(point(50.0, 0.0, 100.0, 0.0)));
+    assert_eq!(at("20px"), Some(point(0.0, 20.0, 50.0, 0.0)));
+    assert_eq!(at("25%"), Some(point(25.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("10px 30%"), Some(point(0.0, 10.0, 30.0, 0.0)));
+    assert_eq!(at("left top"), Some(point(0.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("top left"), Some(point(0.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("bottom right"), Some(point(100.0, 0.0, 100.0, 0.0)));
+    assert_eq!(at("left 10px"), Some(point(0.0, 0.0, 0.0, 10.0)));
+    assert_eq!(at("center 25%"), Some(point(50.0, 0.0, 25.0, 0.0)));
+    assert_eq!(
+        at("right 10px bottom 20px"),
+        Some(point(100.0, -10.0, 100.0, -20.0))
+    );
+    assert_eq!(
+        at("bottom 20px right 10px"),
+        Some(point(100.0, -10.0, 100.0, -20.0))
+    );
+    assert_eq!(at("left 5px top 7px"), Some(point(0.0, 5.0, 0.0, 7.0)));
+    assert_eq!(at("right 10% top"), Some(point(90.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("center top 4px"), Some(point(50.0, 0.0, 0.0, 4.0)));
+    // Shape, size and position together.
+    assert_eq!(
+        radial("radial-gradient(circle closest-side at 10px 20px, red, blue)"),
+        Some((ext(true, ClosestSide), point(0.0, 10.0, 0.0, 20.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(40px at left bottom, red, blue)"),
+        Some((RadialSize::Circle(40.0), point(0.0, 0.0, 100.0, 0.0)))
+    );
+    // Stops work as in linear gradients, and `repeating-` marks the gradient.
+    let g = gradients(
+        "background-image: repeating-radial-gradient(circle at 10px 10px, red 10px, 20px, blue 30%)",
+    );
+    assert!(g[0].repeating);
+    assert_eq!(g[0].items.len(), 3);
+    assert!(!gradients("background-image: radial-gradient(red, blue)")[0].repeating);
+}
+
+#[test]
+fn radial_gradient_invalid() {
+    for bad in [
+        "radial-gradient()",
+        "radial-gradient(red)",
+        "radial-gradient(circle)",
+        "radial-gradient(circle, red)",
+        "radial-gradient(at center, red)",
+        "radial-gradient(circle circle, red, blue)",
+        "radial-gradient(circle ellipse, red, blue)",
+        "radial-gradient(closest-side farthest-side, red, blue)",
+        "radial-gradient(closest-side 10px, red, blue)",
+        "radial-gradient(10px closest-side, red, blue)",
+        "radial-gradient(circle 10px 20px, red, blue)",
+        "radial-gradient(circle 10%, red, blue)",
+        "radial-gradient(ellipse 10px, red, blue)",
+        "radial-gradient(10% 20% 30%, red, blue)",
+        "radial-gradient(-10px, red, blue)",
+        "radial-gradient(10px -5px, red, blue)",
+        "radial-gradient(-5% 10%, red, blue)",
+        "radial-gradient(ellipse 10px circle, red, blue)",
+        "radial-gradient(ellipse 10px closest-side, red, blue)",
+        "radial-gradient(bogus, red, blue)",
+        "radial-gradient(at, red, blue)",
+        "radial-gradient(at left left, red, blue)",
+        "radial-gradient(at top bottom, red, blue)",
+        "radial-gradient(at 10px 10px 10px, red, blue)",
+        "radial-gradient(at left 10px right, red, blue)",
+        "radial-gradient(at center 10px top, red, blue)",
+        "radial-gradient(at left 10px 20px, red, blue)",
+        "radial-gradient(at 10px left, red, blue)",
+        "radial-gradient(at right 10px bottom 20px extra, red, blue)",
+        "radial-gradient(circle at 10px, 20px, red, blue)",
+        "radial-gradient(circle red, blue)",
+        "radial-gradient(circle, red 10px 20px 30px, blue)",
+        "radial-gradient(circle, 10px, red, blue)",
+        "radial-gradient(circle, red, 50%)",
+        "radial-gradient(circle, red calc(1px + 2%), blue)",
+        "radial-gradient(circle, 45deg, red, blue)",
+        "repeating-radial-gradient(red)",
+        "repeating-radial-gradient(circle farthest, red, blue)",
+        "radial-gradient(red, blue) radial-gradient(red, blue)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+}
+
+#[test]
+fn repeating_linear_gradient_parses() {
+    let g = gradients("background-image: repeating-linear-gradient(45deg, red 0, blue 10px)");
+    assert_eq!(g.len(), 1);
+    assert!(g[0].repeating);
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Linear(GradientDirection::Angle(45.0))
+    );
+    assert_eq!(
+        gradients("background: REPEATING-LINEAR-GRADIENT(red, blue 20px)").len(),
+        1
+    );
+    for bad in [
+        "repeating-linear-gradient(red)",
+        "repeating-linear-gradient(red 10%)",
+        "repeating-linear-gradient(to nowhere, red, blue)",
+        "repeating-linear-gradient(circle, red, blue)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+}
+
+fn conic(value: &str) -> Option<(f32, GradientPoint)> {
+    match kind_of(value)? {
+        GradientKind::Conic { from, center } => Some((from, center)),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn conic_gradient_parses() {
+    use GradientPosition::Percent;
+    assert_eq!(
+        conic("conic-gradient(red, blue)"),
+        Some((0.0, GradientPoint::CENTER))
+    );
+    assert_eq!(
+        conic("conic-gradient(from 90deg, red, blue)").map(|c| c.0),
+        Some(90.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from 0.25turn, red, blue)").map(|c| c.0),
+        Some(90.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from 0, red, blue)").map(|c| c.0),
+        Some(0.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from -45deg at 10px 20%, red, blue)"),
+        Some((-45.0, point(0.0, 10.0, 20.0, 0.0)))
+    );
+    assert_eq!(
+        conic("conic-gradient(at right bottom, red, blue)"),
+        Some((0.0, point(100.0, 0.0, 100.0, 0.0)))
+    );
+    // Angles and percentages are both fractions of a turn; hints too.
+    let g = gradients(
+        "background-image: conic-gradient(red 0deg, yellow 90deg 25%, 30%, lime 0.5turn, blue 100%)",
+    );
+    let pos = |i: usize| match g[0].items[i] {
+        GradientItem::Stop {
+            position: Some(GradientPosition::Percent(p)),
+            ..
+        } => p,
+        GradientItem::Hint(Percent(p)) => p,
+        ref i => panic!("{i:?}"),
+    };
+    assert_eq!(
+        (0..6).map(pos).collect::<Vec<_>>(),
+        vec![0.0, 25.0, 25.0, 30.0, 50.0, 100.0]
+    );
+    assert!(!gradients("background-image: conic-gradient(red, blue)")[0].repeating);
+    assert!(
+        gradients("background-image: repeating-conic-gradient(red 0 10%, blue 10% 20%)")[0]
+            .repeating
+    );
+    for bad in [
+        "conic-gradient()",
+        "conic-gradient(red)",
+        "conic-gradient(from, red, blue)",
+        "conic-gradient(from 10px, red, blue)",
+        "conic-gradient(from 10, red, blue)",
+        "conic-gradient(from 10deg 20deg, red, blue)",
+        "conic-gradient(at, red, blue)",
+        "conic-gradient(at 10px 10px 10px, red, blue)",
+        "conic-gradient(circle, red, blue)",
+        "conic-gradient(closest-side, red, blue)",
+        "conic-gradient(red 10px, blue)",
+        "conic-gradient(red, blue 5)",
+        "conic-gradient(red, 10px, blue)",
+        "conic-gradient(red, 90deg)",
+        "conic-gradient(90deg, red, blue)",
+        "conic-gradient(red 1deg 2deg 3deg, blue)",
+        "conic-gradient(at left, from 90deg, red, blue)",
+        "conic-gradient(at left from 90deg, red, blue)",
+        "repeating-conic-gradient(red)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+    // Lengths are not allowed in linear/radial stops as angles, and vice versa.
+    assert!(gradients("background-image: linear-gradient(red 90deg, blue)").is_empty());
+    assert!(gradients("background-image: radial-gradient(red 90deg, blue)").is_empty());
+}
+
+#[test]
+fn gradient_kinds_mix_in_layers_and_the_shorthand() {
+    let g = gradients(
+        "background-image: radial-gradient(red, blue), conic-gradient(red, blue), repeating-linear-gradient(red, blue 10px), linear-gradient(red, blue)",
+    );
+    assert_eq!(g.len(), 4);
+    assert!(matches!(g[0].kind, GradientKind::Radial { .. }));
+    assert!(matches!(g[1].kind, GradientKind::Conic { .. }));
+    assert!(g[2].repeating);
+    assert!(matches!(g[3].kind, GradientKind::Linear(_)));
+    let s = one(
+        "background: radial-gradient(circle at 10px 10px, red, blue) 0 0 / 50px no-repeat, conic-gradient(red, lime), url(x.png), #00f",
+    );
+    assert_eq!(s.background_image.len(), 2);
+    assert_eq!(s.background_color, BLUE);
+    // One image per layer in the shorthand.
+    assert!(
+        one("background: red; background: radial-gradient(red, blue) conic-gradient(red, blue)")
+            .background_image
+            .is_empty()
+    );
+    // currentcolor and custom properties work in the new kinds.
+    let g = gradients("color: lime; background-image: radial-gradient(currentcolor, blue)");
+    assert_eq!(g[0].items[0], stop(Color::rgb(0, 255, 0), None));
+    let g = gradients("--a: 20px; background-image: radial-gradient(circle var(--a), red, blue)");
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Radial {
+            size: RadialSize::Circle(20.0),
+            center: GradientPoint::CENTER
+        }
+    );
+    // Stop caps apply to every kind.
+    let stops = |n: usize| vec!["red"; n].join(",");
+    for f in [
+        "radial-gradient",
+        "conic-gradient",
+        "repeating-linear-gradient",
+    ] {
+        assert_eq!(
+            gradients(&format!("background-image: {f}({})", stops(256))).len(),
+            1,
+            "{f}"
+        );
+        assert!(
+            gradients(&format!("background-image: {f}({})", stops(257))).is_empty(),
+            "{f}"
+        );
+    }
+}
+
+#[test]
+fn gradient_functions_are_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "linear-gradient(red, blue)",
+        "radial-gradient(circle at top, red, blue)",
+        "conic-gradient(from 10deg, red, blue)",
+        "repeating-linear-gradient(red, blue 10px)",
+        "repeating-radial-gradient(red, blue 10px)",
+        "repeating-conic-gradient(red, blue 10%)",
+    ] {
+        assert!(red(&format!("(background-image: {f})")), "{f}");
+        assert!(red(&format!("(background: {f})")), "{f}");
+    }
+    assert!(!red("(background-image: radial-gradient(red))"));
+    assert!(!red(
+        "(background-image: conic-gradient(circle, red, blue))"
+    ));
+}
+
 #[test]
 fn background_image_layers_and_caps() {
     let g = gradients(
         "background-image: linear-gradient(red, blue), none, linear-gradient(to right, blue, red)",
     );
     assert_eq!(g.len(), 2);
-    assert_eq!(g[0].direction, GradientDirection::Angle(180.0));
-    assert_eq!(g[1].direction, GradientDirection::Angle(90.0));
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Linear(GradientDirection::Angle(180.0))
+    );
+    assert_eq!(
+        g[1].kind,
+        GradientKind::Linear(GradientDirection::Angle(90.0))
+    );
     // Shorthand with a colour in the last layer and other components.
     let s = one("background: linear-gradient(to right, red, blue) 0 0 / cover no-repeat, #00ff00");
     assert_eq!(s.background_color, Color::rgb(0, 255, 0));

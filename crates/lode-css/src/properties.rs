@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
-use crate::gradient::{SpecGradient, parse_background_image, parse_gradient_call};
+use crate::gradient::{
+    SpecGradient, is_gradient_function, parse_background_image, parse_gradient_call,
+};
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
@@ -778,20 +780,9 @@ const BG_KEYWORDS: &[&str] = &[
     "contain",
 ];
 
-const BG_FUNCTIONS: &[&str] = &[
-    "url",
-    "linear-gradient",
-    "radial-gradient",
-    "conic-gradient",
-    "repeating-linear-gradient",
-    "repeating-radial-gradient",
-    "repeating-conic-gradient",
-];
-
-/// `background`: the colour and the `linear-gradient()` layers (top-most first) are honoured.
-/// Other components (`url()`, the other gradient kinds, position, size, repeat, attachment,
-/// origin and clip) must parse but are ignored; a layer with such an image paints no image.
-/// Each layer has at most one image.
+/// `background`: the colour and the gradient layers (top-most first) are honoured.
+/// Other components (`url()`, position, size, repeat, attachment, origin and clip) must parse
+/// but are ignored; a layer with such an image paints no image. Each layer has at most one image.
 fn parse_background(toks: &[Token]) -> Option<(ColorValue, Vec<SpecGradient>)> {
     let mut color = None;
     let mut layers = 1;
@@ -816,19 +807,21 @@ fn parse_background(toks: &[Token]) -> Option<(ColorValue, Vec<SpecGradient>)> {
                 i += 1;
                 continue;
             }
-            Token::Function(name) if BG_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str()) => {
+            Token::Function(name) if is_gradient_function(name) => {
                 if layer_image.is_some() {
                     return None;
                 }
-                if name.eq_ignore_ascii_case("linear-gradient") {
-                    let (g, end) = parse_gradient_call(toks, i)?;
-                    images.push(g);
-                    layer_image = Some(true);
-                    i = end;
-                } else {
-                    layer_image = Some(false);
-                    i = crate::parser::skip_block(toks, i).0;
+                let (g, end) = parse_gradient_call(toks, i)?;
+                images.push(g);
+                layer_image = Some(true);
+                i = end;
+            }
+            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                if layer_image.is_some() {
+                    return None;
                 }
+                layer_image = Some(false);
+                i = crate::parser::skip_block(toks, i).0;
             }
             Token::Url(_) => {
                 if layer_image.is_some() {
