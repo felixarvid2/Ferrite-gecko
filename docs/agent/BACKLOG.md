@@ -310,7 +310,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   intrinsic sizing with a per-table cache; `colspan` / `rowspan` attributes are ignored (every
   span is 1), percentage cell widths act as `auto`, column elements generate no box. Caps:
   1000 cells per row, 65 534 rows per table (SECURITY_MODEL.md).
-- [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
+- [ ] (claimed: claude) Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
   resolution), `caption-side`, `vertical-align` in cells.
 - [x] `position: sticky` (offset within the scrollport and the containing block, painted at the
   sticky position for the current scroll offset). Done: layout places the box in flow like
