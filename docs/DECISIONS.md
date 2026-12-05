@@ -40,11 +40,11 @@ Date: 2026-12-05
 start.
 
 **Decision.** Write the HTML tokenizer, tree builder and CSS parser in this repository. Test the
-HTML tree builder against html5lib-tests.
+HTML tree builder against html5lib-format cases.
 
 **Consequences.** Full control over behaviour and bounds, and the project learns how the parsers
 work. Cost: time, and the risk of differences from the reference behaviour, which is reduced by
-the html5lib-tests subset. The parsers are not claimed to be conformant.
+the html5lib-format tests. The parsers are not claimed to be conformant.
 
 ## D3: Arena DOM with `NodeId`
 
@@ -58,8 +58,8 @@ indices. There is no `Rc` or `RefCell`. Detached nodes stay in the arena.
 
 **Consequences.** Ownership is simple, side tables (style, layout) are cheap to key by `NodeId`,
 and iterative traversal is straightforward. Detached nodes are not freed until the document is
-dropped. The same layout is a good base for a future JavaScript garbage collector, but linking
-the two is a known risk (phase 7).
+dropped. Slots are never reused, so `NodeId` has no generation counter. A future garbage collector
+that reuses slots would invalidate side tables, which is a known risk (phase 7).
 
 ## D4: CPU rasterization first, wgpu later
 
@@ -81,10 +81,12 @@ Date: 2026-12-05
 machines.
 
 **Decision.** Use ttf-parser for font data and metrics, rustybuzz for shaping, and
-unicode-linebreak for UAX #14 line breaks. Bundle DejaVu faces. Do not discover system fonts yet.
+unicode-linebreak for UAX #14 line breaks. Bundle DejaVu faces (Sans, Sans Bold, Serif, Sans
+Mono). Do not discover system fonts yet.
 
 **Consequences.** Tests produce the same glyphs on every machine. Pages that name other fonts fall
-back to the bundled faces. System font discovery is needed later for real use.
+back to the bundled faces. There is no italic face and no synthesized style, and no fallback across
+faces for missing glyphs. System font discovery is needed later for real use.
 
 ## D6: Small workspace
 
@@ -96,19 +98,22 @@ Date: 2026-12-05
 created only when phases 6 and 7 need them.
 
 **Consequences.** Fewer crates to maintain now. Some code may need to move later when those
-crates are added.
+crates are added. The window code currently lives in the shell, so `lode-platform` may take it over
+later.
 
 ## D7: Licence MIT OR Apache-2.0
 
 Date: 2026-12-05
 
-**Context.** The licence must be stated for the repository. (Rationale beyond this is TODO: the
-planning notes do not record the reasons for choosing this pair.)
+**Context.** The licence must be stated for the repository.
 
 **Decision.** Dual-licence under MIT OR Apache-2.0, following the usual Rust convention.
 
-**Consequences.** Licence files `LICENSE-MIT` and `LICENSE-APACHE` must be present (TODO: not in
-the repository yet). The bundled DejaVu fonts keep their own licence (Bitstream Vera).
+**Rationale.** Dual MIT OR Apache-2.0 is the Rust ecosystem convention. It keeps the engine
+embeddable by permissive and Apache-licensed projects. Ferrite itself is MIT, which is compatible.
+
+**Consequences.** `LICENSE-MIT` and `LICENSE-APACHE` are in the repository. The bundled DejaVu
+fonts keep their own licence (Bitstream Vera), in `crates/lode-text/fonts/LICENSE-DejaVu.txt`.
 
 ## D8: cargo-deny bans on other engines
 
@@ -116,8 +121,9 @@ Date: 2026-12-05
 
 **Context.** The project must show that no browser engine or WebView is used, not just claim it.
 
-**Decision.** `cargo deny` bans crates named cef, wry, webkit, webview, tauri, servo, html5ever
-and cssparser. CI runs a `cargo tree` independence check.
+**Decision.** `cargo deny` bans crates named cef, wry, webkit2gtk, webview2, tauri, servo,
+html5ever, cssparser, selectors and markup5ever. CI runs a `cargo tree` check that fails if a
+Chromium, CEF or WebView crate is listed.
 
 **Consequences.** The independence claim can be checked automatically. The ban on html5ever and
 cssparser follows from D2. The list may need updating when dependencies change.

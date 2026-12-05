@@ -12,26 +12,31 @@ for general web browsing.
 
 Last updated: 2026-12-05
 
-- Current milestone: **M1 (minimal pipeline)**: **In progress**
-- Crates are being written; no test results are recorded in this file yet.
+- Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
+  roadmap for what is not included)
+- A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
+  a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 207 passed,
+  0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+  and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (6 unit tests) |
-| `lode-html` | HTML tokenizer and simplified tree builder | **In progress** |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **In progress** |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **In progress** |
-| `lode-layout` | Box generation and CSS 2.1 block layout | **In progress** |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **In progress** |
-| `lodestone` | Public embedding API | **Planned** |
-| `lode-shell` | Test host (render HTML to PNG) | **Planned** |
+| `lode-html` | HTML tokenizer and simplified tree builder | **Implemented** (minimal scope; 15 unit, 12 robustness, 1 conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 54 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 8 tests) |
+| `lode-layout` | Box generation and CSS 2.1 block and inline layout | **Implemented** (minimal scope; 50 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 15 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 38 tests) |
+| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 8 tests) |
 
 ## Pipeline
 
 ```
 HTML text -> lode-html -> Document -> lode-css (UA + <style> sheets) -> StyledDocument
-          -> lode-layout (+ lode-text) -> LayoutTree -> lode-paint -> DisplayList -> Image (RGBA / PNG)
+          -> lode-layout (+ lode-text) -> LayoutTree -> lode-paint -> DisplayList -> Frame (RGBA / PNG)
 ```
 
 See [docs/ENGINE_ARCHITECTURE.md](docs/ENGINE_ARCHITECTURE.md) for crate boundaries.
@@ -47,32 +52,51 @@ cargo test --workspace
 cargo deny check bans licenses sources
 ```
 
-Independence check (planned, M1.11): `cargo tree` must not list any browser engine or WebView
-crate. See [docs/ENGINE_TESTING.md](docs/ENGINE_TESTING.md).
+Independence: `cargo-deny` bans browser engine and WebView crates, and CI fails if `cargo tree`
+lists a Chromium, CEF or WebView crate. See [docs/ENGINE_TESTING.md](docs/ENGINE_TESTING.md).
 
-## Shell usage (**Planned**)
+## Shell usage
 
-The shell is not implemented yet. The intended usage is:
+`lode-shell` is a local test host. It enables `file:` URLs because it only loads local files.
 
 ```sh
-cargo run -p lode-shell -- <file.html> --png out.png
+cargo run -p lode-shell -- [--png OUT] [--width N] [--height N] [--scale F] [--full-page] [--window] [--events] <FILE|URL>
 ```
 
-This renders a local HTML file with the engine and writes a PNG. An optional window mode is
-also planned.
+For example, this renders the fixture to a PNG:
+
+```sh
+cargo run -p lode-shell -- tests/fixtures/hello.html --png out.png
+```
+
+`--window` shows the page in a window (winit and softbuffer). It was checked to start under Xvfb
+with a screenshot of the rendered page. Keyboard and wheel handling in the window has not been
+exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 ## Limitations
 
-- No networking. Only local files and strings passed in by the embedder are loaded.
+- No networking. Only `about:blank`, `file:` URLs (off by default in the engine, enabled by the
+  shell) and HTML strings passed in by the embedder are loaded. `http`, `https`, `data` and other
+  schemes fail with `UnsupportedScheme`.
 - No JavaScript. There is no scripting engine.
 - No sandbox. The engine runs in a single process.
-- HTML: no adoption agency algorithm, no foster parenting, no templates, SVG or MathML.
-- CSS: limited selector set and a small property set (see the roadmap).
-- Layout: no floats, positioning, inline-block, tables or replaced elements yet.
-- Fonts: only the bundled DejaVu faces; no system font discovery.
-- Rendering: CPU only. GPU rendering (wgpu) is **Planned**.
-- No standards compliance is claimed. Parser behaviour is checked against a subset of
-  html5lib-tests only (see the testing document).
+- Loads are synchronous. There is no pointer or keyboard input and no hit testing; only wheel
+  scrolling is handled.
+- No subresources: images and external stylesheets are not loaded.
+- HTML: no adoption agency algorithm, no table insertion modes or foster parenting, no select,
+  template or frameset modes, no SVG or MathML, no fragment parsing, no encoding sniffing (input
+  is UTF-8, invalid bytes become U+FFFD). Only about 190 named character references are supported.
+- CSS: limited selector set (no pseudo-classes except `:root` and `:first-child`, no
+  pseudo-elements, no `+` or `~`), no `calc()`, custom properties, `@media`, `@import`,
+  `@font-face`, or background images. See the roadmap for the full list.
+- Layout: no floats, positioning, inline-block, tables, replaced elements (images), overflow
+  clipping or list markers.
+- Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
+  discovery, no italics, no bidi.
+- Rendering: CPU only. GPU rendering (wgpu) is **Planned**. Borders are solid only; no rounded
+  corners, gradients, images, opacity or clipping.
+- No standards compliance is claimed. Parser behaviour is checked against a small hand-written
+  set of html5lib-format cases only (see the testing document). No WPT tests are run yet.
 
 ## Security
 
@@ -103,5 +127,3 @@ approval. CEF remains in Ferrite as the fallback engine. See
 Dual-licensed under MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.
 Bundled fonts (DejaVu) are under the Bitstream Vera licence; see
 `crates/lode-text/fonts/LICENSE-DejaVu.txt`.
-
-TODO: `LICENSE-MIT` and `LICENSE-APACHE` are not in the repository yet.
