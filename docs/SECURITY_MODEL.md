@@ -73,12 +73,16 @@ In place or being built:
     are intersected into the innermost entry, so the stack stays bounded.
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
+  - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
+    evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
     with a 2^27-pixel layer budget.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
   - Frame size clamped to 1..=16384 px per side.
+  - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
+    1..=1000; larger values are rejected before any page is generated (local test tool).
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -99,6 +103,21 @@ In place or being built:
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
   built per side stays bounded whatever the box size. Outlines reuse the border painter and add
   one display item per box with a bounded extent.
+- `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
+  the rest dropped at parse time); the blur radius is capped at 100 CSS px
+  (`lode_paint::MAX_SHADOW_BLUR`, larger values paint as 100, and the display-list extent uses the
+  capped value); each shadow is rasterized only inside the visible surface (frame or layer, and
+  the open clip), padded by the blur reach (at most about 150 CSS px times the scale), into
+  one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
+  painted. Blur cost is linear in the mask size (three box passes in each direction, no
+  per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
+  `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
+  (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
+  each segment with differing alpha into 16 pieces and each transition hint into 32, so a display
+  item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
+  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
+  paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
 
 Known limits of these controls:
 

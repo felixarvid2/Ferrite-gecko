@@ -1062,3 +1062,70 @@ fn white_space_pre_line_and_pre_wrap_keep_line_breaks() {
     assert_eq!(pre_line, pre_wrap, "same four lines");
     assert_eq!(height("break-spaces"), pre_wrap);
 }
+
+#[test]
+fn supports_rules_apply_through_the_engine() {
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 1.0);
+    v.load_html(
+        "<style>body{margin:0;background:#00f} \
+         @supports (display: block) and (--x: 1) and selector(body > div) { body{background:#0f0} } \
+         @supports (display: masonry) { body{background:#f00} } \
+         @supports not (color: notacolor) { div{height:100px;background:#fff} } \
+         @supports (color: red) and (a: b) or (c: d) { div{background:#f00} } \
+         @supports selector(:frobnicate) { div{background:#f00} }</style><div></div>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    assert_eq!(pixel(&f, 10, 50), [255, 255, 255, 255]);
+    assert_eq!(pixel(&f, 350, 250), [0, 255, 0, 255]);
+}
+
+#[test]
+fn overflow_wrap_and_word_break_wrap_long_words() {
+    let e = engine();
+    // Document height of a 100px wide block with a long word, one 20px line per row.
+    let height = |css: &str| {
+        let mut v = view_with(&e, 400, 10, 1.0);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='width:100px;font:16px monospace;line-height:20px;{css}'>{}</div>",
+                "m".repeat(60)
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    assert_eq!(height(""), 20.0, "the word overflows on one line");
+    for css in [
+        "overflow-wrap:break-word",
+        "overflow-wrap:anywhere",
+        "word-wrap:break-word",
+        "word-break:break-all",
+        "word-break:break-word",
+    ] {
+        assert!(height(css) >= 100.0, "{css}: {}", height(css));
+    }
+    // Inherited from an ancestor.
+    let mut v = view_with(&e, 400, 10, 1.0);
+    v.load_html(
+        "<body style='margin:0;overflow-wrap:anywhere'><div style='width:100px;font:16px monospace;line-height:20px'>mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm</div>",
+        u("https://example.test/"),
+    );
+    assert!(v.document_height() >= 80.0);
+    // No wrapping when white-space forbids it.
+    assert_eq!(height("white-space:nowrap;overflow-wrap:anywhere"), 20.0);
+    // An inline-block shrink-to-fits to one letter with `anywhere`, not with `break-word`.
+    let ib = |ow: &str| {
+        let mut v = view_with(&e, 400, 10, 1.0);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='width:5px;font:16px monospace;line-height:20px'><span style='display:inline-block;overflow-wrap:{ow}'>mmmmmmmmmm</span></div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    assert_eq!(ib("break-word"), 20.0);
+    assert!(ib("anywhere") >= 200.0, "{}", ib("anywhere"));
+}

@@ -145,7 +145,8 @@ demo = "variables"
 
 [[category.feature]]
 name = "`@supports`"
-status = "planned"
+status = "supported"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, absolute) are false"
 
 [[category.feature]]
 name = "`@font-face`, `@property`, `@layer`, `@container`"
@@ -263,14 +264,20 @@ note = "No italic face is bundled; no system font discovery"
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center; `justify` computes as left"
-demo = "text"
+note = "left, right, center, justify (word spaces only) and text-align-last; no justify-all or match-parent"
+demo = "paint"
 
 [[category.feature]]
 name = "`white-space`"
 status = "supported"
 note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; tab stops fixed at 8 characters, hanging before a forced break is unconditional"
 demo = "text"
+
+[[category.feature]]
+name = "`overflow-wrap` / `word-wrap`, `word-break`"
+status = "supported"
+note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`, `word-break: break-word`; breaks between shaped clusters, never under `nowrap` or `pre`"
+demo = "paint"
 
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
@@ -319,7 +326,7 @@ note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still 
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or body) background-color fills the whole frame at any scroll position; colors only, no background images"
+note = "Root (or body) background-color fills the whole frame at any scroll position; colors only: a gradient on root/body paints in that element's own box"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
@@ -327,7 +334,19 @@ status = "supported"
 note = "Rectangular even with border-radius; not painted for inline elements"
 
 [[category.feature]]
-name = "`box-shadow`, gradients"
+name = "`box-shadow` (outer, inset, blur, spread, several layers)"
+status = "supported"
+note = "Blur is three box passes approximating a Gaussian, capped at 100px; at most 16 layers; not painted for inline elements"
+demo = "paint"
+
+[[category.feature]]
+name = "`linear-gradient()` backgrounds"
+status = "partial"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No repeating/radial/conic gradients, url() images or background-size/position/repeat/origin/clip; not painted on inline elements"
+demo = "paint"
+
+[[category.feature]]
+name = "Radial, conic and repeating gradients"
 status = "planned"
 
 [[category.feature]]

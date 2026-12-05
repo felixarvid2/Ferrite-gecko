@@ -2,8 +2,8 @@
 //!
 //! The parser is iterative: blocks are skipped with an explicit closer stack, and rule bodies
 //! are parsed as flat declaration lists (nested style rules are not supported), so arbitrarily
-//! deep `{[(` nesting cannot overflow the call stack. Only `@media` nests rule lists, with
-//! recursion bounded by `MAX_MEDIA_DEPTH`.
+//! deep `{[(` nesting cannot overflow the call stack. Only `@media` and `@supports` nest rule
+//! lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the two share one depth counter).
 
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use crate::custom::{
 use crate::media::{MediaQueryList, parse_media_query_list};
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::selector::{Selector, parse_selector_list};
+use crate::supports::evaluate_supports;
 use crate::tokenizer::{Token, tokenize};
 
 /// Rules are dropped (with one diagnostic) once a stylesheet holds this many selectors:
@@ -93,7 +94,7 @@ fn skip_at_rule(toks: &[Token], i: usize) -> usize {
 }
 
 /// Index of the next top-level `;` at or after `i` (or `toks.len()`).
-fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
+pub(crate) fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
     while i < toks.len() {
         match &toks[i] {
             Token::Semicolon => return i,
@@ -222,7 +223,7 @@ pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec
     out
 }
 
-/// `@media` blocks nested deeper than this are dropped with a diagnostic.
+/// `@media` and `@supports` blocks nested deeper than this are dropped with a diagnostic.
 pub(crate) const MAX_MEDIA_DEPTH: usize = 16;
 /// `@media` blocks kept per stylesheet; later ones are dropped with one diagnostic.
 pub(crate) const MAX_MEDIA_BLOCKS: usize = 4096;
@@ -244,9 +245,9 @@ struct RuleParser<'a> {
 }
 
 impl RuleParser<'_> {
-    /// Parses a rule list. `depth` is the number of enclosing `@media` blocks, `parent` the
-    /// innermost one. Recursion only happens for `@media`, so it is at most
-    /// [`MAX_MEDIA_DEPTH`] deep.
+    /// Parses a rule list. `depth` is the number of enclosing `@media` / `@supports` blocks,
+    /// `parent` the innermost `@media` one. Recursion only happens for those two, so it is at
+    /// most [`MAX_MEDIA_DEPTH`] deep.
     fn parse_list(&mut self, toks: &[Token], depth: usize, parent: Option<usize>) {
         let mut i = 0;
         while i < toks.len() {
@@ -254,6 +255,9 @@ impl RuleParser<'_> {
                 Token::Whitespace | Token::Cdo | Token::Cdc => i += 1,
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
                     i = self.parse_media(toks, i, depth, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
+                    i = self.parse_supports(toks, i, depth, parent);
                 }
                 Token::AtKeyword(name) => {
                     self.diags
@@ -301,6 +305,52 @@ impl RuleParser<'_> {
                 }
             }
         }
+    }
+
+    /// Handles the `@supports` at `toks[i]`; returns the index after it. The condition is
+    /// static, so a true one parses its rules into the enclosing list (same `parent`, source
+    /// order, normal cascade) and a false one skips the block.
+    fn parse_supports(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() {
+            self.diags
+                .push("@supports rule without a block dropped (unexpected end of input)".into());
+            return toks.len();
+        }
+        if toks[j] == Token::Semicolon {
+            self.diags
+                .push("@supports rule without a block dropped".into());
+            return j + 1;
+        }
+        let (end, closed) = skip_block(toks, j);
+        if depth >= MAX_MEDIA_DEPTH {
+            self.diags.push(format!(
+                "@supports nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
+            ));
+            return end;
+        }
+        match evaluate_supports(&toks[i + 1..j]) {
+            Ok(true) => {
+                let body = &toks[j + 1..if closed { end - 1 } else { end }];
+                self.parse_list(body, depth + 1, parent);
+            }
+            Ok(false) => {}
+            Err(e) => self.diags.push(e),
+        }
+        end
     }
 
     /// Handles the `@media` at `toks[i]`; returns the index after it.

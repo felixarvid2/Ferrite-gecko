@@ -6,7 +6,7 @@
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
-    TextTransform, WhiteSpace,
+    TextAlignLast, TextTransform, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -17,6 +17,11 @@ use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
 struct FakeText;
+
+/// UAX #14 class ID, roughly: breaks are allowed between two of these.
+fn is_ideograph(c: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
 
 impl TextSystem for FakeText {
     fn select(&self, q: &FontQuery) -> FontId {
@@ -55,7 +60,8 @@ impl TextSystem for FakeText {
         let mut out = Vec::new();
         let mut prev = None;
         for (i, c) in text.char_indices() {
-            if prev == Some(' ') && c != ' ' {
+            let ideographs = prev.is_some_and(is_ideograph) && is_ideograph(c);
+            if (prev == Some(' ') && c != ' ') || ideographs {
                 out.push(BreakOpportunity {
                     offset: i,
                     mandatory: false,
@@ -4433,5 +4439,587 @@ mod white_space_values {
         // Normal text ignores the newline.
         assert_eq!(ib_width(WhiteSpace::Normal, 800.0, "a\nb"), 24.0);
         assert_eq!(ib_width(WhiteSpace::PreLine, 800.0, "a\nb"), 8.0);
+    }
+}
+
+// ---------------------------------------------------------------- overflow-wrap / word-break
+//
+// Fake metrics at 16px: 8px per character (also for ideographs).
+
+mod word_breaking {
+    use super::*;
+    use lode_css::{OverflowWrap, WordBreak};
+
+    fn style(wb: WordBreak, ow: OverflowWrap, ws: WhiteSpace, width: f32) -> ComputedStyle {
+        ComputedStyle {
+            word_break: wb,
+            overflow_wrap: ow,
+            white_space: ws,
+            width: LPA::Px(width),
+            ..block()
+        }
+    }
+
+    fn lines_with(
+        wb: WordBreak,
+        ow: OverflowWrap,
+        ws: WhiteSpace,
+        w: f32,
+        text: &str,
+    ) -> Vec<String> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", style(wb, ow, ws, w));
+        d.text(p, text);
+        let t = d.layout();
+        line_texts(get(&t, p))
+    }
+
+    fn ow_lines(ow: OverflowWrap, w: f32, text: &str) -> Vec<String> {
+        lines_with(WordBreak::Normal, ow, WhiteSpace::Normal, w, text)
+    }
+
+    fn wb_lines(wb: WordBreak, w: f32, text: &str) -> Vec<String> {
+        lines_with(wb, OverflowWrap::Normal, WhiteSpace::Normal, w, text)
+    }
+
+    #[test]
+    fn normal_overflows_and_break_word_breaks() {
+        assert_eq!(
+            ow_lines(OverflowWrap::Normal, 40.0, "abcdefghijkl mn"),
+            ["abcdefghijkl", "mn"]
+        );
+        for ow in [OverflowWrap::BreakWord, OverflowWrap::Anywhere] {
+            assert_eq!(
+                ow_lines(ow, 40.0, "abcdefghijkl mn"),
+                ["abcde", "fghij", "kl mn"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_that_fits_a_line_is_moved_not_broken() {
+        for ow in [OverflowWrap::BreakWord, OverflowWrap::Anywhere] {
+            assert_eq!(ow_lines(ow, 48.0, "ab cdefgh"), ["ab", "cdefgh"]);
+            // Too long for a line of its own: it moves to a fresh line first, then breaks.
+            assert_eq!(ow_lines(ow, 40.0, "ab cdefghi"), ["ab", "cdefg", "hi"]);
+        }
+    }
+
+    #[test]
+    fn break_word_as_a_word_break_value_acts_as_anywhere() {
+        assert_eq!(
+            wb_lines(WordBreak::BreakWord, 40.0, "abcdefghijkl mn"),
+            ["abcde", "fghij", "kl mn"]
+        );
+    }
+
+    #[test]
+    fn trailing_spaces_and_exact_fit() {
+        assert_eq!(
+            ow_lines(OverflowWrap::Anywhere, 40.0, "abcde fghij"),
+            ["abcde", "fghij"]
+        );
+        // A hanging space after the broken word does not count.
+        assert_eq!(
+            ow_lines(OverflowWrap::BreakWord, 40.0, "abcdefghij  k"),
+            ["abcde", "fghij", "k"]
+        );
+    }
+
+    #[test]
+    fn break_all_breaks_between_letters() {
+        assert_eq!(
+            wb_lines(WordBreak::BreakAll, 40.0, "abcdefgh ij"),
+            ["abcde", "fgh i", "j"]
+        );
+        assert_eq!(
+            wb_lines(WordBreak::BreakAll, 40.0, "ab 12345678"),
+            ["ab 12", "34567", "8"]
+        );
+        // Without the keyword words move to the next line instead.
+        assert_eq!(
+            wb_lines(WordBreak::Normal, 40.0, "ab 12345678"),
+            ["ab", "12345678"]
+        );
+    }
+
+    #[test]
+    fn break_all_respects_no_break_classes() {
+        // No break before closing punctuation (UAX #14 class CL), as for ideographs.
+        let lines = wb_lines(WordBreak::BreakAll, 24.0, "abc)def");
+        assert!(!lines.iter().any(|l| l.starts_with(')')), "{lines:?}");
+        assert_eq!(lines.concat(), "abc)def");
+    }
+
+    #[test]
+    fn keep_all_stops_breaks_between_ideographs() {
+        let text = "一二三四五六七八九十";
+        assert_eq!(
+            wb_lines(WordBreak::Normal, 40.0, text),
+            ["一二三四五", "六七八九十"]
+        );
+        assert_eq!(wb_lines(WordBreak::KeepAll, 40.0, text), [text]);
+        // Spaces still break.
+        assert_eq!(
+            wb_lines(WordBreak::KeepAll, 48.0, "一二三 四五六七八"),
+            ["一二三", "四五六七八"]
+        );
+        // An overflowing keep-all word can still be broken by overflow-wrap.
+        assert_eq!(
+            lines_with(
+                WordBreak::KeepAll,
+                OverflowWrap::Anywhere,
+                WhiteSpace::Normal,
+                40.0,
+                text
+            ),
+            ["一二三四五", "六七八九十"]
+        );
+    }
+
+    #[test]
+    fn no_wrapping_when_white_space_forbids_it() {
+        for ws in [WhiteSpace::Nowrap, WhiteSpace::Pre] {
+            for (wb, ow) in [
+                (WordBreak::BreakAll, OverflowWrap::Normal),
+                (WordBreak::Normal, OverflowWrap::BreakWord),
+                (WordBreak::Normal, OverflowWrap::Anywhere),
+                (WordBreak::BreakWord, OverflowWrap::Normal),
+            ] {
+                assert_eq!(
+                    lines_with(wb, ow, ws, 40.0, "abcdefghijkl mn"),
+                    ["abcdefghijkl mn"],
+                    "{ws:?} {wb:?} {ow:?}"
+                );
+            }
+        }
+        // pre-wrap does wrap.
+        assert_eq!(
+            lines_with(
+                WordBreak::Normal,
+                OverflowWrap::BreakWord,
+                WhiteSpace::PreWrap,
+                40.0,
+                "abcdefgh"
+            ),
+            ["abcde", "fgh"]
+        );
+    }
+
+    #[test]
+    fn breaks_across_inline_items_and_with_letter_spacing() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let s = style(
+            WordBreak::Normal,
+            OverflowWrap::BreakWord,
+            WhiteSpace::Normal,
+            40.0,
+        );
+        let p = d.el(body, "p", s.clone());
+        d.text(p, "abcd");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::Inline,
+                ..s
+            },
+        );
+        d.text(span, "efghijkl");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), ["abcde", "fghij", "kl"]);
+
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                letter_spacing: 2.0,
+                ..style(
+                    WordBreak::Normal,
+                    OverflowWrap::Anywhere,
+                    WhiteSpace::Normal,
+                    40.0,
+                )
+            },
+        );
+        d.text(p, "abcdefgh");
+        let t = d.layout();
+        // 10px per letter: four per line.
+        assert_eq!(line_texts(get(&t, p)), ["abcd", "efgh"]);
+    }
+
+    #[test]
+    fn inline_box_edges_stay_attached_when_a_word_is_broken() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let s = style(
+            WordBreak::Normal,
+            OverflowWrap::BreakWord,
+            WhiteSpace::Normal,
+            40.0,
+        );
+        let p = d.el(body, "p", s.clone());
+        d.text(p, "ab");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::Inline,
+                padding: Edges {
+                    left: LP::Px(4.0),
+                    right: LP::Px(4.0),
+                    ..Edges::all(LP::Px(0.0))
+                },
+                background_color: Color::rgb(200, 0, 0),
+                ..s
+            },
+        );
+        d.text(span, "cdefghijkl");
+        d.text(p, "mn");
+        let t = d.layout();
+        let b = get(&t, p);
+        assert_eq!(line_texts(b).concat(), "abcdefghijklmn");
+        assert!(b.lines.len() >= 3, "{:?}", line_texts(b));
+        assert!(b.lines.iter().all(|l| !l.fragments.is_empty()));
+        // The background box exists on every line the span covers.
+        assert!(b.lines[0].inline_boxes.len() == 1 && b.lines[1].inline_boxes.len() == 1);
+    }
+
+    #[test]
+    fn a_very_long_word_is_broken_in_linear_work() {
+        let word = "a".repeat(20_000);
+        let lines = ow_lines(OverflowWrap::Anywhere, 40.0, &word);
+        assert_eq!(lines.len(), 4_000);
+        assert!(lines.iter().all(|l| l.len() == 5));
+    }
+
+    #[test]
+    fn a_zero_width_container_puts_one_cluster_per_line() {
+        assert_eq!(
+            ow_lines(OverflowWrap::Anywhere, 0.0, "abc"),
+            ["a", "b", "c"]
+        );
+    }
+
+    // ---- intrinsic sizes
+
+    /// (content width, line count) of an inline-block holding `text` in a paragraph of `avail`.
+    fn ib_content(ow: OverflowWrap, wb: WordBreak, avail: f32, text: &str) -> (f32, usize) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(avail));
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.overflow_wrap = ow;
+                s.word_break = wb;
+            }),
+        );
+        d.text(b, text);
+        let t = d.layout();
+        let bx = get_any(&t, b);
+        (bx.dimensions.content.width, bx.lines.len())
+    }
+
+    #[test]
+    fn anywhere_counts_in_min_content_but_break_word_does_not() {
+        let n = WordBreak::Normal;
+        // Available 4px: shrink-to-fit gives the min-content width.
+        assert_eq!(
+            ib_content(OverflowWrap::Normal, n, 4.0, "abcdefghij"),
+            (80.0, 1)
+        );
+        assert_eq!(
+            ib_content(OverflowWrap::BreakWord, n, 4.0, "abcdefghij"),
+            (80.0, 1)
+        );
+        assert_eq!(
+            ib_content(OverflowWrap::Anywhere, n, 4.0, "abcdefghij"),
+            (8.0, 10)
+        );
+        assert_eq!(
+            ib_content(
+                OverflowWrap::Normal,
+                WordBreak::BreakWord,
+                4.0,
+                "abcdefghij"
+            ),
+            (8.0, 10)
+        );
+        // With room to spare the preferred width wins in every case.
+        assert_eq!(
+            ib_content(OverflowWrap::Anywhere, n, 800.0, "abcdefghij"),
+            (80.0, 1)
+        );
+        // Some room: the box is as wide as the space and breaks inside.
+        assert_eq!(
+            ib_content(OverflowWrap::Anywhere, n, 30.0, "abcdefghij"),
+            (30.0, 4)
+        );
+        assert_eq!(ib_content(OverflowWrap::Anywhere, n, 4.0, "ab cdef").0, 8.0);
+    }
+
+    #[test]
+    fn break_all_and_keep_all_in_min_content() {
+        let n = OverflowWrap::Normal;
+        // break-all adds soft wrap opportunities between letters, so min-content is one letter.
+        assert_eq!(ib_content(n, WordBreak::BreakAll, 4.0, "abc def").0, 8.0);
+        // keep-all removes them between ideographs: the whole run is one unit.
+        assert_eq!(ib_content(n, WordBreak::Normal, 4.0, "一二三四").0, 8.0);
+        assert_eq!(ib_content(n, WordBreak::KeepAll, 4.0, "一二三四").0, 32.0);
+    }
+}
+
+// ---------------------------------------------------------------- text-align: justify
+// (fake metrics at 16px: 8px per character)
+
+mod justify {
+    use super::*;
+
+    fn jblock(width: f32, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+        text_block(width, |s| {
+            s.text_align = TextAlign::Justify;
+            f(s);
+        })
+    }
+
+    /// x of the start of each glyph of a fragment, absolute.
+    fn glyph_xs(f: &crate::TextFragment) -> Vec<f32> {
+        let mut x = f.origin.x;
+        f.glyphs
+            .iter()
+            .map(|g| {
+                let at = x;
+                x += g.x_advance;
+                at
+            })
+            .collect()
+    }
+
+    /// Right edge of the last glyph of the line, absolute.
+    fn right_edge(l: &crate::LineBox) -> f32 {
+        let f = l.fragments.last().unwrap();
+        f.origin.x + f.glyphs.iter().map(|g| g.x_advance).sum::<f32>()
+    }
+
+    #[test]
+    fn spaces_stretch_and_last_line_stays_at_start() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa bb cc", "dd"]);
+        let l0 = &pb.lines[0];
+        // "aa bb cc" is 64px: 16px of free space over two spaces, 8px each.
+        let f = &l0.fragments[0];
+        assert_eq!(f.width, 80.0);
+        let xs = glyph_xs(f);
+        assert_eq!(xs[3], 24.0 + 8.0, "bb starts after 'aa ' (24) + 8");
+        assert_eq!(xs[6], 48.0 + 16.0, "cc starts after 'aa bb ' (48) + 16");
+        assert_eq!(right_edge(l0), 80.0);
+        // Last line: untouched.
+        let f1 = &pb.lines[1].fragments[0];
+        assert_eq!(f1.width, 16.0);
+        assert!(f1.glyphs.iter().all(|g| g.x_advance == 8.0));
+    }
+
+    #[test]
+    fn forced_break_line_is_not_justified() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa bb");
+        d.el(p, "br", inline());
+        d.text(p, "cc dd ee ff");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa bb", "cc dd ee", "ff"]);
+        assert_eq!(pb.lines[0].fragments[0].width, 40.0, "before <br>");
+        assert!(
+            pb.lines[0].fragments[0]
+                .glyphs
+                .iter()
+                .all(|g| g.x_advance == 8.0)
+        );
+        // "cc dd ee" is 64px and wraps softly: justified to 80px.
+        assert_eq!(pb.lines[1].fragments[0].width, 80.0);
+        assert_eq!(pb.lines[2].fragments[0].width, 16.0);
+    }
+
+    #[test]
+    fn single_word_and_overflowing_lines_are_start_aligned() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(40.0, |_| {}));
+        d.text(p, "abcd efghijklmn op");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["abcd", "efghijklmn", "op"]);
+        // "abcd" is 32px in a 40px line and has no space inside; the long word overflows.
+        assert_eq!(pb.lines[0].fragments[0].width, 32.0);
+        assert_eq!(pb.lines[1].fragments[0].width, 80.0);
+        assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+    }
+
+    #[test]
+    fn text_align_last_values() {
+        let last_line = |last| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", jblock(80.0, |s| s.text_align_last = last));
+            d.text(p, "aa bb cc dd");
+            let t = d.layout();
+            let pb = get(&t, p);
+            assert_eq!(pb.lines.len(), 2);
+            let f = &pb.lines[1].fragments[0];
+            (f.origin.x, f.width)
+        };
+        assert_eq!(last_line(TextAlignLast::Auto), (0.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Left), (0.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Right), (64.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Center), (32.0, 16.0));
+        // A one-word last line has nothing to stretch.
+        assert_eq!(last_line(TextAlignLast::Justify), (0.0, 16.0));
+    }
+
+    #[test]
+    fn text_align_last_justify_stretches_the_last_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| s.text_align_last = TextAlignLast::Justify),
+        );
+        d.text(p, "aa bb");
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines[0].fragments[0].width, 80.0);
+    }
+
+    #[test]
+    fn text_align_last_applies_when_text_align_is_not_justify() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(80.0, |s| s.text_align_last = TextAlignLast::Right),
+        );
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // The first line is start-aligned (text-align: left), the last is right-aligned.
+        assert_eq!(pb.lines[0].fragments[0].origin.x, 0.0);
+        assert_eq!(pb.lines[1].fragments[0].origin.x, 64.0);
+    }
+
+    #[test]
+    fn inline_elements_follow_the_stretched_spaces() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa ");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                background_color: Color::rgb(255, 0, 0),
+                ..inline()
+            },
+        );
+        d.text(span, "bb cc");
+        d.text(p, " dd ee");
+        let t = d.layout();
+        let pb = get(&t, p);
+        let l0 = &pb.lines[0];
+        // "aa bb cc" is 64px; 16px over its two spaces (the one after the span is the third
+        // candidate only if "dd" fit, which it does not).
+        assert_eq!(line_texts(pb)[0], "aa bb cc");
+        assert_eq!(right_edge(l0), 80.0);
+        let b = &l0.inline_boxes[0];
+        // The span starts after "aa " (24px + 8 extra) and its own inner space is stretched too.
+        assert_eq!(b.rect.x, 32.0);
+        assert_eq!(b.rect.x + b.rect.width, 80.0);
+        let span_frag = &l0.fragments[1];
+        assert_eq!(span_frag.origin.x, b.rect.x);
+        assert_eq!(span_frag.width, 48.0);
+    }
+
+    #[test]
+    fn letter_spacing_is_kept_and_only_spaces_grow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(60.0, |s| s.letter_spacing = 2.0));
+        d.text(p, "ab cd ef");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // Each character is 10px: "ab cd" = 50px, "ab cd ef" = 80px > 60.
+        assert_eq!(line_texts(pb), ["ab cd", "ef"]);
+        let f = &pb.lines[0].fragments[0];
+        assert_eq!(f.width, 60.0);
+        let advances: Vec<f32> = f.glyphs.iter().map(|g| g.x_advance).collect();
+        assert_eq!(advances, [10.0, 10.0, 20.0, 10.0, 10.0]);
+        let sum: f32 = advances.iter().sum();
+        assert_eq!(sum, f.width, "painted advances agree with the width");
+    }
+
+    #[test]
+    fn pre_wrap_inner_spaces_stretch_and_hanging_ones_do_not() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| s.white_space = WhiteSpace::PreWrap),
+        );
+        d.text(p, "a  b cc ddd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(pb.lines[0].fragments[0].text, "a  b cc ");
+        // "a  b cc" is 56px (the trailing space hangs): 24px over 3 separators.
+        let adv: Vec<f32> = pb.lines[0].fragments[0]
+            .glyphs
+            .iter()
+            .map(|g| g.x_advance)
+            .collect();
+        assert_eq!(adv[1], 16.0);
+        assert_eq!(adv[2], 16.0);
+        assert_eq!(adv[4], 16.0);
+        assert_eq!(adv[7], 8.0, "hanging space");
+        assert_eq!(adv[..7].iter().sum::<f32>(), 80.0);
+    }
+
+    #[test]
+    fn pre_does_not_wrap_and_so_never_justifies_inner_lines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |s| s.white_space = WhiteSpace::Pre));
+        d.text(p, "a b\nc d");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // Lines end in forced breaks: text-align-last (auto) applies, i.e. start.
+        assert_eq!(line_texts(pb), ["a b", "c d"]);
+        assert_eq!(pb.lines[0].fragments[0].width, 24.0);
+    }
+
+    #[test]
+    fn text_indent_first_line_is_justified_to_its_own_width() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |s| s.text_indent = LP::Px(24.0)));
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // The first line has 64px: "aa bb" (40px), the next word does not fit.
+        assert_eq!(line_texts(pb)[0], "aa bb");
+        assert_eq!(pb.lines[0].fragments[0].origin.x, 24.0);
+        assert_eq!(right_edge(&pb.lines[0]), 80.0);
     }
 }

@@ -9,10 +9,12 @@
 mod calc;
 mod cascade;
 mod custom;
+mod gradient;
 mod media;
 mod parser;
 mod properties;
 mod selector;
+mod supports;
 mod tokenizer;
 mod ua;
 mod values;
@@ -20,7 +22,7 @@ mod values;
 mod var_tests;
 mod varmap;
 
-pub use properties::Declaration;
+pub use properties::{Declaration, MAX_BOX_SHADOWS};
 
 use std::sync::OnceLock;
 
@@ -232,6 +234,19 @@ pub enum TextAlign {
     Left,
     Right,
     Center,
+    /// Stretches the word spaces of every line but the last and those before a forced break.
+    Justify,
+}
+
+/// `text-align-last`: the alignment of the last line of a block and of lines before a forced
+/// break. `Auto` follows `text-align` (`justify` then aligns to the start).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextAlignLast {
+    Auto,
+    Left,
+    Right,
+    Center,
+    Justify,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -268,6 +283,26 @@ pub enum TextTransform {
     Uppercase,
     Lowercase,
     Capitalize,
+}
+
+/// `word-break` (CSS Text 3 §5.2). `break-word` is the deprecated value that behaves as `normal`
+/// with `overflow-wrap: anywhere`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+    BreakWord,
+}
+
+/// `overflow-wrap` / `word-wrap` (CSS Text 3 §5.5).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    BreakWord,
+    Anywhere,
 }
 
 /// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
@@ -372,6 +407,68 @@ pub struct TextDecoration {
 /// nested decorated markup. Decorations of equal colour are merged and never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
+/// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Never negative. Not capped here; the painter caps it.
+    pub blur: f32,
+    /// May be negative.
+    pub spread: f32,
+    /// `None` is `currentcolor`, resolved against the box's own `color` when painting.
+    pub color: Option<Color>,
+    pub inset: bool,
+}
+
+/// At most this many colour stops in one `linear-gradient()` (a two-position stop counts as
+/// two); a gradient with more is invalid.
+pub const MAX_GRADIENT_STOPS: usize = 256;
+
+/// At most this many background layers (images) in one `background` / `background-image`;
+/// a list with more is invalid.
+pub const MAX_BACKGROUND_LAYERS: usize = 16;
+
+/// A colour-stop or hint position of a gradient (CSS Images 3 §3.4): a length in px or a
+/// percentage of the gradient line (`50.0` is the middle). Resolved against the gradient line
+/// at paint time.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientPosition {
+    Px(f32),
+    Percent(f32),
+}
+
+/// One entry of a gradient's colour-stop list. A stop with two positions is two `Stop`s.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientItem {
+    /// A colour (`currentcolor` resolved) with an optional position.
+    Stop {
+        color: Color,
+        position: Option<GradientPosition>,
+    },
+    /// A transition hint between the stops on either side of it (always between two stops).
+    Hint(GradientPosition),
+}
+
+/// The direction of a `linear-gradient()`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientDirection {
+    /// Degrees clockwise from "up" (`to top` is 0, `to right` 90, `to bottom` 180); `to <side>`
+    /// computes to its angle. Finite.
+    Angle(f32),
+    /// `to <corner>`: the gradient line is perpendicular to the diagonal through the other two
+    /// corners ("magic corners", CSS Images 3 §3.1.1), so the 50% line passes through them.
+    Corner { right: bool, bottom: bool },
+}
+
+/// A computed `linear-gradient()` (CSS Images 3 §3.1). At least two `Stop`s, at most
+/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearGradient {
+    pub direction: GradientDirection,
+    pub items: Vec<GradientItem>,
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -387,10 +484,16 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// Inherited.
+    pub text_align_last: TextAlignLast,
     pub white_space: WhiteSpace,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
     pub text_transform: TextTransform,
+    /// Inherited.
+    pub word_break: WordBreak,
+    /// Inherited.
+    pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -400,6 +503,9 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
+    /// `background-image` layers, top-most first (`none` layers are dropped). `linear-gradient()`
+    /// is the only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    pub background_image: Vec<LinearGradient>,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
     /// px; already 0 where the side's style is `none`.
@@ -416,6 +522,9 @@ pub struct ComputedStyle {
     pub outline_color: Color,
     /// `outline-offset` in px; may be negative.
     pub outline_offset: f32,
+    /// `box-shadow` layers, first (topmost) to last; empty for `none`; at most
+    /// [`MAX_BOX_SHADOWS`] (not inherited).
+    pub box_shadow: Vec<BoxShadow>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -473,14 +582,18 @@ impl Default for ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
+            text_align_last: TextAlignLast::Auto,
             white_space: WhiteSpace::Normal,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             text_indent: LengthPercentage::Px(0.0),
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
+            background_image: Vec::new(),
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),
@@ -491,6 +604,7 @@ impl Default for ComputedStyle {
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,
             outline_offset: 0.0,
+            box_shadow: Vec::new(),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
@@ -521,9 +635,12 @@ impl ComputedStyle {
             font_style: parent.font_style,
             line_height: parent.line_height,
             text_align: parent.text_align,
+            text_align_last: parent.text_align_last,
             white_space: parent.white_space,
             visibility: parent.visibility,
             text_transform: parent.text_transform,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,

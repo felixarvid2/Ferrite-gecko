@@ -32,10 +32,10 @@ use crate::block::{
     BlockLayout, clamp_size, content_size, horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
-use crate::inline::{break_cuts, edge_widths, resolve_indent};
+use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{Paragraph, process};
-use lode_css::{ComputedStyle, LengthPercentage};
+use lode_css::{ComputedStyle, LengthPercentage, OverflowWrap};
 
 /// Min-content and max-content widths (px, `min <= max`).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -253,7 +253,18 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                             }
                             None => 0.0,
                         };
-                        (width, width)
+                        // `overflow-wrap: anywhere` (and `word-break: break-word`) add soft wrap
+                        // opportunities between clusters, so the run's min-content contribution
+                        // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
+                        let min = if run.wrap && run.overflow_wrap == OverflowWrap::Anywhere {
+                            let info = |_| (font, size, style.letter_spacing, None);
+                            cluster_widths(self.engine.text, p, lo..hi, info)
+                                .iter()
+                                .fold(0.0f32, |m, c| m.max(c.1))
+                        } else {
+                            width
+                        };
+                        (min, width)
                     }
                     _ => (0.0, 0.0),
                 };

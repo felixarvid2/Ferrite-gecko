@@ -64,7 +64,7 @@ fn bad_declarations_are_dropped_up_to_semicolon() {
 
 #[test]
 fn unknown_at_rules_and_blocks_are_skipped() {
-    let css = "@import url(x.css); @supports (display: grid) { p { color: red } a { b: c } } \
+    let css = "@import url(x.css); @container (min-width: 1px) { p { color: red } a { b: c } } \
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);
@@ -904,6 +904,218 @@ fn background_shorthand() {
     );
 }
 
+fn gradients(decl: &str) -> Vec<LinearGradient> {
+    one(decl).background_image
+}
+
+fn stop(color: Color, position: Option<GradientPosition>) -> GradientItem {
+    GradientItem::Stop { color, position }
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+#[test]
+fn linear_gradient_default_direction_and_stops() {
+    let g = gradients("background-image: linear-gradient(red, blue)");
+    assert_eq!(
+        g,
+        vec![LinearGradient {
+            direction: GradientDirection::Angle(180.0),
+            items: vec![stop(RED, None), stop(BLUE, None)],
+        }]
+    );
+    // The shorthand sets the image too, and resets it when absent.
+    assert_eq!(gradients("background: linear-gradient(red, blue)"), g);
+    assert!(gradients("background-image: linear-gradient(red, blue); background: red").is_empty());
+    assert!(
+        gradients("background-image: linear-gradient(red, blue); background-image: none")
+            .is_empty()
+    );
+    // Not inherited, but `inherit` copies.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "background-image: linear-gradient(red, blue)")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "background-image: inherit")],
+    );
+    let st = styled(&d);
+    assert!(st.get(inner).unwrap().background_image.is_empty());
+    assert_eq!(st.get(inh).unwrap().background_image, g);
+}
+
+#[test]
+fn linear_gradient_directions() {
+    let dir = |css: &str| {
+        gradients(&format!(
+            "background-image: linear-gradient({css}, red, blue)"
+        ))
+        .first()
+        .map(|g| g.direction)
+    };
+    let a = |v: f32| Some(GradientDirection::Angle(v));
+    assert_eq!(dir("45deg"), a(45.0));
+    assert_eq!(dir("-90deg"), a(-90.0));
+    assert_eq!(dir("0.25turn"), a(90.0));
+    assert_eq!(dir("100grad"), a(90.0));
+    let Some(GradientDirection::Angle(rad)) = dir("3.14159265rad") else {
+        panic!("rad");
+    };
+    assert!((rad - 180.0).abs() < 1e-3);
+    assert_eq!(dir("0"), a(0.0));
+    assert_eq!(dir("to top"), a(0.0));
+    assert_eq!(dir("to right"), a(90.0));
+    assert_eq!(dir("to bottom"), a(180.0));
+    assert_eq!(dir("to left"), a(270.0));
+    let c = |right, bottom| Some(GradientDirection::Corner { right, bottom });
+    assert_eq!(dir("to top right"), c(true, false));
+    assert_eq!(dir("to right top"), c(true, false));
+    assert_eq!(dir("TO BOTTOM LEFT"), c(false, true));
+    assert_eq!(dir("to left bottom"), c(false, true));
+    // Invalid directions.
+    for bad in [
+        "to",
+        "to top bottom",
+        "to left right",
+        "to center",
+        "to top top",
+        "to top right left",
+        "45",
+        "45px",
+        "to 45deg",
+        "up",
+    ] {
+        assert_eq!(dir(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn linear_gradient_stops_and_hints() {
+    use GradientPosition::{Percent, Px};
+    let g = gradients(
+        "font-size: 10px; background-image: linear-gradient(red 10%, rgb(0 0 255 / 50%) 2em 30px, 25%, transparent, currentcolor 100%)",
+    );
+    let half_blue = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 128,
+    };
+    assert_eq!(
+        g[0].items.as_slice(),
+        &[
+            stop(RED, Some(Percent(10.0))),
+            stop(half_blue, Some(Px(20.0))),
+            stop(half_blue, Some(Px(30.0))),
+            GradientItem::Hint(Percent(25.0)),
+            stop(Color::TRANSPARENT, None),
+            stop(Color::BLACK, Some(Percent(100.0))),
+        ]
+    );
+    // currentcolor is the element's own colour.
+    let g = gradients("color: lime; background-image: linear-gradient(currentcolor, blue)");
+    assert_eq!(g[0].items[0], stop(Color::rgb(0, 255, 0), None));
+    // A hint of 0 is fine.
+    assert!(!gradients("background-image: linear-gradient(red, 0, blue)").is_empty());
+}
+
+#[test]
+fn linear_gradient_invalid() {
+    for bad in [
+        "linear-gradient()",
+        "linear-gradient(red)",
+        "linear-gradient(red,)",
+        "linear-gradient(,red,blue)",
+        "linear-gradient(red blue)",
+        "linear-gradient(to right)",
+        "linear-gradient(to right, red)",
+        "linear-gradient(90deg)",
+        "linear-gradient(red 10% 20% 30%, blue)",
+        "linear-gradient(red 5, blue)",
+        "linear-gradient(red calc(10% + 5px), blue)",
+        "linear-gradient(red, 50%)",
+        "linear-gradient(50%, red, blue)",
+        "linear-gradient(red, 20%, 30%, blue)",
+        "linear-gradient(red, banana)",
+        "linear-gradient(red, blue) red",
+        "linear-gradient(red, blue), none, url(a.png)",
+        "url(a.png)",
+        "repeating-linear-gradient(red, blue)",
+        "radial-gradient(red, blue)",
+        "conic-gradient(red, blue)",
+        "linear-gradient(red, blue) linear-gradient(red, blue)",
+        "red",
+        "none none",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+        // An invalid declaration leaves an earlier valid one in place.
+        let g = gradients(&format!(
+            "background-image: linear-gradient(blue, red); background-image: {bad}"
+        ));
+        assert_eq!(g.len(), 1, "{bad} must be invalid");
+    }
+}
+
+#[test]
+fn background_image_layers_and_caps() {
+    let g = gradients(
+        "background-image: linear-gradient(red, blue), none, linear-gradient(to right, blue, red)",
+    );
+    assert_eq!(g.len(), 2);
+    assert_eq!(g[0].direction, GradientDirection::Angle(180.0));
+    assert_eq!(g[1].direction, GradientDirection::Angle(90.0));
+    // Shorthand with a colour in the last layer and other components.
+    let s = one("background: linear-gradient(to right, red, blue) 0 0 / cover no-repeat, #00ff00");
+    assert_eq!(s.background_color, Color::rgb(0, 255, 0));
+    assert_eq!(s.background_image.len(), 1);
+    // A url() layer in the shorthand is tolerated but paints no image.
+    let s = one("background: linear-gradient(red, blue), url(a.png) red");
+    assert_eq!(s.background_image.len(), 1);
+    assert_eq!(s.background_color, RED);
+    // Caps: 256 stops are fine, 257 are invalid; 16 layers are fine, 17 invalid.
+    let stops = |n: usize| vec!["red"; n].join(",");
+    assert_eq!(
+        gradients(&format!(
+            "background-image: linear-gradient({})",
+            stops(256)
+        ))
+        .len(),
+        1
+    );
+    assert!(
+        gradients(&format!(
+            "background-image: linear-gradient({})",
+            stops(257)
+        ))
+        .is_empty()
+    );
+    assert!(gradients(&format!("background: linear-gradient({})", stops(257))).is_empty());
+    let layers = |n: usize| vec!["linear-gradient(red,blue)"; n].join(",");
+    assert_eq!(
+        gradients(&format!("background-image: {}", layers(16))).len(),
+        16
+    );
+    assert!(gradients(&format!("background-image: {}", layers(17))).is_empty());
+}
+
+#[test]
+fn background_image_with_var() {
+    let g = gradients("--a: red; background-image: linear-gradient(to right, var(--a), blue)");
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].items[0], stop(RED, None));
+}
+
 #[test]
 fn font_properties() {
     assert_eq!(one("font-size: medium").font_size, 16.0);
@@ -961,7 +1173,33 @@ fn font_properties() {
     assert_eq!(one("text-align: center").text_align, TextAlign::Center);
     assert_eq!(one("text-align: end").text_align, TextAlign::Right);
     assert_eq!(one("text-align: start").text_align, TextAlign::Left);
-    assert_eq!(one("text-align: justify").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: justify").text_align, TextAlign::Justify);
+    assert_eq!(one("text-align: justify-all").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: match-parent").text_align, TextAlign::Left);
+    assert_eq!(
+        one("text-align-last: auto").text_align_last,
+        TextAlignLast::Auto
+    );
+    assert_eq!(
+        one("text-align-last: justify").text_align_last,
+        TextAlignLast::Justify
+    );
+    assert_eq!(
+        one("text-align-last: end").text_align_last,
+        TextAlignLast::Right
+    );
+    assert_eq!(
+        one("text-align-last: start").text_align_last,
+        TextAlignLast::Left
+    );
+    assert_eq!(
+        one("text-align-last: center").text_align_last,
+        TextAlignLast::Center
+    );
+    assert_eq!(
+        one("text-align-last: bogus").text_align_last,
+        TextAlignLast::Auto
+    );
     assert_eq!(
         one("white-space: pre-wrap").white_space,
         WhiteSpace::PreWrap
@@ -1101,9 +1339,6 @@ fn p_color(css: &str, v: Viewport) -> Color {
         .unwrap()
         .color
 }
-
-const RED: Color = Color::rgb(255, 0, 0);
-const BLUE: Color = Color::rgb(0, 0, 255);
 
 #[test]
 fn media_rule_applies_at_one_width_and_not_another() {
@@ -2347,4 +2582,332 @@ fn visibility_values_inherit_and_reject_invalid() {
     assert_eq!(st.get(under_shown).unwrap().visibility, Visibility::Visible);
     assert_eq!(st.get(explicit).unwrap().visibility, Visibility::Hidden);
     assert_eq!(st.get(reset).unwrap().visibility, Visibility::Visible);
+}
+
+fn sh(x: f32, y: f32, blur: f32, spread: f32, color: Option<Color>, inset: bool) -> BoxShadow {
+    BoxShadow {
+        offset_x: x,
+        offset_y: y,
+        blur,
+        spread,
+        color,
+        inset,
+    }
+}
+
+#[test]
+fn box_shadow_initial_none_and_not_inherited() {
+    assert!(one("color: red").box_shadow.is_empty());
+    assert!(one("box-shadow: none").box_shadow.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "box-shadow: 1px 1px red")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "box-shadow: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().box_shadow.len(), 1);
+    assert!(st.get(inner).unwrap().box_shadow.is_empty());
+    // `inherit` takes the parent's value.
+    assert_eq!(st.get(inh).unwrap().box_shadow.len(), 1);
+}
+
+#[test]
+fn box_shadow_forms() {
+    let red = Some(Color::rgb(255, 0, 0));
+    // Two lengths; colour defaults to currentcolor (None).
+    assert_eq!(
+        one("box-shadow: 2px 3px").box_shadow,
+        vec![sh(2.0, 3.0, 0.0, 0.0, None, false)]
+    );
+    assert_eq!(
+        one("box-shadow: 2px 3px 4px 5px red").box_shadow,
+        vec![sh(2.0, 3.0, 4.0, 5.0, red, false)]
+    );
+    // Colour first or last, inset first or last, negative offsets and spread, unitless 0.
+    assert_eq!(
+        one("box-shadow: red -2px 0 3px -1px inset").box_shadow,
+        vec![sh(-2.0, 0.0, 3.0, -1.0, red, true)]
+    );
+    assert_eq!(
+        one("box-shadow: inset 1px 2px red").box_shadow,
+        vec![sh(1.0, 2.0, 0.0, 0.0, red, true)]
+    );
+    assert_eq!(
+        one("box-shadow: inset rgb(255, 0, 0) 1px 2px").box_shadow,
+        vec![sh(1.0, 2.0, 0.0, 0.0, red, true)]
+    );
+    // Units and calc().
+    assert_eq!(
+        one("box-shadow: 1em 2rem calc(1px + 2px) red; font-size: 10px").box_shadow,
+        vec![sh(10.0, 32.0, 3.0, 0.0, red, false)]
+    );
+    // Several layers keep their order (first paints on top).
+    let s = one("box-shadow: 1px 1px red, inset 2px 2px blue , 0 0 1px");
+    assert_eq!(s.box_shadow.len(), 3);
+    assert_eq!(s.box_shadow[0].offset_x, 1.0);
+    assert!(s.box_shadow[1].inset);
+    assert_eq!(s.box_shadow[2].blur, 1.0);
+    // currentcolor is kept symbolic.
+    assert_eq!(
+        one("box-shadow: 1px 1px currentcolor").box_shadow[0].color,
+        None
+    );
+}
+
+#[test]
+fn box_shadow_invalid_values_are_dropped() {
+    let keep = "box-shadow: 1px 1px red; ";
+    for bad in [
+        "1px",                    // too few lengths
+        "red",                    // no lengths
+        "1px 2px -3px red",       // negative blur
+        "1px 2px 3px 4px 5px",    // too many lengths
+        "1px red 2px",            // lengths not contiguous
+        "1px 2px red blue",       // two colours
+        "inset inset 1px 2px",    // two insets
+        "1px 2px 5%",             // percentage
+        "1 2",                    // unitless
+        "1px 2px,",               // trailing comma
+        ", 1px 2px",              // leading comma
+        "none, 1px 2px",          // none inside a list
+        "1px 2px outset",         // unknown keyword
+        "1px 2px calc(1px + 5%)", // percentage in calc
+        "",
+    ] {
+        let s = one(&format!("{keep}box-shadow: {bad}"));
+        assert_eq!(s.box_shadow.len(), 1, "{bad:?} must be invalid");
+    }
+}
+
+#[test]
+fn box_shadow_list_is_capped() {
+    let layers = vec!["1px 1px red"; 40].join(", ");
+    let s = one(&format!("box-shadow: {layers}"));
+    assert_eq!(s.box_shadow.len(), MAX_BOX_SHADOWS);
+    assert_eq!(MAX_BOX_SHADOWS, 16);
+}
+
+// ---------- @supports ----------
+
+#[test]
+fn supports_rules_apply_only_when_the_condition_holds() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(color: green)"));
+    assert!(red("(display: block)"));
+    assert!(red("not (display: grid)"));
+    assert!(!red("(display: flex)"));
+    assert!(!red("(display: grid)"));
+    assert!(!red("(position: absolute)"));
+    assert!(red("(--custom: whatever)"));
+    assert!(red("not (display: masonry)"));
+    assert!(red("(color: green) and (margin: 1px 2px)"));
+    assert!(red("(bogus: 1) or (color: green)"));
+    assert!(red("selector(p > a:first-child)"));
+    assert!(red("not selector(:frobnicate)"));
+    assert!(red("(not (bogus: 1))"));
+    // unsupported value, property, selector, unknown function: false
+    assert!(!red("(color: notacolor)"));
+    assert!(!red("(display: masonry)"));
+    assert!(!red("(bogus: 1)"));
+    assert!(!red("selector(:frobnicate)"));
+    assert!(!red("font-tech(color-COLRv1)"));
+    assert!(!red("(color: green) and (bogus: 1)"));
+    assert!(!red("not (color: green)"));
+    // mixing and/or without parentheses invalidates the rule (even though it would be true)
+    assert!(!red("(color: green) and (color: red) or (color: blue)"));
+    assert!(!red("not (bogus: 1) and (color: green)"));
+    assert!(!red(""));
+}
+
+#[test]
+fn supports_keeps_document_order_and_nests() {
+    let v = vp(800.0, 600.0);
+    let css = "@supports (color: red) { p { color: red } } p { color: blue }";
+    assert_eq!(p_color(css, v), BLUE);
+    let css = "p { color: blue } @supports (color: red) { @supports (display: block) { p { color: red } } }";
+    assert_eq!(p_color(css, v), RED);
+    let css =
+        "p { color: blue } @supports (color: red) { @supports (bogus: 1) { p { color: red } } }";
+    assert_eq!(p_color(css, v), BLUE);
+    // nested with @media in both orders
+    let css = "p { color: blue } @supports (color: red) { @media (min-width: 600px) { p { color: red } } }";
+    assert_eq!(p_color(css, vp(700.0, 500.0)), RED);
+    assert_eq!(p_color(css, vp(500.0, 500.0)), BLUE);
+    let css = "p { color: blue } @media (min-width: 600px) { @supports (color: red) { p { color: red } } }";
+    assert_eq!(p_color(css, vp(700.0, 500.0)), RED);
+    assert_eq!(p_color(css, vp(500.0, 500.0)), BLUE);
+    // a false @supports hides everything inside it, including nested @media
+    let css = "p { color: blue } @supports (bogus: 1) { @media screen { p { color: red } } }";
+    assert_eq!(p_color(css, v), BLUE);
+}
+
+#[test]
+fn supports_rules_follow_the_normal_cascade() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[("id", "a")]);
+    let s = author(
+        "#a { margin-left: 3px } @supports (color: red) { p { margin-left: 9px; color: red } }",
+    );
+    let st = compute_styles(&d, &[&s]);
+    // specificity still wins over the later position inside @supports
+    assert_eq!(st.get(p).unwrap().margin.left, px(3.0));
+    assert_eq!(st.get(p).unwrap().color, RED);
+    assert_eq!(s.rule_count(), 2);
+}
+
+#[test]
+fn supports_malformed_and_capped_input() {
+    let s = author(
+        "@supports (color: red) and (a: b) or (c: d) { p { color: red } } p { color: blue }",
+    );
+    assert_eq!(s.rule_count(), 1);
+    assert!(s.diagnostics().iter().any(|d| d.contains("@supports")));
+    let s = author("@supports (color: red);  p { color: blue }");
+    assert_eq!(s.rule_count(), 1);
+    let s = author("@supports (color: red)");
+    assert_eq!(s.rule_count(), 0);
+    // an unclosed block still yields its rules
+    let s = author("@supports (color: red) { p { color: red }");
+    assert_eq!(s.rule_count(), 1);
+    // the depth cap is shared with @media
+    let n = 40;
+    let css = format!(
+        "{}p {{ color: red }}{}",
+        "@supports (color: red) {".repeat(n),
+        "}".repeat(n)
+    );
+    assert_eq!(author(&css).rule_count(), 0);
+    let css = format!(
+        "{}p {{ color: red }}{}",
+        "@supports (color: red) {".repeat(10),
+        "}".repeat(10)
+    );
+    assert_eq!(author(&css).rule_count(), 1);
+    // hostile preludes do not panic
+    for q in [
+        "(((((",
+        ")))))",
+        "not not not",
+        "selector(",
+        "(color: red) and (",
+        "\\",
+        "((a:b)or(c:d))",
+    ] {
+        let _ = author(&format!("@supports {q} {{ p {{ color: red }} }}"));
+        let _ = author(&format!("@supports {q}"));
+    }
+}
+
+// ---------- word-break / overflow-wrap ----------
+
+#[test]
+fn word_break_values_and_invalid() {
+    assert_eq!(one("").word_break, WordBreak::Normal);
+    for (v, want) in [
+        ("normal", WordBreak::Normal),
+        ("break-all", WordBreak::BreakAll),
+        ("keep-all", WordBreak::KeepAll),
+        ("break-word", WordBreak::BreakWord),
+        ("BREAK-ALL", WordBreak::BreakAll),
+    ] {
+        assert_eq!(one(&format!("word-break: {v}")).word_break, want, "{v}");
+    }
+    for bad in [
+        "anywhere",
+        "break",
+        "break-all keep-all",
+        "10px",
+        "",
+        "auto",
+    ] {
+        assert_eq!(
+            one(&format!("word-break: keep-all; word-break: {bad}")).word_break,
+            WordBreak::KeepAll,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn overflow_wrap_values_alias_and_invalid() {
+    assert_eq!(one("").overflow_wrap, OverflowWrap::Normal);
+    for (v, want) in [
+        ("normal", OverflowWrap::Normal),
+        ("break-word", OverflowWrap::BreakWord),
+        ("anywhere", OverflowWrap::Anywhere),
+    ] {
+        assert_eq!(
+            one(&format!("overflow-wrap: {v}")).overflow_wrap,
+            want,
+            "{v}"
+        );
+        // `word-wrap` is the legacy alias of the same property.
+        assert_eq!(one(&format!("word-wrap: {v}")).overflow_wrap, want, "{v}");
+    }
+    // Later declaration wins across the two names.
+    assert_eq!(
+        one("overflow-wrap: anywhere; word-wrap: normal").overflow_wrap,
+        OverflowWrap::Normal
+    );
+    for bad in [
+        "break-all",
+        "keep-all",
+        "break",
+        "anywhere break-word",
+        "5",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("overflow-wrap: anywhere; overflow-wrap: {bad}")).overflow_wrap,
+            OverflowWrap::Anywhere,
+            "{bad}"
+        );
+        assert_eq!(
+            one(&format!("overflow-wrap: anywhere; word-wrap: {bad}")).overflow_wrap,
+            OverflowWrap::Anywhere,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn word_break_and_overflow_wrap_inherit_and_reset() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "word-break: break-all; word-wrap: anywhere")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "word-break: initial; overflow-wrap: initial")],
+    );
+    let inherit = el(
+        &mut d,
+        reset,
+        "span",
+        &[("style", "word-break: inherit; overflow-wrap: inherit")],
+    );
+    let st = styled_only_style(&d);
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.word_break, WordBreak::BreakAll);
+    assert_eq!(i.overflow_wrap, OverflowWrap::Anywhere);
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.word_break, WordBreak::Normal);
+    assert_eq!(r.overflow_wrap, OverflowWrap::Normal);
+    let n = st.get(inherit).unwrap();
+    assert_eq!(n.word_break, WordBreak::Normal);
+    // Anonymous boxes inherit too.
+    let a = ComputedStyle::inherit_from(i);
+    assert_eq!(a.word_break, WordBreak::BreakAll);
+    assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }

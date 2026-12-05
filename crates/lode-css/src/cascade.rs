@@ -21,10 +21,10 @@ use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
-    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
-    Visibility, accumulate_decorations,
+    BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
+    FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
+    OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
+    TextTransform, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -444,6 +444,12 @@ fn compute_element(
         Act::Value(Value::TextAlign(v)) => *v,
         Act::Value(_) => parent.text_align,
     };
+    s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
+        Act::Inherit => parent.text_align_last,
+        Act::Initial => ComputedStyle::default().text_align_last,
+        Act::Value(Value::TextAlignLast(v)) => *v,
+        Act::Value(_) => parent.text_align_last,
+    };
     s.visibility = match act(cascaded, Prop::Visibility) {
         Act::Inherit => parent.visibility,
         Act::Initial => Visibility::Visible,
@@ -455,6 +461,18 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+    s.word_break = match act(cascaded, Prop::WordBreak) {
+        Act::Inherit => parent.word_break,
+        Act::Initial => WordBreak::Normal,
+        Act::Value(Value::WordBreak(v)) => *v,
+        Act::Value(_) => parent.word_break,
+    };
+    s.overflow_wrap = match act(cascaded, Prop::OverflowWrap) {
+        Act::Inherit => parent.overflow_wrap,
+        Act::Initial => OverflowWrap::Normal,
+        Act::Value(Value::OverflowWrap(v)) => *v,
+        Act::Value(_) => parent.overflow_wrap,
     };
     s.text_transform = match act(cascaded, Prop::TextTransform) {
         Act::Inherit => parent.text_transform,
@@ -584,6 +602,15 @@ fn compute_element(
         Act::Value(_) => Color::TRANSPARENT,
     };
 
+    s.background_image = match act(cascaded, Prop::BackgroundImage) {
+        Act::Inherit => parent.background_image.clone(),
+        Act::Initial => Vec::new(),
+        Act::Value(Value::BackgroundImage(layers)) => {
+            layers.iter().map(|g| g.compute(&ctx, s.color)).collect()
+        }
+        Act::Value(_) => Vec::new(),
+    };
+
     s.width = match act(cascaded, Prop::Width) {
         Act::Inherit => parent.width,
         Act::Initial => LengthPercentageAuto::Auto,
@@ -698,6 +725,30 @@ fn compute_element(
         Act::Inherit => parent.outline_offset,
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
+    };
+    s.box_shadow = match act(cascaded, Prop::BoxShadow) {
+        Act::Inherit => parent.box_shadow.clone(),
+        Act::Value(Value::BoxShadow(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|sh| BoxShadow {
+                    offset_x: clamp_length(px(&sh.x)),
+                    offset_y: clamp_length(px(&sh.y)),
+                    blur: clamp_non_negative(px(&sh.blur)),
+                    spread: clamp_length(px(&sh.spread)),
+                    color: match sh.color {
+                        ColorValue::Color(c) => Some(c),
+                        ColorValue::CurrentColor => None,
+                    },
+                    inset: sh.inset,
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
     };
     let corners = [
         &mut s.border_radius.top_left,

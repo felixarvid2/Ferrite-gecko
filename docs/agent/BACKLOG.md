@@ -131,14 +131,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   spaces hang (kept, excluded from fitting, alignment and intrinsic widths); `pre-line` trims the
   spaces before a line feed; `break_cuts` adds a cut after every `break-spaces` space. Remaining
   deviation: hanging before a forced break is unconditional.
-- [ ] (claimed: claude) `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
+- [x] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
   words that would overflow the line, and include the `anywhere` effect in min-content width.
+  Done: both properties plus the `word-wrap` alias and `word-break: break-word`; `lode_text::break_opportunities_break_all`
+  (letters/digits as ID); overflowing words move to a fresh line and are then cut between shaped
+  clusters (`InlineContext::break_word`); `anywhere` makes min-content the widest cluster;
+  `keep-all` suppresses ideograph/kana/Hangul breaks. No new caps (work is linear in the word).
 - [x] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
   Done: `Visibility` (inherited) in lode-css; `TextFragment` / `InlineBoxFragment` carry `visible`;
   the painter skips a hidden box's own items but keeps its layer and clip.
-- [ ] (claimed: claude) `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
+- [x] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
   against what the cascade really supports (an unsupported value must evaluate to false).
+  Done: `supports.rs` evaluates the condition at parse time with the cascade's own
+  `parse_declarations` / `parse_selector_list` (custom properties and `var()` values count as
+  supported); a true block's rules join the enclosing list in source order, a false one is skipped;
+  mixed `and`/`or` or a malformed condition drops the rule; unknown functions and `<general-enclosed>`
+  are false. Nests with `@media` (shared 16-level depth cap).
 - [x] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
   per Selectors 4. Done: S is a list of compound selectors (like `:is()`; a complex selector in S
   invalidates the rule); specificity is the pseudo-class plus the most specific compound of S; the
@@ -164,8 +173,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   including the stacking contexts that `opacity < 1` creates.
 - [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
   `visible`/`clip` computed-value rules); clip each axis independently.
-- [ ] (claimed: claude) `text-align: justify` (distribute space between words on all lines but the last, and before
-  forced breaks).
+- [x] `text-align: justify` (distribute space between words on all lines but the last, and before
+  forced breaks). Done: `TextAlign::Justify` and an inherited `text-align-last` (`auto | start |
+  end | left | right | center | justify`). Soft-wrapped lines widen the glyph advance of each U+0020 /
+  U+00A0 cluster by an equal share of the free space (also preserved `pre-wrap` spaces, not hanging
+  trailing ones), so painting, decorations and inline element backgrounds follow; the last line and
+  lines before a forced break use `text-align-last` (`auto`: start). Overflowing lines and lines
+  without a separator stay start-aligned. Not done: `justify-all`, `match-parent`, other
+  word-separator characters, inter-character justification.
 
 ## Paint, part 2
 
@@ -178,16 +193,25 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   shorthand (`auto` as solid, dashed/dotted/double too), painted after the box's content and
   descendants as an inflated `Border` item (correct culling bounds); rectangular, not for inline
   elements.
-- [ ] (claimed: claude) `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
+- [x] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
   approximates a Gaussian, several shadows); cap the blur radius and document the cap in
-  `docs/SECURITY_MODEL.md`.
-- [ ] (claimed: claude) `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
-  tiny-skia shaders.
+  `docs/SECURITY_MODEL.md`. Done: full CSS Backgrounds 3 grammar (any order of colour/`inset`,
+  `calc()`, negative blur invalid, `currentcolor` default), one `DisplayItem::BoxShadow` per layer
+  (outer below the background and clipped out of the border box, inset above it and clipped to the
+  padding box, rounded corners with spread-adjusted radii), three box blurs for sigma = blur / 2;
+  blur capped at 100 px, 16 layers, 2^26 mask pixels; the item extent includes offset, spread and
+  blur reach for layer bounds and the `DisplayIndex`; not painted for inline elements.
+- [x] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
+  tiny-skia shaders. Done: `background-image` and the `background` shorthand (layers, first on top);
+  angles, sides, magic corners, stop fixup, transition hints, premultiplied interpolation; image sized
+  to the padding box, repeated into the border box, clipped to the rounded border box. At most 256
+  stops, 16 layers, 64 tiles. `repeating-*`, radial, conic and `url()` stay invalid; the other
+  `background-*` longhands do not exist; inline elements paint colour only.
 
 ## Quality, part 2
 
-- [ ] (claimed: claude) Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
-  generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`.
+- [x] Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
+  generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`. Done: `lode-shell --bench [N] [--bench-iterations n]` (N 4..=1 000 000, default 10 000; iterations 1..=1000, default 5) times parse, style, layout, paint (display list + index) and raster through the new `Engine::time_pipeline`, and prints min/median per stage; numbers are in the Performance section of `docs/ENGINE_TESTING.md`.
 
 ## HTML, part 3
 
@@ -201,7 +225,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
-- [ ] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
+- [ ] (claimed: claude) `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
   in layout and painting like an inline (or block, per `display`) child.
 - [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
@@ -213,7 +237,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 3
 
-- [ ] Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
+- [ ] (claimed: claude) Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
   `flex-grow`, `flex-shrink`, `flex-basis` (and the `flex` shorthand), `justify-content`,
   `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping).
 - [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,

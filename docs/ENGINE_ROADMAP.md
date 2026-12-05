@@ -5,10 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
-  0 failed, 0 ignored. Per crate: lode-css 217, lode-dom 8,
-  lode-fuzz 17, lode-html 50, lode-layout 165, lode-paint 96,
-  lode-text 10, lodestone 74, lode-shell 8.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 769 passed,
+  0 failed, 0 ignored. Per crate: lode-css 240, lode-dom 8, lode-fuzz 17, lode-html 59,
+  lode-layout 190, lode-paint 130, lode-text 11, lodestone 101, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -111,8 +110,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size`,
-    `overflow-wrap` and `word-break` are not supported. `justify` computes as `left`.
+    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size` is not
+    supported.
+  - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
+    `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
+    `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
+    clusters (the word first moves to a fresh line); `anywhere` also makes the widest cluster, not
+    the widest word, the min-content width of its text (`break-word` does not), so inline-blocks
+    shrink-to-fit accordingly. `word-break: break-word` is `overflow-wrap: anywhere`. `break-all`
+    treats letters and digits as ideographs in UAX #14 (so no break before closing punctuation or
+    inside combining sequences, and Thai/other letters break between every letter); `keep-all`
+    removes the breaks between two letters/digits, which this line breaker only has between
+    ideographs, kana and Hangul. Deviations: chunks of a broken word are chosen from single-cluster
+    widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
+    counted when choosing breaks, hyphens are not inserted, and nothing breaks when `white-space`
+    is `nowrap` or `pre`.
+  - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
+    excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
+    `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
@@ -135,6 +150,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
   resize. Not supported: color and resolution features, `<link media>`, and `@media` inside style
   rules.
+- `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
+  parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
+  `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
+  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
+  `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
   weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
   subproperties. System font keywords are not supported.
@@ -154,7 +175,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, background images, `@import`, `@font-face`, and
+- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see `linear-gradient()` under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 
@@ -215,7 +236,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No gradients, images or z-index. Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds) or z-index. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -232,6 +253,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
   it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
   clipped by ancestors beyond their own `overflow` clips.
+- `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
+  `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
+  paint below the background (last layer first) and are clipped to outside the border box; inset
+  shadows paint above the background and below the border, clipped to the padding box. The shape
+  follows `border-radius` (spread grows or shrinks curved corners). Blur is three box blurs per
+  axis approximating a Gaussian of standard deviation `blur / 2`. **Limits:** blur radius capped at
+  100 px, at most 16 layers (extra ones dropped), a shadow needing more than 2^26 mask pixels is
+  not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
+  box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
+  inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. Decoration styles other than solid are painted
@@ -248,7 +279,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
   `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
   colour, which clears the whole frame at any scroll position (white when neither has one); the
-  element that supplied it does not paint it again. Only the colour propagates (no images yet).
+  element that supplied it does not paint it again. Only the colour propagates: a gradient on the
+  root or `<body>` paints inside that element's own box.
+- `linear-gradient()` backgrounds (`background-image` and the `background` shorthand): **Partial**.
+  CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
+  `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
+  with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
+  exponential midpoint curve, approximated by 32 linear pieces), stops outside the line, hard stops,
+  and premultiplied-sRGB interpolation (segments with differing alpha are split into 16 pieces for
+  the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
+  image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
+  `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box.
+  Not supported (invalid in `background-image`): `repeating-linear-gradient()`, radial and conic
+  gradients, `url()` and `calc()` in stop positions. `background-origin`, `-clip`, `-size`,
+  `-repeat`, `-position`, `-attachment` and the `background-blend-mode` are not properties; in the
+  `background` shorthand those components, `url()` and the unsupported gradient kinds still parse
+  and are ignored (the layer paints no image). Painted for block-level boxes and `inline-block`s,
+  not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
+  own colour (also through `inherit`, using the parent's resolved colour).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.

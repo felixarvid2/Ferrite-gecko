@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
+use crate::gradient::{SpecGradient, parse_background_image, parse_gradient_call};
 use crate::tokenizer::Token;
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
@@ -12,7 +13,8 @@ use crate::values::{
 };
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, Visibility, WhiteSpace,
+    MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
+    TextDecorationLine, TextTransform, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -68,6 +70,7 @@ pub(crate) enum Prop {
     FontFamily,
     LineHeight,
     TextAlign,
+    TextAlignLast,
     WhiteSpace,
     ListStyleType,
     ListStylePosition,
@@ -88,9 +91,13 @@ pub(crate) enum Prop {
     LetterSpacing,
     TextIndent,
     Visibility,
+    BoxShadow,
+    WordBreak,
+    OverflowWrap,
+    BackgroundImage,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Visibility as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BackgroundImage as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -152,6 +159,7 @@ impl Prop {
                 | Prop::FontFamily
                 | Prop::LineHeight
                 | Prop::TextAlign
+                | Prop::TextAlignLast
                 | Prop::WhiteSpace
                 | Prop::TextTransform
                 | Prop::LetterSpacing
@@ -159,6 +167,8 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::WordBreak
+                | Prop::OverflowWrap
         )
     }
 }
@@ -208,6 +218,7 @@ pub(crate) enum Value {
     FontFamily(GenericFamily),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    TextAlignLast(TextAlignLast),
     WhiteSpace(WhiteSpace),
     Visibility(Visibility),
     ListStyleType(ListStyleType),
@@ -219,6 +230,24 @@ pub(crate) enum Value {
     Position(Position),
     Overflow(Overflow),
     TextTransform(TextTransform),
+    /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
+    BoxShadow(Vec<ShadowSpec>),
+    WordBreak(WordBreak),
+    OverflowWrap(OverflowWrap),
+    /// `background-image` layers, top-most first.
+    BackgroundImage(Vec<SpecGradient>),
+}
+
+/// One specified `box-shadow` layer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShadowSpec {
+    pub(crate) color: ColorValue,
+    pub(crate) x: Lp,
+    pub(crate) y: Lp,
+    /// Never negative.
+    pub(crate) blur: Lp,
+    pub(crate) spread: Lp,
+    pub(crate) inset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -284,7 +313,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
     Some(match name {
         "display" => vec![Prop::Display],
         "color" => vec![Prop::Color],
-        "background-color" | "background" => vec![Prop::BackgroundColor],
+        "background-color" => vec![Prop::BackgroundColor],
+        "background-image" => vec![Prop::BackgroundImage],
+        "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
         "margin-top" => vec![Prop::MarginTop],
         "margin-right" => vec![Prop::MarginRight],
@@ -340,11 +371,16 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
+        "text-align-last" => vec![Prop::TextAlignLast],
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
+        "box-shadow" => vec![Prop::BoxShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
+        "word-break" => vec![Prop::WordBreak],
+        // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
+        "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
@@ -510,6 +546,81 @@ fn outline_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
     ))
 }
 
+/// At most this many `box-shadow` layers are kept (the first ones, which paint on top);
+/// further layers are dropped. Bounds the work and memory a hostile list can cause.
+pub const MAX_BOX_SHADOWS: usize = 16;
+
+/// `box-shadow: none | <shadow>#` (CSS Backgrounds 3 §7.1), where
+/// `<shadow> = <color>? && [<length>{2} <length [0,∞]>? <length>?] && inset?`: the lengths
+/// are contiguous, colour and `inset` may come before or after them, each at most once.
+fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    let parts = components(toks)?;
+    if let [[t]] = parts.as_slice()
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for layer in parts.split(|p| matches!(p, [Token::Comma])) {
+        let spec = parse_shadow_layer(layer)?;
+        if out.len() < MAX_BOX_SHADOWS {
+            out.push(spec);
+        }
+    }
+    Some(out)
+}
+
+fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
+    let (mut color, mut inset) = (None, false);
+    let mut lens: Vec<Lp> = Vec::new();
+    // Whether the length run has ended (a colour or `inset` came after it).
+    let mut closed = false;
+    for part in parts {
+        if let [t] = part
+            && kw(t).as_deref() == Some("inset")
+        {
+            if inset {
+                return None;
+            }
+            inset = true;
+            closed = !lens.is_empty();
+        } else if let Some(c) = parse_single_color(part) {
+            if color.is_some() {
+                return None;
+            }
+            color = Some(c);
+            closed = !lens.is_empty();
+        } else {
+            let lp = match part {
+                [t] => parse_length(t).map(Lp::Len),
+                _ => parse_calc_lp(part, false),
+            }?;
+            if closed || lens.len() == 4 {
+                return None;
+            }
+            lens.push(lp);
+        }
+    }
+    if lens.len() < 2 {
+        return None;
+    }
+    let negative = |l: &Lp| matches!(l, Lp::Len(l) if l.is_negative());
+    if lens.get(2).is_some_and(negative) {
+        return None;
+    }
+    let zero = || Lp::Len(Length::Px(0.0));
+    let mut it = lens.into_iter();
+    let (x, y) = (it.next()?, it.next()?);
+    Some(ShadowSpec {
+        color: color.unwrap_or(ColorValue::CurrentColor),
+        x,
+        y,
+        blur: it.next().unwrap_or_else(zero),
+        spread: it.next().unwrap_or_else(zero),
+        inset,
+    })
+}
+
 fn color_one(toks: &[Token]) -> Option<ColorValue> {
     parse_single_color(toks)
 }
@@ -558,7 +669,6 @@ fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
 }
 
 const BG_KEYWORDS: &[&str] = &[
-    "none",
     "repeat",
     "repeat-x",
     "repeat-y",
@@ -591,12 +701,18 @@ const BG_FUNCTIONS: &[&str] = &[
     "repeating-conic-gradient",
 ];
 
-/// `background`: only the colour is honoured; other components must parse but are ignored.
-fn parse_background(toks: &[Token]) -> Option<ColorValue> {
+/// `background`: the colour and the `linear-gradient()` layers (top-most first) are honoured.
+/// Other components (`url()`, the other gradient kinds, position, size, repeat, attachment,
+/// origin and clip) must parse but are ignored; a layer with such an image paints no image.
+/// Each layer has at most one image.
+fn parse_background(toks: &[Token]) -> Option<(ColorValue, Vec<SpecGradient>)> {
     let mut color = None;
     let mut layers = 1;
     let mut i = 0;
     let mut layer_has_tokens = false;
+    let mut images: Vec<SpecGradient> = Vec::new();
+    // Whether the current layer has its image: `Some(true)` for a gradient we keep.
+    let mut layer_image: Option<bool> = None;
     while i < toks.len() {
         let t = &toks[i];
         match t {
@@ -605,15 +721,44 @@ fn parse_background(toks: &[Token]) -> Option<ColorValue> {
                     return None;
                 }
                 layers += 1;
+                if layers > MAX_BACKGROUND_LAYERS {
+                    return None;
+                }
                 layer_has_tokens = false;
+                layer_image = None;
                 i += 1;
                 continue;
             }
             Token::Function(name) if BG_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str()) => {
-                i = crate::parser::skip_block(toks, i).0;
+                if layer_image.is_some() {
+                    return None;
+                }
+                if name.eq_ignore_ascii_case("linear-gradient") {
+                    let (g, end) = parse_gradient_call(toks, i)?;
+                    images.push(g);
+                    layer_image = Some(true);
+                    i = end;
+                } else {
+                    layer_image = Some(false);
+                    i = crate::parser::skip_block(toks, i).0;
+                }
+            }
+            Token::Url(_) => {
+                if layer_image.is_some() {
+                    return None;
+                }
+                layer_image = Some(false);
+                i += 1;
+            }
+            Token::Ident(k) if k.eq_ignore_ascii_case("none") => {
+                if layer_image.is_some() {
+                    return None;
+                }
+                layer_image = Some(false);
+                i += 1;
             }
             Token::Ident(k) if BG_KEYWORDS.contains(&k.to_ascii_lowercase().as_str()) => i += 1,
-            Token::Url(_) | Token::Percentage(_) | Token::Delim('/') => i += 1,
+            Token::Percentage(_) | Token::Delim('/') => i += 1,
             Token::Number { value, .. } if *value == 0.0 => i += 1,
             Token::Dimension { .. } if parse_length(t).is_some() => i += 1,
             _ => {
@@ -629,9 +774,9 @@ fn parse_background(toks: &[Token]) -> Option<ColorValue> {
     }
     match color {
         // A colour is only allowed in the final layer.
-        Some((c, l)) if l == layers => Some(c),
+        Some((c, l)) if l == layers => Some((c, images)),
         Some(_) => None,
-        None => Some(ColorValue::Color(crate::Color::TRANSPARENT)),
+        None => Some((ColorValue::Color(crate::Color::TRANSPARENT), images)),
     }
 }
 
@@ -1042,6 +1187,49 @@ fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
 /// Parses the value of declaration `name` (lower-case) and expands it to longhands into `out`.
 /// `toks` must contain no whitespace tokens. Returns an error message when the property is
 /// unknown or the value invalid; `out` is only extended on success.
+/// Keyword values that the parser accepts (so the declaration is valid and inherits, cascades
+/// and so on) but that compute to something else because the feature is not implemented.
+/// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
+/// out-of-flow positioning take their fallback path. Whoever implements one of these values
+/// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
+/// true): `overflow: scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
+/// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
+    (
+        "display",
+        &[
+            "flex",
+            "inline-flex",
+            "grid",
+            "inline-grid",
+            "table",
+            "inline-table",
+            "table-row",
+            "table-cell",
+            "table-row-group",
+            "table-header-group",
+            "table-footer-group",
+            "table-column",
+            "table-column-group",
+            "table-caption",
+        ],
+    ),
+    ("position", &["absolute", "fixed", "sticky"]),
+];
+
+/// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
+/// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
+pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
+    let mut it = value.iter().filter(|t| **t != Token::Whitespace);
+    let (Some(t), None) = (it.next(), it.next()) else {
+        return false;
+    };
+    let Some(k) = kw(t) else { return false };
+    UNIMPLEMENTED_KEYWORDS
+        .iter()
+        .any(|(n, ks)| *n == name && ks.contains(&k.as_str()))
+}
+
 pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
     let Some(longhands) = longhands_of(name) else {
         return Err(format!("unsupported property `{name}`"));
@@ -1094,11 +1282,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::BackgroundColor,
             Value::Color(parse_single_color(toks)?),
         ),
-        "background" => spec(
+        "background-image" => spec(
             out,
-            Prop::BackgroundColor,
-            Value::Color(parse_background(toks)?),
+            Prop::BackgroundImage,
+            Value::BackgroundImage(parse_background_image(toks)?),
         ),
+        "background" => {
+            let (color, images) = parse_background(toks)?;
+            spec(out, Prop::BackgroundColor, Value::Color(color));
+            spec(out, Prop::BackgroundImage, Value::BackgroundImage(images));
+        }
         "margin" => {
             let v = box_values(toks, |t| parse_lpa(t, true))?;
             for s in SIDES {
@@ -1258,12 +1451,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         ),
         "text-align" => {
             let a = match kw(one()?)?.as_str() {
-                "left" | "start" | "justify" => TextAlign::Left,
+                "left" | "start" => TextAlign::Left,
                 "right" | "end" => TextAlign::Right,
                 "center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
                 _ => return None,
             };
             spec(out, Prop::TextAlign, Value::TextAlign(a));
+        }
+        "text-align-last" => {
+            let a = match kw(one()?)?.as_str() {
+                "auto" => TextAlignLast::Auto,
+                "left" | "start" => TextAlignLast::Left,
+                "right" | "end" => TextAlignLast::Right,
+                "center" => TextAlignLast::Center,
+                "justify" => TextAlignLast::Justify,
+                _ => return None,
+            };
+            spec(out, Prop::TextAlignLast, Value::TextAlignLast(a));
         }
         "white-space" => {
             let w = match kw(one()?)?.as_str() {
@@ -1277,6 +1482,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
         }
+        "box-shadow" => spec(
+            out,
+            Prop::BoxShadow,
+            Value::BoxShadow(parse_box_shadow(toks)?),
+        ),
         "visibility" => {
             // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
             let v = match kw(one()?)?.as_str() {
@@ -1305,6 +1515,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "word-break" => {
+            let w = match kw(one()?)?.as_str() {
+                "normal" => WordBreak::Normal,
+                "break-all" => WordBreak::BreakAll,
+                "keep-all" => WordBreak::KeepAll,
+                "break-word" => WordBreak::BreakWord,
+                _ => return None,
+            };
+            spec(out, Prop::WordBreak, Value::WordBreak(w));
+        }
+        "overflow-wrap" | "word-wrap" => {
+            let w = match kw(one()?)?.as_str() {
+                "normal" => OverflowWrap::Normal,
+                "break-word" => OverflowWrap::BreakWord,
+                "anywhere" => OverflowWrap::Anywhere,
+                _ => return None,
+            };
+            spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
         }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
         "list-style-type" => {

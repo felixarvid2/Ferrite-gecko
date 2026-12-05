@@ -15,6 +15,10 @@
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E).
 
+mod gradient;
+
+pub use gradient::ColorStop;
+
 use std::collections::HashMap;
 
 use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
@@ -44,6 +48,34 @@ pub struct CornerRadii {
 
 /// Radii are capped here so that sums of them stay finite for any input.
 const MAX_RADIUS: f32 = 1e7;
+
+/// Largest `box-shadow` blur radius painted, in CSS px; larger values are treated as this.
+pub const MAX_SHADOW_BLUR: f32 = 100.0;
+
+/// Most pixels of the working buffers (one byte each) of a single shadow; a shadow that would
+/// need more is not painted. Visible frames of ordinary size are far below this.
+pub const MAX_SHADOW_PIXELS: u64 = 1 << 26;
+
+/// Distance, in CSS px, past the shadow shape that a blur of radius `blur` can reach.
+fn shadow_reach(blur: f32) -> f32 {
+    1.5 * blur.clamp(0.0, MAX_SHADOW_BLUR) + 4.0
+}
+
+/// The area a [`DisplayItem::BoxShadow`] can paint, in document px: for an outer shadow the
+/// border box moved by the offset and grown by spread and blur reach, for an inset one the
+/// border box. Used for culling, layer bounds and the [`DisplayIndex`]; NaN inputs give NaN.
+pub fn shadow_bounds(rect: Rect, offset: Point, blur: f32, spread: f32, inset: bool) -> Rect {
+    if inset {
+        return rect;
+    }
+    let grow = spread.max(0.0) + shadow_reach(blur);
+    Rect {
+        x: rect.x + offset.x - grow,
+        y: rect.y + offset.y - grow,
+        width: rect.width + 2.0 * grow,
+        height: rect.height + 2.0 * grow,
+    }
+}
 
 impl CornerRadii {
     pub const ZERO: CornerRadii = CornerRadii {
@@ -185,6 +217,38 @@ pub enum DisplayItem {
         colors: Edges<Color>,
         styles: Edges<BorderStyle>,
         radii: CornerRadii,
+    },
+    /// One `box-shadow` layer of the box with border box `rect`, border `widths` and corner
+    /// `radii` (CSS Backgrounds 3 §7.2). An outer shadow (`inset == false`) is the border box
+    /// moved by `offset`, grown by `spread` and blurred, painted only outside the border box;
+    /// an inset shadow is painted only inside the padding box, everywhere outside the padding
+    /// box moved by `offset` and shrunk by `spread` (blurred). `blur` is the CSS blur radius
+    /// (a Gaussian of standard deviation `blur / 2`, approximated by three box blurs) and is
+    /// capped at [`MAX_SHADOW_BLUR`]; see [`shadow_bounds`] for the area an item can touch.
+    BoxShadow {
+        rect: Rect,
+        widths: EdgeSizes,
+        radii: CornerRadii,
+        color: Color,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        inset: bool,
+    },
+    /// A `linear-gradient()` background layer: `tile` is the gradient image (the background
+    /// positioning area, the padding box), repeated in both directions and painted only inside
+    /// `rect` (the border box, the painting area), with the rounded corners `radii` (zero
+    /// for square corners). `start` and `end` are the gradient line of the tile at its place
+    /// in `tile`; `stops` run `0.0..=1.0` along it (non-decreasing, at least one) and are
+    /// interpolated linearly in straight sRGB (premultiplied interpolation is already baked
+    /// in by subdividing the stops). At most [`MAX_GRADIENT_TILES`] tiles paint.
+    Gradient {
+        rect: Rect,
+        tile: Rect,
+        radii: CornerRadii,
+        start: Point,
+        end: Point,
+        stops: Vec<ColorStop>,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
@@ -506,6 +570,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         } else {
             CornerRadii::ZERO
         };
+        if has_area {
+            // Outer shadows paint below the background, the last one first.
+            push_shadows(&mut out, b, rect, radii, false);
+        }
         if has_area && !b.style.background_color.is_transparent() {
             let color = b.style.background_color;
             out.push(
@@ -516,6 +584,19 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 },
                 Extent::of_rect(rect),
             );
+        }
+        // Gradient layers paint over the colour, the last layer lowest.
+        if has_area {
+            let tile = b.dimensions.padding_box();
+            for g in b.style.background_image.iter().rev() {
+                if let Some(item) = gradient_item(g, rect, tile, radii) {
+                    out.push(item, Extent::of_rect(rect));
+                }
+            }
+        }
+        if has_area {
+            // Inset shadows paint above the background and below the border.
+            push_shadows(&mut out, b, rect, radii, true);
         }
         let w = b.style.border_width;
         let styles = b.style.border_style;
@@ -599,6 +680,69 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         background: tree.canvas_background,
         items: out.items,
     }
+}
+
+/// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
+/// (the first layer is on top). Invisible, non-finite and empty layers are skipped.
+fn push_shadows(
+    out: &mut ListBuilder,
+    b: &lode_layout::LayoutBox,
+    rect: Rect,
+    radii: CornerRadii,
+    inset: bool,
+) {
+    let widths = b.dimensions.border;
+    for sh in b.style.box_shadow.iter().rev().filter(|s| s.inset == inset) {
+        let color = sh.color.unwrap_or(b.style.color);
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let offset = Point {
+            x: finite(sh.offset_x),
+            y: finite(sh.offset_y),
+        };
+        let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+        let spread = finite(sh.spread);
+        if color.is_transparent() {
+            continue;
+        }
+        out.push(
+            DisplayItem::BoxShadow {
+                rect,
+                widths,
+                radii,
+                color,
+                offset,
+                blur,
+                spread,
+                inset,
+            },
+            Extent::of_rect(shadow_bounds(rect, offset, blur, spread, inset)),
+        );
+    }
+}
+
+/// A gradient layer of a box with border box `rect` and padding box `tile`. `None` when the
+/// padding box has no area (there is no image then).
+fn gradient_item(
+    g: &lode_css::LinearGradient,
+    rect: Rect,
+    tile: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    let (line, stops) = gradient::resolve(g, tile.width, tile.height)?;
+    Some(DisplayItem::Gradient {
+        rect,
+        tile,
+        radii,
+        start: Point {
+            x: tile.x + line.start.0,
+            y: tile.y + line.start.1,
+        },
+        end: Point {
+            x: tile.x + line.end.0,
+            y: tile.y + line.end.1,
+        },
+        stops,
+    })
 }
 
 /// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
@@ -1546,6 +1690,357 @@ fn scratch(
     );
 }
 
+/// The geometry of one [`DisplayItem::BoxShadow`].
+struct Shadow {
+    rect: Rect,
+    widths: EdgeSizes,
+    radii: CornerRadii,
+    offset: Point,
+    blur: f32,
+    spread: f32,
+    inset: bool,
+}
+
+/// `r` with every curved corner grown by `d` (shrunk when negative, to at most 0); corners
+/// that are square stay square (CSS Backgrounds 3 §7.2).
+fn grow_radii(r: CornerRadii, d: f32) -> CornerRadii {
+    let g = |c: Radius| {
+        if c.x > 0.0 && c.y > 0.0 {
+            Radius {
+                x: (c.x + d).max(0.0),
+                y: (c.y + d).max(0.0),
+            }
+        } else {
+            Radius::default()
+        }
+    };
+    CornerRadii {
+        top_left: g(r.top_left),
+        top_right: g(r.top_right),
+        bottom_right: g(r.bottom_right),
+        bottom_left: g(r.bottom_left),
+    }
+}
+
+/// Box widths of three successive box blurs approximating a Gaussian of standard deviation
+/// `sigma` (device px), as radii (half widths): the classic "boxes for Gaussian" construction.
+fn box_blur_radii(sigma: f32) -> [usize; 3] {
+    if !(sigma.is_finite() && sigma > 0.0) {
+        return [0; 3];
+    }
+    let s2 = f64::from(sigma) * f64::from(sigma);
+    let ideal = (12.0 * s2 / 3.0 + 1.0).sqrt();
+    let mut wl = ideal.floor() as i64;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let wlf = wl as f64;
+    let m = ((12.0 * s2 - 3.0 * wlf * wlf - 12.0 * wlf - 9.0) / (-4.0 * wlf - 4.0)).round() as i64;
+    let w = |i: i64| if i < m { wl } else { wu };
+    [0, 1, 2].map(|i| ((w(i) - 1) / 2) as usize)
+}
+
+/// One horizontal box blur of radius `r` over `w` x `h` bytes (zero beyond the edges).
+fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let n = (2 * r + 1) as u32;
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        let out = &mut dst[y * w..(y + 1) * w];
+        let mut sum: u32 = row.iter().take(r).map(|&v| u32::from(v)).sum();
+        for x in 0..w {
+            if x + r < w {
+                sum += u32::from(row[x + r]);
+            }
+            if x > r {
+                sum -= u32::from(row[x - r - 1]);
+            }
+            out[x] = ((sum + n / 2) / n) as u8;
+        }
+    }
+}
+
+/// One vertical box blur of radius `r`, the column-wise counterpart of [`box_blur_h`].
+fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let n = (2 * r + 1) as u32;
+    let mut sums = vec![0u32; w];
+    for y in 0..r.min(h) {
+        for (s, &v) in sums.iter_mut().zip(&src[y * w..(y + 1) * w]) {
+            *s += u32::from(v);
+        }
+    }
+    for y in 0..h {
+        if y + r < h {
+            for (s, &v) in sums.iter_mut().zip(&src[(y + r) * w..(y + r + 1) * w]) {
+                *s += u32::from(v);
+            }
+        }
+        if y > r {
+            for (s, &v) in sums.iter_mut().zip(&src[(y - r - 1) * w..(y - r) * w]) {
+                *s -= u32::from(v);
+            }
+        }
+        for (o, &s) in dst[y * w..(y + 1) * w].iter_mut().zip(&sums) {
+            *o = ((s + n / 2) / n) as u8;
+        }
+    }
+}
+
+/// Paints one box shadow onto `target` (whose origin is `origin` in main-frame device px)
+/// within `region` (main-frame device px, already inside the clip and the surface).
+///
+/// An alpha mask of the shadow shape is rendered into a buffer padded by the blur reach, blurred
+/// by three box passes (Gaussian of standard deviation `blur / 2` CSS px) and multiplied by the
+/// clip shape (outside the border box for outer shadows, inside the padding box for inset ones),
+/// then tinted with `color`. A shadow whose buffers would exceed [`MAX_SHADOW_PIXELS`] is
+/// skipped.
+fn draw_box_shadow(
+    target: &mut Pixmap,
+    origin: (i32, i32),
+    region: IRect,
+    base_ts: Transform,
+    scale: f32,
+    sh: &Shadow,
+    color: Color,
+) {
+    let rect = sh.rect;
+    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let blur = clean(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+    let offset = Point {
+        x: clean(sh.offset.x),
+        y: clean(sh.offset.y),
+    };
+    let spread = clean(sh.spread);
+    let radii = sh.radii.scaled_to_fit(rect.width, rect.height);
+    // The shape that casts the shadow (as a path) and the shape that confines it.
+    let (shape, confine, outer) = if sh.inset {
+        let w = sh.widths;
+        let pad = Rect {
+            x: rect.x + w.left,
+            y: rect.y + w.top,
+            width: rect.width - w.left - w.right,
+            height: rect.height - w.top - w.bottom,
+        };
+        if !(pad.width > 0.0 && pad.height > 0.0) {
+            return;
+        }
+        let hole = Rect {
+            x: pad.x + offset.x + spread,
+            y: pad.y + offset.y + spread,
+            width: pad.width - 2.0 * spread,
+            height: pad.height - 2.0 * spread,
+        };
+        let pad_radii = radii.inset(w);
+        let hole_path = (hole.width > 0.0 && hole.height > 0.0)
+            .then(|| rounded_rect_path(hole, &grow_radii(pad_radii, -spread)))
+            .flatten();
+        (hole_path, rounded_rect_path(pad, &pad_radii), false)
+    } else {
+        let cast = Rect {
+            x: rect.x + offset.x - spread,
+            y: rect.y + offset.y - spread,
+            width: rect.width + 2.0 * spread,
+            height: rect.height + 2.0 * spread,
+        };
+        if !(cast.width > 0.0 && cast.height > 0.0) {
+            return;
+        }
+        (
+            rounded_rect_path(cast, &grow_radii(radii, spread)),
+            rounded_rect_path(rect, &radii),
+            true,
+        )
+    };
+    let Some(confine) = confine else {
+        return;
+    };
+    if outer && shape.is_none() {
+        return;
+    }
+    let blur_radii = box_blur_radii(blur / 2.0 * scale);
+    let pad = blur_radii.iter().sum::<usize>() as i64;
+    let (rw, rh) = (
+        i64::from(region.x1 - region.x0),
+        i64::from(region.y1 - region.y0),
+    );
+    let (pw, ph) = (rw + 2 * pad, rh + 2 * pad);
+    if rw <= 0 || rh <= 0 || (pw as u64).saturating_mul(ph as u64) > MAX_SHADOW_PIXELS {
+        return;
+    }
+    let (rw, rh, pw, ph, pad) = (
+        rw as usize,
+        rh as usize,
+        pw as usize,
+        ph as usize,
+        pad as usize,
+    );
+    // Alpha of the shadow shape over the padded region (inset: everything outside the hole).
+    let Some(mut mask) = Mask::new(pw as u32, ph as u32) else {
+        return;
+    };
+    let padded_ts = base_ts.post_translate(
+        -(region.x0 as f32) + pad as f32,
+        -(region.y0 as f32) + pad as f32,
+    );
+    if let Some(path) = &shape {
+        mask.fill_path(path, FillRule::Winding, true, padded_ts);
+    }
+    if !outer {
+        mask.invert();
+    }
+    if blur_radii.iter().any(|&r| r > 0) {
+        let mut tmp = vec![0u8; pw * ph];
+        for r in blur_radii.into_iter().filter(|&r| r > 0) {
+            box_blur_h(mask.data(), &mut tmp, pw, ph, r);
+            box_blur_v(&tmp, mask.data_mut(), pw, ph, r);
+        }
+    }
+    let Some(mut confined) = Mask::new(rw as u32, rh as u32) else {
+        return;
+    };
+    confined.fill_path(
+        &confine,
+        FillRule::Winding,
+        true,
+        base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32)),
+    );
+    let Some(mut out) = Pixmap::new(rw as u32, rh as u32) else {
+        return;
+    };
+    let (m, c) = (mask.data(), confined.data());
+    let ca = u32::from(color.a);
+    for (y, row) in out.data_mut().chunks_exact_mut(rw * 4).enumerate() {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let conf = u32::from(c[y * rw + x]);
+            let conf = if outer { 255 - conf } else { conf };
+            let a = u32::from(m[(y + pad) * pw + x + pad]) * conf / 255 * ca / 255;
+            let ch = |v: u8| (u32::from(v) * a / 255) as u8;
+            px.copy_from_slice(&[ch(color.r), ch(color.g), ch(color.b), a as u8]);
+        }
+    }
+    target.draw_pixmap(
+        region.x0 - origin.0,
+        region.y0 - origin.1,
+        out.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+/// At most this many repeats of a gradient image are painted for one
+/// [`DisplayItem::Gradient`] (more are only needed when the border is far wider than the padding
+/// box); beyond it only the tile at the padding box paints.
+pub const MAX_GRADIENT_TILES: usize = 64;
+
+/// A [`DisplayItem::Gradient`] to draw; `flat` is the opacity of the flat layer it is in.
+struct GradientDraw<'a> {
+    rect: Rect,
+    tile: Rect,
+    radii: &'a CornerRadii,
+    start: Point,
+    end: Point,
+    stops: &'a [ColorStop],
+    flat: f32,
+}
+
+impl GradientDraw<'_> {
+    /// Fills the border box `rect` with the repeated gradient image. Skips anything that is
+    /// not finite (tiny-skia's rasterizer can panic on it).
+    fn draw(&self, pm: &mut Pixmap, ts: Transform) {
+        let (rect, tile) = (self.rect, self.tile);
+        let finite = [
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            self.start.x,
+            self.start.y,
+            self.end.x,
+            self.end.y,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite
+            || !(tile.width > 0.0 && tile.height > 0.0 && rect.width > 0.0 && rect.height > 0.0)
+        {
+            return;
+        }
+        let stops: Vec<tiny_skia::GradientStop> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                tiny_skia::GradientStop::new(
+                    s.offset,
+                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
+                )
+            })
+            .collect();
+        // Tile indices (column, row) that overlap the painting area.
+        let span = |origin: f32, size: f32, lo: f32, len: f32| {
+            let a = ((lo - origin) / size).floor();
+            let b = ((lo + len - origin) / size).ceil();
+            (a, b.max(a + 1.0))
+        };
+        let (c0, c1) = span(tile.x, tile.width, rect.x, rect.width);
+        let (r0, r1) = span(tile.y, tile.height, rect.y, rect.height);
+        let count = (c1 - c0) * (r1 - r0);
+        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
+            ((c0, c1), (r0, r1))
+        } else {
+            ((0.0, 1.0), (0.0, 1.0))
+        };
+        let mask = if self.radii.is_zero() {
+            None
+        } else {
+            let Some(path) = rounded_rect_path(rect, self.radii) else {
+                return;
+            };
+            let Some(mut m) = Mask::new(pm.width(), pm.height()) else {
+                return;
+            };
+            m.fill_path(&path, FillRule::Winding, true, ts);
+            Some(m)
+        };
+        let mut c = cols.0;
+        while c < cols.1 {
+            let mut r = rows.0;
+            while r < rows.1 {
+                let (dx, dy) = (c * tile.width, r * tile.height);
+                let (x0, y0) = ((tile.x + dx).max(rect.x), (tile.y + dy).max(rect.y));
+                let x1 = (tile.x + dx + tile.width).min(rect.x + rect.width);
+                let y1 = (tile.y + dy + tile.height).min(rect.y + rect.height);
+                r += 1.0;
+                let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
+                    continue;
+                };
+                let Some(shader) = tiny_skia::LinearGradient::new(
+                    tiny_skia::Point::from_xy(self.start.x + dx, self.start.y + dy),
+                    tiny_skia::Point::from_xy(self.end.x + dx, self.end.y + dy),
+                    stops.clone(),
+                    tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                ) else {
+                    continue;
+                };
+                let paint = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                pm.fill_rect(area, &paint, ts, mask.as_ref());
+            }
+            c += 1.0;
+        }
+    }
+}
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
@@ -1678,7 +2173,19 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::Border { rect, .. }
         | DisplayItem::RoundedRect { rect, .. }
         | DisplayItem::RoundedBorder { rect, .. }
+        | DisplayItem::Gradient { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        DisplayItem::BoxShadow {
+            rect,
+            offset,
+            blur,
+            spread,
+            inset,
+            ..
+        } => {
+            let b = shadow_bounds(*rect, *offset, *blur, *spread, *inset);
+            Some((b.y, b.y + b.height))
+        }
         DisplayItem::Text {
             origin, font_size, ..
         } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
@@ -1962,6 +2469,49 @@ fn rasterize_inner(
                     }
                 }
             }
+            DisplayItem::BoxShadow {
+                rect,
+                widths,
+                radii,
+                color,
+                offset,
+                blur,
+                spread,
+                inset,
+            } => {
+                let color = fade(*color, flat);
+                let b = shadow_bounds(*rect, *offset, *blur, *spread, *inset);
+                if color.is_transparent()
+                    || !overlaps(b.x, b.x + b.width, vx0, vx1)
+                    || !overlaps(b.y, b.y + b.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(b.x, b.y, b.x + b.width, b.y + b.height);
+                let mut region = IRect {
+                    x0: d.x0.floor() as i32,
+                    y0: d.y0.floor() as i32,
+                    x1: d.x1.ceil() as i32,
+                    y1: d.y1.ceil() as i32,
+                }
+                .intersect(surface);
+                if let Some(c) = clip {
+                    region = region.intersect(c);
+                }
+                if region.is_empty() {
+                    continue;
+                }
+                let shadow = Shadow {
+                    rect: *rect,
+                    widths: *widths,
+                    radii: *radii,
+                    offset: *offset,
+                    blur: *blur,
+                    spread: *spread,
+                    inset: *inset,
+                };
+                draw_box_shadow(target, (ox, oy), region, base_ts, scale, &shadow, color);
+            }
             DisplayItem::Bullet { shape, rect, color } => {
                 let color = fade(*color, flat);
                 if color.is_transparent()
@@ -2037,6 +2587,37 @@ fn rasterize_inner(
                     }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
                         pm.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }),
+                }
+            }
+            DisplayItem::Gradient {
+                rect,
+                tile,
+                radii,
+                start,
+                end,
+                stops,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = GradientDraw {
+                    rect: *rect,
+                    tile: *tile,
+                    radii,
+                    start: *start,
+                    end: *end,
+                    stops,
+                    flat,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
                     }),
                 }
             }
@@ -2331,6 +2912,8 @@ mod tests {
                 DisplayItem::PushClip { .. } => "pushclip".into(),
                 DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
+                DisplayItem::BoxShadow { .. } => "shadow".into(),
+                DisplayItem::Gradient { .. } => "gradient".into(),
             })
             .collect();
         assert_eq!(
@@ -2914,6 +3497,134 @@ mod tests {
         assert_eq!(img.pixel(16, 16), WHITE_PX);
         assert_eq!(img.pixel(15, 16), RED_PX);
         assert_eq!(img.pixel(10, 10), WHITE_PX);
+    }
+
+    fn gradient_item(rect_: Rect, tile: Rect, radii: CornerRadii) -> DisplayItem {
+        let stop = |offset: f32, c: Color| ColorStop { offset, color: c };
+        DisplayItem::Gradient {
+            rect: rect_,
+            tile,
+            radii,
+            start: Point {
+                x: tile.x,
+                y: tile.y,
+            },
+            end: Point {
+                x: tile.x + tile.width,
+                y: tile.y,
+            },
+            stops: vec![
+                stop(0.0, Color::rgb(255, 0, 0)),
+                stop(1.0, Color::rgb(0, 0, 255)),
+            ],
+        }
+    }
+
+    #[test]
+    fn gradient_item_paints_clipped_to_its_rect() {
+        let r = rect(10.0, 10.0, 40.0, 20.0);
+        let img = rasterize(
+            &list(vec![gradient_item(r, r, CornerRadii::ZERO)]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert!(img.pixel(11, 20)[0] > 240);
+        assert!(img.pixel(48, 20)[2] > 240);
+        assert_eq!(img.pixel(9, 20), WHITE_PX);
+        assert_eq!(img.pixel(50, 20), WHITE_PX);
+        assert_eq!(img.pixel(30, 31), WHITE_PX);
+    }
+
+    #[test]
+    fn gradient_item_respects_rounded_corners_and_flat_opacity() {
+        let r = rect(10.0, 10.0, 40.0, 40.0);
+        let img = rasterize(
+            &list(vec![gradient_item(r, r, radii(15.0))]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_ne!(img.pixel(30, 30), WHITE_PX);
+        // In a half-transparent layer the colours fade.
+        let faded = rasterize(
+            &list(vec![
+                DisplayItem::PushLayer {
+                    bounds: r,
+                    opacity: 0.5,
+                },
+                gradient_item(r, r, CornerRadii::ZERO),
+                DisplayItem::PopLayer,
+            ]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        let p = faded.pixel(11, 30);
+        assert!(p[0] > 240 && p[1] > 100 && p[1] < 150, "{p:?}");
+    }
+
+    #[test]
+    fn gradient_item_survives_hostile_geometry() {
+        let r = rect(10.0, 10.0, 40.0, 40.0);
+        let bad = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -5.0,
+            1e-30,
+            1e30,
+        ];
+        for v in bad {
+            for item in [
+                gradient_item(r, rect(v, 10.0, 40.0, 40.0), CornerRadii::ZERO),
+                gradient_item(r, rect(10.0, 10.0, v, 40.0), radii(5.0)),
+                gradient_item(rect(v, v, v, v), r, CornerRadii::ZERO),
+                gradient_item(r, rect(10.0, 10.0, 40.0, v), CornerRadii::ZERO),
+            ] {
+                let _ = rasterize(&list(vec![item]), &fonts(), 80, 60, 1.0);
+            }
+        }
+        // A tiny tile in a big rectangle needs more repeats than allowed: only one tile paints,
+        // quickly.
+        let tiny = rect(0.0, 0.0, 0.001, 0.001);
+        let img = rasterize(
+            &list(vec![gradient_item(
+                rect(0.0, 0.0, 60.0, 60.0),
+                tiny,
+                CornerRadii::ZERO,
+            )]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert_eq!(img.pixel(30, 30), WHITE_PX);
+    }
+
+    #[test]
+    fn gradient_tiles_repeat_into_the_painting_area() {
+        // A 20x20 tile at (20, 20) repeating into a 40x40 painting area at (10, 10): the strip
+        // left of the tile shows the end (blue) of the previous tile.
+        let img = rasterize(
+            &list(vec![gradient_item(
+                rect(10.0, 10.0, 40.0, 40.0),
+                rect(20.0, 20.0, 20.0, 20.0),
+                CornerRadii::ZERO,
+            )]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert!(img.pixel(21, 30)[0] > 220, "tile start is red");
+        assert!(img.pixel(19, 30)[2] > 220, "previous tile's end is blue");
+        assert!(img.pixel(41, 30)[0] > 220, "next tile starts red again");
     }
 
     #[test]
@@ -4878,3 +5589,6 @@ mod index_tests {
 
 #[cfg(test)]
 mod border_tests;
+
+#[cfg(test)]
+mod shadow_tests;

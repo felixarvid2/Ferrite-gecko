@@ -13,6 +13,10 @@ pub(crate) trait TextSystem {
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
+    /// Opportunities under `word-break: break-all` (letters and digits break like ideographs).
+    fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
+        lode_text::break_opportunities_break_all(text)
+    }
 }
 
 impl TextSystem for FontContext {

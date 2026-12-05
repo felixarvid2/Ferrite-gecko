@@ -18,7 +18,7 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 654 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 769 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -27,12 +27,12 @@ Last updated: 2026-12-05
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (59 tests: 24 unit, 34 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 217 tests) |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 10 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative` | **Implemented** (minimal scope; 165 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 96 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 74 tests) |
-| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 8 tests) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 240 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 11 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative` | **Implemented** (minimal scope; 190 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 130 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 101 tests) |
+| `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
 
@@ -93,7 +93,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements. `@import`,
-  `@font-face`, `@property`, background images, `env()` and `attr()` are not supported. `@media`
+  `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
+  `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
   `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no
@@ -103,7 +104,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
   they are painted solid). Rounded corners, opacity, text decorations and `overflow: hidden` clipping (to the
-  padding box, rectangular) are implemented; gradients and images are not supported. `overflow-x`/`-y`
+  padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) are implemented; gradients and images are not supported. `overflow-x`/`-y`
   are not supported, and `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases

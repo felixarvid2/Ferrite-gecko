@@ -15,7 +15,13 @@
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut. All fragments share one baseline (`vertical-align:
 //!   baseline` only).
-//! - `text-align` shifts each line; overflowing lines are start-aligned.
+//! - `text-align` shifts each line; overflowing lines are start-aligned. `justify` (CSS Text 3
+//!   §6.4) adds the line's free space equally to its word separators (U+0020 and U+00A0, including
+//!   preserved spaces of `pre-wrap`) by widening their glyph advances, so painting and inline
+//!   element backgrounds follow without extra work. It applies to lines that end in a soft wrap
+//!   only: the last line of a block and lines before a forced break use `text-align-last`
+//!   (`auto`: `justify` becomes start). Lines without separators or without free space, and
+//!   hanging trailing spaces, are left alone. There is no inter-character justification.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
 //! - Inline elements with their own box (background, border, horizontal padding or margin; see
@@ -47,7 +53,10 @@
 
 use std::ops::Range;
 
-use lode_css::{ComputedStyle, LengthPercentage, LineHeight, TextAlign, TextDecoration};
+use lode_css::{
+    ComputedStyle, LengthPercentage, LineHeight, OverflowWrap, TextAlign, TextAlignLast,
+    TextDecoration, WordBreak,
+};
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
@@ -104,6 +113,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         open: Vec::new(),
         strut: vertical_metrics(text, block_style),
         align: block_style.text_align,
+        align_last: block_style.text_align_last,
         x,
         y,
         width,
@@ -252,6 +262,9 @@ struct Piece {
     /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
     /// alignment; otherwise a collapsible space, removed at the end of a line.
     keep: bool,
+    /// A preserved space hanging at the end of the line (set when the line is finished): it is
+    /// not part of alignment and gets no justification.
+    hung: bool,
 }
 
 struct InlineContext<'a, T> {
@@ -267,6 +280,7 @@ struct InlineContext<'a, T> {
     open: Vec<usize>,
     strut: ItemFont,
     align: TextAlign,
+    align_last: TextAlignLast,
     x: f32,
     y: f32,
     width: f32,
@@ -380,16 +394,32 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut line: Vec<Piece> = Vec::new();
         let mut line_width = 0.0f32;
         let mut start = 0;
+        // Whether any run may break inside a word that overflows (`overflow-wrap`).
+        let emergency = p
+            .runs
+            .iter()
+            .any(|r| r.wrap && r.overflow_wrap != OverflowWrap::Normal);
         for &(end, mandatory) in &cuts {
-            let segment = self.shape_segment(p, start..end);
-            start = end;
+            let open_before = emergency.then(|| self.shaping_open.clone());
+            let mut segment = self.shape_segment(p, start..end);
             let body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
-            let full: f32 = segment.iter().map(|s| s.width).sum();
             if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);
                 line_width = line.iter().map(|p| p.width).sum();
             }
+            if let Some(open_before) = open_before
+                && body > self.line_width() + FIT_EPSILON
+            {
+                // The word does not fit a line of its own: break it between clusters.
+                if let Some(last) =
+                    self.break_word(p, start..end, &mut line, &mut line_width, open_before)
+                {
+                    segment = last;
+                }
+            }
+            start = end;
+            let full: f32 = segment.iter().map(|s| s.width).sum();
             line.extend(segment);
             line_width += full;
             if mandatory {
@@ -400,6 +430,69 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if !line.is_empty() || p.forced_end {
             self.finish_line(line, false);
         }
+    }
+
+    /// Breaks the segment `range`, which is wider than a line, at cluster boundaries that
+    /// `overflow-wrap` allows (CSS Text 3 §5.5): every chunk but the last fills `line` (which holds
+    /// only carried edges) and is finished as a line. Returns the pieces of the last chunk for the
+    /// caller to put on the current line, or `None` (nothing changed) when no break is possible.
+    /// `open_before` is the `shaping_open` state before the segment was first shaped.
+    ///
+    /// Chunks are chosen greedily from the widths of single clusters, so kerning between clusters
+    /// is ignored when deciding where to break (the chunks themselves are shaped whole). Work is
+    /// linear in the length of the word.
+    fn break_word(
+        &mut self,
+        p: &Paragraph,
+        range: Range<usize>,
+        line: &mut Vec<Piece>,
+        line_width: &mut f32,
+        open_before: Vec<usize>,
+    ) -> Option<Vec<Piece>> {
+        let body_end = p.hang_start(range.start, range.end);
+        let clusters = cluster_widths(self.text, p, range.start..body_end, |item| {
+            let f = self.item_font(item);
+            let spacing = self.item_style(item).map_or(0.0, |s| s.letter_spacing);
+            let atomic = self
+                .atomics
+                .get(item)
+                .and_then(|a| a.as_ref())
+                .map(|a| a.advance);
+            (f.font, f.size, spacing, atomic)
+        });
+        let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
+        let first_avail = self.line_width();
+        let next_avail = non_negative(self.width);
+        let (mut avail, mut acc) = (first_avail, *line_width);
+        let mut cuts: Vec<usize> = Vec::new();
+        let (mut chunk, mut candidate, mut j) = (0usize, None, 0usize);
+        while j < clusters.len() {
+            if j > chunk && allowed[j] {
+                candidate = Some(j);
+            }
+            if j > chunk
+                && acc + clusters[j].1 > avail + FIT_EPSILON
+                && let Some(c) = candidate
+            {
+                cuts.push(clusters[c].0);
+                (chunk, j, acc, avail, candidate) = (c, c, 0.0, next_avail, None);
+                continue;
+            }
+            acc = finite(acc + clusters[j].1);
+            j += 1;
+        }
+        if cuts.is_empty() {
+            return None;
+        }
+        self.shaping_open = open_before;
+        let mut from = range.start;
+        for cut in cuts {
+            line.extend(self.shape_segment(p, from..cut));
+            *line = self.finish_line(std::mem::take(line), true);
+            from = cut;
+        }
+        *line_width = line.iter().map(|p| p.width).sum();
+        Some(self.shape_segment(p, from..range.end))
     }
 
     /// Shapes `range` of the paragraph, one piece per run, splitting off
@@ -448,6 +541,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         width,
                         hang,
                         keep: false,
+                        hung: false,
                     });
                     continue;
                 }
@@ -462,6 +556,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     width: non_negative(shaped.width),
                     hang,
                     keep: !run.collapsible,
+                    hung: false,
                 });
             }
         }
@@ -491,6 +586,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width,
             hang: false,
             keep: false,
+            hung: false,
         }
     }
 
@@ -569,18 +665,37 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
         let mut hanging = 0.0f32;
-        pieces.retain(|p| {
+        pieces.retain_mut(|p| {
             index += 1;
             let trailing = !last_content.is_some_and(|k| index <= k + 1);
             if p.hang && trailing && p.keep {
                 // Preserved trailing spaces stay but take no part in alignment.
                 hanging += p.width;
+                p.hung = true;
             }
             !p.hang || !trailing || p.keep
         });
         let mut carried = Vec::new();
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
             carried = pieces.split_off(k + 1);
+        }
+        let (line_x, avail) = (self.line_x(), self.line_width());
+        // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
+        // forced break (the calls without `carry`) follow `text-align-last`.
+        let align = if carry {
+            self.align
+        } else {
+            match self.align_last {
+                TextAlignLast::Auto if self.align == TextAlign::Justify => TextAlign::Left,
+                TextAlignLast::Auto => self.align,
+                TextAlignLast::Left => TextAlign::Left,
+                TextAlignLast::Right => TextAlign::Right,
+                TextAlignLast::Center => TextAlign::Center,
+                TextAlignLast::Justify => TextAlign::Justify,
+            }
+        };
+        if align == TextAlign::Justify {
+            justify(&mut pieces, avail);
         }
         let mut above = self.strut.above;
         let mut below = self.strut.below;
@@ -611,10 +726,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
-        let (line_x, avail) = (self.line_x(), self.line_width());
         let slack = non_negative(avail - content_width);
-        let shift = match self.align {
-            TextAlign::Left => 0.0,
+        let shift = match align {
+            // A justified line is already full; one that could not be stretches from the start.
+            TextAlign::Left | TextAlign::Justify => 0.0,
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
         };
@@ -727,6 +842,128 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 }
 
+/// What [`cluster_widths`] needs to know about an inline item: font, size, letter spacing and, for
+/// an atomic inline, its advance.
+pub(crate) type RunInfo = (FontId, f32, f32, Option<f32>);
+
+/// The grapheme clusters of `range` of the paragraph as (start offset, width px), in text order:
+/// the shaper's clusters per run, one cluster per atomic inline. A run boundary is a cluster
+/// boundary. Cost is linear in the length of the range.
+pub(crate) fn cluster_widths<T: TextSystem>(
+    text: &T,
+    p: &Paragraph,
+    range: Range<usize>,
+    mut info: impl FnMut(usize) -> RunInfo,
+) -> Vec<(usize, f32)> {
+    let mut out: Vec<(usize, f32)> = Vec::new();
+    let first = p.runs.partition_point(|r| r.range.end <= range.start);
+    for run in p.runs[first..]
+        .iter()
+        .take_while(|r| r.range.start < range.end)
+    {
+        let lo = range.start.max(run.range.start);
+        let hi = range.end.min(run.range.end);
+        let Some(slice) = p.text.get(lo..hi).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let (font, size, spacing, atomic) = info(run.item);
+        if run.atomic {
+            out.push((lo, non_negative(atomic.unwrap_or(0.0))));
+            continue;
+        }
+        let shaped = shape_spaced(text, font, size, slice, spacing);
+        let mut run_clusters: Vec<(usize, f32)> = Vec::new();
+        for g in &shaped.glyphs {
+            let at = lo.saturating_add(usize::try_from(g.cluster).unwrap_or(usize::MAX));
+            if !p.text.is_char_boundary(at) || at >= hi {
+                continue;
+            }
+            match run_clusters.last_mut() {
+                Some(c) if c.0 == at => c.1 += g.x_advance,
+                _ => run_clusters.push((at, g.x_advance)),
+            }
+        }
+        // Right-to-left shaping lists clusters in descending order.
+        run_clusters.sort_by_key(|c| c.0);
+        run_clusters.dedup_by(|later, kept| {
+            let same = later.0 == kept.0;
+            if same {
+                kept.1 += later.1;
+            }
+            same
+        });
+        if run_clusters.first().is_none_or(|c| c.0 != lo) {
+            // The shaper reported nothing at the start (no glyphs): one zero-width cluster.
+            run_clusters.insert(0, (lo, 0.0));
+        }
+        out.extend(run_clusters.into_iter().map(|(o, w)| (o, non_negative(w))));
+    }
+    out
+}
+
+/// Whether `overflow-wrap` lets a line break at byte `offset` (strictly inside the paragraph)
+/// when a word does not fit: wrapping is on and the run before or after (the one that decides
+/// when both belong to one item) has `break-word` or `anywhere`.
+fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
+    if offset == 0 || offset >= p.text.len() {
+        return false;
+    }
+    let breaks = |r: &crate::whitespace::Run| r.wrap && r.overflow_wrap != OverflowWrap::Normal;
+    match (p.run_at(offset - 1), p.run_at(offset)) {
+        (Some(a), Some(b)) if a.item == b.item => breaks(a),
+        (Some(a), Some(b)) => breaks(a) || breaks(b),
+        _ => false,
+    }
+}
+
+/// Whether `c` is a word separator that justification may stretch (CSS Text 3 §6.4.1; of the
+/// word-separator characters only U+0020 and U+00A0 are handled).
+fn is_word_separator(c: char) -> bool {
+    c == ' ' || c == '\u{a0}'
+}
+
+/// Distributes the free space of a line `avail` px wide equally over its justification
+/// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
+/// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
+/// hanging spaces.
+fn justify(pieces: &mut [Piece], avail: f32) {
+    let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
+    let free = finite(avail - used);
+    // The glyph that takes the extra space of each separator cluster.
+    let slots = |p: &Piece| -> Vec<usize> {
+        if p.hung {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, g) in p.glyphs.iter().enumerate() {
+            let ends_cluster = p.glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
+            let sep = usize::try_from(g.cluster)
+                .ok()
+                .and_then(|c| p.text.get(c..))
+                .and_then(|t| t.chars().next())
+                .is_some_and(is_word_separator);
+            if ends_cluster && sep {
+                out.push(i);
+            }
+        }
+        out
+    };
+    let count: usize = pieces.iter().map(|p| slots(p).len()).sum();
+    if free <= FIT_EPSILON || count == 0 {
+        return;
+    }
+    let extra = finite(free / count as f32);
+    for p in pieces.iter_mut() {
+        let slots = slots(p);
+        for &i in &slots {
+            if let Some(g) = p.glyphs.get_mut(i) {
+                g.x_advance = finite(g.x_advance + extra);
+            }
+        }
+        p.width = finite(p.width + extra * slots.len() as f32);
+    }
+}
+
 /// The cuts of a paragraph: allowed break offsets in increasing order (`true`
 /// marks a mandatory break), ending with the paragraph end.
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
@@ -737,8 +974,26 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
         if o == 0 || o >= len || !p.text.is_char_boundary(o) {
             continue;
         }
-        if bo.mandatory || wrap_allowed(p, o) {
+        if bo.mandatory || (wrap_allowed(p, o) && !kept_together(p, o)) {
             cuts.push((o, bo.mandatory));
+        }
+    }
+    // `word-break: break-all`: letters and digits break like ideographs.
+    if p.runs
+        .iter()
+        .any(|r| r.wrap && r.word_break == WordBreak::BreakAll)
+    {
+        for bo in text.break_opportunities_break_all(&p.text) {
+            let o = bo.offset;
+            if o > 0
+                && o < len
+                && p.text.is_char_boundary(o)
+                && !bo.mandatory
+                && break_all_at(p, o)
+                && wrap_allowed(p, o)
+            {
+                cuts.push((o, false));
+            }
         }
     }
     // CSS Text 3 §5.1: soft wrap opportunities before and after each atomic
@@ -770,6 +1025,32 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
     });
     cuts.push((len, false));
     cuts
+}
+
+/// Whether `word-break: break-all` applies at `offset`: the run before or after (the one that
+/// decides when both belong to one item) has it.
+fn break_all_at(p: &Paragraph, offset: usize) -> bool {
+    let all = |r: &crate::whitespace::Run| r.word_break == WordBreak::BreakAll;
+    match (p.run_at(offset - 1), p.run_at(offset)) {
+        (Some(a), Some(b)) if a.item == b.item => all(a),
+        (Some(a), Some(b)) => all(a) || all(b),
+        _ => false,
+    }
+}
+
+/// `word-break: keep-all`: no soft wrap opportunity between two letters or digits (which in this
+/// line breaker only exist between ideographs, kana and Hangul) when both sides are `keep-all`.
+fn kept_together(p: &Paragraph, offset: usize) -> bool {
+    let keep = |r: &crate::whitespace::Run| r.word_break == WordBreak::KeepAll;
+    let (Some(a), Some(b)) = (p.run_at(offset - 1), p.run_at(offset)) else {
+        return false;
+    };
+    if !(keep(a) && keep(b)) {
+        return false;
+    }
+    let before = p.text[..offset].chars().next_back();
+    let after = p.text[offset..].chars().next();
+    before.is_some_and(char::is_alphanumeric) && after.is_some_and(char::is_alphanumeric)
 }
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.
