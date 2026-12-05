@@ -398,6 +398,108 @@ fn table_and_formatting_markup_at_the_stack_cap() {
 }
 
 #[test]
+fn template_contents_are_a_separate_fragment() {
+    // The template's only child is its contents; the div is inside the contents.
+    assert_eq!(
+        dump("<template><div>x</div></template><p>y"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <div>\n\
+         |           \"x\"\n|   <body>\n|     <p>\n|       \"y\""
+    );
+    let d = parse("<body><template><div>x</div></template>");
+    let t = d.elements_by_tag_name(d.root(), "template").next().unwrap();
+    let contents = d.template_contents(t).unwrap();
+    let div = d.child_element(contents, "div").unwrap();
+    assert!(d.in_template_contents(div));
+    assert_eq!(d.child_element(t, "div"), None, "not a direct child");
+    assert_eq!(d.text_content(t), "x");
+    // Nested templates get their own contents fragment.
+    assert_eq!(
+        dump("<template><template><b>x</template></template>"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <template>\n\
+         |           content\n|             <b>\n|               \"x\"\n|   <body>"
+    );
+}
+
+#[test]
+fn table_content_inside_a_template_is_foster_parented_into_its_contents() {
+    // The `A` is foster parented into the template contents (before the table),
+    // not into the table's parent (the `div` around the template).
+    assert_eq!(
+        dump("<div><template><table><tr><td>cell</td></tr>A</table></template></div>"),
+        "| <html>\n|   <head>\n|   <body>\n|     <div>\n|       <template>\n\
+         |         content\n|           \"A\"\n|           <table>\n|             <tbody>\n\
+         |               <tr>\n|                 <td>\n|                   \"cell\""
+    );
+}
+
+#[test]
+fn templates_are_self_contained_in_every_table_mode() {
+    // Switching from "in template" to each table mode and back. The second
+    // `tbody` is not in table scope (the template is a boundary), so it is
+    // ignored and its `tr` is inserted after the first row.
+    assert_eq!(
+        dump("<template><tr><td>a</td></tr><tbody><tr><td>b</td></tr></tbody></template>"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <tr>\n\
+         |           <td>\n|             \"a\"\n|         <tr>\n|           <td>\n\
+         |             \"b\"\n|   <body>"
+    );
+    assert_eq!(
+        dump("<template><colgroup><col></colgroup></template>"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <colgroup>\n\
+         |           <col>\n|   <body>"
+    );
+    assert_eq!(
+        dump("<template><caption>x</caption></template>"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <caption>\n\
+         |           \"x\"\n|   <body>"
+    );
+}
+
+#[test]
+fn unclosed_templates_close_at_eof() {
+    // Every open template is closed at end of file, innermost first.
+    assert_eq!(
+        dump("<template><template><div>"),
+        "| <html>\n|   <head>\n|     <template>\n|       content\n|         <template>\n\
+         |           content\n|             <div>\n|   <body>"
+    );
+    // A very long run of open templates still terminates and stays bounded.
+    let start = std::time::Instant::now();
+    let n = 10_000;
+    let d = parse(&"<template>".repeat(n));
+    assert_eq!(d.elements_by_tag_name(d.root(), "template").count(), n);
+    let max_depth = d
+        .descendants(d.root())
+        .map(|id| d.ancestors(id).count())
+        .max()
+        .unwrap();
+    assert!(
+        max_depth <= 2 * (MAX_OPEN_ELEMENTS + 2),
+        "depth {max_depth}"
+    );
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn templates_at_the_stack_cap_stay_bounded() {
+    // Templates beyond the cap are inserted but not open: their contents parse
+    // in body mode and their end tags are ignored.
+    let mut s = "<div>".repeat(MAX_OPEN_ELEMENTS + 100);
+    s.push_str(&"<template><table><tr><td><b>x</table></template>".repeat(50));
+    s.push_str("<p>y");
+    let d = parse(&s);
+    let templates = d.elements_by_tag_name(d.root(), "template").count();
+    assert_eq!(templates, 50);
+    let max_depth = d
+        .descendants(d.root())
+        .map(|id| d.ancestors(id).count())
+        .max()
+        .unwrap();
+    assert!(max_depth <= MAX_OPEN_ELEMENTS + 32, "depth {max_depth}");
+    assert!(body_text(&d).contains('y'));
+}
+
+#[test]
 fn noscript_is_raw_text_when_scripting_is_enabled() {
     let on = ParserOptions { scripting: true };
     // In head and in body: the markup inside `noscript` is text, not elements.

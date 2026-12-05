@@ -40,6 +40,9 @@ pub fn serialize_html5lib(doc: &Document) -> String {
             NodeData::ProcessingInstruction { target, data } => {
                 let _ = write!(out, "| {indent}<?{target} {data}?>");
             }
+            NodeData::TemplateContents => {
+                let _ = write!(out, "| {indent}content");
+            }
             NodeData::Text(t) => {
                 let _ = write!(out, "| {indent}\"{t}\"");
             }

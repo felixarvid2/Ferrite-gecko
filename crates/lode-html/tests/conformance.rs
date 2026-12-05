@@ -5,14 +5,14 @@
 //! README); `tests/conformance/*.dat` holds hand-written cases in the same format. Any
 //! upstream `.dat` file dropped into `tests/conformance/` or
 //! `tests/html5lib/` is picked up automatically (cases with
-//! `#document-fragment`, templates and SVG/MathML are skipped; `#script-on`
-//! cases are parsed with the scripting flag set).
+//! `#document-fragment` and SVG/MathML are skipped; `#script-on` cases are
+//! parsed with the scripting flag set).
 
 use lode_html::{ParserOptions, parse_with_options, serialize_html5lib};
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1337;
+const BASELINE: usize = 1457;
 
 struct Case {
     data: String,
@@ -40,10 +40,7 @@ fn parse_dat(text: &str) -> Vec<Case> {
                 doc.pop();
             }
             let expected = doc.join("\n");
-            let skip_case = *skip
-                || expected.contains("<template>")
-                || expected.contains("<svg ")
-                || expected.contains("<math ");
+            let skip_case = *skip || expected.contains("<svg ") || expected.contains("<math ");
             cases.push(Case {
                 data: data.join("\n"),
                 expected,

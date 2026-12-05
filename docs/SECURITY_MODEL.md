@@ -52,7 +52,8 @@ In place or being built:
 - Parsers do not panic on malformed input (random and malformed input tests). **Implemented** for
   the tested inputs; fuzzing is **Planned**.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
-  (1000), non-recursive CSS block parsing, and iterative DOM traversal. **Implemented**
+  (1000), a stack of template insertion modes bounded by the open-element stack, non-recursive CSS
+  block parsing, and iterative DOM traversal. **Implemented**
 - Bounded style and layout:
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
