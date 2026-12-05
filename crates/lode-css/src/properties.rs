@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
+use crate::filter::{SpecFilter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, parse_background_image};
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
@@ -129,9 +130,10 @@ pub(crate) enum Prop {
     BackgroundClip,
     BackgroundPositionX,
     BackgroundPositionY,
+    Filter,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::BackgroundPositionY as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Filter as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -316,6 +318,8 @@ pub(crate) enum Value {
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `filter`: empty for `none`.
+    Filter(Vec<SpecFilter>),
 }
 
 /// One specified `box-shadow` layer.
@@ -510,6 +514,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "filter" => vec![Prop::Filter],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -705,7 +710,7 @@ fn parse_shadow_list(toks: &[Token], text: bool) -> Option<Vec<ShadowSpec>> {
     Some(out)
 }
 
-fn parse_shadow_layer(parts: &[&[Token]], text: bool) -> Option<ShadowSpec> {
+pub(crate) fn parse_shadow_layer(parts: &[&[Token]], text: bool) -> Option<ShadowSpec> {
     let (mut color, mut inset) = (None, false);
     let mut lens: Vec<Lp> = Vec::new();
     // Whether the length run has ended (a colour or `inset` came after it).
@@ -1714,6 +1719,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::Transform,
             Value::Transform(parse_transform(toks)?),
         ),
+        "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::calc::{Lin, SCalc};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
+use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
@@ -24,12 +25,12 @@ use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderStyle, BoxShadow, BoxSizing,
-    Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap,
-    FontStyle, Gap, Gradient, GradientPoint, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
-    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextOverflow,
-    TextShadow, TextTransform, TransformFunction, TransformOrigin, VerticalAlign, Viewport,
-    Visibility, WordBreak, accumulate_decorations,
+    Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FilterFunction, FlexBasis,
+    FlexDirection, FlexWrap, FontStyle, Gap, Gradient, GradientPoint, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
+    Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
+    TextOverflow, TextShadow, TextTransform, TransformFunction, TransformOrigin, VerticalAlign,
+    Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1151,6 +1152,32 @@ fn compute_element(
             y: resolve_lp(y, &ctx),
         },
         Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
+    };
+    s.filter = match act(cascaded, Prop::Filter) {
+        Act::Inherit => parent.filter.clone(),
+        Act::Value(Value::Filter(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|f| match f {
+                    SpecFilter::Plain(f) => *f,
+                    SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
+                    SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
+                        offset_x: clamp_length(px(x)),
+                        offset_y: clamp_length(px(y)),
+                        blur: clamp_non_negative(px(blur)),
+                        color: match color {
+                            ColorValue::Color(c) => Some(*c),
+                            ColorValue::CurrentColor => None,
+                        },
+                    },
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
     };
     let corners = [
         &mut s.border_radius.top_left,

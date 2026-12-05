@@ -104,6 +104,12 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `filter`: at most 32 functions per value (more makes the declaration invalid); amounts are
+    clamped finite (at most 1e6, and at most 1 for `grayscale`, `sepia`, `invert`, `opacity`);
+    blur and drop-shadow deviations are capped at 100 px and drop-shadow offsets at 10 000 px; only
+    the first 8 `blur()` / `drop-shadow()` functions of a chain run; a filter group's offscreen surface
+    is limited to 2^24 pixels (larger groups paint nothing), covers only the part that can reach the
+    visible region, and counts against the layer depth and pixel budget.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.

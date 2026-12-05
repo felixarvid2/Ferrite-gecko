@@ -426,9 +426,22 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `border-radius` radii (outer minus border, minus padding for the content box). Caps: still 64 tiles
   per item (then only the first tile paints), image size at most 10^7 px, zero size paints nothing,
   at most 16 layers per list. `background-attachment` and `background-clip: text` stay unsupported.
-- [ ] (claimed: claude) `filter`: `blur()`, `brightness()`, `contrast()`, `grayscale()`,
+- [x] `filter`: `blur()`, `brightness()`, `contrast()`, `grayscale()`,
   `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `opacity()` and `drop-shadow()` (Filter
   Effects 1); a filtered box is a stacking context painted through an offscreen group.
+  Done: `filter: none | <filter-function>+` in `lode-css` (not inherited, at most `MAX_FILTER_FUNCTIONS`
+  = 32, negative amounts / percentages for `blur()` / `url()` invalid, `grayscale`, `sepia`, `invert`,
+  `opacity` clamp to 1, missing arguments take the spec defaults, `drop-shadow` reuses the shadow parser
+  without spread). `lode-paint` gained `DisplayItem::PushFilter { bounds, filters }` / `PopFilter`: the
+  group order is opacity layer, transform, then filter innermost; the bounds grow by the blur and
+  drop-shadow reach (`filter_bounds`), clips outside the group are swapped out while building (as for
+  transforms) and applied to the result, and `DisplayIndex` visits all items of a group whose bounds reach
+  the view. The rasterizer paints the group into a surface covering the bounds plus reach, runs the chain
+  (`filter.rs`: Filter Effects section 12 matrices, box-blur passes reused from `box-shadow`, tinted
+  shifted alpha for `drop-shadow`) and composites it. Layout makes a filtered box the containing block of
+  absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
+  per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
+  not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
 - [ ] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
 - [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
