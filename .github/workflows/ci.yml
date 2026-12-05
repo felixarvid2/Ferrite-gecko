@@ -26,6 +26,16 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+  agent-tools:
+    # Unit tests for the agent pipeline (.github/deepseek) and the progress page (.github/pages).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Agent pipeline tests
+        run: python3 -m unittest discover -s .github/deepseek -p 'test_*.py' -v
+      - name: Progress page tests
+        run: python3 -m unittest discover -s .github/pages -p 'test_*.py' -v
+
   clippy:
     runs-on: ubuntu-latest
     steps:

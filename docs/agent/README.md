@@ -13,12 +13,22 @@ also starts the next run itself (the `next` job), so the agent works continuousl
 produced nothing does not chain, and the schedule takes over.
 
 1. **agent** job (read-only repository access):
+   - `.github/deepseek/choose.py` decides who runs: DeepSeek by default, or **Claude** (Sonnet 5.5
+     through the Anthropic API) when the first open task was closed without merging twice by
+     DeepSeek, Claude has not tried it yet, an `ANTHROPIC_API_KEY` secret exists, and fewer than
+     `CLAUDE_ESCALATIONS_PER_DAY` (default 3) Claude runs started in the last 24 hours. A Claude run
+     gets the task assigned, 50 minutes, 200 turns and one repair round, and its PR is labelled
+     `claude`. Agent PRs carry a hidden `<!-- agent-task: … -->` marker that ties them to a task.
    - The agent reads `.github/deepseek/PROMPT.md` and takes the first unchecked task in
      `docs/agent/BACKLOG.md`. It implements the task with tests and ticks it off.
    - The job then runs fmt, clippy, the tests, cargo-deny and a short fuzz run
      (`.github/deepseek/checks.sh`). The agent gets up to two rounds to fix failures.
    - The job turns the result into a patch artifact. This job has no write access.
-2. **publish** job (write access, fresh runner; it never runs the agent's code):
+2. **review** job (read-only): `.github/deepseek/review.py` sends the patch, the PR text and the
+   check results to Claude (Sonnet 5.5) as data, with no tools, and gets a structured verdict:
+   `approve` or `request_changes` (any blocking issue means `request_changes`). Without an
+   `ANTHROPIC_API_KEY` secret the verdict is `skipped`. The review goes into the PR body.
+3. **publish** job (write access, fresh runner; it never runs the agent's code):
    - `.github/deepseek/guard.sh` rejects any change that:
      - touches a protected path (`.github/`, `deny.toml`, `rust-toolchain.toml`, licences,
        `CLAUDE.md`, `AGENTS.md`, reftest PNGs, the vendored html5lib data);
@@ -29,9 +39,12 @@ produced nothing does not chain, and the schedule takes over.
      - adds binary files;
      - changes more than 4000 lines.
    - It pushes `deepseek/run-<id>` and opens a PR labelled `deepseek`.
-   - It starts the full CI (`ci.yml`) on the branch. If CI is green, it merges the PR into `main`
-     with a merge commit. Otherwise it closes the PR with the reason.
-     Closed PRs are shown to the agent in the next run, so it does not repeat a failed approach.
+   - It starts the full CI (`ci.yml`) on the branch. It merges the PR into `main` (merge commit)
+     only if CI is green **and** the review said `approve` (or `skipped`). A failed CI or
+     `request_changes` closes the PR with the reason. If the review could not run (API error,
+     refusal), the PR stays open with the label `needs-review` for a person.
+     Closed PRs are shown to the agent in the next run, so it does not repeat a failed approach,
+     and two closed PRs for the same task escalate it to Claude.
 
 Claude reviews the merged DeepSeek changes twice a day (a scheduled Claude Code task) and opens
 fix PRs where needed.
@@ -42,6 +55,11 @@ fix PRs where needed.
    openscale key.
 2. Settings → Actions → General → Workflow permissions: "Read and write permissions", and tick
    "Allow GitHub Actions to create and approve pull requests".
+3. Optional, for the Claude review and escalation: a repository secret `ANTHROPIC_API_KEY` (a key
+   from the Claude Console). Set a spend limit for its workspace in the Console. Repository
+   variables (optional): `CLAUDE_ESCALATIONS_PER_DAY` (default 3; 0 turns escalation off),
+   `CLAUDE_AGENT_MODEL` and `CLAUDE_REVIEW_MODEL` (default `claude-sonnet-5-5`). Rough cost: a
+   review is a few cents to about $0.30; an escalated run a few dollars.
 
 ## Progress page
 
