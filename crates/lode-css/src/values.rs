@@ -5,15 +5,19 @@
 
 use std::sync::Arc;
 
-use crate::Color;
 use crate::calc::{CalcValue, Lin, SCalc, parse_math};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
+use crate::{Color, GenericFamily, font_unit_ratios};
 
-/// What lengths resolve against: the font sizes and the viewport (in px).
+/// What lengths resolve against: the font sizes, the font's `ch` and `ex` and the viewport
+/// (in px).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Ctx {
     pub font_size: f32,
+    /// Advance of "0" and x-height of the element's first available face, in px.
+    pub ch: f32,
+    pub ex: f32,
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
@@ -21,8 +25,21 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(font_size: f32, rem: f32, vp: crate::Viewport) -> Ctx {
+        Ctx::with_font(font_size, rem, vp, GenericFamily::SansSerif, 400)
+    }
+    /// A context whose `ch` and `ex` come from the face that `family` and `weight` select.
+    pub(crate) fn with_font(
+        font_size: f32,
+        rem: f32,
+        vp: crate::Viewport,
+        family: GenericFamily,
+        weight: u16,
+    ) -> Ctx {
+        let r = font_unit_ratios(family, weight);
         Ctx {
             font_size,
+            ch: font_size * r.ch,
+            ex: font_size * r.ex,
             rem,
             vw: vp.width,
             vh: vp.height,
@@ -32,13 +49,15 @@ impl Ctx {
 
 /// A length whose conversion to px may depend on font sizes and the viewport.
 ///
-/// `ch` and `ex` are `Em(0.5 * v)`: the CSS fallback when font metrics are unavailable
-/// (style computation has no font access, and this crate must not depend on `lode-text`).
+/// `ch` and `ex` scale with the metrics of the element's first available face; the ratios are
+/// the constants of [`font_unit_ratios`] (this crate must not depend on `lode-text`).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Length {
     Px(f32),
     Em(f32),
     Rem(f32),
+    Ch(f32),
+    Ex(f32),
     /// 1% of the viewport width / height / smaller side / larger side.
     Vw(f32),
     Vh(f32),
@@ -52,6 +71,8 @@ impl Length {
             Length::Px(v) => v,
             Length::Em(v) => v * ctx.font_size,
             Length::Rem(v) => v * ctx.rem,
+            Length::Ch(v) => v * ctx.ch,
+            Length::Ex(v) => v * ctx.ex,
             Length::Vw(v) => v * ctx.vw / 100.0,
             Length::Vh(v) => v * ctx.vh / 100.0,
             Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
@@ -63,6 +84,8 @@ impl Length {
             Length::Px(v)
             | Length::Em(v)
             | Length::Rem(v)
+            | Length::Ch(v)
+            | Length::Ex(v)
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
@@ -122,9 +145,12 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
             em: v,
             ..Lin::default()
         },
-        // Fallback for missing font metrics, as in `Length`.
-        "ch" | "ex" => Lin {
-            em: v * 0.5,
+        "ch" => Lin {
+            ch: v,
+            ..Lin::default()
+        },
+        "ex" => Lin {
+            ex: v,
             ..Lin::default()
         },
         "rem" => Lin {
@@ -165,7 +191,8 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "vh" => Length::Vh(v),
                 "vmin" => Length::Vmin(v),
                 "vmax" => Length::Vmax(v),
-                "ch" | "ex" => Length::Em(finite(v * 0.5)),
+                "ch" => Length::Ch(v),
+                "ex" => Length::Ex(v),
                 "pt" => Length::Px(finite(v * 4.0 / 3.0)),
                 "pc" => Length::Px(finite(v * 16.0)),
                 "in" => Length::Px(finite(v * 96.0)),
@@ -190,6 +217,8 @@ fn lp_from_calc(c: SCalc) -> Lp {
         Some((4, v)) => Lp::Len(Length::Vh(f(v))),
         Some((5, v)) => Lp::Len(Length::Vmin(f(v))),
         Some((6, v)) => Lp::Len(Length::Vmax(f(v))),
+        Some((8, v)) => Lp::Len(Length::Ch(f(v))),
+        Some((9, v)) => Lp::Len(Length::Ex(f(v))),
         Some((_, v)) => Lp::Percent(f(v)),
         None => Lp::Calc(Arc::new(c)),
     }

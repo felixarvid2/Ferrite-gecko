@@ -131,8 +131,8 @@ demo = "variables"
 
 [[category.feature]]
 name = "Units: `ch`, `ex`"
-status = "partial"
-note = "Computed as 0.5em (the CSS fallback)"
+status = "supported"
+note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
 
 [[category.feature]]
 name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"

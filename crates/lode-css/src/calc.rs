@@ -8,13 +8,13 @@
 //! ```
 //!
 //! A *linear combination* ([`Lin`]) is a sum of one coefficient per unit (`px`, `em`, `rem`,
-//! `vw`, `vh`, `vmin`, `vmax`, `%`), which is closed under `+`, `-`, and `*` / `/` by a number.
+//! `ch`, `ex`, `vw`, `vh`, `vmin`, `vmax`, `%`), which is closed under `+`, `-`, and `*` / `/` by a number.
 //! `min`, `max` and `clamp` of linear arguments become bounds on the first one; bounds are
 //! dropped when one argument is at least as small in every coefficient (all units are
 //! non-negative quantities). A bounded value can be shifted and scaled by a number but two
 //! bounded values cannot be added, and a `min`/`max` keeps at most [`MAX_BOUNDS`] bounds on a
-//! side; both cases make the declaration invalid. `ch` and `ex` are `0.5em` (see
-//! `values::unit_lin`).
+//! side; both cases make the declaration invalid. `ch` and `ex` stay
+//! separate coefficients until the element's font is known.
 //!
 //! Limits: nesting deeper than [`MAX_DEPTH`] or more than [`MAX_TERMS`] operands is invalid.
 //! Division by zero is invalid. All arithmetic is finite: coefficients saturate at ±[`BIG`].
@@ -44,15 +44,18 @@ pub(crate) struct Lin {
     pub vmin: f64,
     pub vmax: f64,
     pub pct: f64,
+    pub ch: f64,
+    pub ex: f64,
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 8] {
+    fn coefs(&self) -> [f64; 10] {
         [
-            self.px, self.em, self.rem, self.vw, self.vh, self.vmin, self.vmax, self.pct,
+            self.px, self.em, self.rem, self.vw, self.vh, self.vmin, self.vmax, self.pct, self.ch,
+            self.ex,
         ]
     }
-    fn from_coefs(c: [f64; 8]) -> Lin {
+    fn from_coefs(c: [f64; 10]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -62,6 +65,8 @@ impl Lin {
             vmin: sane(c[5]),
             vmax: sane(c[6]),
             pct: sane(c[7]),
+            ch: sane(c[8]),
+            ex: sane(c[9]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {

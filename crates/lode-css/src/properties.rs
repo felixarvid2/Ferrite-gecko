@@ -1218,7 +1218,7 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
-/// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
+/// (same as `hidden` outside tables) and `outline-style: auto`.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     (
         "display",

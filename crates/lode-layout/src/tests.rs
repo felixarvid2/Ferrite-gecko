@@ -5140,11 +5140,11 @@ mod vertical_align {
 
     #[test]
     fn middle_centres_on_baseline_plus_half_the_x_height() {
-        // Box midpoint (leading included) at baseline - 0.25em: the box is 14.4 above and 4.8
-        // below its own baseline, so that baseline is -4 + 4.8 = 0.8px below the parent's.
+        // Box midpoint (leading included) at baseline - half the 8.75px x-height: the box is 14.4 above and 4.8
+        // below its own baseline, so that baseline is -4.375 + 4.8 = 0.425px below the parent's.
         let (h, _, off) = measure(span(VA::Middle));
-        assert!(approx(off, 0.8), "{off}");
-        assert!(approx(h, 14.4 + 4.8 + 0.8), "{h}");
+        assert!(approx(off, 0.425), "{off}");
+        assert!(approx(h, 14.4 + 4.8 + 0.425), "{h}");
     }
 
     #[test]
@@ -5352,11 +5352,12 @@ mod vertical_align {
 
     #[test]
     fn inline_block_middle_and_text_top() {
-        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint 4px above the baseline.
+        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint half an x-height (16px sans:
+        // 8.75 / 2) above the baseline.
         let (t, p, b) = ibox(VA::Middle, |_| {});
         let l = &get(&t, p).lines[0];
         let c = get_any(&t, b).dimensions.content;
-        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.0), "{c:?}");
+        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.375), "{c:?}");
         let (t, p, b) = ibox(VA::TextTop, |s| s.height = LPA::Px(30.0));
         let l = &get(&t, p).lines[0];
         let bx = get_any(&t, b);

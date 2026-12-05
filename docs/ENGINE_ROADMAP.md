@@ -146,7 +146,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
-  `ch` and `ex` are 0.5em (the CSS fallback; style computation has no font metrics).
+  `ch` is the advance of "0" and `ex` the x-height of the bundled
+  face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
+  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
@@ -242,7 +245,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
   to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
-  parent's font size (no font subscript metrics), `middle` uses an x-height of 0.5em like `ex`,
+  parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).

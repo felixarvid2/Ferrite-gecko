@@ -283,6 +283,8 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
     let px = l.px
         + l.em * fs
+        + l.ch * f64::from(ctx.ch)
+        + l.ex * f64::from(ctx.ex)
         + l.rem * rem
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0;
     Linear {
@@ -407,15 +409,20 @@ fn compute_element(
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
 
-    // font-size first: every other length may depend on it.
+    // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
+    let parent_ctx = Ctx::with_font(
+        parent.font_size,
+        rem,
+        vp,
+        parent.font_family,
+        parent.font_weight,
+    );
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
         Act::Value(Value::FontSize(v)) => match v {
-            FontSizeValue::Length(l) => l.resolve(&Ctx::new(parent.font_size, rem, vp)),
-            FontSizeValue::Calc(c) => {
-                calc_px(c, &Ctx::new(parent.font_size, rem, vp), parent.font_size)
-            }
+            FontSizeValue::Length(l) => l.resolve(&parent_ctx),
+            FontSizeValue::Calc(c) => calc_px(c, &parent_ctx, parent.font_size),
             FontSizeValue::Percent(p) => p / 100.0 * parent.font_size,
             FontSizeValue::Absolute(px) => *px,
             FontSizeValue::Smaller => parent.font_size / 1.2,
@@ -425,7 +432,6 @@ fn compute_element(
     };
     let fs = clamp_font_size(fs);
     s.font_size = fs;
-    let ctx = Ctx::new(fs, rem, vp);
 
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
@@ -463,6 +469,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v)) => *v,
         Act::Value(_) => parent.font_family,
     };
+    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight);
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,

@@ -254,8 +254,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
   4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
   boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
-- [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
-  available bundled face) instead of the 0.5em fallback.
+- [x] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+  available bundled face) instead of the 0.5em fallback. Done: `lode_css::font_unit_ratios(family,
+  weight)` holds the DejaVu ratios as constants (lode-css still does not depend on lode-text; the
+  `lodestone` test `font_unit_ratios_match_the_bundled_fonts` checks them against
+  `FontContext::zero_advance` / `x_height`, new in lode-text). `Length::Ch/Ex` and `Lin.ch/ex`
+  resolve against the element's own family and weight (`font-size` uses the parent's font; media
+  queries the initial 16px sans face); `vertical-align: middle` uses the real x-height.
 - [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
   order of CSS Cascade 5; `!important` reverses layer order.
 - [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than

@@ -18,7 +18,7 @@
 //!   relative to its parent's baseline: `sub` lowers by 0.2em and `super` raises by 0.34em of the
 //!   parent's font size (fixed factors, no font subscript metrics); `middle` puts the vertical
 //!   midpoint of the box (leading included) at the parent's baseline plus half its x-height, with
-//!   the x-height taken as 0.5ex = 0.25em like `ex` in lode-css; `text-top` / `text-bottom` align
+//!   the x-height of the parent's font (the same as its `ex` unit); `text-top` / `text-bottom` align
 //!   the box's content area (font ascent / descent, the margin box of an atomic inline) with the
 //!   parent's; a `<length>` raises and a `<percentage>` raises by that part of the element's own
 //!   used `line-height`. Descendants keep their offsets relative to the element, so nested
@@ -163,6 +163,8 @@ pub(crate) struct ItemFont {
     descent: f32,
     /// Used `line-height` in px (the basis of `vertical-align` percentages).
     line_height: f32,
+    /// The x-height of the font in px (`ex`), for `vertical-align: middle`.
+    x_height: f32,
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
@@ -189,6 +191,9 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         ascent,
         descent,
         line_height,
+        x_height: finite(
+            size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex,
+        ),
     }
 }
 
@@ -1029,8 +1034,6 @@ enum Place {
 const SUB_SHIFT: f32 = 0.2;
 /// `super` raises the baseline by this part of the parent's font size.
 const SUPER_SHIFT: f32 = 0.34;
-/// The x-height as part of the font size (`ex` is 0.5em in lode-css), for `middle`.
-const X_HEIGHT: f32 = 0.5;
 
 /// Where a box with metrics `own` and `vertical-align: va` goes inside `parent` (its font, frame
 /// and baseline offset in that frame). Offsets are y-down: positive lowers the box.
@@ -1043,7 +1046,7 @@ fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32))
         VerticalAlign::Super => -pf.size * SUPER_SHIFT,
         VerticalAlign::TextTop => own.ascent - pf.ascent,
         VerticalAlign::TextBottom => pf.descent - own.descent,
-        VerticalAlign::Middle => -pf.size * X_HEIGHT / 2.0 - (own.below - own.above) / 2.0,
+        VerticalAlign::Middle => -pf.x_height / 2.0 - (own.below - own.above) / 2.0,
         VerticalAlign::Length(lp) => -match lp {
             LengthPercentage::Px(px) => px,
             LengthPercentage::Percent(p) => p / 100.0 * own.line_height,
