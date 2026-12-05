@@ -3,19 +3,25 @@
 //! Implemented insertion modes: initial, before html, before head, in head,
 //! in head noscript (scripting is disabled), after head, in body, text, in
 //! table, in table text, in caption, in column group, in table body, in row,
-//! in cell, after body, in frameset, after frameset, after after body and after
-//! after frameset; the list of active formatting elements (markers, Noah's Ark
-//! clause, reconstruction), the adoption agency algorithm and foster
-//! parenting. `select` follows the current spec, which parses it in "in body"
-//! (there are no "in select" modes any more). The scripting flag from
-//! [`crate::ParserOptions`] is off unless the caller sets it; when it is on, a
+//! in cell, in template, after body, in frameset, after frameset, after after
+//! body and after after frameset; the list of active formatting elements
+//! (markers, Noah's Ark clause, reconstruction), the adoption agency
+//! algorithm and foster parenting. `select` follows the current spec, which
+//! parses it in "in body" (there are no "in select" modes any more). The
+//! scripting flag from [`crate::ParserOptions`] is off unless the caller sets
+//! it; when it is on, a
 //! `noscript` element's contents are raw text and "in head noscript" is never
 //! entered.
 //!
 //! Known simplifications (see the crate docs for the full list):
 //! * No foreign content: `svg` and `math` are ordinary HTML elements.
-//! * `template` has no "in template" mode and no separate contents fragment:
-//!   its children are parsed in "in body" and appended to it directly.
+//! * A template contents fragment is a [`lode_dom::NodeData::TemplateContents`]
+//!   node inserted as the template element's only child: the parser and the
+//!   html5lib dump treat it as the fragment. Nodes in it are still part of the
+//!   document tree (no separate owner document). The stack of template
+//!   insertion modes grows only with templates that were pushed on the stack,
+//!   so it is bounded by [`MAX_OPEN_ELEMENTS`]; a template inserted at the cap
+//!   parses its contents in "in body" and its end tag is ignored.
 //! * The stack of open elements is capped at [`MAX_OPEN_ELEMENTS`]: once full,
 //!   new elements are inserted but not pushed (table structure elements may
 //!   go a few entries past the cap so the table modes stay consistent), so a
@@ -61,6 +67,7 @@ enum Mode {
     InTableBody,
     InRow,
     InCell,
+    InTemplate,
     AfterBody,
     InFrameset,
     AfterFrameset,
@@ -359,6 +366,9 @@ pub(crate) struct TreeBuilder {
     afe_markers: usize,
     mode: Mode,
     original_mode: Mode,
+    /// The stack of template insertion modes (section 13.2.6.2). One entry per
+    /// `template` element on the stack of open elements.
+    template_modes: Vec<Mode>,
     head: Option<NodeId>,
     form: Option<NodeId>,
     frameset_ok: bool,
@@ -388,6 +398,7 @@ impl TreeBuilder {
             afe_markers: 0,
             mode: Mode::Initial,
             original_mode: Mode::Initial,
+            template_modes: Vec::new(),
             head: None,
             form: None,
             frameset_ok: true,
@@ -602,7 +613,7 @@ impl TreeBuilder {
                 "caption" => Mode::InCaption,
                 "colgroup" => Mode::InColumnGroup,
                 "table" => Mode::InTable,
-                "template" => Mode::InBody,
+                "template" => self.template_modes.last().copied().unwrap_or(Mode::InBody),
                 "head" if !last => Mode::InHead,
                 "body" => Mode::InBody,
                 "frameset" => Mode::InFrameset,
@@ -646,6 +657,12 @@ impl TreeBuilder {
         new
     }
 
+    /// The template contents node of `template`, or `template` itself if it has
+    /// none. The contents always exists for a template the parser created.
+    fn contents_of(&self, template: NodeId) -> NodeId {
+        self.doc.template_contents(template).unwrap_or(template)
+    }
+
     /// The appropriate place for inserting a node, with foster parenting.
     fn appropriate_place(&self, target: Option<NodeId>) -> (NodeId, Option<NodeId>) {
         let target = target.unwrap_or_else(|| self.current());
@@ -655,6 +672,8 @@ impl TreeBuilder {
                 "table" | "tbody" | "tfoot" | "thead" | "tr"
             )
         {
+            // Only the more recently opened of the last `table` and the last
+            // `template` matters: if it is a template, foster into its contents.
             let last = self
                 .stack
                 .iter()
@@ -664,12 +683,16 @@ impl TreeBuilder {
             };
             let t = self.stack[i];
             if self.name_of(t) == "template" {
-                return (t, None);
+                return (self.contents_of(t), None);
             }
             if let Some(p) = self.doc.node(t).parent() {
                 return (p, Some(t));
             }
             return (self.stack[i.saturating_sub(1)], None);
+        }
+        if self.name_of(target) == "template" {
+            // "Insert a node" step 4: inside the template contents.
+            return (self.contents_of(target), None);
         }
         (target, None)
     }
@@ -686,6 +709,12 @@ impl TreeBuilder {
         let place = self.appropriate_place(None);
         self.insert_at(place, id);
         self.saw_selectedcontent |= name == "selectedcontent";
+        if name == "template" {
+            // The template contents fragment is the element's first child; its
+            // children are inserted into it (section 13.2.6.1).
+            let contents = self.doc.create_template_contents();
+            let _ = self.doc.append_child(id, contents);
+        }
         let pushed = self.push_open(id, limit);
         (id, pushed)
     }
@@ -1062,6 +1091,7 @@ impl TreeBuilder {
             Mode::InTableBody => self.in_table_body(tok),
             Mode::InRow => self.in_row(tok),
             Mode::InCell => self.in_cell(tok),
+            Mode::InTemplate => self.in_template(tok),
             Mode::AfterBody => self.after_body(tok),
             Mode::InFrameset => self.in_frameset(tok),
             Mode::AfterFrameset => self.after_frameset(tok),
@@ -1290,11 +1320,18 @@ impl TreeBuilder {
                     None
                 }
                 "template" => {
-                    // Simplified: no template contents and no "in template" mode.
-                    self.insert_element(&name, attrs);
-                    self.push_marker();
+                    let (_, pushed) = self.insert_element(&name, attrs);
                     self.frameset_ok = false;
-                    self.mode = Mode::InBody;
+                    if pushed {
+                        self.push_marker();
+                        self.template_modes.push(Mode::InTemplate);
+                        self.mode = Mode::InTemplate;
+                    } else {
+                        // At the stack cap the element is not open, so there is
+                        // no template mode to restore later: parse its contents
+                        // in body mode instead (a documented deviation).
+                        self.mode = Mode::InBody;
+                    }
                     None
                 }
                 "head" => {
@@ -1346,6 +1383,7 @@ impl TreeBuilder {
         }
         self.pop_until(&["template"]);
         self.clear_afe_to_marker();
+        self.template_modes.pop();
         self.reset_insertion_mode();
     }
 
@@ -1533,7 +1571,14 @@ impl TreeBuilder {
                 self_closing,
             } => self.in_body_start(name, attrs, self_closing),
             Token::EndTag { name } => self.in_body_end(name),
-            Token::Eof => None,
+            Token::Eof => {
+                // Inside template contents the "in template" rules close the
+                // open templates and then stop (section 13.2.6.4.7).
+                if !self.template_modes.is_empty() {
+                    return self.in_template(Token::Eof);
+                }
+                None
+            }
         }
     }
 
@@ -2398,6 +2443,57 @@ impl TreeBuilder {
             }
             t => self.in_body(t),
         }
+    }
+
+    /// "In template" (section 13.2.6.4.18). The top of the stack of template
+    /// insertion modes is the mode to resume when the template closes.
+    fn in_template(&mut self, tok: Token) -> Option<Token> {
+        match tok {
+            Token::Character(_)
+            | Token::Comment(_)
+            | Token::ProcessingInstruction { .. }
+            | Token::Doctype { .. } => self.in_body(tok),
+            Token::StartTag { ref name, .. } => match name.as_str() {
+                "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
+                | "style" | "template" | "title" => self.in_head(tok),
+                "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => {
+                    self.switch_template_mode(Mode::InTable, tok)
+                }
+                "col" => self.switch_template_mode(Mode::InColumnGroup, tok),
+                "tr" => self.switch_template_mode(Mode::InTableBody, tok),
+                "td" | "th" => self.switch_template_mode(Mode::InRow, tok),
+                _ => self.switch_template_mode(Mode::InBody, tok),
+            },
+            Token::EndTag { ref name } if name == "template" => self.in_head(tok),
+            Token::EndTag { .. } => {
+                self.err("unexpected-end-tag");
+                None
+            }
+            Token::Eof => {
+                // Without a template on the stack this is the fragment case and
+                // parsing just stops.
+                if !self.has_template() {
+                    return None;
+                }
+                self.err("eof-in-template");
+                self.pop_until(&["template"]);
+                self.clear_afe_to_marker();
+                self.template_modes.pop();
+                self.reset_insertion_mode();
+                Some(Token::Eof)
+            }
+        }
+    }
+
+    /// The in-template step for a token that needs another mode: replace the
+    /// current template insertion mode with `mode`, switch to it and
+    /// reprocess `tok`.
+    fn switch_template_mode(&mut self, mode: Mode, tok: Token) -> Option<Token> {
+        if let Some(last) = self.template_modes.last_mut() {
+            *last = mode;
+        }
+        self.mode = mode;
+        Some(tok)
     }
 
     // ---- after the body, framesets ----

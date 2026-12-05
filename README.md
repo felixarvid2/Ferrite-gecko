@@ -16,16 +16,16 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 228 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 235 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (7 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (45 tests: 24 unit, 20 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 54 tests) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (50 tests: 24 unit, 25 robustness, 1 html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 55 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 8 tests) |
 | `lode-layout` | Box generation and CSS 2.1 block and inline layout | **Implemented** (minimal scope; 50 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 15 tests) |
@@ -84,9 +84,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Loads are synchronous. There is no pointer or keyboard input and no hit testing; only wheel
   scrolling is handled.
 - No subresources: images and external stylesheets are not loaded.
-- HTML: no adoption agency algorithm, no table insertion modes or foster parenting, no select,
-  template or frameset modes, no SVG or MathML, no fragment parsing, no encoding sniffing (input
-  is UTF-8, invalid bytes become U+FFFD). Only about 190 named character references are supported.
+- HTML: no SVG or MathML (foreign content), no fragment parsing, no encoding sniffing (input is
+  UTF-8, invalid bytes become U+FFFD). A `template` element's contents are an arena node in the
+  document tree, not a fragment with its own owner document.
 - CSS: limited selector set (no pseudo-classes except `:root` and `:first-child`, no
   pseudo-elements, no `+` or `~`), no `calc()`, custom properties, `@media`, `@import`,
   `@font-face`, or background images. See the roadmap for the full list.
@@ -98,7 +98,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   corners, gradients, images, opacity or clipping.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases
-  in the same format: 1337 passed, 0 failed, 538 skipped; see the testing document). No other
+  in the same format: 1457 passed, 0 failed, 418 skipped; see the testing document). No other
   WPT tests are run yet.
 
 ## Security
