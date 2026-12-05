@@ -904,6 +904,218 @@ fn background_shorthand() {
     );
 }
 
+fn gradients(decl: &str) -> Vec<LinearGradient> {
+    one(decl).background_image
+}
+
+fn stop(color: Color, position: Option<GradientPosition>) -> GradientItem {
+    GradientItem::Stop { color, position }
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+#[test]
+fn linear_gradient_default_direction_and_stops() {
+    let g = gradients("background-image: linear-gradient(red, blue)");
+    assert_eq!(
+        g,
+        vec![LinearGradient {
+            direction: GradientDirection::Angle(180.0),
+            items: vec![stop(RED, None), stop(BLUE, None)],
+        }]
+    );
+    // The shorthand sets the image too, and resets it when absent.
+    assert_eq!(gradients("background: linear-gradient(red, blue)"), g);
+    assert!(gradients("background-image: linear-gradient(red, blue); background: red").is_empty());
+    assert!(
+        gradients("background-image: linear-gradient(red, blue); background-image: none")
+            .is_empty()
+    );
+    // Not inherited, but `inherit` copies.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "background-image: linear-gradient(red, blue)")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "background-image: inherit")],
+    );
+    let st = styled(&d);
+    assert!(st.get(inner).unwrap().background_image.is_empty());
+    assert_eq!(st.get(inh).unwrap().background_image, g);
+}
+
+#[test]
+fn linear_gradient_directions() {
+    let dir = |css: &str| {
+        gradients(&format!(
+            "background-image: linear-gradient({css}, red, blue)"
+        ))
+        .first()
+        .map(|g| g.direction)
+    };
+    let a = |v: f32| Some(GradientDirection::Angle(v));
+    assert_eq!(dir("45deg"), a(45.0));
+    assert_eq!(dir("-90deg"), a(-90.0));
+    assert_eq!(dir("0.25turn"), a(90.0));
+    assert_eq!(dir("100grad"), a(90.0));
+    let Some(GradientDirection::Angle(rad)) = dir("3.14159265rad") else {
+        panic!("rad");
+    };
+    assert!((rad - 180.0).abs() < 1e-3);
+    assert_eq!(dir("0"), a(0.0));
+    assert_eq!(dir("to top"), a(0.0));
+    assert_eq!(dir("to right"), a(90.0));
+    assert_eq!(dir("to bottom"), a(180.0));
+    assert_eq!(dir("to left"), a(270.0));
+    let c = |right, bottom| Some(GradientDirection::Corner { right, bottom });
+    assert_eq!(dir("to top right"), c(true, false));
+    assert_eq!(dir("to right top"), c(true, false));
+    assert_eq!(dir("TO BOTTOM LEFT"), c(false, true));
+    assert_eq!(dir("to left bottom"), c(false, true));
+    // Invalid directions.
+    for bad in [
+        "to",
+        "to top bottom",
+        "to left right",
+        "to center",
+        "to top top",
+        "to top right left",
+        "45",
+        "45px",
+        "to 45deg",
+        "up",
+    ] {
+        assert_eq!(dir(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn linear_gradient_stops_and_hints() {
+    use GradientPosition::{Percent, Px};
+    let g = gradients(
+        "font-size: 10px; background-image: linear-gradient(red 10%, rgb(0 0 255 / 50%) 2em 30px, 25%, transparent, currentcolor 100%)",
+    );
+    let half_blue = Color {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 128,
+    };
+    assert_eq!(
+        g[0].items.as_slice(),
+        &[
+            stop(RED, Some(Percent(10.0))),
+            stop(half_blue, Some(Px(20.0))),
+            stop(half_blue, Some(Px(30.0))),
+            GradientItem::Hint(Percent(25.0)),
+            stop(Color::TRANSPARENT, None),
+            stop(Color::BLACK, Some(Percent(100.0))),
+        ]
+    );
+    // currentcolor is the element's own colour.
+    let g = gradients("color: lime; background-image: linear-gradient(currentcolor, blue)");
+    assert_eq!(g[0].items[0], stop(Color::rgb(0, 255, 0), None));
+    // A hint of 0 is fine.
+    assert!(!gradients("background-image: linear-gradient(red, 0, blue)").is_empty());
+}
+
+#[test]
+fn linear_gradient_invalid() {
+    for bad in [
+        "linear-gradient()",
+        "linear-gradient(red)",
+        "linear-gradient(red,)",
+        "linear-gradient(,red,blue)",
+        "linear-gradient(red blue)",
+        "linear-gradient(to right)",
+        "linear-gradient(to right, red)",
+        "linear-gradient(90deg)",
+        "linear-gradient(red 10% 20% 30%, blue)",
+        "linear-gradient(red 5, blue)",
+        "linear-gradient(red calc(10% + 5px), blue)",
+        "linear-gradient(red, 50%)",
+        "linear-gradient(50%, red, blue)",
+        "linear-gradient(red, 20%, 30%, blue)",
+        "linear-gradient(red, banana)",
+        "linear-gradient(red, blue) red",
+        "linear-gradient(red, blue), none, url(a.png)",
+        "url(a.png)",
+        "repeating-linear-gradient(red, blue)",
+        "radial-gradient(red, blue)",
+        "conic-gradient(red, blue)",
+        "linear-gradient(red, blue) linear-gradient(red, blue)",
+        "red",
+        "none none",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+        // An invalid declaration leaves an earlier valid one in place.
+        let g = gradients(&format!(
+            "background-image: linear-gradient(blue, red); background-image: {bad}"
+        ));
+        assert_eq!(g.len(), 1, "{bad} must be invalid");
+    }
+}
+
+#[test]
+fn background_image_layers_and_caps() {
+    let g = gradients(
+        "background-image: linear-gradient(red, blue), none, linear-gradient(to right, blue, red)",
+    );
+    assert_eq!(g.len(), 2);
+    assert_eq!(g[0].direction, GradientDirection::Angle(180.0));
+    assert_eq!(g[1].direction, GradientDirection::Angle(90.0));
+    // Shorthand with a colour in the last layer and other components.
+    let s = one("background: linear-gradient(to right, red, blue) 0 0 / cover no-repeat, #00ff00");
+    assert_eq!(s.background_color, Color::rgb(0, 255, 0));
+    assert_eq!(s.background_image.len(), 1);
+    // A url() layer in the shorthand is tolerated but paints no image.
+    let s = one("background: linear-gradient(red, blue), url(a.png) red");
+    assert_eq!(s.background_image.len(), 1);
+    assert_eq!(s.background_color, RED);
+    // Caps: 256 stops are fine, 257 are invalid; 16 layers are fine, 17 invalid.
+    let stops = |n: usize| vec!["red"; n].join(",");
+    assert_eq!(
+        gradients(&format!(
+            "background-image: linear-gradient({})",
+            stops(256)
+        ))
+        .len(),
+        1
+    );
+    assert!(
+        gradients(&format!(
+            "background-image: linear-gradient({})",
+            stops(257)
+        ))
+        .is_empty()
+    );
+    assert!(gradients(&format!("background: linear-gradient({})", stops(257))).is_empty());
+    let layers = |n: usize| vec!["linear-gradient(red,blue)"; n].join(",");
+    assert_eq!(
+        gradients(&format!("background-image: {}", layers(16))).len(),
+        16
+    );
+    assert!(gradients(&format!("background-image: {}", layers(17))).is_empty());
+}
+
+#[test]
+fn background_image_with_var() {
+    let g = gradients("--a: red; background-image: linear-gradient(to right, var(--a), blue)");
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].items[0], stop(RED, None));
+}
+
 #[test]
 fn font_properties() {
     assert_eq!(one("font-size: medium").font_size, 16.0);
@@ -1101,9 +1313,6 @@ fn p_color(css: &str, v: Viewport) -> Color {
         .unwrap()
         .color
 }
-
-const RED: Color = Color::rgb(255, 0, 0);
-const BLUE: Color = Color::rgb(0, 0, 255);
 
 #[test]
 fn media_rule_applies_at_one_width_and_not_another() {

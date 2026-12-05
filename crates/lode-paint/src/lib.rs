@@ -15,6 +15,10 @@
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E).
 
+mod gradient;
+
+pub use gradient::ColorStop;
+
 use std::collections::HashMap;
 
 use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
@@ -230,6 +234,21 @@ pub enum DisplayItem {
         blur: f32,
         spread: f32,
         inset: bool,
+    },
+    /// A `linear-gradient()` background layer: `tile` is the gradient image (the background
+    /// positioning area, the padding box), repeated in both directions and painted only inside
+    /// `rect` (the border box, the painting area), with the rounded corners `radii` (zero
+    /// for square corners). `start` and `end` are the gradient line of the tile at its place
+    /// in `tile`; `stops` run `0.0..=1.0` along it (non-decreasing, at least one) and are
+    /// interpolated linearly in straight sRGB (premultiplied interpolation is already baked
+    /// in by subdividing the stops). At most [`MAX_GRADIENT_TILES`] tiles paint.
+    Gradient {
+        rect: Rect,
+        tile: Rect,
+        radii: CornerRadii,
+        start: Point,
+        end: Point,
+        stops: Vec<ColorStop>,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
@@ -566,6 +585,15 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 Extent::of_rect(rect),
             );
         }
+        // Gradient layers paint over the colour, the last layer lowest.
+        if has_area {
+            let tile = b.dimensions.padding_box();
+            for g in b.style.background_image.iter().rev() {
+                if let Some(item) = gradient_item(g, rect, tile, radii) {
+                    out.push(item, Extent::of_rect(rect));
+                }
+            }
+        }
         if has_area {
             // Inset shadows paint above the background and below the border.
             push_shadows(&mut out, b, rect, radii, true);
@@ -690,6 +718,31 @@ fn push_shadows(
             Extent::of_rect(shadow_bounds(rect, offset, blur, spread, inset)),
         );
     }
+}
+
+/// A gradient layer of a box with border box `rect` and padding box `tile`. `None` when the
+/// padding box has no area (there is no image then).
+fn gradient_item(
+    g: &lode_css::LinearGradient,
+    rect: Rect,
+    tile: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    let (line, stops) = gradient::resolve(g, tile.width, tile.height)?;
+    Some(DisplayItem::Gradient {
+        rect,
+        tile,
+        radii,
+        start: Point {
+            x: tile.x + line.start.0,
+            y: tile.y + line.start.1,
+        },
+        end: Point {
+            x: tile.x + line.end.0,
+            y: tile.y + line.end.1,
+        },
+        stops,
+    })
 }
 
 /// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
@@ -1876,6 +1929,118 @@ fn draw_box_shadow(
     );
 }
 
+/// At most this many repeats of a gradient image are painted for one
+/// [`DisplayItem::Gradient`] (more are only needed when the border is far wider than the padding
+/// box); beyond it only the tile at the padding box paints.
+pub const MAX_GRADIENT_TILES: usize = 64;
+
+/// A [`DisplayItem::Gradient`] to draw; `flat` is the opacity of the flat layer it is in.
+struct GradientDraw<'a> {
+    rect: Rect,
+    tile: Rect,
+    radii: &'a CornerRadii,
+    start: Point,
+    end: Point,
+    stops: &'a [ColorStop],
+    flat: f32,
+}
+
+impl GradientDraw<'_> {
+    /// Fills the border box `rect` with the repeated gradient image. Skips anything that is
+    /// not finite (tiny-skia's rasterizer can panic on it).
+    fn draw(&self, pm: &mut Pixmap, ts: Transform) {
+        let (rect, tile) = (self.rect, self.tile);
+        let finite = [
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            tile.x,
+            tile.y,
+            tile.width,
+            tile.height,
+            self.start.x,
+            self.start.y,
+            self.end.x,
+            self.end.y,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite
+            || !(tile.width > 0.0 && tile.height > 0.0 && rect.width > 0.0 && rect.height > 0.0)
+        {
+            return;
+        }
+        let stops: Vec<tiny_skia::GradientStop> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                tiny_skia::GradientStop::new(
+                    s.offset,
+                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
+                )
+            })
+            .collect();
+        // Tile indices (column, row) that overlap the painting area.
+        let span = |origin: f32, size: f32, lo: f32, len: f32| {
+            let a = ((lo - origin) / size).floor();
+            let b = ((lo + len - origin) / size).ceil();
+            (a, b.max(a + 1.0))
+        };
+        let (c0, c1) = span(tile.x, tile.width, rect.x, rect.width);
+        let (r0, r1) = span(tile.y, tile.height, rect.y, rect.height);
+        let count = (c1 - c0) * (r1 - r0);
+        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
+            ((c0, c1), (r0, r1))
+        } else {
+            ((0.0, 1.0), (0.0, 1.0))
+        };
+        let mask = if self.radii.is_zero() {
+            None
+        } else {
+            let Some(path) = rounded_rect_path(rect, self.radii) else {
+                return;
+            };
+            let Some(mut m) = Mask::new(pm.width(), pm.height()) else {
+                return;
+            };
+            m.fill_path(&path, FillRule::Winding, true, ts);
+            Some(m)
+        };
+        let mut c = cols.0;
+        while c < cols.1 {
+            let mut r = rows.0;
+            while r < rows.1 {
+                let (dx, dy) = (c * tile.width, r * tile.height);
+                let (x0, y0) = ((tile.x + dx).max(rect.x), (tile.y + dy).max(rect.y));
+                let x1 = (tile.x + dx + tile.width).min(rect.x + rect.width);
+                let y1 = (tile.y + dy + tile.height).min(rect.y + rect.height);
+                r += 1.0;
+                let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
+                    continue;
+                };
+                let Some(shader) = tiny_skia::LinearGradient::new(
+                    tiny_skia::Point::from_xy(self.start.x + dx, self.start.y + dy),
+                    tiny_skia::Point::from_xy(self.end.x + dx, self.end.y + dy),
+                    stops.clone(),
+                    tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                ) else {
+                    continue;
+                };
+                let paint = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
+                pm.fill_rect(area, &paint, ts, mask.as_ref());
+            }
+            c += 1.0;
+        }
+    }
+}
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
@@ -2008,6 +2173,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::Border { rect, .. }
         | DisplayItem::RoundedRect { rect, .. }
         | DisplayItem::RoundedBorder { rect, .. }
+        | DisplayItem::Gradient { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -2424,6 +2590,37 @@ fn rasterize_inner(
                     }),
                 }
             }
+            DisplayItem::Gradient {
+                rect,
+                tile,
+                radii,
+                start,
+                end,
+                stops,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = GradientDraw {
+                    rect: *rect,
+                    tile: *tile,
+                    radii,
+                    start: *start,
+                    end: *end,
+                    stops,
+                    flat,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
+                    }),
+                }
+            }
             DisplayItem::RoundedBorder {
                 rect,
                 widths,
@@ -2716,6 +2913,7 @@ mod tests {
                 DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
+                DisplayItem::Gradient { .. } => "gradient".into(),
             })
             .collect();
         assert_eq!(
@@ -3299,6 +3497,134 @@ mod tests {
         assert_eq!(img.pixel(16, 16), WHITE_PX);
         assert_eq!(img.pixel(15, 16), RED_PX);
         assert_eq!(img.pixel(10, 10), WHITE_PX);
+    }
+
+    fn gradient_item(rect_: Rect, tile: Rect, radii: CornerRadii) -> DisplayItem {
+        let stop = |offset: f32, c: Color| ColorStop { offset, color: c };
+        DisplayItem::Gradient {
+            rect: rect_,
+            tile,
+            radii,
+            start: Point {
+                x: tile.x,
+                y: tile.y,
+            },
+            end: Point {
+                x: tile.x + tile.width,
+                y: tile.y,
+            },
+            stops: vec![
+                stop(0.0, Color::rgb(255, 0, 0)),
+                stop(1.0, Color::rgb(0, 0, 255)),
+            ],
+        }
+    }
+
+    #[test]
+    fn gradient_item_paints_clipped_to_its_rect() {
+        let r = rect(10.0, 10.0, 40.0, 20.0);
+        let img = rasterize(
+            &list(vec![gradient_item(r, r, CornerRadii::ZERO)]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert!(img.pixel(11, 20)[0] > 240);
+        assert!(img.pixel(48, 20)[2] > 240);
+        assert_eq!(img.pixel(9, 20), WHITE_PX);
+        assert_eq!(img.pixel(50, 20), WHITE_PX);
+        assert_eq!(img.pixel(30, 31), WHITE_PX);
+    }
+
+    #[test]
+    fn gradient_item_respects_rounded_corners_and_flat_opacity() {
+        let r = rect(10.0, 10.0, 40.0, 40.0);
+        let img = rasterize(
+            &list(vec![gradient_item(r, r, radii(15.0))]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_ne!(img.pixel(30, 30), WHITE_PX);
+        // In a half-transparent layer the colours fade.
+        let faded = rasterize(
+            &list(vec![
+                DisplayItem::PushLayer {
+                    bounds: r,
+                    opacity: 0.5,
+                },
+                gradient_item(r, r, CornerRadii::ZERO),
+                DisplayItem::PopLayer,
+            ]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        let p = faded.pixel(11, 30);
+        assert!(p[0] > 240 && p[1] > 100 && p[1] < 150, "{p:?}");
+    }
+
+    #[test]
+    fn gradient_item_survives_hostile_geometry() {
+        let r = rect(10.0, 10.0, 40.0, 40.0);
+        let bad = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -5.0,
+            1e-30,
+            1e30,
+        ];
+        for v in bad {
+            for item in [
+                gradient_item(r, rect(v, 10.0, 40.0, 40.0), CornerRadii::ZERO),
+                gradient_item(r, rect(10.0, 10.0, v, 40.0), radii(5.0)),
+                gradient_item(rect(v, v, v, v), r, CornerRadii::ZERO),
+                gradient_item(r, rect(10.0, 10.0, 40.0, v), CornerRadii::ZERO),
+            ] {
+                let _ = rasterize(&list(vec![item]), &fonts(), 80, 60, 1.0);
+            }
+        }
+        // A tiny tile in a big rectangle needs more repeats than allowed: only one tile paints,
+        // quickly.
+        let tiny = rect(0.0, 0.0, 0.001, 0.001);
+        let img = rasterize(
+            &list(vec![gradient_item(
+                rect(0.0, 0.0, 60.0, 60.0),
+                tiny,
+                CornerRadii::ZERO,
+            )]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert_eq!(img.pixel(30, 30), WHITE_PX);
+    }
+
+    #[test]
+    fn gradient_tiles_repeat_into_the_painting_area() {
+        // A 20x20 tile at (20, 20) repeating into a 40x40 painting area at (10, 10): the strip
+        // left of the tile shows the end (blue) of the previous tile.
+        let img = rasterize(
+            &list(vec![gradient_item(
+                rect(10.0, 10.0, 40.0, 40.0),
+                rect(20.0, 20.0, 20.0, 20.0),
+                CornerRadii::ZERO,
+            )]),
+            &fonts(),
+            80,
+            60,
+            1.0,
+        );
+        assert!(img.pixel(21, 30)[0] > 220, "tile start is red");
+        assert!(img.pixel(19, 30)[2] > 220, "previous tile's end is blue");
+        assert!(img.pixel(41, 30)[0] > 220, "next tile starts red again");
     }
 
     #[test]

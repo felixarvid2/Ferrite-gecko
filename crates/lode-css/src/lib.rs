@@ -9,6 +9,7 @@
 mod calc;
 mod cascade;
 mod custom;
+mod gradient;
 mod media;
 mod parser;
 mod properties;
@@ -407,6 +408,54 @@ pub struct BoxShadow {
     pub inset: bool,
 }
 
+/// At most this many colour stops in one `linear-gradient()` (a two-position stop counts as
+/// two); a gradient with more is invalid.
+pub const MAX_GRADIENT_STOPS: usize = 256;
+
+/// At most this many background layers (images) in one `background` / `background-image`;
+/// a list with more is invalid.
+pub const MAX_BACKGROUND_LAYERS: usize = 16;
+
+/// A colour-stop or hint position of a gradient (CSS Images 3 §3.4): a length in px or a
+/// percentage of the gradient line (`50.0` is the middle). Resolved against the gradient line
+/// at paint time.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientPosition {
+    Px(f32),
+    Percent(f32),
+}
+
+/// One entry of a gradient's colour-stop list. A stop with two positions is two `Stop`s.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientItem {
+    /// A colour (`currentcolor` resolved) with an optional position.
+    Stop {
+        color: Color,
+        position: Option<GradientPosition>,
+    },
+    /// A transition hint between the stops on either side of it (always between two stops).
+    Hint(GradientPosition),
+}
+
+/// The direction of a `linear-gradient()`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientDirection {
+    /// Degrees clockwise from "up" (`to top` is 0, `to right` 90, `to bottom` 180); `to <side>`
+    /// computes to its angle. Finite.
+    Angle(f32),
+    /// `to <corner>`: the gradient line is perpendicular to the diagonal through the other two
+    /// corners ("magic corners", CSS Images 3 §3.1.1), so the 50% line passes through them.
+    Corner { right: bool, bottom: bool },
+}
+
+/// A computed `linear-gradient()` (CSS Images 3 §3.1). At least two `Stop`s, at most
+/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearGradient {
+    pub direction: GradientDirection,
+    pub items: Vec<GradientItem>,
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -439,6 +488,9 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
+    /// `background-image` layers, top-most first (`none` layers are dropped). `linear-gradient()`
+    /// is the only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    pub background_image: Vec<LinearGradient>,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
     /// px; already 0 where the side's style is `none`.
@@ -525,6 +577,7 @@ impl Default for ComputedStyle {
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
+            background_image: Vec::new(),
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),

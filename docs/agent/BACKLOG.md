@@ -195,8 +195,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   padding box, rounded corners with spread-adjusted radii), three box blurs for sigma = blur / 2;
   blur capped at 100 px, 16 layers, 2^26 mask pixels; the item extent includes offset, spread and
   blur reach for layer bounds and the `DisplayIndex`; not painted for inline elements.
-- [ ] (claimed: claude) `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
-  tiny-skia shaders.
+- [x] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
+  tiny-skia shaders. Done: `background-image` and the `background` shorthand (layers, first on top);
+  angles, sides, magic corners, stop fixup, transition hints, premultiplied interpolation; image sized
+  to the padding box, repeated into the border box, clipped to the rounded border box. At most 256
+  stops, 16 layers, 64 tiles. `repeating-*`, radial, conic and `url()` stay invalid; the other
+  `background-*` longhands do not exist; inline elements paint colour only.
 
 ## Quality, part 2
 
