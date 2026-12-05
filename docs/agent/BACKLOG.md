@@ -5,6 +5,8 @@ run, implements it with tests, ticks it off and adds one line on what was done. 
 the engine better and fully working. Unfinished features are documented as not supported, never
 stubbed.
 
+Tasks marked `(claimed: claude)` are being worked on by a Claude session; agents skip them.
+
 Order: parser conformance first, then CSS, layout and paint features that need no owner decision.
 Networking, JavaScript, Ferrite integration and public API breaks are out of scope (see
 `.github/deepseek/PROMPT.md`).
@@ -129,13 +131,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   spaces hang (kept, excluded from fitting, alignment and intrinsic widths); `pre-line` trims the
   spaces before a line feed; `break_cuts` adds a cut after every `break-spaces` space. Remaining
   deviation: hanging before a forced break is unconditional.
-- [ ] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
+- [ ] (claimed: claude) `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
   words that would overflow the line, and include the `anywhere` effect in min-content width.
 - [x] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
   Done: `Visibility` (inherited) in lode-css; `TextFragment` / `InlineBoxFragment` carry `visible`;
   the painter skips a hidden box's own items but keeps its layer and clip.
-- [ ] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
+- [ ] (claimed: claude) `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
   against what the cascade really supports (an unsupported value must evaluate to false).
 - [x] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
   per Selectors 4. Done: S is a list of compound selectors (like `:is()`; a complex selector in S
@@ -151,18 +153,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 2
 
-- [ ] `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
+- [ ] (claimed: claude) `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
   `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and `<percentage>` (CSS 2.1
   §10.8), with the line-box height computed from the aligned boxes.
-- [ ] `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
+- [ ] (claimed: claude) `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
   (no scrolling exists yet); document this.
-- [ ] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
+- [ ] (claimed: claude) `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates.
-- [ ] `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
+- [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
   `visible`/`clip` computed-value rules); clip each axis independently.
-- [ ] `text-align: justify` (distribute space between words on all lines but the last, and before
+- [ ] (claimed: claude) `text-align: justify` (distribute space between words on all lines but the last, and before
   forced breaks).
 
 ## Paint, part 2
@@ -176,13 +178,58 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   shorthand (`auto` as solid, dashed/dotted/double too), painted after the box's content and
   descendants as an inflated `Border` item (correct culling bounds); rectangular, not for inline
   elements.
-- [ ] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
+- [ ] (claimed: claude) `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
   approximates a Gaussian, several shadows); cap the blur radius and document the cap in
   `docs/SECURITY_MODEL.md`.
-- [ ] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
+- [ ] (claimed: claude) `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
   tiny-skia shaders.
 
 ## Quality, part 2
 
-- [ ] Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
+- [ ] (claimed: claude) Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
   generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`.
+
+## HTML, part 3
+
+- [ ] Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
+  `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG Encoding and HTML §13.2.3.2),
+  with a decoder for UTF-8, UTF-16 and windows-1252 (the latter also for `iso-8859-1` and
+  `us-ascii` labels). Other labels fall back to UTF-8 and are documented as unsupported. Expose the
+  chosen encoding in the API.
+
+## CSS, part 3
+
+- [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
+  forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
+- [ ] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
+  `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
+  in layout and painting like an inline (or block, per `display`) child.
+- [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+  available bundled face) instead of the 0.5em fallback.
+- [ ] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+  order of CSS Cascade 5; `!important` reverses layer order.
+- [ ] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+  `visible` and `white-space: nowrap`.
+
+## Layout, part 3
+
+- [ ] Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
+  `flex-grow`, `flex-shrink`, `flex-basis` (and the `flex` shorthand), `justify-content`,
+  `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping).
+- [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
+  `row-gap`, `column-gap`.
+- [ ] Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
+  objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
+  §17.5.2.2), with `border-spacing`.
+- [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
+  resolution), `caption-side`, `vertical-align` in cells.
+- [ ] `position: sticky` (offset within the scrollport and the containing block, painted at the
+  sticky position for the current scroll offset).
+
+## Platform, part 3
+
+- [ ] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
+  under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
+  tests. No event dispatch yet.
+- [ ] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
+  applied at paint time (layout unaffected); transformed boxes create a stacking context.

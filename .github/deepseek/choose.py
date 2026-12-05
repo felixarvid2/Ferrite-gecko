@@ -25,6 +25,8 @@ import sys
 
 MARKER = re.compile(r"<!-- agent-task: ([0-9a-f]{16}) -->")
 FAILURES_BEFORE_ESCALATION = 2
+# Tasks a Claude session is working on; agents skip them (see PROMPT.md).
+CLAIMED = "(claimed: claude)"
 
 
 def normalize(text):
@@ -37,9 +39,9 @@ def task_key(text):
 
 
 def first_open_task(backlog_text):
-    """First line of the first unchecked task (`- [ ] ...`), or None."""
+    """First line of the first unchecked, unclaimed task (`- [ ] ...`), or None."""
     for line in backlog_text.splitlines():
-        if re.match(r"^\s*-\s*\[ \]\s+\S", line):
+        if re.match(r"^\s*-\s*\[ \]\s+\S", line) and CLAIMED not in line:
             return normalize(line)
     return None
 
