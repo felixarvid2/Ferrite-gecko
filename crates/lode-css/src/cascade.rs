@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use crate::calc::{Lin, SCalc};
 use crate::parser::parse_declarations;
 use crate::properties::{
-    DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
-    Value,
+    CORNER_PROPS, DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop,
+    SIDES, Side, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -14,7 +14,7 @@ use crate::selector::{
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::{
-    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, Display, Edges, FontStyle,
+    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, StyledDocument, Stylesheet,
     TextDecoration, TextDecorationLine, Viewport, accumulate_decorations,
 };
@@ -85,7 +85,8 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn build(sheets: &'a [&'a Stylesheet]) -> Self {
+    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             by_id: HashMap::new(),
@@ -95,7 +96,14 @@ impl<'a> RuleIndex<'a> {
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
+            let active = sheet.active_media(viewport);
             for (ri, rule) in sheet.rules.iter().enumerate() {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
@@ -304,6 +312,16 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
             Resolved::Percent(p) => LengthPercentage::Percent(p),
             Resolved::Calc(c) => LengthPercentage::Calc(c),
         },
+    }
+}
+
+/// A corner radius: a computed length-percentage that is never negative. A `calc()` that
+/// mixes px and percentages stays a `Calc`; the paint stage floors it at 0 against the box.
+fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
+    match resolve_lp(v, ctx) {
+        LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+        LengthPercentage::Percent(p) => LengthPercentage::Percent(clamp_non_negative(p)),
+        c @ LengthPercentage::Calc(_) => c,
     }
 }
 
@@ -599,6 +617,28 @@ fn compute_element(
             Act::Value(_) => s.color,
         };
     }
+    let corners = [
+        &mut s.border_radius.top_left,
+        &mut s.border_radius.top_right,
+        &mut s.border_radius.bottom_right,
+        &mut s.border_radius.bottom_left,
+    ];
+    for (corner, p) in corners.into_iter().zip(CORNER_PROPS) {
+        *corner = match act(cascaded, p) {
+            Act::Value(Value::Radius(h, v)) => CornerRadius {
+                horizontal: resolve_radius(h, &ctx),
+                vertical: resolve_radius(v, &ctx),
+            },
+            // Not inherited: `inherit` takes the parent's, everything else the initial value.
+            Act::Inherit => match p {
+                Prop::BorderTopLeftRadius => parent.border_radius.top_left,
+                Prop::BorderTopRightRadius => parent.border_radius.top_right,
+                Prop::BorderBottomRightRadius => parent.border_radius.bottom_right,
+                _ => parent.border_radius.bottom_left,
+            },
+            _ => CornerRadius::ZERO,
+        };
+    }
     (s, x)
 }
 
@@ -621,7 +661,7 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> Style
     };
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets);
+    let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();
