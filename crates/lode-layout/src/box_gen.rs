@@ -4,9 +4,11 @@
 //! - Elements without a computed style, and `display: none` elements, generate
 //!   nothing (with their subtree). Comments, doctypes and other non-element,
 //!   non-text nodes are ignored.
-//! - `block` and `list-item` generate a block box (no markers yet). The root
-//!   element always generates a block box (it is blockified).
-//! - Inline elements are flattened (their `opacity` is multiplied into the text items they contain): their text becomes inline items styled by
+//! - `block` and `list-item` generate a block box; a `list-item` also carries its
+//!   marker (see [`crate::list`]). The root element always generates a block box
+//!   (it is blockified).
+//! - Inline elements are flattened (their `opacity` is multiplied into the text items they
+//!   contain): their text becomes inline items styled by
 //!   the nearest element; their own boxes (background, border, padding, margin)
 //!   are not represented (milestone-1 simplification).
 //! - `<br>` (with `display: inline`) becomes a forced line break.
@@ -23,6 +25,7 @@ use lode_css::{ComputedStyle, Display, StyledDocument, WhiteSpace};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
+use crate::list::{ListCounter, MarkerSpec, marker_spec, parse_html_int};
 use crate::whitespace::is_collapsible_ws;
 
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
@@ -37,6 +40,8 @@ pub(crate) struct BoxNode {
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
     pub style: Box<ComputedStyle>,
     pub content: BoxContent,
+    /// The outside list marker of a `list-item`, if any.
+    pub marker: Option<MarkerSpec>,
 }
 
 #[derive(Debug)]
@@ -83,12 +88,14 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         let mut children = Vec::new();
-        self.collect(el, style, 1.0, depth, &mut children);
+        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
+        self.collect(el, style, 1.0, depth, &mut children, &mut counter);
         BoxNode {
             kind: BoxKind::Block,
             node: Some(el),
             style: boxed_clone(style),
             content: group(children, style, self.doc),
+            marker: None,
         }
     }
 
@@ -100,6 +107,7 @@ impl Builder<'_> {
         alpha: f32,
         depth: usize,
         out: &mut Vec<Child>,
+        counter: &mut ListCounter,
     ) {
         if depth >= MAX_DEPTH {
             return;
@@ -116,14 +124,24 @@ impl Builder<'_> {
                     };
                     match cs.display {
                         Display::None => {}
-                        Display::Block | Display::ListItem => {
+                        Display::Block => {
                             out.push(Child::Block(self.block(c, cs, depth + 1)));
+                        }
+                        Display::ListItem => {
+                            let value = (e.name == "li")
+                                .then(|| e.attr("value").and_then(parse_html_int))
+                                .flatten();
+                            let n = counter.next_value(value);
+                            let mut b = self.block(c, cs, depth + 1);
+                            b.marker = marker_spec(cs.list_style_type, n);
+                            out.push(Child::Block(b));
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
                         }
                         Display::Inline => {
-                            self.collect(c, cs, alpha * cs.opacity.clamp(0.0, 1.0), depth + 1, out);
+                            let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                            self.collect(c, cs, a, depth + 1, out, counter);
                         }
                     }
                 }
@@ -183,6 +201,7 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
             node: None,
             style: boxed_inherit(style),
             content: BoxContent::Inline(items),
+            marker: None,
         });
     };
     for c in children {

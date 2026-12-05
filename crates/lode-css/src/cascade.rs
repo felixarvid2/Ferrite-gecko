@@ -442,6 +442,18 @@ fn compute_element(
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
     };
+    s.list_style_type = match act(cascaded, Prop::ListStyleType) {
+        Act::Inherit => parent.list_style_type,
+        Act::Initial => ComputedStyle::default().list_style_type,
+        Act::Value(Value::ListStyleType(v)) => *v,
+        Act::Value(_) => parent.list_style_type,
+    };
+    s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
+        Act::Inherit => parent.list_style_position,
+        Act::Initial => ComputedStyle::default().list_style_position,
+        Act::Value(Value::ListStylePosition(v)) => *v,
+        Act::Value(_) => parent.list_style_position,
+    };
 
     s.text_decoration_line = match act(cascaded, Prop::TextDecorationLine) {
         Act::Inherit => parent.text_decoration_line,
