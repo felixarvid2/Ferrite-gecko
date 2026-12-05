@@ -206,6 +206,9 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "--x:var(--x);margin:var(--x)",
         "width:calc(100% - 1px);height:calc(1px/0)",
         "float:left;overflow:hidden;position:relative;opacity:.3",
+        "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
+        "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px",
+        "display:inline-flex;flex-direction:row-reverse;justify-content:space-around",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -434,6 +437,14 @@ const PROPS: &[&str] = &[
     "text-transform",
     "letter-spacing",
     "vertical-align",
+    "flex",
+    "flex-grow",
+    "flex-shrink",
+    "flex-basis",
+    "flex-direction",
+    "justify-content",
+    "align-items",
+    "align-self",
 ];
 const VALUES: &[&str] = &[
     "red",
@@ -462,8 +473,14 @@ const VALUES: &[&str] = &[
     "list-item",
     "table",
     "flex",
+    "inline-flex",
     "grid",
     "center",
+    "column-reverse",
+    "space-evenly",
+    "baseline",
+    "1 1 0%",
+    "1e30 1e30 1e30px",
     "left",
     "justify",
     "bold",

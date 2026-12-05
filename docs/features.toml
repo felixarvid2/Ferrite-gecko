@@ -147,7 +147,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, sticky) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, sticky) are false"
 
 [[category.feature]]
 name = "`@font-face`, `@property`, `@layer`, `@container`"
@@ -232,8 +232,8 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 
 [[category.feature]]
 name = "Flexbox"
-status = "unsupported"
-note = "`display: flex` computes as `block`"
+status = "partial"
+note = "Single-line `display: flex | inline-flex` with `flex-direction`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, auto margins, min/max clamping and `min-width: auto`; no `flex-wrap`, `order`, `gap` or `align-content`"
 
 [[category.feature]]
 name = "Grid"

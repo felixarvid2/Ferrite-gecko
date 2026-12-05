@@ -23,17 +23,20 @@
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
 //! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
 //!
-//! Boxes that establish a block formatting context (the root and
-//! `inline-block` boxes, see [`Flow`]) never collapse margins with their
-//! children. An `inline-block` gets its used width from the inline layout
+//! Boxes that establish a block formatting context (the root, `inline-block` boxes and flex
+//! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
+//! their children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 
-use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto, Position};
+use lode_css::{
+    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+};
 use lode_dom::Document;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
 use crate::box_gen::{BoxContent, BoxNode};
+use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
@@ -93,6 +96,14 @@ pub(crate) struct PendingAbs<'b> {
     y: f32,
 }
 
+impl PendingAbs<'_> {
+    /// Moves the static position (the box it belongs to was moved).
+    pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
+        self.x = finite(self.x + dx);
+        self.y = finite(self.y + dy);
+    }
+}
+
 /// The solved geometry of an out-of-flow box (CSS 2.1 §10.3.7, §10.6.4).
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct AbsFlow {
@@ -115,6 +126,11 @@ pub(crate) enum Flow {
     /// An `inline-block` box with its used content width already decided; it
     /// establishes a block formatting context and its auto margins are 0.
     Atomic { width: f32 },
+    /// A flex item laid out by [`crate::flex`]: like `Atomic` (a formatting context root with
+    /// auto margins 0, which the flex algorithm resolves itself), and `height`, when set, is the
+    /// used content height (the main size or the stretched cross size decided by the flex
+    /// algorithm; `min-height` / `max-height` were applied there).
+    Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
 }
@@ -140,6 +156,9 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// Flex item re-layouts still allowed in this layout pass (see
+    /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
+    pub flex_budget: std::cell::Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
 }
@@ -282,7 +301,7 @@ fn solve_width(
 /// with `width: min-width` (so `min-width` wins over `max-width`).
 fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
     let cbw = cb.width;
-    if let Flow::Atomic { width } = flow {
+    if let Flow::Atomic { width } | Flow::Flex { width, .. } = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
         let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
@@ -371,12 +390,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             finite(h.max(min_h))
         };
         let specified_height = match flow {
+            Flow::Flex {
+                height: Some(h), ..
+            } => Some(non_negative(h)),
             Flow::Abs(a) => a.height,
             _ => hsize(style.height).map(clamp_h),
         };
+        let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
 
-        let separated_top = is_root || pt > 0.0 || bt > 0.0;
-        let separated_bottom = is_root || pb > 0.0 || bb > 0.0;
+        // A flex container establishes an independent formatting context: its margins do not
+        // collapse with its children's.
+        let separated_top = is_root || is_flex || pt > 0.0 || bt > 0.0;
+        let separated_bottom = is_root || is_flex || pb > 0.0 || bb > 0.0;
         let top_set = incoming.join(mt);
 
         let child_cb = ContainingBlock {
@@ -415,6 +440,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
 
         match &b.content {
+            BoxContent::Blocks(boxes) if is_flex => {
+                let start = content_y.unwrap_or(y);
+                let out = self.layout_flex(
+                    b,
+                    boxes,
+                    FlexArea {
+                        x: h.content_x,
+                        y: start,
+                        width: h.width,
+                        height: specified_height,
+                        min_height: min_h,
+                        max_height: max_h,
+                    },
+                );
+                record_abs(usize::MAX, start, &mut abs);
+                abs.extend(out.abs);
+                children = out.children;
+                first_baseline = out.first_baseline;
+                baseline = out.first_baseline;
+                content_y = Some(start);
+                cursor = finite(start + out.height);
+                pending = CollapsedMargin::default();
+                // The container is never collapsed through: its height is final.
+                has_content = true;
+            }
             BoxContent::Blocks(boxes) => {
                 for (i, child) in boxes.iter().enumerate() {
                     record_abs(i, finite(cursor + pending.resolve()), &mut abs);
@@ -467,7 +517,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // Whether this box is the containing block of the out-of-flow boxes inside it.
         let claims = match flow {
             Flow::Root => false,
-            Flow::Normal => style.position == Position::Relative,
+            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative,
             Flow::Atomic { .. } | Flow::Abs(_) => true,
         };
 
