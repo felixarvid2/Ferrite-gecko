@@ -785,6 +785,15 @@ name = "lode-dom"
 version = "0.1.0"
 
 [[package]]
+name = "lode-fuzz"
+version = "0.1.0"
+dependencies = [
+ "lode-css",
+ "lode-html",
+ "lodestone",
+]
+
+[[package]]
 name = "lode-html"
 version = "0.1.0"
 dependencies = [

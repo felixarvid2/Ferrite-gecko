@@ -1,0 +1,21 @@
+[package]
+name = "lode-fuzz"
+description = "Fuzzing entry points, generators and a stable-toolchain fuzz driver for Lodestone."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lode-html.workspace = true
+lode-css.workspace = true
+lodestone.workspace = true
+
+[[bin]]
+name = "lode-fuzz"
+path = "src/main.rs"

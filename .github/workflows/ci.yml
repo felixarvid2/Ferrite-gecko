@@ -68,3 +68,45 @@ jobs:
             echo "Forbidden rendering-engine crate found in the dependency graph (see above)."
             exit 1
           fi
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Fuzz (stable driver)
+        run: cargo run --release -p lode-fuzz -- all --iterations 20000 --seed "$GITHUB_RUN_NUMBER"
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-smoke-artifacts
+          path: fuzz/artifacts
+
+  fuzz-libfuzzer:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Run each target for 60 s
+        working-directory: fuzz
+        run: |
+          for t in html css style_attr pipeline; do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60
+          done
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-libfuzzer-artifacts
+          path: fuzz/artifacts

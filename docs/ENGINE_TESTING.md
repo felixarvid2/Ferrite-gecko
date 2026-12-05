@@ -66,11 +66,26 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
 
-### Fuzzing (planned)
+### Fuzzing
 
-`cargo-fuzz` targets for the HTML tokenizer and tree builder, the CSS parser, and the image
-decoder path. No fuzzing has been run yet. The image decoder path does not exist yet, because
-there is no image input.
+Two layers, both calling the same entry points in `crates/lode-fuzz` (`fuzz_html`, `fuzz_css`,
+`fuzz_style_attr`, `fuzz_pipeline`). None may panic on any input. The pipeline target loads the
+bytes at 64x64, applies a byte-chosen resize and scroll, renders, and asserts: frame size equals
+viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within bounds.
+
+- Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
+  `tests/reftests`; catches panics; flags inputs slower than 2 s):
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|all> --iterations 20000 --seed 1`
+  (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
+  `fuzz/artifacts/<target>/` and the exit code is non-zero. CI runs this as `fuzz-smoke`.
+- libFuzzer (coverage-guided, needs nightly and `cargo install cargo-fuzz --locked`). The root
+  `rust-toolchain.toml` pins stable, so name nightly explicitly:
+  `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,
+  `style_attr`, `pipeline`). CI runs this as `fuzz-libfuzzer`.
+- Confirmed bugs found this way get an `#[ignore = "BUG: ..."]` test in
+  `crates/lode-fuzz/tests/regressions.rs` until fixed.
+
+The image decoder path does not exist yet, because there is no image input.
 
 ### WPT (later)
 
