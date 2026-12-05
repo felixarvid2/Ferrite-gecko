@@ -538,12 +538,16 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
-    s.overflow = match act(cascaded, Prop::Overflow) {
-        Act::Inherit => parent.overflow,
+    let axis = |prop: Prop, parent: Overflow| match act(cascaded, prop) {
+        Act::Inherit => parent,
         Act::Initial => Overflow::Visible,
         Act::Value(Value::Overflow(v)) => *v,
         Act::Value(_) => Overflow::Visible,
     };
+    (s.overflow_x, s.overflow_y) = Overflow::computed_pair(
+        axis(Prop::OverflowX, parent.overflow_x),
+        axis(Prop::OverflowY, parent.overflow_y),
+    );
     for (side, prop) in [
         (Side::Top, Prop::Top),
         (Side::Right, Prop::Right),

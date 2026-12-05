@@ -264,15 +264,38 @@ pub enum Position {
     Relative,
 }
 
-/// `overflow`. `scroll` and `auto` compute to `Hidden` (there are no scrollbars). The
-/// `overflow-x` / `overflow-y` pair is not supported: the shorthand's two-value form is
-/// `Visible` only when both values are, `Clip` when both are `clip`, else `Hidden`.
+/// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
+/// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
+/// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Overflow {
     #[default]
     Visible,
     Hidden,
     Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    /// Whether this axis clips its descendants (everything but `visible`).
+    pub fn clips(self) -> bool {
+        self != Overflow::Visible
+    }
+
+    /// The computed `(overflow-x, overflow-y)` for specified values (CSS Overflow 3 §3.1): if
+    /// one axis is `visible` or `clip` and the other is `hidden`, `scroll` or `auto`, `visible`
+    /// computes to `auto` and `clip` to `hidden`. `visible`/`clip` pairs are left alone.
+    pub fn computed_pair(x: Overflow, y: Overflow) -> (Overflow, Overflow) {
+        let scrollable =
+            |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
+        let fix = |o: Overflow, other: Overflow| match o {
+            Overflow::Visible if scrollable(other) => Overflow::Auto,
+            Overflow::Clip if scrollable(other) => Overflow::Hidden,
+            o => o,
+        };
+        (fix(x, y), fix(y, x))
+    }
 }
 
 /// `text-transform`. `full-width` and `full-size-kana` are not supported (invalid values).
@@ -551,7 +574,9 @@ pub struct ComputedStyle {
     /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
-    pub overflow: Overflow,
+    /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -618,7 +643,8 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             position: Position::Static,
             inset: Edges::all(LengthPercentageAuto::Auto),
-            overflow: Overflow::Visible,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
         }
     }
 }

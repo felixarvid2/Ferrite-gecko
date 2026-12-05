@@ -86,7 +86,8 @@ pub(crate) enum Prop {
     Right,
     Bottom,
     Left,
-    Overflow,
+    OverflowX,
+    OverflowY,
     TextTransform,
     LetterSpacing,
     TextIndent,
@@ -393,7 +394,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "right" => vec![Prop::Right],
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
-        "overflow" => vec![Prop::Overflow],
+        "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-x" => vec![Prop::OverflowX],
+        "overflow-y" => vec![Prop::OverflowY],
         "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
         "border-top-right-radius" => vec![Prop::BorderTopRightRadius],
         "border-bottom-right-radius" => vec![Prop::BorderBottomRightRadius],
@@ -1162,24 +1165,22 @@ fn parse_opacity(tok: &Token) -> Option<f32> {
 fn overflow_keyword(tok: &Token) -> Option<Overflow> {
     Some(match kw(tok)?.as_str() {
         "visible" => Overflow::Visible,
-        "hidden" | "scroll" | "auto" => Overflow::Hidden,
+        "hidden" => Overflow::Hidden,
         "clip" => Overflow::Clip,
+        "scroll" => Overflow::Scroll,
+        "auto" => Overflow::Auto,
         _ => return None,
     })
 }
 
-/// `overflow`: one or two keywords (see [`Overflow`] for how a pair is merged).
-fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
+/// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
+fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
-        [a] => overflow_keyword(a),
-        [a, b] => {
-            let (a, b) = (overflow_keyword(a)?, overflow_keyword(b)?);
-            Some(match (a, b) {
-                (Overflow::Visible, Overflow::Visible) => Overflow::Visible,
-                (Overflow::Clip, Overflow::Clip) => Overflow::Clip,
-                _ => Overflow::Hidden,
-            })
+        [a] => {
+            let a = overflow_keyword(a)?;
+            Some((a, a))
         }
+        [a, b] => Some((overflow_keyword(a)?, overflow_keyword(b)?)),
         _ => None,
     }
 }
@@ -1192,7 +1193,7 @@ fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
 /// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
-/// true): `overflow: scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
+/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     (
@@ -1581,7 +1582,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
         }
-        "overflow" => spec(out, Prop::Overflow, Value::Overflow(parse_overflow(toks)?)),
+        "overflow" => {
+            let (x, y) = parse_overflow(toks)?;
+            spec(out, Prop::OverflowX, Value::Overflow(x));
+            spec(out, Prop::OverflowY, Value::Overflow(y));
+        }
+        "overflow-x" | "overflow-y" => {
+            let [t] = toks else { return None };
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Overflow(overflow_keyword(t)?));
+        }
         _ => return None,
     }
     Some(())

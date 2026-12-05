@@ -209,9 +209,9 @@ name = "`z-index` and stacking contexts"
 status = "planned"
 
 [[category.feature]]
-name = "`overflow: hidden`"
+name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Rectangular clip to the padding box; `scroll`/`auto` clip like `hidden`; no `overflow-x`/`-y`"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); not clipped to rounded corners"
 demo = "effects"
 
 [[category.feature]]

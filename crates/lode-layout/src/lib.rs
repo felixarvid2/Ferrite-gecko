@@ -26,9 +26,10 @@
 //! There is no z-index: relatively positioned boxes paint in normal tree order (CSS 2.1
 //! Appendix E would paint them above in-flow non-positioned content).
 //!
-//! Overflow: `overflow` is carried in the computed style and painted as a clip to the padding
-//! box (see lode-paint); layout itself is unaffected, the root's and (for an HTML root) the
-//! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
+//! Overflow: `overflow-x`/`overflow-y` are carried in the computed style and painted as a clip
+//! to the padding box on each clipping axis (see lode-paint); layout itself is unaffected (no
+//! BFC modelling), the root's and (for an HTML root) the `<body>`'s values are reset to
+//! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
 //! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-flex` /
@@ -325,8 +326,9 @@ fn propagate_overflow(
     styles: &lode_css::StyledDocument,
     root_box: &mut LayoutBox,
 ) {
-    if root_box.style.overflow != Overflow::Visible {
-        root_box.style.overflow = Overflow::Visible;
+    if root_box.style.overflow_x.clips() || root_box.style.overflow_y.clips() {
+        root_box.style.overflow_x = Overflow::Visible;
+        root_box.style.overflow_y = Overflow::Visible;
         return;
     }
     if let Some(root) = doc.document_element()
@@ -334,10 +336,11 @@ fn propagate_overflow(
         && let Some(body) = doc.body()
         && styles
             .get(body)
-            .is_some_and(|s| s.overflow != Overflow::Visible)
+            .is_some_and(|s| s.overflow_x.clips() || s.overflow_y.clips())
         && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
     {
-        b.style.overflow = Overflow::Visible;
+        b.style.overflow_x = Overflow::Visible;
+        b.style.overflow_y = Overflow::Visible;
     }
 }
 

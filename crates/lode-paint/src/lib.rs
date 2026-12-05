@@ -21,7 +21,7 @@ pub use gradient::ColorStop;
 
 use std::collections::HashMap;
 
-use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage};
 use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
@@ -37,7 +37,7 @@ pub struct Radius {
 /// CSS Backgrounds 3 §5.5.
 ///
 /// Rounded shapes only affect the box's own background and border. Descendants are NOT clipped
-/// to the rounded shape: that belongs to overflow clipping, which is separate work.
+/// to the rounded shape: overflow clipping is rectangular (padding box) even with `border-radius`.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct CornerRadii {
     pub top_left: Radius,
@@ -505,8 +505,9 @@ enum Work<'a> {
 /// `visibility: hidden` (or `collapse`) omits a box's own items (background, border, outline,
 /// list marker, text and inline fragments) while its layers, clips and visible descendants
 /// are unchanged.
-/// A box with `overflow` other than `visible` clips everything its descendants paint (their
-/// text, backgrounds, borders, decorations and layers) to its padding box with
+/// A box with `overflow-x` and/or `overflow-y` other than `visible` clips everything its
+/// descendants paint (their text, backgrounds, borders, decorations and layers) to its padding
+/// box on each clipping axis (the other axis is unbounded), rectangular, with
 /// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
 /// outside the open clips are not emitted, and layer bounds are limited to the clip.
 /// An inline element's fragment on a line (background, then border, rectangular: `border-radius`
@@ -634,8 +635,12 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         if has_area && let Some(item) = outline_item(&b.style, rect) {
             stack.push(Work::Outline(item));
         }
-        if b.style.overflow != Overflow::Visible {
-            out.push_clip(b.dimensions.padding_box());
+        if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
+            out.push_clip(overflow_clip_rect(
+                b.dimensions.padding_box(),
+                b.style.overflow_x.clips(),
+                b.style.overflow_y.clips(),
+            ));
             stack.push(Work::PopClip);
         }
         match b.marker.as_ref().filter(|_| visible) {
@@ -680,6 +685,26 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         background: tree.canvas_background,
         items: out.items,
     }
+}
+
+/// Half-width of the "unbounded" side of a one-axis overflow clip, in document px: far beyond any
+/// laid-out content, yet small enough to stay exact and finite through f32 and device snapping.
+const UNBOUNDED_CLIP: f32 = 1.0e7;
+
+/// The clip rectangle of a box whose `overflow-x` clips when `clip_x` and `overflow-y` when
+/// `clip_y` (CSS Overflow 3 §3.1): the padding box on a clipping axis, effectively unbounded on
+/// the other. A non-finite padding box stays non-finite, which culls everything as before.
+fn overflow_clip_rect(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {
+    let mut r = padding_box;
+    if !clip_x {
+        r.x = -UNBOUNDED_CLIP;
+        r.width = 2.0 * UNBOUNDED_CLIP;
+    }
+    if !clip_y {
+        r.y = -UNBOUNDED_CLIP;
+        r.height = 2.0 * UNBOUNDED_CLIP;
+    }
+    r
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
@@ -4573,7 +4598,8 @@ mod tests {
     // ---------------------------------------------------------------- clipping
 
     fn clipping(mut b: LayoutBox) -> LayoutBox {
-        b.style.overflow = Overflow::Hidden;
+        b.style.overflow_x = Overflow::Hidden;
+        b.style.overflow_y = Overflow::Hidden;
         b
     }
 
@@ -4637,7 +4663,8 @@ mod tests {
         let build = |o: Overflow| {
             let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
             let mut b = lbox(rect(0.0, 0.0, 50.0, 50.0), RED);
-            b.style.overflow = o;
+            b.style.overflow_x = o;
+            b.style.overflow_y = o;
             b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)];
             root.children = vec![b];
             build_display_list(&tree(root)).items
@@ -4645,6 +4672,34 @@ mod tests {
         assert_eq!(build(Overflow::Visible).len(), 2);
         assert_eq!(build(Overflow::Hidden).len(), 4);
         assert_eq!(build(Overflow::Clip), build(Overflow::Hidden));
+    }
+
+    #[test]
+    fn one_axis_overflow_clip_is_unbounded_on_the_other_axis() {
+        let clip_of = |x: Overflow, y: Overflow| {
+            let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+            let mut b = lbox(rect(10.0, 20.0, 30.0, 40.0), RED);
+            b.style.overflow_x = x;
+            b.style.overflow_y = y;
+            b.children = vec![lbox(rect(0.0, 0.0, 90.0, 90.0), BLUE)];
+            root.children = vec![b];
+            let l = build_display_list(&tree(root));
+            l.items.iter().find_map(|i| match i {
+                DisplayItem::PushClip { rect } => Some(*rect),
+                _ => None,
+            })
+        };
+        let x_only = clip_of(Overflow::Clip, Overflow::Visible).expect("clip");
+        assert_eq!((x_only.x, x_only.width), (10.0, 30.0));
+        assert!(x_only.y <= -1.0e6 && x_only.y + x_only.height >= 1.0e6);
+        let y_only = clip_of(Overflow::Visible, Overflow::Clip).expect("clip");
+        assert_eq!((y_only.y, y_only.height), (20.0, 40.0));
+        assert!(y_only.x <= -1.0e6 && y_only.x + y_only.width >= 1.0e6);
+        assert_eq!(
+            clip_of(Overflow::Scroll, Overflow::Auto),
+            Some(rect(10.0, 20.0, 30.0, 40.0))
+        );
+        assert_eq!(clip_of(Overflow::Visible, Overflow::Visible), None);
     }
 
     #[test]
@@ -5036,10 +5091,12 @@ mod tests {
     #[test]
     fn deeply_nested_overflow_boxes_build_and_rasterize() {
         let mut b = lbox(rect(0.0, 0.0, 100.0, 100.0), RED);
-        b.style.overflow = Overflow::Hidden;
+        b.style.overflow_x = Overflow::Hidden;
+        b.style.overflow_y = Overflow::Hidden;
         for _ in 0..20_000 {
             let mut p = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
-            p.style.overflow = Overflow::Hidden;
+            p.style.overflow_x = Overflow::Hidden;
+            p.style.overflow_y = Overflow::Hidden;
             p.children = vec![b];
             b = p;
         }
@@ -5365,7 +5422,8 @@ mod tests {
     fn hidden_box_keeps_its_opacity_layer_and_clip_for_visible_children() {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         let mut parent = with_opacity(lbox(rect(0.0, 0.0, 50.0, 50.0), RED), 0.5);
-        parent.style.overflow = Overflow::Hidden;
+        parent.style.overflow_x = Overflow::Hidden;
+        parent.style.overflow_y = Overflow::Hidden;
         hide(&mut parent);
         let mut child = lbox(rect(10.0, 10.0, 100.0, 10.0), BLUE);
         child.style.visibility = lode_css::Visibility::Visible;
