@@ -131,8 +131,8 @@ demo = "variables"
 
 [[category.feature]]
 name = "Units: `ch`, `ex`"
-status = "partial"
-note = "Computed as 0.5em (the CSS fallback)"
+status = "supported"
+note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
 
 [[category.feature]]
 name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
@@ -150,7 +150,12 @@ status = "supported"
 note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, sticky) are false"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@layer`, `@container`"
+name = "`@layer`"
+status = "supported"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+
+[[category.feature]]
+name = "`@font-face`, `@property`, `@container`"
 status = "unsupported"
 
 [[category]]
@@ -220,6 +225,11 @@ name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
 note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); not clipped to rounded corners"
 demo = "effects"
+
+[[category.feature]]
+name = "`text-overflow`: `clip`, `ellipsis`"
+status = "partial"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); no two-value syntax or `<string>`, no ellipsis decoration, left-to-right only"
 
 [[category.feature]]
 name = "Floats and `clear`"

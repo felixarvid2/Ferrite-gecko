@@ -598,13 +598,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     .content_y
                     .unwrap_or_else(|| finite(y + top_set.resolve()));
                 st.record_abs(b, g, 0, start);
+                // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
+                // clipping block carry its value (see `box_gen`).
+                let style = &b.style;
+                let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
+                    && (style.overflow_x != lode_css::Overflow::Visible
+                        || b.kind == crate::BoxKind::AnonymousBlock);
                 st.lines = layout_inline(
                     items,
-                    &b.style,
+                    style,
+                    ellipsis,
                     self,
-                    g.h.content_x,
-                    start,
-                    g.h.width,
+                    (g.h.content_x, start, g.h.width),
                     g.specified_height,
                 );
                 st.first_baseline = st.lines.first().map(|l| l.baseline);
