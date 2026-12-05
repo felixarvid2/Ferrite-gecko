@@ -93,11 +93,89 @@ fn viewport_units_in_font_size_and_line_height() {
 
 // ---------- ch / ex ----------
 
+fn near(v: LengthPercentageAuto, want: f32) {
+    match v {
+        LengthPercentageAuto::Px(p) => assert!((p - want).abs() < 0.01, "{p} != {want}"),
+        other => panic!("expected px, got {other:?}"),
+    }
+}
+
 #[test]
-fn ch_and_ex_are_half_an_em() {
-    let s = one("font-size: 20px; width: 4ch; height: 6ex");
-    assert_eq!((s.width, s.height), (px(40.0), px(60.0)));
-    assert_eq!(w("calc(2ch + 2ex)"), px(32.0));
+fn ch_and_ex_follow_the_font_family_and_weight() {
+    // (decl, 1ch / 1em, 1ex / 1em) of the bundled face the declaration selects.
+    let cases = [
+        ("", 1303.0 / 2048.0, 1120.0 / 2048.0),
+        ("font-family: sans-serif", 1303.0 / 2048.0, 1120.0 / 2048.0),
+        ("font-family: serif", 1303.0 / 2048.0, 1063.0 / 2048.0),
+        ("font-family: monospace", 1233.0 / 2048.0, 1120.0 / 2048.0),
+        ("font-weight: bold", 1425.0 / 2048.0, 1120.0 / 2048.0),
+        // No bold serif face: the regular metrics.
+        (
+            "font-family: serif; font-weight: 700",
+            1303.0 / 2048.0,
+            1063.0 / 2048.0,
+        ),
+    ];
+    for (decl, ch, ex) in cases {
+        let s = one(&format!("{decl}; font-size: 20px; width: 4ch; height: 6ex"));
+        near(s.width, 4.0 * 20.0 * ch);
+        near(s.height, 6.0 * 20.0 * ex);
+    }
+}
+
+#[test]
+fn ch_and_ex_in_calc_and_with_other_syntax() {
+    let ch = 20.0 * 1233.0 / 2048.0;
+    let ex = 20.0 * 1120.0 / 2048.0;
+    let m = |d: &str| {
+        one(&format!(
+            "font-size: 20px; font-family: monospace; width: {d}"
+        ))
+        .width
+    };
+    near(m("calc(2ch + 2ex)"), 2.0 * ch + 2.0 * ex);
+    near(m("calc(1ch + 5px)"), ch + 5.0);
+    near(m("calc(3 * 1ex)"), 3.0 * ex);
+    near(m("max(1ch, 1ex)"), ch.max(ex));
+    near(m("min(1ch, 1ex, 100px)"), ch.min(ex));
+    near(m("calc(1em - 1ch)"), 20.0 - ch);
+    near(m("0.5ch"), 0.5 * ch);
+    near(m("1CH"), ch);
+    // Mixed with a percentage the result stays a calc, resolved at layout time.
+    assert!(matches!(
+        m("calc(50% + 1ch)"),
+        LengthPercentageAuto::Calc(_)
+    ));
+}
+
+#[test]
+fn ch_and_ex_in_font_size_use_the_parents_font() {
+    // The element's own font-family does not affect its own font-size; the parent's does.
+    let mut d = Document::new();
+    let root = d.root();
+    let html = d.create_element("html", vec![]);
+    d.append_child(root, html).unwrap();
+    let body = d.create_element("body", vec![Attribute::new("style", "font-family: serif")]);
+    d.append_child(html, body).unwrap();
+    let div = d.create_element(
+        "div",
+        vec![Attribute::new(
+            "style",
+            "font-family: monospace; font-size: 10ex",
+        )],
+    );
+    d.append_child(body, div).unwrap();
+    let st = compute_styles_with_viewport(
+        &d,
+        &[],
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+        },
+    );
+    let fs = st.get(div).unwrap().font_size;
+    let want = 10.0 * 16.0 * 1063.0 / 2048.0;
+    assert!((fs - want).abs() < 0.01, "{fs} vs {want}");
 }
 
 // ---------- calc ----------

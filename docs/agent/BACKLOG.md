@@ -254,12 +254,29 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
   4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
   boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
-- [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
-  available bundled face) instead of the 0.5em fallback.
-- [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
-  order of CSS Cascade 5; `!important` reverses layer order.
-- [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
-  `visible` and `white-space: nowrap`.
+- [x] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+  available bundled face) instead of the 0.5em fallback. Done: `lode_css::font_unit_ratios(family,
+  weight)` holds the DejaVu ratios as constants (lode-css still does not depend on lode-text; the
+  `lodestone` test `font_unit_ratios_match_the_bundled_fonts` checks them against
+  `FontContext::zero_advance` / `x_height`, new in lode-text). `Length::Ch/Ex` and `Lin.ch/ex`
+  resolve against the element's own family and weight (`font-size` uses the parent's font; media
+  queries the initial 16px sans face); `vertical-align: middle` uses the real x-height.
+- [x] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+  order of CSS Cascade 5; `!important` reverses layer order. Done: `@layer` statements and blocks
+  (dotted names, anonymous, nested, inside `@media`/`@supports`, sharing their depth cap); each rule
+  carries a layer, layers merge over a document's author sheets by first appearance (occurrences in
+  non-matching `@media` do not count) and rank in post-order, and the cascade key is (importance,
+  element-attached, layer, specificity, order) with layer keys reversed for `!important`. Caps: 1024
+  layers, 4096 `@layer` rules per sheet, 256-byte names. `@import layer()` and `revert-layer` stay
+  unsupported (invalid).
+- [x] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+  `visible` and `white-space: nowrap`. Done: `TextOverflow` / `ComputedStyle::text_overflow` (not
+  inherited; two values and `<string>` are invalid). `lode-layout` `InlineContext::apply_ellipsis`
+  runs on every finished line of a block with `overflow-x` other than `visible` (also the anonymous
+  blocks inside it, whatever `white-space`): content wider than the content box loses whole shaping
+  clusters (atomic inlines that do not fit entirely) from the end until the U+2026 of the block's own
+  font fits, which is appended as a text fragment; inline element boxes are cut at the end of the
+  remaining content (end edge dropped); painting is unchanged. No new cap (linear in the line).
 
 ## Layout, part 3
 

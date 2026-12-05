@@ -1357,6 +1357,20 @@ fn media_rule_applies_at_one_width_and_not_another() {
 }
 
 #[test]
+fn media_ch_and_ex_use_the_initial_font() {
+    // The initial font is 16px sans-serif: 1ch = 16 * 1303 / 2048 = 10.18px, 1ex = 8.75px.
+    let ch = "p { color: blue } @media (min-width: 40ch) { p { color: red } }";
+    assert_eq!(p_color(ch, vp(407.0, 600.0)), BLUE);
+    assert_eq!(p_color(ch, vp(408.0, 600.0)), RED);
+    let ex = "p { color: blue } @media (min-width: 40ex) { p { color: red } }";
+    assert_eq!(p_color(ex, vp(349.0, 600.0)), BLUE);
+    assert_eq!(p_color(ex, vp(350.0, 600.0)), RED);
+    // The font of the element being styled has no say.
+    let s = "p { font-size: 40px; color: blue } @media (min-width: 40ch) { p { color: red } }";
+    assert_eq!(p_color(s, vp(407.0, 600.0)), BLUE);
+}
+
+#[test]
 fn compute_styles_uses_the_default_viewport() {
     let (mut d, _, _, body) = skeleton("");
     let p = el(&mut d, body, "p", &[]);
@@ -3559,4 +3573,64 @@ fn flex_wrap_is_not_supported() {
         Origin::Author,
     );
     assert_eq!(ss.diagnostics().len(), 3, "{:?}", ss.diagnostics());
+}
+
+// ---------- text-overflow ----------
+
+#[test]
+fn text_overflow_parses_clip_and_ellipsis_only() {
+    assert_eq!(one("").text_overflow, TextOverflow::Clip);
+    assert_eq!(
+        one("text-overflow: ellipsis").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        one("text-overflow: ELLIPSIS").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(one("text-overflow: clip").text_overflow, TextOverflow::Clip);
+    // Unsupported syntax makes the declaration invalid, so an earlier one stands.
+    for bad in [
+        "clip clip",
+        "ellipsis ellipsis",
+        "clip ellipsis",
+        "'...'",
+        "\"-\"",
+        "fade",
+        "5px",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("text-overflow: ellipsis; text-overflow: {bad}")).text_overflow,
+            TextOverflow::Ellipsis,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn text_overflow_is_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "text-overflow: ellipsis")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(&mut d, outer, "div", &[("style", "text-overflow: inherit")]);
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(outer).unwrap().text_overflow, TextOverflow::Ellipsis);
+    assert_eq!(s.get(inner).unwrap().text_overflow, TextOverflow::Clip);
+    assert_eq!(s.get(forced).unwrap().text_overflow, TextOverflow::Ellipsis);
+}
+
+#[test]
+fn text_overflow_supports_query() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(text-overflow: ellipsis)"));
+    assert!(red("(text-overflow: clip)"));
+    assert!(!red("(text-overflow: \"x\")"));
+    assert!(!red("(text-overflow: clip clip)"));
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::calc::{Lin, SCalc};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
-use crate::parser::parse_declarations;
+use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
     LineHeightValue, PROP_COUNT, Prop, SIDES, Side, Value,
@@ -25,9 +25,9 @@ use crate::{
     AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius,
     Display, Edges, FlexBasis, FlexDirection, FontStyle, JustifyContent, LengthPercentage,
     LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
-    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform,
-    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
-    accumulate_decorations,
+    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextOverflow,
+    TextTransform, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility,
+    WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -93,6 +93,117 @@ struct RuleIndex<'a> {
     normal: Buckets<'a>,
     before: Buckets<'a>,
     after: Buckets<'a>,
+    /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
+    /// dropped (layer cap) or never established.
+    layer_keys: LayerKeys,
+}
+
+/// Cascade-layer sort keys: `(normal, important)`. Normal declarations: a larger key wins and
+/// unlayered styles are above every layer. Important ones: the order reverses (a larger key
+/// still wins), so unlayered is the lowest.
+type LayerKey = (u32, u32);
+type LayerKeys = Vec<Vec<Option<LayerKey>>>;
+/// Key of unlayered declarations.
+const UNLAYERED: LayerKey = (u32::MAX, 0);
+
+/// Merges the layer trees of all sheets of each origin (Cascade 5 §6.4): layers are ordered by
+/// first appearance, and a layer sorts after its own sublayers. Occurrences inside `@media`
+/// blocks that do not apply establish nothing. Keys are only comparable within one origin.
+fn layer_keys(sheets: &[&Stylesheet], viewport: Viewport) -> LayerKeys {
+    let mut out: LayerKeys = sheets.iter().map(|s| vec![None; s.layers.len()]).collect();
+    for origin in [Origin::UserAgent, Origin::Author] {
+        // Global layers: parent and children in order of creation.
+        let mut parents: Vec<Option<usize>> = Vec::new();
+        let mut named: HashMap<(Option<usize>, Arc<str>), usize> = HashMap::new();
+        let mut maps: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
+        for (si, sheet) in sheets.iter().enumerate() {
+            if sheet.origin != origin || sheet.layer_events.is_empty() {
+                continue;
+            }
+            let active = sheet.active_media(viewport);
+            let mut map: Vec<Option<usize>> = vec![None; sheet.layers.len()];
+            for ev in &sheet.layer_events {
+                if ev
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
+                // Missing ancestors first (parents precede children in the sheet's list).
+                let mut chain = vec![ev.layer];
+                while let Some(p) = sheet.layers[*chain.last().unwrap_or(&0)].parent
+                    && map[p].is_none()
+                {
+                    chain.push(p);
+                }
+                for &l in chain.iter().rev() {
+                    if map[l].is_some() {
+                        continue;
+                    }
+                    let node = &sheet.layers[l];
+                    let gparent = match node.parent {
+                        Some(p) => match map[p] {
+                            Some(g) => Some(g),
+                            None => break,
+                        },
+                        None => None,
+                    };
+                    let existing = node
+                        .name
+                        .as_ref()
+                        .and_then(|n| named.get(&(gparent, n.clone())).copied());
+                    map[l] = match existing {
+                        Some(g) => Some(g),
+                        None if parents.len() >= MAX_LAYERS => None,
+                        None => {
+                            parents.push(gparent);
+                            let g = parents.len() - 1;
+                            if let Some(n) = &node.name {
+                                named.insert((gparent, n.clone()), g);
+                            }
+                            Some(g)
+                        }
+                    };
+                }
+            }
+            maps.push((si, map));
+        }
+        // Post-order ranks: children (in creation order) before their parent.
+        let n = parents.len();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut roots: Vec<usize> = Vec::new();
+        for (g, p) in parents.iter().enumerate() {
+            match p {
+                Some(p) => children[*p].push(g),
+                None => roots.push(g),
+            }
+        }
+        let mut rank = vec![0u32; n];
+        let mut next = 0u32;
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut visit = |root: usize, stack: &mut Vec<(usize, usize)>| {
+            stack.push((root, 0));
+            while let Some(&mut (g, ref mut k)) = stack.last_mut() {
+                if let Some(&c) = children[g].get(*k) {
+                    *k += 1;
+                    stack.push((c, 0));
+                } else {
+                    rank[g] = next;
+                    next += 1;
+                    stack.pop();
+                }
+            }
+        };
+        for r in roots {
+            visit(r, &mut stack);
+        }
+        for (si, map) in maps {
+            for (l, g) in map.into_iter().enumerate() {
+                out[si][l] = g.map(|g| (rank[g], n as u32 - rank[g]));
+            }
+        }
+    }
+    out
 }
 
 #[derive(Default)]
@@ -125,6 +236,7 @@ impl<'a> RuleIndex<'a> {
             normal: Buckets::default(),
             before: Buckets::default(),
             after: Buckets::default(),
+            layer_keys: layer_keys(sheets, viewport),
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
@@ -133,6 +245,12 @@ impl<'a> RuleIndex<'a> {
                 if rule
                     .media
                     .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
+                if rule
+                    .layer
+                    .is_some_and(|l| ix.layer_keys[si].get(l).copied().flatten().is_none())
                 {
                     continue;
                 }
@@ -285,6 +403,8 @@ fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
     let px = l.px
         + l.em * fs
+        + l.ch * f64::from(ctx.ch)
+        + l.ex * f64::from(ctx.ex)
         + l.rem * rem
         + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0;
     Linear {
@@ -409,15 +529,20 @@ fn compute_element(
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
 
-    // font-size first: every other length may depend on it.
+    // font-size first: every other length may depend on it. `ch`/`ex` in it use the parent's font.
+    let parent_ctx = Ctx::with_font(
+        parent.font_size,
+        rem,
+        vp,
+        parent.font_family,
+        parent.font_weight,
+    );
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
         Act::Value(Value::FontSize(v)) => match v {
-            FontSizeValue::Length(l) => l.resolve(&Ctx::new(parent.font_size, rem, vp)),
-            FontSizeValue::Calc(c) => {
-                calc_px(c, &Ctx::new(parent.font_size, rem, vp), parent.font_size)
-            }
+            FontSizeValue::Length(l) => l.resolve(&parent_ctx),
+            FontSizeValue::Calc(c) => calc_px(c, &parent_ctx, parent.font_size),
             FontSizeValue::Percent(p) => p / 100.0 * parent.font_size,
             FontSizeValue::Absolute(px) => *px,
             FontSizeValue::Smaller => parent.font_size / 1.2,
@@ -427,7 +552,6 @@ fn compute_element(
     };
     let fs = clamp_font_size(fs);
     s.font_size = fs;
-    let ctx = Ctx::new(fs, rem, vp);
 
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
@@ -465,6 +589,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v)) => *v,
         Act::Value(_) => parent.font_family,
     };
+    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight);
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
@@ -896,6 +1021,11 @@ fn compute_element(
             _ => CornerRadius::ZERO,
         };
     }
+    s.text_overflow = match act(cascaded, Prop::TextOverflow) {
+        Act::Inherit => parent.text_overflow,
+        Act::Value(Value::TextOverflow(v)) => *v,
+        Act::Initial | Act::Value(_) => TextOverflow::Clip,
+    };
     s.content = match act(cascaded, Prop::Content) {
         Act::Inherit => parent.content.clone(),
         Act::Value(Value::Content(c)) => c.clone(),
@@ -904,8 +1034,9 @@ fn compute_element(
     (s, x)
 }
 
-/// (importance level, specificity, sheet, rule, declaration index)
-type CascadeKey = (u8, Specificity, usize, usize, usize);
+/// (importance level, element-attached, layer key, specificity, sheet, rule, declaration
+/// index): Cascade 5 §6.1 order. Element-attached styles (the `style` attribute) beat layers.
+type CascadeKey = (u8, bool, u32, Specificity, usize, usize, usize);
 
 fn importance_level(origin: Origin, important: bool) -> u8 {
     match (origin, important) {
@@ -926,6 +1057,7 @@ pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
 fn cascade_declarations(
     sheets: &[&Stylesheet],
     matched: &[(usize, usize, Specificity)],
+    layer_keys: &LayerKeys,
     attr_decls: &[Declaration],
     parent_vars: &VarMap,
     hasher: &RandomState,
@@ -937,13 +1069,22 @@ fn cascade_declarations(
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
             let level = importance_level(sheet.origin, d.important);
-            applicable.push(((level, spec, si, ri, di), d));
+            let key = match sheet.rules[ri].layer {
+                Some(l) => layer_keys[si]
+                    .get(l)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(UNLAYERED),
+                None => UNLAYERED,
+            };
+            let layer = if d.important { key.1 } else { key.0 };
+            applicable.push(((level, false, layer, spec, si, ri, di), d));
         }
     }
     for (di, d) in attr_decls.iter().enumerate() {
         let level = importance_level(Origin::Author, d.important);
         let max = (u32::MAX, u32::MAX, u32::MAX);
-        applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
+        applicable.push(((level, true, 0, max, usize::MAX, usize::MAX, di), d));
     }
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
@@ -1064,6 +1205,7 @@ fn run_with_budget(
         let (cascaded, vars) = cascade_declarations(
             sheets,
             &matched,
+            &index.layer_keys,
             &attr_decls,
             parent_vars,
             &hasher,
@@ -1092,8 +1234,15 @@ fn run_with_budget(
             if matched.is_empty() {
                 continue;
             }
-            let (pc, _) =
-                cascade_declarations(sheets, &matched, &[], &vars, &hasher, &mut var_budget);
+            let (pc, _) = cascade_declarations(
+                sheets,
+                &matched,
+                &index.layer_keys,
+                &[],
+                &vars,
+                &hasher,
+                &mut var_budget,
+            );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
             let Some(text) = &ps.content else { continue };
             if ps.display == Display::None

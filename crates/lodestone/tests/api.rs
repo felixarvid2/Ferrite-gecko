@@ -1082,6 +1082,38 @@ fn supports_rules_apply_through_the_engine() {
 }
 
 #[test]
+fn cascade_layers_apply_through_the_engine() {
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 1.0);
+    // Layer order: base < theme (statement), unlayered beats both; `!important` reverses it.
+    v.load_html(
+        "<style>@layer base, theme; \
+         body{margin:0} \
+         @layer theme { #a{height:100px;background:#0f0} #b{height:100px;background:#f00 !important} } \
+         @layer base { #a{background:#f00} #b{background:#0f0 !important} #c{background:#f00} } \
+         #c{height:100px;background:#00f}</style>\
+         <div id=a></div><div id=b></div><div id=c></div>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    assert_eq!(
+        pixel(&f, 10, 50),
+        [0, 255, 0, 255],
+        "later layer beats earlier"
+    );
+    assert_eq!(
+        pixel(&f, 10, 150),
+        [0, 255, 0, 255],
+        "important: earlier layer wins"
+    );
+    assert_eq!(
+        pixel(&f, 10, 250),
+        [0, 0, 255, 255],
+        "unlayered beats layers"
+    );
+}
+
+#[test]
 fn overflow_wrap_and_word_break_wrap_long_words() {
     let e = engine();
     // Document height of a 100px wide block with a long word, one 20px line per row.

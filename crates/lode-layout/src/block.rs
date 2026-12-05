@@ -495,13 +495,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Inline(items) => {
                 let start = content_y.unwrap_or_else(|| finite(y + top_set.resolve()));
                 record_abs(0, start, &mut abs);
+                // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
+                // clipping block carry its value (see `box_gen`).
+                let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
+                    && (style.overflow_x != lode_css::Overflow::Visible
+                        || b.kind == crate::BoxKind::AnonymousBlock);
                 lines = layout_inline(
                     items,
                     style,
+                    ellipsis,
                     self,
-                    h.content_x,
-                    start,
-                    h.width,
+                    (h.content_x, start, h.width),
                     specified_height,
                 );
                 first_baseline = lines.first().map(|l| l.baseline);

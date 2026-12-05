@@ -15,8 +15,8 @@ use crate::values::{
 use crate::{
     AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FontStyle, GenericFamily,
     JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS, Overflow,
-    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextTransform,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
+    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,9 +110,10 @@ pub(crate) enum Prop {
     AlignSelf,
     Transform,
     TransformOrigin,
+    TextOverflow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TransformOrigin as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -239,6 +240,7 @@ pub(crate) enum Value {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
+    TextOverflow(TextOverflow),
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
     Opacity(f32),
@@ -350,6 +352,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
+        "text-overflow" => vec![Prop::TextOverflow],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -1339,7 +1342,7 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
-/// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
+/// (same as `hidden` outside tables) and `outline-style: auto`.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     (
         "display",
@@ -1854,6 +1857,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => Some(align_keyword(toks)?),
             };
             spec(out, Prop::AlignSelf, Value::AlignSelf(a));
+        }
+        "text-overflow" => {
+            // Two values and `<string>` are unsupported, so they are invalid.
+            let v = match kw(one()?)?.as_str() {
+                "clip" => TextOverflow::Clip,
+                "ellipsis" => TextOverflow::Ellipsis,
+                _ => return None,
+            };
+            spec(out, Prop::TextOverflow, Value::TextOverflow(v));
         }
         _ => return None,
     }
