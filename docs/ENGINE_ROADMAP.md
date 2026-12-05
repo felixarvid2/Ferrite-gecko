@@ -5,8 +5,8 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 223 passed,
-  0 failed, 0 ignored. Per crate: lode-css 54, lode-dom 6, lode-fuzz 3, lode-html 41, lode-layout 50,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 226 passed,
+  0 failed, 0 ignored. Per crate: lode-css 54, lode-dom 7, lode-fuzz 3, lode-html 43, lode-layout 50,
   lode-paint 15, lode-text 8, lodestone 38, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -34,9 +34,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | Task | Content | Status |
 |---|---|---|
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
-| M1.2 | DOM (`lode-dom`) | **Implemented** (6 unit tests) |
+| M1.2 | DOM (`lode-dom`) | **Implemented** (7 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
-| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1319 passed, 4 failed, 546 skipped; see ENGINE_TESTING) |
+| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1325 passed, 0 failed, 546 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.6 | Cascade and computed style (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.7 | Text (`lode-text`) | **Implemented** (`lode-text`, bundled fonts only) |
@@ -49,9 +49,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### HTML
 
-- Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states.
-  `<![CDATA[` is always a bogus comment (no foreign content) and processing instructions are not
-  tokenized yet.
+- Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states and
+  processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
+  bogus comments). `<![CDATA[` is always a bogus comment (no foreign content).
 - Tree builder: WHATWG tree construction. **Implemented** (no template, foreign content or fragment
   parsing). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
@@ -65,11 +65,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
 - Named character references: about 190 of the 2231 defined by the standard
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
-  web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 40 hand-written
-  cases in `crates/lode-html/tests/conformance/`. Result: 1319 passed, 4 failed, 546 skipped. The
-  4 failures are processing instructions (see `tests/html5lib/FAILURES.md`). **Done**.
-- Not done: script-on cases, fragment parsing, `template`, foreign content (SVG, MathML), processing
-  instructions.
+  web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 42 hand-written
+  cases in `crates/lode-html/tests/conformance/`. Result: 1325 passed, 0 failed, 546 skipped. **Done**.
+- Not done: script-on cases, fragment parsing, `template`, foreign content (SVG, MathML).
 
 ### CSS
 

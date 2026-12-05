@@ -328,7 +328,29 @@ x"
 |   <head>
 |   <body>
 |     <p>
-|       <!-- ?x? -->
+|       <?x ?>
+
+#data
+<?a b?><html><body><p><?c d?></p></body></html>
+#errors
+#document
+| <?a b?>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <?c d?>
+
+#data
+<?xml version="1.0"><p>x</p>
+#errors
+#document
+| <!-- ?xml version="1.0" -->
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
 
 #data
 <div id=a class="b c">t</div>

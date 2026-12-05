@@ -11,10 +11,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## HTML
 
-- [ ] Processing instructions: tokenize `<?target data?>` as the current WHATWG spec does. Add a
+- [x] Processing instructions: tokenize `<?target data?>` as the current WHATWG spec does. Add a
   DOM node kind and support in `serialize_html5lib`, so the 4 cases in
   `crates/lode-html/tests/html5lib/FAILURES.md` pass. Then raise `BASELINE` and update
-  FAILURES.md.
+  FAILURES.md. Done: new `PiOpen`/`PiTarget`/`AfterPiTarget`/`PiData`/`PiQuestionable` tokenizer
+  states, `Token::ProcessingInstruction`, `NodeData::ProcessingInstruction` and dump support;
+  `BASELINE` is now 1325 (the 4 cases plus 2 new hand-written ones), 0 failures.
 - [ ] Scripting flag: add a parser option for the scripting flag (`noscript` parsed as raw text
   when on). Run the `#script-on` html5lib cases with it on instead of skipping them, and raise
   `BASELINE`.

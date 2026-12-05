@@ -115,6 +115,9 @@ fn shallow_clone(doc: &mut Document, id: NodeId) -> NodeId {
         }
         NodeData::Text(t) => doc.create_text(t),
         NodeData::Comment(c) => doc.create_comment(c),
+        NodeData::ProcessingInstruction { target, data } => {
+            doc.create_processing_instruction(target, data)
+        }
         // Doctype/document nodes never occur inside an option.
         _ => doc.create_comment(String::new()),
     }
