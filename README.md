@@ -8,6 +8,8 @@ from or copy the architecture of other browser engines.
 The engine is at an early stage. It is not a general-purpose browser engine and must not be used
 for general web browsing.
 
+Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent activity; updated automatically).
+
 ## Status
 
 Last updated: 2026-12-05

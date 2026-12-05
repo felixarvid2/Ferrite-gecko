@@ -1,0 +1,5 @@
+{"workflow_runs":[
+ {"run_number":120,"status":"in_progress","conclusion":null,"run_started_at":"2026-12-05T11:41:00Z","updated_at":"2026-12-05T11:45:00Z","html_url":"https://github.com/felixarvid2/Lodestone/actions/runs/1"},
+ {"run_number":119,"status":"completed","conclusion":"success","run_started_at":"2026-12-05T11:11:00Z","updated_at":"2026-12-05T11:24:30Z","html_url":"https://github.com/felixarvid2/Lodestone/actions/runs/2"},
+ {"run_number":118,"status":"completed","conclusion":"failure","run_started_at":"2026-12-05T10:41:00Z","updated_at":"2026-12-05T10:50:00Z","html_url":"https://github.com/felixarvid2/Lodestone/actions/runs/3"}
+]}

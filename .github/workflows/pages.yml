@@ -1,0 +1,76 @@
+name: Pages
+
+# Progress site: https://felixarvid2.github.io/Lodestone/ (see docs/agent/README.md).
+# Merges made by the DeepSeek agent use GITHUB_TOKEN and do not start `push` workflows, so the
+# site also rebuilds when an agent run finishes, and hourly.
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["DeepSeek agent"]
+    types: [completed]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+# Least privilege per job: the build job runs the workspace tests (code the agent may have
+# merged), so it gets no deploy rights; only the deploy job can write Pages or mint an OIDC token.
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: Swatinem/rust-cache@v2
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Run the tests
+        id: tests
+        continue-on-error: true
+        run: |
+          mkdir -p _data
+          set -o pipefail
+          cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee _data/cargo-test.txt
+      - name: Fetch pull requests and agent runs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p _data
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=closed&sort=updated&direction=desc&per_page=100" > _data/prs-merged.json || rm -f _data/prs-merged.json
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=50" > _data/prs-open.json || rm -f _data/prs-open.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deepseek-agent.yml/runs?per_page=10" > _data/runs.json || rm -f _data/runs.json
+      - name: Build the site
+        run: python3 .github/pages/build.py --data _data --out _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
