@@ -131,8 +131,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   spaces hang (kept, excluded from fitting, alignment and intrinsic widths); `pre-line` trims the
   spaces before a line feed; `break_cuts` adds a cut after every `break-spaces` space. Remaining
   deviation: hanging before a forced break is unconditional.
-- [ ] (claimed: claude) `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
+- [x] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
   words that would overflow the line, and include the `anywhere` effect in min-content width.
+  Done: both properties plus the `word-wrap` alias and `word-break: break-word`; `lode_text::break_opportunities_break_all`
+  (letters/digits as ID); overflowing words move to a fresh line and are then cut between shaped
+  clusters (`InlineContext::break_word`); `anywhere` makes min-content the widest cluster;
+  `keep-all` suppresses ideograph/kana/Hangul breaks. No new caps (work is linear in the word).
 - [x] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
   Done: `Visibility` (inherited) in lode-css; `TextFragment` / `InlineBoxFragment` carry `visible`;

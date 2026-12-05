@@ -375,6 +375,32 @@ pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
+/// Line-break opportunities for `word-break: break-all` (CSS Text 3 §5.2): every letter or digit
+/// is treated as an ideograph (UAX #14 class ID), so a break is allowed between any two of them
+/// but still not before closing punctuation, inside a combining sequence or around no-break
+/// characters. Offsets refer to `text`, as for [`break_opportunities`].
+pub fn break_opportunities_break_all(text: &str) -> Vec<BreakOpportunity> {
+    // U+4E00 is class ID and three bytes long, so offsets are mapped back through `starts`.
+    let mut mapped = String::with_capacity(text.len());
+    let mut starts: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (offset, c) in text.char_indices() {
+        starts.push((mapped.len(), offset));
+        mapped.push(if c.is_alphanumeric() { '\u{4E00}' } else { c });
+    }
+    starts.push((mapped.len(), text.len()));
+    break_opportunities(&mapped)
+        .into_iter()
+        .filter_map(|bo| {
+            let i = starts.binary_search_by_key(&bo.offset, |s| s.0).ok()?;
+            Some(BreakOpportunity {
+                offset: starts[i].1,
+                mandatory: bo.mandatory,
+            })
+        })
+        .filter(|bo| bo.offset > 0 && bo.offset < text.len())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +534,37 @@ mod tests {
 
         let space = ctx.shape(FontId(0), 16.0, " ").glyphs[0].glyph_id;
         assert!(ctx.glyph_outline(FontId(0), space, 16.0).is_none());
+    }
+
+    #[test]
+    fn break_all_allows_breaks_between_letters_and_digits() {
+        let offs = |t: &str| -> Vec<usize> {
+            break_opportunities_break_all(t)
+                .iter()
+                .map(|b| b.offset)
+                .collect()
+        };
+        assert_eq!(offs("abc"), vec![1, 2]);
+        assert_eq!(offs("a1b"), vec![1, 2]);
+        // Multi-byte letters: offsets refer to the original text.
+        assert_eq!(offs("\u{e9}b\u{4e00}"), vec![2, 3]);
+        // Still no break before closing punctuation, around no-break space, or inside a
+        // combining sequence; spaces keep their normal opportunities.
+        assert_eq!(offs("ab)c"), vec![1, 3]);
+        assert_eq!(offs("a\u{a0}b"), Vec::<usize>::new());
+        assert_eq!(offs("e\u{301}b"), vec![3]);
+        assert_eq!(offs("ab cd"), vec![1, 3, 4]);
+        // Mandatory breaks stay mandatory.
+        let nl = break_opportunities_break_all("a\nb");
+        assert_eq!(nl.len(), 1);
+        assert!(nl[0].mandatory && nl[0].offset == 2);
+        assert!(break_opportunities_break_all("").is_empty());
+        assert!(break_opportunities_break_all("a").is_empty());
+        // Never reports an offset outside the text or inside a character.
+        let t = "\u{1F600}x\u{301}\u{0}\u{4e00}-";
+        for b in break_opportunities_break_all(t) {
+            assert!(b.offset > 0 && b.offset < t.len() && t.is_char_boundary(b.offset));
+        }
     }
 
     #[test]

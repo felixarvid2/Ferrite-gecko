@@ -23,8 +23,8 @@ use crate::varmap::VarMap;
 use crate::{
     BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
     FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform,
-    Viewport, Visibility, accumulate_decorations,
+    OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
+    TextTransform, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -455,6 +455,18 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+    s.word_break = match act(cascaded, Prop::WordBreak) {
+        Act::Inherit => parent.word_break,
+        Act::Initial => WordBreak::Normal,
+        Act::Value(Value::WordBreak(v)) => *v,
+        Act::Value(_) => parent.word_break,
+    };
+    s.overflow_wrap = match act(cascaded, Prop::OverflowWrap) {
+        Act::Inherit => parent.overflow_wrap,
+        Act::Initial => OverflowWrap::Normal,
+        Act::Value(Value::OverflowWrap(v)) => *v,
+        Act::Value(_) => parent.overflow_wrap,
     };
     s.text_transform = match act(cascaded, Prop::TextTransform) {
         Act::Inherit => parent.text_transform,

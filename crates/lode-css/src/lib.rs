@@ -271,6 +271,26 @@ pub enum TextTransform {
     Capitalize,
 }
 
+/// `word-break` (CSS Text 3 §5.2). `break-word` is the deprecated value that behaves as `normal`
+/// with `overflow-wrap: anywhere`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+    BreakWord,
+}
+
+/// `overflow-wrap` / `word-wrap` (CSS Text 3 §5.5).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    BreakWord,
+    Anywhere,
+}
+
 /// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
 /// and flex items, which do not exist here.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -406,6 +426,10 @@ pub struct ComputedStyle {
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
     pub text_transform: TextTransform,
+    /// Inherited.
+    pub word_break: WordBreak,
+    /// Inherited.
+    pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -494,6 +518,8 @@ impl Default for ComputedStyle {
             white_space: WhiteSpace::Normal,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             text_indent: LengthPercentage::Px(0.0),
             list_style_type: ListStyleType::Disc,
@@ -543,6 +569,8 @@ impl ComputedStyle {
             white_space: parent.white_space,
             visibility: parent.visibility,
             text_transform: parent.text_transform,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,

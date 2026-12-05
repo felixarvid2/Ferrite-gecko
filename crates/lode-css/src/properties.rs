@@ -12,7 +12,8 @@ use crate::values::{
 };
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, Visibility, WhiteSpace,
+    Overflow, OverflowWrap, Position, TextAlign, TextDecorationLine, TextTransform, Visibility,
+    WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -89,9 +90,11 @@ pub(crate) enum Prop {
     TextIndent,
     Visibility,
     BoxShadow,
+    WordBreak,
+    OverflowWrap,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::BoxShadow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::OverflowWrap as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -160,6 +163,8 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::WordBreak
+                | Prop::OverflowWrap
         )
     }
 }
@@ -222,6 +227,8 @@ pub(crate) enum Value {
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
+    WordBreak(WordBreak),
+    OverflowWrap(OverflowWrap),
 }
 
 /// One specified `box-shadow` layer.
@@ -361,6 +368,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
+        "word-break" => vec![Prop::WordBreak],
+        // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
+        "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
@@ -1446,6 +1456,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "word-break" => {
+            let w = match kw(one()?)?.as_str() {
+                "normal" => WordBreak::Normal,
+                "break-all" => WordBreak::BreakAll,
+                "keep-all" => WordBreak::KeepAll,
+                "break-word" => WordBreak::BreakWord,
+                _ => return None,
+            };
+            spec(out, Prop::WordBreak, Value::WordBreak(w));
+        }
+        "overflow-wrap" | "word-wrap" => {
+            let w = match kw(one()?)?.as_str() {
+                "normal" => OverflowWrap::Normal,
+                "break-word" => OverflowWrap::BreakWord,
+                "anywhere" => OverflowWrap::Anywhere,
+                _ => return None,
+            };
+            spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
         }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
         "list-style-type" => {
