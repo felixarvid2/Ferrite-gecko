@@ -17,7 +17,7 @@
 //! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
-//! `static`) or has a `transform` (for `fixed` boxes too, CSS Transforms 1 §3), or an
+//! `static`) or has a `transform` or `filter` (for `fixed` boxes too, CSS Transforms 1 §3), or an
 //! `inline-block`, then lays them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
@@ -154,7 +154,8 @@ struct Geometry {
     separated_bottom: bool,
     /// Whether this box is the containing block of the out-of-flow boxes inside it.
     claims: bool,
-    /// A transformed box is also the containing block of `fixed` descendants (CSS Transforms 1 §3).
+    /// A transformed or filtered box is also the containing block of `fixed` descendants
+    /// (CSS Transforms 1 §3, Filter Effects 1 §2).
     takes_fixed: bool,
 }
 
@@ -215,7 +216,9 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     // collapse with its children's.
     g.separated_top = is_root || g.is_flex || pt > 0.0 || bt > 0.0;
     g.separated_bottom = is_root || g.is_flex || pb > 0.0 || bb > 0.0;
-    let transformed = !style.transform.is_empty();
+    // A `filter` also makes the box the containing block of absolute and fixed descendants
+    // (Filter Effects 1 §2).
+    let transformed = !style.transform.is_empty() || !style.filter.is_empty();
     g.claims = match flow {
         Flow::Root => false,
         Flow::Normal | Flow::Flex { .. } => {

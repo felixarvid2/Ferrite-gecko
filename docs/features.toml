@@ -221,7 +221,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (will-change, ...), paint order of floats (none exist)"
 demo = "layout"
 
 [[category.feature]]
@@ -346,6 +346,11 @@ name = "2D transforms (`transform`, `transform-origin`)"
 status = "supported"
 note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, upscaled content is resampled"
 demo = "layout"
+
+[[category.feature]]
+name = "`filter` (blur, colour matrices, drop-shadow)"
+status = "supported"
+note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
 
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"

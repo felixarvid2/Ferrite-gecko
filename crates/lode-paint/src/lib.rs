@@ -18,20 +18,31 @@
 //! to the composited result. The group counts as a stacking context: it paints as one unit at
 //! the box's place in tree order. See [`transform`] for the matrix maths and its limits.
 //!
+//! Filters: a box with a `filter` is wrapped in `PushFilter`/`PopFilter` (innermost of its opacity
+//! layer and transform group, so the filter runs in the box's own coordinates). The rasterizer
+//! paints the group into an offscreen surface, runs the chain (see [`filter_bounds`] for how far
+//! it spreads the content) and composites the result; clips of ancestors apply to the result.
+//! The group is a stacking context, like a transform group.
+//!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
 //! `fixed`) are children of their containing block in the layout tree, so they paint after that
 //! block's own content and in-flow children.
 
+mod filter;
 mod gradient;
 pub mod transform;
 
+pub use filter::{
+    MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, filter_bounds,
+    filter_growth,
+};
 pub use gradient::{ColorStop, GradientShape};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
 
-use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, FilterFunction, LengthPercentage};
 use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
@@ -369,6 +380,22 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
     /// stack, and lists built by [`build_display_list`] nest them properly).
     PopTransform,
+    /// Starts a filter group: everything painted until the matching
+    /// [`DisplayItem::PopFilter`] (in the same coordinates as the items around it) is painted
+    /// into an offscreen surface, run through `filters` in order (Filter Effects 1) and
+    /// composited. `bounds` covers everything the group paints after filtering, that is the
+    /// content grown by the blur and drop-shadow reach (see [`filter_bounds`]); the surface
+    /// covers `bounds` limited to what can reach the visible region. Clips opened before the
+    /// group apply to the filtered result, not to the group's own items. A group that would
+    /// need more than [`MAX_FILTER_PIXELS`] pixels, or nests deeper than [`MAX_LAYER_DEPTH`]
+    /// with other offscreen groups, paints nothing. A `drop-shadow()` without a colour is black.
+    PushFilter {
+        bounds: Rect,
+        filters: Vec<FilterFunction>,
+    },
+    /// Ends the innermost open [`DisplayItem::PushFilter`] (groups share one stack, like
+    /// [`DisplayItem::PopTransform`]).
+    PopFilter,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -608,6 +635,18 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a filter group. Like a transform group it hides the outer clips from the items
+    /// inside (they may blur into the clip from outside it); the clip applies to the result.
+    /// Hit testing is unaffected (filters do not move content), so nothing is recorded.
+    fn push_filter(&mut self, filters: Vec<FilterFunction>) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushFilter {
+            bounds: Rect::default(),
+            filters,
+        });
+    }
+
     /// Removes a transform group from the hit list.
     fn drop_hit_group(&mut self, group: Option<(usize, Option<Extent>)>) {
         if let Some((start, _)) = group {
@@ -650,19 +689,45 @@ impl ListBuilder {
             return;
         };
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         // The hit group, if any: where it starts and the extent of its targets.
         let mut hit_group = None;
-        if transform {
+        if transform || filter {
             self.clips = self.saved_clips.pop().unwrap_or_default();
-            if self.record_hits {
-                hit_group = self.hit_open.pop();
-            }
+        }
+        if transform && self.record_hits {
+            hit_group = self.hit_open.pop();
         }
         let Some(e) = extent else {
             self.items.truncate(idx);
             self.drop_hit_group(hit_group);
             return;
         };
+        if filter {
+            // The content grown by the blur reach, limited to the clips outside the group.
+            let grown = match self.items.get(idx) {
+                Some(DisplayItem::PushFilter { filters, .. }) => {
+                    Extent::of_rect(filter_bounds(e.rect(), filters))
+                }
+                _ => None,
+            };
+            let visible = match (grown, self.clips.last()) {
+                (Some(g), Some(&(_, clip))) => g.intersect(clip),
+                (g, _) => g,
+            };
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushFilter { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = grown.map_or(e.rect(), Extent::rect);
+            }
+            self.items.push(DisplayItem::PopFilter);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
         // The extent the group adds to the parent scope.
         let matrix = match self.items.get_mut(idx) {
             Some(DisplayItem::PushLayer { bounds, .. }) => {
@@ -732,20 +797,45 @@ enum Work<'a> {
     Outline(DisplayItem),
     PopLayer,
     PopTransform,
+    PopFilter,
     PopClip,
 }
 
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
-/// `transform` other than `none` (CSS Transforms 1 §3).
+/// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
+/// (Filter Effects 1 §2).
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
+        || !b.style.filter.is_empty()
         || matches!(
             b.style.position,
             lode_css::Position::Sticky | lode_css::Position::Fixed
         )
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+}
+
+/// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
+fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
+    b.style
+        .filter
+        .iter()
+        .map(|f| match *f {
+            FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color,
+            } => FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: Some(color.unwrap_or(b.style.color)),
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether `b` paints in the z-order steps of its stacking context instead of in the flow:
@@ -852,6 +942,10 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
 /// own coordinates and are tested only against clips opened inside the group; the group's
 /// transformed bounds are tested against the outer clips. Inline (non-replaced) elements are
 /// not transformable and ignore `transform`; `inline-block` boxes are.
+/// A box whose `filter` is not `none` is wrapped in `PushFilter`/`PopFilter` around everything
+/// its stacking context paints, inside the transform group and the opacity layer; its bounds are
+/// the content's grown by the blur reach, and the group is dropped when that is wholly outside the
+/// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     build_lists(tree, false).0
@@ -905,6 +999,12 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if let Some(m) = matrix {
                     out.push_transform(m.to_f32());
                     stack.push(Work::PopTransform);
+                }
+                // The filter is innermost: it runs in the box's own coordinates, before the
+                // transform moves the result and the opacity fades it (Filter Effects 1 §2).
+                if !b.style.filter.is_empty() {
+                    out.push_filter(resolved_filters(b));
+                    stack.push(Work::PopFilter);
                 }
                 paint_head(&mut out, &mut stack, b);
                 let mut entries = collect_entries(b);
@@ -973,7 +1073,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 };
                 out.push(item, extent);
             }
-            Work::PopLayer | Work::PopTransform => out.pop_group(),
+            Work::PopLayer | Work::PopTransform | Work::PopFilter => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
     }
@@ -2002,8 +2102,11 @@ struct Surface {
     ox: i32,
     oy: i32,
     opacity: f32,
-    /// Set for the surface of a transform group.
+    /// Set for the surface of a transform or filter group.
     composite: Option<Composite>,
+    /// Set for the surface of a filter group: the chain to run before compositing, and the
+    /// device px per CSS px it runs at.
+    filter: Option<(Vec<FilterFunction>, f32)>,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -2122,6 +2225,7 @@ impl LayerStack {
                 oy: y0,
                 opacity,
                 composite: None,
+                filter: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2232,6 +2336,90 @@ impl LayerStack {
                 clip,
                 view,
             }),
+            filter: None,
+        });
+        self.groups.push(Group::Layer);
+        Some(rect)
+    }
+
+    /// Opens a filter group: allocates its surface (the group's bounds limited to the part that
+    /// can reach the visible region once the chain has spread it) and returns the surface's
+    /// device rectangle, or `None` when the group paints nothing (and opens a skipping group).
+    /// `view` is the visible region to restore on close.
+    #[allow(clippy::too_many_arguments)]
+    fn push_filter(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        filters: &[FilterFunction],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+        view: [f32; 4],
+    ) -> Option<IRect> {
+        if self.skipping > 0 {
+            return self.skip();
+        }
+        if ![bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return self.skip();
+        }
+        // What the group can paint onto: the surface below, inside the clip.
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        // To produce those pixels the chain reads the source this much beyond them (the
+        // reverse of how far it spreads the source), plus a pixel for rounding.
+        let [gl, gt, gr, gb] = filter_growth(filters).map(|g| (g * scale).ceil() as i32 + 1);
+        let (need_x0, need_y0) = (px0.saturating_sub(gr), py0.saturating_sub(gb));
+        let (need_x1, need_y1) = (px1.saturating_add(gl), py1.saturating_add(gt));
+        let (sx, sy) = (f64::from(scroll.0), f64::from(scroll.1));
+        let k = f64::from(scale);
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        let dx = |v: f32| (f64::from(v) - sx) * k;
+        let dy = |v: f32| (f64::from(v) - sy) * k;
+        let rect = IRect {
+            x0: snap(dx(bounds.x).floor()).max(need_x0),
+            y0: snap(dy(bounds.y).floor()).max(need_y0),
+            x1: snap(dx(bounds.x + bounds.width).ceil()).min(need_x1),
+            y1: snap(dy(bounds.y + bounds.height).ceil()).min(need_y1),
+        };
+        if px1 <= px0 || py1 <= py0 || rect.is_empty() {
+            return self.skip();
+        }
+        let (w, h) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_FILTER_PIXELS
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            return self.skip();
+        };
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: rect.x0,
+            oy: rect.y0,
+            opacity: 1.0,
+            composite: Some(Composite {
+                matrix: transform::Matrix::scale(1.0, 1.0),
+                aligned: true,
+                clip,
+                view,
+            }),
+            filter: Some((filters.to_vec(), scale)),
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2263,7 +2451,10 @@ impl LayerStack {
                 true
             }
             Some(Group::Layer) => {
-                if let Some(layer) = self.surfaces.pop() {
+                if let Some(mut layer) = self.surfaces.pop() {
+                    if let Some((filters, scale)) = layer.filter.take() {
+                        filter::apply(&mut layer.pm, &filters, scale);
+                    }
                     self.live_pixels = self
                         .live_pixels
                         .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
@@ -3328,6 +3519,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopLayer
         | DisplayItem::PushTransform { .. }
         | DisplayItem::PopTransform
+        | DisplayItem::PushFilter { .. }
+        | DisplayItem::PopFilter
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -3392,7 +3585,14 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
-            DisplayItem::PopTransform if depth > 0 => {
+            DisplayItem::PushFilter { bounds, .. } => {
+                if depth == 0 {
+                    start = i;
+                    extent = (bounds.y, bounds.y + bounds.height);
+                }
+                depth += 1;
+            }
+            DisplayItem::PopTransform | DisplayItem::PopFilter if depth > 0 => {
                 depth -= 1;
                 if depth == 0 {
                     out.push(TransformGroup {
@@ -3630,7 +3830,7 @@ fn rasterize_inner(
                 layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
                 continue;
             }
-            DisplayItem::PopLayer | DisplayItem::PopTransform => {
+            DisplayItem::PopLayer | DisplayItem::PopTransform | DisplayItem::PopFilter => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
                 clips.close_to(layers.surfaces.len());
@@ -3647,6 +3847,21 @@ fn rasterize_inner(
                 {
                     // Inside the group, document px map to the surface unchanged: only what
                     // lands on the surface can be seen.
+                    vx0 = r.x0 as f32 / scale + sx;
+                    vy0 = r.y0 as f32 / scale + sy;
+                    vx1 = r.x1 as f32 / scale + sx;
+                    vy1 = r.y1 as f32 / scale + sy;
+                }
+                continue;
+            }
+            DisplayItem::PushFilter { bounds, filters } => {
+                let clip = clips.current(layers.surfaces.len());
+                let view = [vx0, vy0, vx1, vy1];
+                if let Some(r) =
+                    layers.push_filter(&pm, *bounds, filters, scale, (sx, sy), clip, view)
+                {
+                    // Inside the group the visible region is the surface: content outside the
+                    // viewport can still blur into it.
                     vx0 = r.x0 as f32 / scale + sx;
                     vy0 = r.y0 as f32 / scale + sy;
                     vx1 = r.x1 as f32 / scale + sx;
@@ -3694,6 +3909,8 @@ fn rasterize_inner(
             | DisplayItem::PopLayer
             | DisplayItem::PushTransform { .. }
             | DisplayItem::PopTransform
+            | DisplayItem::PushFilter { .. }
+            | DisplayItem::PopFilter
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -4241,6 +4458,8 @@ mod tests {
                 DisplayItem::Gradient { .. } => "gradient".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
+                DisplayItem::PushFilter { .. } => "pushfilter".into(),
+                DisplayItem::PopFilter => "popfilter".into(),
             })
             .collect();
         assert_eq!(
@@ -7543,6 +7762,9 @@ mod border_tests;
 
 #[cfg(test)]
 mod stacking_tests;
+
+#[cfg(test)]
+mod filter_tests;
 
 #[cfg(test)]
 mod shadow_tests;

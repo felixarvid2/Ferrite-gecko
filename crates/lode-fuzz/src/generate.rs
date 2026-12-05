@@ -216,6 +216,8 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "transform:rotate(1deg) scale(1.01);overflow:hidden",
         "transform:matrix(1e30,0,0,1e-30,1e30,0);transform-origin:1e30px -1e30px",
         "transform:skew(89.9deg) translate(50%,-1e9px);opacity:.5",
+        "filter:blur(1e9px) drop-shadow(red 1e9px -1e9px 1e9px) brightness(1e30)",
+        "filter:blur(3px) grayscale(1) hue-rotate(1e30deg);overflow:hidden;opacity:.5",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -462,6 +464,7 @@ const PROPS: &[&str] = &[
     "align-self",
     "transform",
     "transform-origin",
+    "filter",
 ];
 const VALUES: &[&str] = &[
     "red",

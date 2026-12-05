@@ -9,6 +9,7 @@
 mod calc;
 mod cascade;
 mod custom;
+mod filter;
 mod gradient;
 mod media;
 mod parser;
@@ -23,6 +24,7 @@ mod values;
 mod var_tests;
 mod varmap;
 
+pub use filter::MAX_FILTER_FUNCTIONS;
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
@@ -648,6 +650,34 @@ impl TransformOrigin {
     };
 }
 
+/// One computed `filter` function (Filter Effects 1 §5). Amounts are already validated and
+/// clamped by the parser: never negative, and at most 1 for `grayscale`, `sepia`, `invert` and
+/// `opacity`. Lengths are in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FilterFunction {
+    /// Standard deviation of the Gaussian blur; never negative. Not capped here; the painter
+    /// caps it.
+    Blur(f32),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    /// Degrees.
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    /// A blurred, offset, tinted copy of the alpha, painted below the content (no spread).
+    DropShadow {
+        offset_x: f32,
+        offset_y: f32,
+        /// Standard deviation; never negative.
+        blur: f32,
+        /// `None` is `currentcolor`, resolved against the box's own `color` when painting.
+        color: Option<Color>,
+    },
+}
+
 /// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BoxShadow {
@@ -901,6 +931,9 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformFunction>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
+    /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
+    /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
+    pub filter: Vec<FilterFunction>,
     /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
     /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
     /// on elements it is computed but has no effect.
@@ -992,6 +1025,7 @@ impl Default for ComputedStyle {
             overflow_y: Overflow::Visible,
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
+            filter: Vec::new(),
             content: None,
             text_overflow: TextOverflow::Clip,
         }

@@ -332,7 +332,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
+  grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
@@ -398,6 +398,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inside one transform group. It is also the containing block of `absolute` and `fixed` descendants. A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
   box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
   over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers.
+- `filter` (Filter Effects 1): **Implemented** (not inherited). `none | <filter-function>+` with
+  `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`,
+  `saturate()`, `sepia()` and `drop-shadow()`; at most 32 functions per value (more is invalid). Numbers
+  and percentages must not be negative (`grayscale`, `sepia`, `invert`, `opacity` clamp to 1), a missing
+  argument takes the spec default, `blur()` takes a non-negative length (the standard deviation),
+  `drop-shadow()` is `<color>? <length>{2,3}` (no spread; `currentcolor` by default). The `url()` form
+  (SVG filters) is invalid. The colour functions use the Filter Effects §12 matrices in sRGB on
+  unpremultiplied colour; blur is three box passes (as for `box-shadow`). A filtered box is a
+  stacking context and the containing block of `absolute` and `fixed` descendants, and the whole context
+  paints into one offscreen group (opacity outside, then the transform, then the filter innermost, so the
+  filter runs in the box's own coordinates). The group's bounds grow by the blur and drop-shadow reach, so
+  culling, the display index and clips see the blur; clips outside the group apply to the filtered result
+  (content outside a clip can still blur into it). Hit testing is unaffected. **Limits:** blur and
+  drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
+  `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
+  at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its

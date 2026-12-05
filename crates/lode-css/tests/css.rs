@@ -4321,3 +4321,188 @@ fn font_style_oblique_angle_and_skew() {
     assert_eq!(FontStyle::Oblique(f32::NAN).skew(), 0.0);
     assert!(FontStyle::Oblique(f32::INFINITY).skew().is_finite());
 }
+
+// ---------- filter ----------
+
+fn filt(decl: &str) -> Vec<FilterFunction> {
+    one(&format!("filter: {decl}")).filter
+}
+
+#[test]
+fn filter_initial_none_and_not_inherited() {
+    assert!(one("color: red").filter.is_empty());
+    assert!(filt("none").is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "filter: blur(2px)")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "filter: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().filter,
+        vec![FilterFunction::Blur(2.0)]
+    );
+    assert!(st.get(inner).unwrap().filter.is_empty());
+    assert_eq!(st.get(inh).unwrap().filter, vec![FilterFunction::Blur(2.0)]);
+}
+
+#[test]
+fn filter_functions_and_defaults() {
+    use FilterFunction as F;
+    assert_eq!(filt("blur(3px)"), vec![F::Blur(3.0)]);
+    assert_eq!(filt("blur(0)"), vec![F::Blur(0.0)]);
+    assert_eq!(filt("blur()"), vec![F::Blur(0.0)]);
+    assert_eq!(filt("blur(2em)"), vec![F::Blur(32.0)]);
+    assert_eq!(filt("BLUR(1px)"), vec![F::Blur(1.0)]);
+    assert_eq!(filt("brightness(1.5)"), vec![F::Brightness(1.5)]);
+    assert_eq!(filt("brightness(150%)"), vec![F::Brightness(1.5)]);
+    assert_eq!(filt("brightness()"), vec![F::Brightness(1.0)]);
+    assert_eq!(filt("contrast(200%)"), vec![F::Contrast(2.0)]);
+    assert_eq!(filt("contrast()"), vec![F::Contrast(1.0)]);
+    assert_eq!(filt("grayscale()"), vec![F::Grayscale(1.0)]);
+    assert_eq!(filt("grayscale(0.25)"), vec![F::Grayscale(0.25)]);
+    assert_eq!(filt("sepia(50%)"), vec![F::Sepia(0.5)]);
+    assert_eq!(filt("saturate(3)"), vec![F::Saturate(3.0)]);
+    assert_eq!(filt("saturate()"), vec![F::Saturate(1.0)]);
+    assert_eq!(filt("invert()"), vec![F::Invert(1.0)]);
+    assert_eq!(filt("opacity(40%)"), vec![F::Opacity(0.4)]);
+    assert_eq!(filt("opacity()"), vec![F::Opacity(1.0)]);
+    assert_eq!(filt("hue-rotate(90deg)"), vec![F::HueRotate(90.0)]);
+    assert_eq!(filt("hue-rotate(0.25turn)"), vec![F::HueRotate(90.0)]);
+    assert_eq!(filt("hue-rotate(0)"), vec![F::HueRotate(0.0)]);
+    assert_eq!(filt("hue-rotate()"), vec![F::HueRotate(0.0)]);
+    assert_eq!(filt("brightness(calc(1 + 1))"), vec![F::Brightness(2.0)]);
+    assert_eq!(
+        filt("blur(1px) grayscale(1)"),
+        vec![F::Blur(1.0), F::Grayscale(1.0)]
+    );
+}
+
+#[test]
+fn filter_amounts_clamp_to_one_where_the_spec_says() {
+    use FilterFunction as F;
+    assert_eq!(filt("grayscale(5)"), vec![F::Grayscale(1.0)]);
+    assert_eq!(filt("sepia(250%)"), vec![F::Sepia(1.0)]);
+    assert_eq!(filt("invert(2)"), vec![F::Invert(1.0)]);
+    assert_eq!(filt("opacity(3)"), vec![F::Opacity(1.0)]);
+    assert_eq!(filt("brightness(5)"), vec![F::Brightness(5.0)]);
+}
+
+#[test]
+fn filter_drop_shadow_forms() {
+    use FilterFunction as F;
+    let red = Some(Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    });
+    assert_eq!(
+        filt("drop-shadow(2px 3px)"),
+        vec![F::DropShadow {
+            offset_x: 2.0,
+            offset_y: 3.0,
+            blur: 0.0,
+            color: None
+        }]
+    );
+    let with_blur = vec![F::DropShadow {
+        offset_x: 2.0,
+        offset_y: -3.0,
+        blur: 4.0,
+        color: red,
+    }];
+    assert_eq!(filt("drop-shadow(red 2px -3px 4px)"), with_blur);
+    assert_eq!(filt("drop-shadow(2px -3px 4px red)"), with_blur);
+    for bad in [
+        "drop-shadow()",
+        "drop-shadow(red)",
+        "drop-shadow(2px)",
+        "drop-shadow(2px 3px 4px 5px)",
+        "drop-shadow(2px 3px -4px)",
+        "drop-shadow(inset 2px 3px)",
+        "drop-shadow(2px 3px, 4px 5px)",
+        "drop-shadow(red blue 2px 3px)",
+    ] {
+        assert!(filt(bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn filter_invalid_values_keep_the_previous_declaration() {
+    for bad in [
+        "blur(-1px)",
+        "blur(10%)",
+        "blur(1)",
+        "blur(1px 2px)",
+        "blur(1deg)",
+        "brightness(-1)",
+        "brightness(-10%)",
+        "contrast(1px)",
+        "grayscale(-0.1)",
+        "grayscale(1 2)",
+        "grayscale(a)",
+        "hue-rotate(10px)",
+        "hue-rotate(1)",
+        "hue-rotate(1deg 2deg)",
+        "url(#a)",
+        "url(a.svg) blur(1px)",
+        "blur(1px) url(#a)",
+        "blur(1px),blur(1px)",
+        "none blur(1px)",
+        "blur(1px) none",
+        "sharpen(1)",
+        "blur",
+        "blur(1px",
+        "",
+        "1px",
+    ] {
+        let decl = format!("filter: blur(7px); filter: {bad}");
+        assert_eq!(one(&decl).filter, vec![FilterFunction::Blur(7.0)], "{bad}");
+    }
+}
+
+#[test]
+fn filter_function_count_is_capped() {
+    let ok = "blur(1px) ".repeat(MAX_FILTER_FUNCTIONS);
+    assert_eq!(
+        one(&format!("filter: {ok}")).filter.len(),
+        MAX_FILTER_FUNCTIONS
+    );
+    let too_many = "blur(1px) ".repeat(MAX_FILTER_FUNCTIONS + 1);
+    assert!(one(&format!("filter: {too_many}")).filter.is_empty());
+}
+
+#[test]
+fn filter_hostile_numbers_stay_finite() {
+    for decl in [
+        "brightness(1e999)",
+        "contrast(9999999999999999999999999999999999999999999%)",
+        "saturate(1e308)",
+        "blur(1e999px)",
+        "drop-shadow(1e999px -1e999px 1e999px)",
+        "hue-rotate(1e999deg)",
+        "hue-rotate(1e999turn)",
+        "brightness(calc(1e999 * 1e999))",
+    ] {
+        for f in filt(decl) {
+            let vals: Vec<f32> = match f {
+                FilterFunction::DropShadow {
+                    offset_x,
+                    offset_y,
+                    blur,
+                    ..
+                } => vec![offset_x, offset_y, blur],
+                FilterFunction::Blur(v)
+                | FilterFunction::Brightness(v)
+                | FilterFunction::Contrast(v)
+                | FilterFunction::Grayscale(v)
+                | FilterFunction::HueRotate(v)
+                | FilterFunction::Invert(v)
+                | FilterFunction::Opacity(v)
+                | FilterFunction::Saturate(v)
+                | FilterFunction::Sepia(v) => vec![v],
+            };
+            assert!(vals.iter().all(|v| v.is_finite()), "{decl}: {vals:?}");
+        }
+    }
+}
