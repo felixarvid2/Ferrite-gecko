@@ -1,0 +1,359 @@
+# Browser features: what Lodestone supports right now.
+#
+# The progress page (https://felixarvid2.github.io/Lodestone/) renders this file as a table.
+# Keep it in step with docs/ENGINE_ROADMAP.md: whoever implements, extends or removes a feature
+# updates its entry in the same change. Statuses:
+#   supported   - implemented and covered by tests (deviations go in `note`)
+#   partial     - implemented for a documented subset
+#   planned     - not implemented yet, on the roadmap or the agent backlog
+#   unsupported - not implemented and not planned for the current milestone
+# `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
+
+updated = "2026-12-05"
+
+[[category]]
+name = "HTML parsing"
+
+[[category.feature]]
+name = "WHATWG tokenizer"
+status = "supported"
+note = "All states, including script-data escapes and processing instructions; 2231 named character references"
+
+[[category.feature]]
+name = "WHATWG tree construction"
+status = "supported"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; html5lib: 1325 passed, 0 failed"
+
+[[category.feature]]
+name = "`<template>`"
+status = "planned"
+
+[[category.feature]]
+name = "Fragment parsing (`innerHTML`-style)"
+status = "planned"
+
+[[category.feature]]
+name = "SVG and MathML (foreign content)"
+status = "planned"
+note = "`<![CDATA[` is a bogus comment until then"
+
+[[category.feature]]
+name = "Encoding sniffing (`<meta charset>`, BOM)"
+status = "unsupported"
+note = "Input is decoded as UTF-8; invalid bytes become U+FFFD"
+
+[[category]]
+name = "CSS selectors"
+
+[[category.feature]]
+name = "Type, universal, `#id`, `.class`"
+status = "supported"
+demo = "selectors"
+
+[[category.feature]]
+name = "Attribute selectors"
+status = "partial"
+note = "`[attr]`, `[attr=v]` and `[attr~=v]`; not `^=`, `$=`, `*=`, `|=` or the `i` flag"
+demo = "selectors"
+
+[[category.feature]]
+name = "Combinators: descendant, `>`, `+`, `~`"
+status = "supported"
+demo = "selectors"
+
+[[category.feature]]
+name = "Structural pseudo-classes"
+status = "supported"
+note = "`:root`, `:first-child`, `:last-child`, `:only-child`, `*-of-type`, `:nth-child()` and the other `:nth-*()` (an+b)"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:not()`, `:is()`, `:where()`"
+status = "partial"
+note = "Compound-selector arguments; complex selectors inside them are not supported"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:nth-child(An+B of S)`"
+status = "planned"
+
+[[category.feature]]
+name = "`:has()`, `:hover`, `:focus` and other dynamic pseudo-classes"
+status = "unsupported"
+note = "No input handling yet"
+
+[[category.feature]]
+name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
+status = "unsupported"
+
+[[category]]
+name = "CSS cascade and values"
+
+[[category.feature]]
+name = "Cascade: origins, `!important`, specificity, `style` attribute"
+status = "supported"
+
+[[category.feature]]
+name = "`<style>` elements"
+status = "supported"
+
+[[category.feature]]
+name = "`<link rel=stylesheet>` and `@import`"
+status = "unsupported"
+note = "No networking yet (phase 6)"
+
+[[category.feature]]
+name = "`inherit`, `initial`, `unset`"
+status = "supported"
+note = "`revert` and `revert-layer` act as `unset`"
+
+[[category.feature]]
+name = "Custom properties and `var()`"
+status = "supported"
+note = "Fallbacks, cycle detection, `var()` in calc and shorthands; bounded expansion"
+demo = "variables"
+
+[[category.feature]]
+name = "`calc()`, `min()`, `max()`, `clamp()`"
+status = "partial"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; no constants or calc in non-length properties"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Units: `px`, `em`, `rem`, `%`, `pt`, `vw`, `vh`, `vmin`, `vmax`"
+status = "supported"
+demo = "variables"
+
+[[category.feature]]
+name = "Units: `ch`, `ex`"
+status = "partial"
+note = "Computed as 0.5em (the CSS fallback)"
+
+[[category.feature]]
+name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
+status = "supported"
+
+[[category.feature]]
+name = "`@media` queries"
+status = "partial"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; no color or resolution features"
+demo = "variables"
+
+[[category.feature]]
+name = "`@supports`"
+status = "planned"
+
+[[category.feature]]
+name = "`@font-face`, `@property`, `@layer`, `@container`"
+status = "unsupported"
+
+[[category]]
+name = "Box model and layout"
+
+[[category.feature]]
+name = "Block layout with margin collapsing"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Margin, padding, border widths"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "`width`, `height`, `min-*`, `max-*`, `box-sizing`"
+status = "supported"
+note = "For block boxes"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Inline layout and line breaking (UAX #14)"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "`display: inline-block`"
+status = "supported"
+note = "Shrink-to-fit width, baseline alignment"
+demo = "inline-block"
+
+[[category.feature]]
+name = "Inline elements' own background, border and padding"
+status = "planned"
+
+[[category.feature]]
+name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
+status = "supported"
+note = "disc, circle, square, decimal, roman, alpha; outside position only; no `list-style-image`"
+demo = "lists"
+
+[[category.feature]]
+name = "`position: relative`"
+status = "supported"
+note = "A relatively positioned `inline-block` itself is not offset"
+demo = "effects"
+
+[[category.feature]]
+name = "`position: absolute`, `fixed`, `sticky`"
+status = "planned"
+note = "They compute to `static` for now"
+
+[[category.feature]]
+name = "`z-index` and stacking contexts"
+status = "planned"
+
+[[category.feature]]
+name = "`overflow: hidden`"
+status = "partial"
+note = "Rectangular clip to the padding box; `scroll`/`auto` clip like `hidden`; no `overflow-x`/`-y`"
+demo = "effects"
+
+[[category.feature]]
+name = "Floats and `clear`"
+status = "planned"
+
+[[category.feature]]
+name = "`vertical-align`"
+status = "planned"
+note = "Only `baseline` today"
+
+[[category.feature]]
+name = "Flexbox"
+status = "unsupported"
+note = "`display: flex` computes as `block`"
+
+[[category.feature]]
+name = "Grid"
+status = "unsupported"
+note = "`display: grid` computes as `block`"
+
+[[category.feature]]
+name = "Tables (CSS table layout)"
+status = "unsupported"
+note = "Parsed into the DOM correctly, but laid out as blocks"
+
+[[category]]
+name = "Text and fonts"
+
+[[category.feature]]
+name = "Shaping (HarfBuzz-compatible, harfrust)"
+status = "supported"
+
+[[category.feature]]
+name = "Bundled fonts: DejaVu Sans, Sans Bold, Serif, Sans Mono"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
+status = "supported"
+note = "Families map to serif, sans-serif and monospace"
+demo = "text"
+
+[[category.feature]]
+name = "Italic and system fonts"
+status = "unsupported"
+note = "No italic face is bundled; no system font discovery"
+
+[[category.feature]]
+name = "`text-align`"
+status = "partial"
+note = "left, right, center; `justify` computes as left"
+demo = "text"
+
+[[category.feature]]
+name = "`white-space`"
+status = "partial"
+note = "`normal`, `pre`, `nowrap`; `pre-wrap` acts as `pre`, `pre-line` as `normal`"
+demo = "text"
+
+[[category.feature]]
+name = "`text-transform`, `letter-spacing`, `text-indent`"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "`text-decoration` (underline, overline, line-through, color)"
+status = "supported"
+note = "Styles other than solid are painted solid"
+demo = "text"
+
+[[category.feature]]
+name = "Bidirectional text (RTL)"
+status = "unsupported"
+
+[[category]]
+name = "Painting"
+
+[[category.feature]]
+name = "Background colors and solid borders (per-side colors)"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Dashed, dotted and double borders"
+status = "planned"
+note = "Painted solid today"
+
+[[category.feature]]
+name = "`border-radius`"
+status = "supported"
+note = "Children are not clipped to the rounded shape"
+demo = "effects"
+
+[[category.feature]]
+name = "`opacity` (group compositing)"
+status = "supported"
+demo = "effects"
+
+[[category.feature]]
+name = "`box-shadow`, `outline`, gradients"
+status = "planned"
+
+[[category.feature]]
+name = "Images (`<img>`, background images)"
+status = "unsupported"
+note = "Needs resource loading (phase 6)"
+
+[[category.feature]]
+name = "CPU rendering (tiny-skia) and PNG output"
+status = "supported"
+
+[[category.feature]]
+name = "GPU rendering (wgpu)"
+status = "planned"
+
+[[category]]
+name = "Browser platform"
+
+[[category.feature]]
+name = "Local files (`file:`) and in-memory HTML"
+status = "supported"
+
+[[category.feature]]
+name = "History: back, forward, reload"
+status = "supported"
+
+[[category.feature]]
+name = "Networking (HTTP/HTTPS)"
+status = "planned"
+note = "Phase 6"
+
+[[category.feature]]
+name = "Mouse and keyboard input, hit testing, links"
+status = "planned"
+note = "Phase 6"
+
+[[category.feature]]
+name = "Scrolling"
+status = "partial"
+note = "Vertical page scrolling (wheel events in the API and the shell window); no scrollbars, horizontal scrolling or scrolling containers"
+
+[[category.feature]]
+name = "JavaScript"
+status = "planned"
+note = "Phase 7 (Boa evaluation, DOM bindings)"
+
+[[category.feature]]
+name = "Forms and form controls"
+status = "unsupported"

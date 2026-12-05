@@ -64,7 +64,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Template and fragment parsing: **Planned**, not in M1
 - Scripting, SVG, MathML: not planned for M1
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
-- Named character references: about 190 of the 2231 defined by the standard
+- Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 42 hand-written
   cases in `crates/lode-html/tests/conformance/`. Result: 1325 passed, 0 failed, 546 skipped. **Done**.
