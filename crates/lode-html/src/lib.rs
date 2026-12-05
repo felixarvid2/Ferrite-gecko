@@ -12,9 +12,10 @@
 //!   table, longest match) with the legacy no-semicolon forms and the
 //!   attribute-value exception.
 //! * Tree construction per the current WHATWG spec for HTML content: all
-//!   insertion modes except "in template" (initial through after after
-//!   frameset, including the table modes, in head noscript and the frameset
-//!   modes with the frameset-ok flag), the list of active formatting elements
+//!   insertion modes (initial through after after frameset, including the
+//!   table modes, "in template", in head noscript and the frameset modes with
+//!   the frameset-ok flag), the stack of template insertion modes and a
+//!   template contents fragment, the list of active formatting elements
 //!   (markers, Noah's Ark clause, reconstruction), the adoption agency
 //!   algorithm, foster parenting with text merging, quirks-mode detection
 //!   from the DOCTYPE, ruby implied end tags and the current `select` parsing
@@ -25,16 +26,18 @@
 //!   after parsing.
 //!
 //! # Not supported (yet)
-//! * `template` contents and the "in template" mode: a `template` element's
-//!   children are parsed in body mode and appended to it directly.
 //! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
 //!   elements), fragment parsing, encoding sniffing.
+//! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
+//!   the arena, the template element's only child, rather than a fragment with
+//!   its own owner document.
 //!
 //! # Robustness
 //! Parsing never panics and does bounded work: the stack of open elements is
 //! capped at [`MAX_OPEN_ELEMENTS`] (further elements are appended to the
 //! current node without being pushed; table structure elements may exceed it
-//! by a few entries), the list of active formatting elements holds at most
+//! by a few entries), the stack of template insertion modes holds at most one
+//! entry per open template, the list of active formatting elements holds at most
 //! [`MAX_ACTIVE_FORMATTING`] elements (so reconstruction creates a bounded
 //! number of elements per token), the adoption agency algorithm keeps the
 //! spec's 8/3 loop limits, at most 512 attributes are kept per tag, and at

@@ -119,6 +119,10 @@ pub enum NodeData {
         target: String,
         data: String,
     },
+    /// The contents of a `template` element: a separate fragment that holds
+    /// the template's children (WHATWG HTML "template contents"). It is the
+    /// only child of its `template` element.
+    TemplateContents,
 }
 
 /// A node and its tree links.
@@ -283,6 +287,30 @@ impl Document {
             target: target.into(),
             data: data.into(),
         })
+    }
+
+    /// Creates a detached template contents node.
+    pub fn create_template_contents(&mut self) -> NodeId {
+        self.push(NodeData::TemplateContents)
+    }
+
+    /// The template contents node of the `template` element `template`, if any.
+    /// It is the element's first child; it is created with the element itself.
+    pub fn template_contents(&self, template: NodeId) -> Option<NodeId> {
+        let first = self.node(template).first_child?;
+        match self.data(first) {
+            NodeData::TemplateContents => Some(first),
+            _ => None,
+        }
+    }
+
+    /// Whether `id` is a template contents node or is inside one. Those nodes
+    /// are not part of the document in the HTML sense: they are never
+    /// rendered, and their `title` and `style` elements do not affect it.
+    pub fn in_template_contents(&self, id: NodeId) -> bool {
+        std::iter::once(id)
+            .chain(self.ancestors(id))
+            .any(|n| matches!(self.data(n), NodeData::TemplateContents))
     }
 
     /// Creates a detached doctype node.
@@ -464,12 +492,13 @@ impl Document {
         self.child_element(self.document_element()?, "body")
     }
 
-    /// The document title: text of the first `<title>` element, with whitespace
-    /// collapsed and trimmed, as the HTML standard specifies.
+    /// The document title: text of the first `<title>` element that is not
+    /// inside template contents, with whitespace collapsed and trimmed, as the
+    /// HTML standard specifies.
     pub fn title(&self) -> Option<String> {
         let t = self
             .descendants(self.root())
-            .find(|&n| self.is_element(n, "title"))?;
+            .find(|&n| self.is_element(n, "title") && !self.in_template_contents(n))?;
         Some(
             self.text_content(t)
                 .split_ascii_whitespace()
@@ -574,6 +603,7 @@ mod tests {
             }
             NodeData::Document => "#document".into(),
             NodeData::Doctype { name, .. } => format!("<!DOCTYPE {name}>"),
+            NodeData::TemplateContents => "#content".into(),
         })
         .collect()
     }
@@ -685,6 +715,40 @@ mod tests {
         d.append_child(html, t).unwrap();
         d.append_text(t, "  Hello \n  Lodestone ");
         assert_eq!(d.title().as_deref(), Some("Hello Lodestone"));
+    }
+
+    #[test]
+    fn template_contents_are_a_separate_fragment() {
+        let mut d = Document::new();
+        let html = el(&mut d, "html");
+        let t = el(&mut d, "template");
+        d.append_child(d.root(), html).unwrap();
+        d.append_child(html, t).unwrap();
+        let contents = d.create_template_contents();
+        d.append_child(t, contents).unwrap();
+        assert_eq!(d.template_contents(t), Some(contents));
+        assert_eq!(d.template_contents(html), None, "not a template");
+        let p = el(&mut d, "p");
+        d.append_child(contents, p).unwrap();
+        assert_eq!(
+            d.template_contents(t),
+            Some(contents),
+            "still the first child"
+        );
+        assert_eq!(names(&d, d.children(t)), ["#content"]);
+        assert_eq!(names(&d, d.descendants(t)), ["template", "#content", "p"]);
+        assert!(d.in_template_contents(p));
+        assert!(d.in_template_contents(contents));
+        assert!(!d.in_template_contents(t));
+        // A title inside template contents is not the document title.
+        let title = el(&mut d, "title");
+        d.append_child(contents, title).unwrap();
+        d.append_text(title, "inside");
+        assert_eq!(d.title(), None);
+        let outer = el(&mut d, "title");
+        d.append_child(html, outer).unwrap();
+        d.append_text(outer, "outside");
+        assert_eq!(d.title().as_deref(), Some("outside"));
     }
 
     #[test]

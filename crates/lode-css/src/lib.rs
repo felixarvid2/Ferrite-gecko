@@ -657,11 +657,12 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 }
 
 /// Author stylesheets from the document's `<style>` elements, in tree order.
+/// `<style>` elements inside template contents are inert and are skipped.
 ///
 /// `<link rel=stylesheet>` is not supported (there is no network layer yet).
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
     doc.descendants(doc.root())
-        .filter(|&n| doc.is_element(n, "style"))
+        .filter(|&n| doc.is_element(n, "style") && !doc.in_template_contents(n))
         .map(|n| parse_stylesheet(&doc.text_content(n), Origin::Author))
         .collect()
 }

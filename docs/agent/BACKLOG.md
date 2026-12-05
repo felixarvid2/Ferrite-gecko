@@ -23,8 +23,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `parse_with_options`; `noscript` is raw text in head and in body when set, "in head noscript"
   only when not set; the 8 `#script-on` cases and 4 new hand-written cases pass, `BASELINE` is
   1337, plus 2 robustness tests for the new path.
-- [ ] `template`: template contents as a separate document fragment, the "in template" insertion
+- [x] `template`: template contents as a separate document fragment, the "in template" insertion
   mode and the template stack. Run the html5lib cases with `<template>` and raise `BASELINE`.
+  Done: `NodeData::TemplateContents` (the template's only child, printed as `content` by the
+  html5lib dump), the stack of template insertion modes, the "in template" mode, foster parenting
+  and node insertion into the contents, and `</template>` closing the innermost template; style
+  sheets and the document title ignore template contents. `template.dat` (121) and tests18 #15 pass:
+  `BASELINE` is 1457, 0 failed, 418 skipped.
 - [ ] Fragment parsing algorithm (`parse_fragment(context, html)`): run the
   `#document-fragment` html5lib cases and raise `BASELINE`.
 - [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,

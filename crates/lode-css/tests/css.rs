@@ -477,6 +477,19 @@ fn author_stylesheets_in_tree_order() {
     assert_eq!(styled(&d).get(p).unwrap().color, Color::rgb(2, 2, 2));
 }
 
+#[test]
+fn style_inside_template_contents_is_inert() {
+    let (mut d, _, head, body) = skeleton("p { color: #010101 }");
+    let t = el(&mut d, head, "template", &[]);
+    let contents = d.create_template_contents();
+    d.append_child(t, contents).unwrap();
+    let inert = el(&mut d, contents, "style", &[]);
+    d.append_text(inert, "p { color: #ff0000 }");
+    let p = el(&mut d, body, "p", &[]);
+    assert_eq!(author_stylesheets(&d).len(), 1);
+    assert_eq!(styled(&d).get(p).unwrap().color, Color::rgb(1, 1, 1));
+}
+
 // ---------- inheritance & keywords ----------
 
 #[test]
