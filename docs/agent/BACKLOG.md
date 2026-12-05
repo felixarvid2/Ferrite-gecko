@@ -85,8 +85,11 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   2^27-pixel budget; inline opacity is applied per text fragment (documented deviation).
 - [x] `border-radius` (rounded backgrounds and solid borders). Done: all longhands and the shorthand,
   §5.5 overlap scaling, calc; children are not clipped to the rounded shape.
-- [ ] Spatial index for display-list culling, so render cost scales with the visible items. Include
-  a benchmark-style test.
+- [x] Spatial index for display-list culling, so render cost scales with the visible items. Include
+  a benchmark-style test. Done: `lode_paint::DisplayIndex` (y-interval tree, O(n) memory) and
+  `rasterize_viewport_indexed`; `lodestone` keeps one index per page. Push/pop items are always
+  visited, so nesting is unchanged; output is pixel-identical to the linear path (tests), and a
+  200 000-item test asserts a viewport query inspects under 200 nodes.
 
 ## Docs and quality
 

@@ -199,8 +199,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `overflow-x`/`overflow-y` are not supported; `scroll` and `auto` clip like `hidden`
   (no scrolling or scrollbars).
-- Render culls and translates the display list per frame. The cost is still linear in the number
-  of display items; a spatial index is a follow-up.
+- Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
+  interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
+  leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
+  visited (they are cheap and keep nesting identical), as are items with NaN extents, so the
+  remaining per-frame cost is linear only in the number of push/pop items. Output is
+  pixel-identical to the unindexed `rasterize_viewport`.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**

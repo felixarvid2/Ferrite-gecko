@@ -1357,13 +1357,164 @@ fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
     !(a1 < v0 || a0 > v1)
 }
 
+/// Vertical spatial index over a [`DisplayList`], built once per list with [`DisplayIndex::build`]
+/// and used by [`rasterize_viewport_indexed`] so that a frame only visits the leaf items whose
+/// vertical extent can reach the viewport.
+///
+/// Leaf items (everything except the layer and clip push/pop items) are stored in an implicit,
+/// balanced interval tree over an array sorted by top edge, each node carrying the largest bottom
+/// edge of its subtree. A query costs `O(log n + k)` for `k` hits and the index takes `O(n)`
+/// memory (four words per bounded item, no per-pixel or per-bucket structures), whatever the
+/// coordinates are. Items whose extent is NaN are kept in an always-visible list, and so are all
+/// push/pop items (they are cheap and keep every subset of the list balanced and identically
+/// nested). The vertical extents are exactly the ones the rasterizer culls against, so the
+/// painted output is identical to the unindexed path.
+#[derive(Clone, Debug, Default)]
+pub struct DisplayIndex {
+    item_count: usize,
+    /// Push/pop items and unbounded leaves (always returned), ascending.
+    always: Vec<u32>,
+    /// Tree entries sorted by `top`.
+    top: Vec<f32>,
+    bottom: Vec<f32>,
+    item: Vec<u32>,
+    /// For the node at `i`, the largest `bottom` in its subtree.
+    max_bottom: Vec<f32>,
+}
+
+/// Result of [`DisplayIndex::query`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexQuery {
+    /// Indices into `DisplayList::items`, ascending (paint order): every push/pop item, every
+    /// unbounded leaf and every leaf whose vertical extent can reach the queried span.
+    pub items: Vec<u32>,
+    /// Index nodes inspected by the query (a measure of its cost).
+    pub visited: usize,
+}
+
+/// The vertical extent `[top, bottom]` the rasterizer culls `item` against; `None` for push/pop
+/// items. A NaN bound means "unbounded".
+fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
+    match item {
+        DisplayItem::PushLayer { .. }
+        | DisplayItem::PopLayer
+        | DisplayItem::PushClip { .. }
+        | DisplayItem::PopClip => None,
+        DisplayItem::SolidRect { rect, .. }
+        | DisplayItem::Decoration { rect, .. }
+        | DisplayItem::Border { rect, .. }
+        | DisplayItem::RoundedRect { rect, .. }
+        | DisplayItem::RoundedBorder { rect, .. }
+        | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        DisplayItem::Text {
+            origin, font_size, ..
+        } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+    }
+}
+
+impl DisplayIndex {
+    /// Builds the index in `O(n log n)` time and `O(n)` memory.
+    pub fn build(list: &DisplayList) -> DisplayIndex {
+        let mut always = Vec::new();
+        let mut entries: Vec<(f32, f32, u32)> = Vec::new();
+        for (i, item) in list.items.iter().enumerate() {
+            let i = i as u32;
+            match vertical_extent(item) {
+                Some((t, b)) if !t.is_nan() && !b.is_nan() => entries.push((t, b, i)),
+                _ => always.push(i),
+            }
+        }
+        entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        let n = entries.len();
+        let mut index = DisplayIndex {
+            item_count: list.items.len(),
+            always,
+            top: entries.iter().map(|e| e.0).collect(),
+            bottom: entries.iter().map(|e| e.1).collect(),
+            item: entries.iter().map(|e| e.2).collect(),
+            max_bottom: vec![f32::NEG_INFINITY; n],
+        };
+        index.fill_max(0, n);
+        index
+    }
+
+    fn fill_max(&mut self, lo: usize, hi: usize) -> f32 {
+        if lo >= hi {
+            return f32::NEG_INFINITY;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let m = self.bottom[mid]
+            .max(self.fill_max(lo, mid))
+            .max(self.fill_max(mid + 1, hi));
+        self.max_bottom[mid] = m;
+        m
+    }
+
+    /// Number of display items the index was built for.
+    pub fn item_count(&self) -> usize {
+        self.item_count
+    }
+
+    /// The items to visit for a viewport spanning `[y0, y1]` in document px, in paint order.
+    /// A NaN bound selects everything.
+    pub fn query(&self, y0: f32, y1: f32) -> IndexQuery {
+        let mut hits = Vec::new();
+        let mut visited = 0;
+        if y0.is_nan() || y1.is_nan() {
+            hits.extend(self.item.iter().copied());
+        } else {
+            self.walk(0, self.top.len(), y0, y1, &mut hits, &mut visited);
+        }
+        hits.sort_unstable();
+        let mut items = Vec::with_capacity(hits.len() + self.always.len());
+        let (mut a, mut b) = (0, 0);
+        while a < hits.len() || b < self.always.len() {
+            if b >= self.always.len() || (a < hits.len() && hits[a] < self.always[b]) {
+                items.push(hits[a]);
+                a += 1;
+            } else {
+                items.push(self.always[b]);
+                b += 1;
+            }
+        }
+        IndexQuery { items, visited }
+    }
+
+    fn walk(
+        &self,
+        lo: usize,
+        hi: usize,
+        y0: f32,
+        y1: f32,
+        out: &mut Vec<u32>,
+        visited: &mut usize,
+    ) {
+        if lo >= hi {
+            return;
+        }
+        let mid = lo + (hi - lo) / 2;
+        *visited += 1;
+        if self.max_bottom[mid] < y0 {
+            return;
+        }
+        self.walk(lo, mid, y0, y1, out, visited);
+        if self.top[mid] > y1 {
+            return;
+        }
+        if self.bottom[mid] >= y0 {
+            out.push(self.item[mid]);
+        }
+        self.walk(mid + 1, hi, y0, y1, out, visited);
+    }
+}
+
 /// Rasterizes the document region whose top-left is `scroll` (CSS px) into a
 /// `width` x `height` device-pixel image; `scale` = device pixels per CSS px.
 ///
 /// The scroll is applied as a translation in the transform, so the display
 /// list is never copied, and items that cannot intersect the visible region
-/// are skipped (still O(items) per call; a spatial index is a follow-up for
-/// very long documents).
+/// are skipped. This call visits every item (O(items)); for repeated frames of a long
+/// document use [`rasterize_viewport_indexed`] with a [`DisplayIndex`].
 ///
 /// The frame is always fully opaque: the canvas starts opaque white and
 /// `list.background` is composited over it (source-over).
@@ -1373,6 +1524,34 @@ fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
 /// Output is deterministic (CPU only, no threading).
 pub fn rasterize_viewport(
     list: &DisplayList,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> Image {
+    rasterize_inner(list, None, fonts, width, height, scale, scroll)
+}
+
+/// [`rasterize_viewport`] using a prebuilt [`DisplayIndex`] of `list`, so the cost scales with the
+/// visible items. The image is byte-identical to the unindexed call. An index built for a list
+/// with a different item count is ignored (the whole list is visited).
+pub fn rasterize_viewport_indexed(
+    list: &DisplayList,
+    index: &DisplayIndex,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> Image {
+    let index = (index.item_count() == list.items.len()).then_some(index);
+    rasterize_inner(list, index, fonts, width, height, scale, scroll)
+}
+
+fn rasterize_inner(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
     fonts: &lode_text::FontContext,
     width: u32,
     height: u32,
@@ -1420,7 +1599,12 @@ pub fn rasterize_viewport(
     let mut layers = LayerStack::default();
     let mut clips = ClipStack::default();
 
-    for item in &list.items {
+    let visible = index.map(|ix| ix.query(vy0, vy1).items);
+    let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
+        Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
+        None => Box::new(list.items.iter()),
+    };
+    for item in items {
         match item {
             DisplayItem::PushLayer { bounds, opacity } => {
                 let clip = clips.current(layers.surfaces.len());
@@ -3949,5 +4133,201 @@ mod tests {
         // The marker sits outside the item's padding box, so the clip hides it.
         let l = build_display_list(&tree(root));
         assert!(l.items.is_empty(), "{:?}", l.items);
+    }
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use lode_text::{Family, FontContext, FontQuery};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    fn solid(x: f32, y: f32, w: f32, h: f32, c: Color) -> DisplayItem {
+        DisplayItem::SolidRect {
+            rect: rect(x, y, w, h),
+            color: c,
+        }
+    }
+
+    fn list(items: Vec<DisplayItem>) -> DisplayList {
+        DisplayList {
+            background: Color::WHITE,
+            items,
+        }
+    }
+
+    fn text(f: &FontContext, x: f32, y: f32, size: f32, s: &str) -> DisplayItem {
+        let font = f.select(&FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        });
+        DisplayItem::Text {
+            origin: Point { x, y },
+            font,
+            font_size: size,
+            color: Color::BLACK,
+            glyphs: f.shape(font, size, s).glyphs,
+        }
+    }
+
+    /// Renders with and without the index and requires identical images.
+    fn assert_same(l: &DisplayList, f: &FontContext, w: u32, h: u32, scale: f32, y: f32) {
+        let ix = DisplayIndex::build(l);
+        let at = Point { x: 0.0, y };
+        let a = rasterize_viewport(l, f, w, h, scale, at);
+        let b = rasterize_viewport_indexed(l, &ix, f, w, h, scale, at);
+        assert!(a == b, "indexed output differs at scroll {y} scale {scale}");
+    }
+
+    fn mixed_list(f: &FontContext) -> DisplayList {
+        let mut items = Vec::new();
+        for i in 0..60 {
+            let y = i as f32 * 25.0;
+            items.push(solid(
+                (i % 7) as f32 * 9.0,
+                y,
+                40.0,
+                18.0,
+                Color::rgb(i as u8 * 4, 90, 200),
+            ));
+            items.push(text(f, 4.0, y + 14.0, 14.0 + (i % 3) as f32 * 10.0, "Hxg"));
+        }
+        // A clip and a layer that start above many viewports and end inside/below them.
+        items.insert(
+            10,
+            DisplayItem::PushClip {
+                rect: rect(10.0, 100.0, 80.0, 900.0),
+            },
+        );
+        items.insert(
+            11,
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 90.0, 200.0, 700.0),
+                opacity: 0.5,
+            },
+        );
+        items.insert(
+            12,
+            DisplayItem::PushClip {
+                rect: rect(20.0, 200.0, 50.0, 300.0),
+            },
+        );
+        items.insert(30, DisplayItem::PopClip);
+        items.insert(40, DisplayItem::PopLayer);
+        items.insert(50, DisplayItem::PopClip);
+        // Items with unbounded extents.
+        items.push(solid(0.0, f32::NAN, 10.0, 10.0, Color::rgb(255, 0, 0)));
+        items.push(solid(0.0, 5.0, 10.0, f32::INFINITY, Color::rgb(0, 255, 0)));
+        items.push(solid(0.0, 1.0e30, 10.0, 10.0, Color::rgb(0, 0, 255)));
+        list(items)
+    }
+
+    #[test]
+    fn indexed_output_is_pixel_identical_to_linear() {
+        let f = FontContext::with_bundled_fonts();
+        let l = mixed_list(&f);
+        // Scrolls include item edges (25-px grid), negative and huge offsets, and fractions.
+        for y in [
+            -50.0, 0.0, 0.5, 17.0, 24.5, 25.0, 99.0, 100.0, 101.0, 333.3, 640.0, 1000.0, 1499.0,
+            1600.0, 5000.0, 1.0e9,
+        ] {
+            assert_same(&l, &f, 120, 160, 1.0, y);
+            assert_same(&l, &f, 90, 100, 2.0, y);
+        }
+        assert_same(&l, &f, 50, 50, f32::NAN, 120.0);
+        let ix = DisplayIndex::build(&l);
+        let _ = ix.query(f32::NAN, 1.0);
+    }
+
+    #[test]
+    fn glyph_overflow_beyond_the_box_is_kept() {
+        let f = FontContext::with_bundled_fonts();
+        // Large glyphs whose ink extends well beyond the baseline-based extent's centre.
+        let l = list(vec![
+            text(&f, 2.0, 120.0, 90.0, "Hg"),
+            text(&f, 2.0, 300.0, 90.0, "Hg"),
+        ]);
+        for y in (0..320).step_by(7) {
+            assert_same(&l, &f, 200, 60, 1.0, y as f32);
+        }
+    }
+
+    #[test]
+    fn query_keeps_stack_items_and_order() {
+        let l = list(vec![
+            DisplayItem::PushClip {
+                rect: rect(0.0, 0.0, 10.0, 10_000.0),
+            },
+            solid(0.0, 0.0, 5.0, 5.0, Color::BLACK),
+            solid(0.0, 5000.0, 5.0, 5.0, Color::BLACK),
+            DisplayItem::PopClip,
+            solid(0.0, f32::NAN, 5.0, 5.0, Color::BLACK),
+            solid(0.0, 4990.0, 5.0, 30.0, Color::BLACK),
+        ]);
+        let ix = DisplayIndex::build(&l);
+        assert_eq!(ix.query(4995.0, 5100.0).items, vec![0, 2, 3, 4, 5]);
+        assert_eq!(ix.query(-10.0, 1.0).items, vec![0, 1, 3, 4]);
+        assert_eq!(ix.query(f32::NAN, 0.0).items, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn mismatched_index_is_ignored() {
+        let f = FontContext::with_bundled_fonts();
+        let a = list(vec![solid(0.0, 0.0, 10.0, 10.0, Color::BLACK)]);
+        let b = list(vec![
+            solid(0.0, 0.0, 10.0, 10.0, Color::BLACK),
+            solid(0.0, 20.0, 10.0, 10.0, Color::BLACK),
+        ]);
+        let ix = DisplayIndex::build(&a);
+        let p = Point { x: 0.0, y: 0.0 };
+        assert!(
+            rasterize_viewport_indexed(&b, &ix, &f, 30, 40, 1.0, p)
+                == rasterize_viewport(&b, &f, 30, 40, 1.0, p)
+        );
+    }
+
+    #[test]
+    fn viewport_query_visits_far_fewer_items_than_the_list_holds() {
+        const N: usize = 200_000;
+        let mut items = Vec::with_capacity(N);
+        // A page-tall background is an outlier that always intersects.
+        items.push(solid(0.0, 0.0, 800.0, N as f32 * 10.0, Color::WHITE));
+        for i in 0..N - 1 {
+            items.push(solid(0.0, i as f32 * 10.0, 100.0, 8.0, Color::BLACK));
+        }
+        let l = list(items);
+        let ix = DisplayIndex::build(&l);
+        assert_eq!(ix.item_count(), N);
+        // Middle of a 2 000 000 px page; a 600 px viewport shows about 60 rows.
+        let q = ix.query(1_000_000.0, 1_000_600.0);
+        assert!(q.items.len() < 100, "{} hits", q.items.len());
+        assert!(q.visited < 200, "{} nodes visited of {N}", q.visited);
+        assert!(q.items.windows(2).all(|w| w[0] < w[1]));
+        // Extreme coordinates neither panic nor grow the index.
+        for (a, b) in [
+            (f32::INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-1.0e38, 1.0e38),
+        ] {
+            let _ = ix.query(a, b);
+        }
+        let f = FontContext::with_bundled_fonts();
+        let at = Point {
+            x: 0.0,
+            y: 1_000_000.0,
+        };
+        assert!(
+            rasterize_viewport_indexed(&l, &ix, &f, 200, 600, 1.0, at)
+                == rasterize_viewport(&l, &f, 200, 600, 1.0, at)
+        );
     }
 }
