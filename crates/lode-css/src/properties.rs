@@ -263,6 +263,13 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-left" => one_side(Side::Left),
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
+        "font" => vec![
+            Prop::FontStyle,
+            Prop::FontWeight,
+            Prop::FontSize,
+            Prop::LineHeight,
+            Prop::FontFamily,
+        ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
         "min-height" => vec![Prop::MinHeight],
@@ -494,6 +501,90 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
         ),
         _ => None,
     }
+}
+
+/// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
+/// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
+/// most once; `normal` stands for any of them. `font-variant` (`small-caps`) and
+/// `font-stretch` are parsed and ignored. System font keywords (`caption`, `menu`, ...) are
+/// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
+/// to their initial values.
+fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+    let mut style = None;
+    let mut weight = None;
+    let (mut variant, mut stretch) = (false, false);
+    let mut normals = 0;
+    let mut i = 0;
+    while let Some(t) = toks.get(i) {
+        if i == 4 {
+            break;
+        }
+        if let Some(k) = kw(t) {
+            match k.as_str() {
+                "normal" => normals += 1,
+                "italic" | "oblique" if style.is_none() => {
+                    style = Some(FontStyle::Italic);
+                }
+                "small-caps" if !variant => variant = true,
+                "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
+                | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded"
+                    if !stretch =>
+                {
+                    stretch = true;
+                }
+                "bold" | "bolder" | "lighter" if weight.is_none() => {
+                    weight = parse_font_weight(t);
+                }
+                _ => break,
+            }
+        } else if weight.is_none()
+            && let Token::Number { .. } = t
+            && let Some(w) = parse_font_weight(t)
+        {
+            weight = Some(w);
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    // `normal` fills any of the four optional slots, but only as many as are left.
+    let set = usize::from(style.is_some()) + usize::from(weight.is_some());
+    if normals + set + usize::from(variant) + usize::from(stretch) > 4 {
+        return None;
+    }
+    // Size and line-height are one component each; a `calc()` spans several tokens.
+    let component_end = |at: usize| match toks.get(at) {
+        Some(Token::Function(_) | Token::LParen) => Some(crate::parser::skip_block(toks, at).0),
+        Some(_) => Some(at + 1),
+        None => None,
+    };
+    let size_end = component_end(i)?;
+    let size = parse_font_size(&toks[i..size_end])?;
+    i = size_end;
+    let mut line_height = LineHeightValue::Normal;
+    if matches!(toks.get(i), Some(Token::Delim('/'))) {
+        let lh_end = component_end(i + 1)?;
+        line_height = parse_line_height(&toks[i + 1..lh_end])?;
+        i = lh_end;
+    }
+    let family = parse_font_family(&toks[i..])?;
+    if toks[i..].is_empty() {
+        return None;
+    }
+    spec(
+        out,
+        Prop::FontStyle,
+        Value::FontStyle(style.unwrap_or(FontStyle::Normal)),
+    );
+    spec(
+        out,
+        Prop::FontWeight,
+        Value::FontWeight(weight.unwrap_or(FontWeightValue::Absolute(400))),
+    );
+    spec(out, Prop::FontSize, Value::FontSize(size));
+    spec(out, Prop::LineHeight, Value::LineHeight(line_height));
+    spec(out, Prop::FontFamily, Value::FontFamily(family));
+    Some(())
 }
 
 const MONO_FAMILIES: &[&str] = &[
@@ -839,6 +930,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
         }
+        "font" => parse_font_shorthand(toks, out)?,
         "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
         "font-weight" => spec(
             out,
