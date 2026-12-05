@@ -12,7 +12,8 @@ use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
 use crate::{
     BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
-    LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
+    LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet, TextDecoration,
+    TextDecorationLine, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -322,6 +323,32 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+
+    s.text_decoration_line = match act(cascaded, Prop::TextDecorationLine) {
+        Act::Inherit => parent.text_decoration_line,
+        Act::Initial => TextDecorationLine::NONE,
+        Act::Value(Value::TextDecorationLine(v)) => *v,
+        Act::Value(_) => TextDecorationLine::NONE,
+    };
+    s.text_decoration_color = match act(cascaded, Prop::TextDecorationColor) {
+        Act::Inherit => parent.text_decoration_color,
+        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(_) => s.color,
+    };
+    s.text_decorations = accumulate_decorations(
+        &parent.text_decorations,
+        TextDecoration {
+            line: s.text_decoration_line,
+            color: s.text_decoration_color,
+        },
+    );
+    s.opacity = match act(cascaded, Prop::Opacity) {
+        Act::Inherit => parent.opacity,
+        Act::Initial => 1.0,
+        Act::Value(Value::Opacity(o)) => clamp_to(*o, 0.0, 1.0),
+        Act::Value(_) => 1.0,
     };
 
     s.line_height = match act(cascaded, Prop::LineHeight) {
