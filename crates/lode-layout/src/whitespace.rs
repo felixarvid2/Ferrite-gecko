@@ -189,7 +189,10 @@ mod tests {
                         white_space: *ws,
                         ..ComputedStyle::default()
                     };
-                    InlineItem::Text { node, style }
+                    InlineItem::Text {
+                        node,
+                        style: Box::new(style),
+                    }
                 }
             })
             .collect()

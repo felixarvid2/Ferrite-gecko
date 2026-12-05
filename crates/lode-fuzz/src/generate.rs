@@ -165,6 +165,24 @@ fn gen_attrs(rng: &mut Rng, out: &mut String) {
     }
 }
 
+/// A processing instruction: valid targets, invalid targets and data that may
+/// close the instruction early. Sometimes left unterminated.
+fn gen_pi(rng: &mut Rng, out: &mut String) {
+    out.push_str("<?");
+    out.push_str(rng.pick(&["target", "_a-b1", "XML", "xml-stylesheet", "a!b", "?", ""]));
+    if rng.chance(80) {
+        out.push(' ');
+        if rng.chance(40) {
+            out.push_str(rng.pick(&["x", "a?b", "a??", "?>", "data ", "??>", "\0"]));
+        } else {
+            gen_text(rng, out);
+        }
+    }
+    if rng.chance(80) {
+        out.push_str("?>");
+    }
+}
+
 /// A random HTML document, roughly up to `max_len` bytes.
 pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
     let mut s = String::new();
@@ -229,17 +247,22 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
                     s.push_str("-->");
                 }
             }
-            91..=93 => s.push_str(rng.pick(&[
-                "<![CDATA[x]]>",
-                "<?php x ?>",
-                "<!",
-                "<",
-                "</",
-                "<>",
-                "</>",
-                "<a",
-                "<a b='",
-            ])),
+            91..=93 => {
+                if rng.chance(40) {
+                    gen_pi(rng, &mut s);
+                } else {
+                    s.push_str(rng.pick(&[
+                        "<![CDATA[x]]>",
+                        "<!",
+                        "<",
+                        "</",
+                        "<>",
+                        "</>",
+                        "<a",
+                        "<a b='",
+                    ]));
+                }
+            }
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }
     }

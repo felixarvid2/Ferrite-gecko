@@ -34,17 +34,20 @@
 
 use std::ops::Range;
 
-use lode_css::{ComputedStyle, LineHeight, TextAlign};
+use lode_css::{ComputedStyle, LineHeight, TextAlign, TextDecoration};
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_margin, resolve_size, size_limits, to_content,
+    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
+    horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, InlineItem};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
-use crate::{AtomicInline, LayoutBox, LineBox, Point, Rect, TextFragment, translate};
+use crate::{
+    AtomicInline, DecorationKind, DecorationLine, LayoutBox, LineBox, Point, Rect, TextFragment,
+    translate,
+};
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -150,7 +153,7 @@ fn layout_atomic<T: TextSystem>(
     let style = &a.node.style;
     let edges = horizontal_edges(style, cbw);
     let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
-    let width = match to_content(style, resolve_size(style.width, Some(cbw)), edges) {
+    let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
         Some(w) => w,
         None => {
             // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.
@@ -231,6 +234,57 @@ impl<T: TextSystem> InlineContext<'_, T> {
             *slot = Some(f);
         }
         f
+    }
+
+    /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
+    fn decoration_lines(
+        &self,
+        decorations: &[TextDecoration],
+        f: ItemFont,
+        baseline: f32,
+    ) -> Vec<DecorationLine> {
+        if decorations.is_empty() {
+            return Vec::new();
+        }
+        let dm = self.text.decoration_metrics(f.font, f.size);
+        let ascent = finite(self.text.metrics(f.font, f.size).ascent);
+        let line = |kind, color, top: f32, thickness: f32| DecorationLine {
+            kind,
+            color,
+            y: finite(top.round()),
+            thickness: finite(thickness.round()).max(1.0),
+        };
+        let mut out = Vec::new();
+        for d in decorations {
+            if d.line.underline {
+                let top = baseline + finite(dm.underline_offset);
+                out.push(line(
+                    DecorationKind::Underline,
+                    d.color,
+                    top,
+                    dm.underline_thickness,
+                ));
+            }
+            if d.line.overline {
+                let top = baseline - ascent;
+                out.push(line(
+                    DecorationKind::Overline,
+                    d.color,
+                    top,
+                    dm.underline_thickness,
+                ));
+            }
+            if d.line.line_through {
+                let top = baseline + finite(dm.strikeout_offset);
+                out.push(line(
+                    DecorationKind::LineThrough,
+                    d.color,
+                    top,
+                    dm.strikeout_thickness,
+                ));
+            }
+        }
+        out
     }
 
     fn layout_paragraph(&mut self, p: &Paragraph) {
@@ -373,6 +427,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 continue;
             };
             let f = self.item_font(item);
+            let decorations = if width > 0.0 {
+                self.decoration_lines(&style.text_decorations, f, baseline)
+            } else {
+                Vec::new()
+            };
             fragments.push(TextFragment {
                 node: *node,
                 text,
@@ -385,6 +444,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 glyphs,
                 width,
+                decorations,
+                opacity: style.opacity.clamp(0.0, 1.0),
             });
             pen = finite(pen + width);
         }

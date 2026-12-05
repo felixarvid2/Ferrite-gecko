@@ -12,9 +12,10 @@
 //! - Block content: the widest outer contribution of the child boxes.
 //! - Outer contributions add padding, border and margins; a definite `width`
 //!   replaces the content measure; `min-width` / `max-width` clamp it;
-//!   `box-sizing` is honoured. The containing block is unknown here, so
-//!   percentage widths act as `auto`, percentage limits are ignored and
-//!   percentage padding and margins count as 0.
+//!   `box-sizing` is honoured. The containing block is unknown here (CSS
+//!   Sizing 3 §5.2.1), so percentage widths (and `calc()` with a percentage)
+//!   act as `auto`, percentage limits are ignored and percentage padding and
+//!   margins resolve against 0.
 //!
 //! Cost: each `inline-block` memoizes its content measure in its
 //! [`AtomicItem`], and boxes that are not atomic are measured only as part of
@@ -26,8 +27,7 @@
 use lode_text::FontId;
 
 use crate::block::{
-    BlockLayout, clamp_size, horizontal_edges, resolve_margin, resolve_size, size_limits,
-    to_content,
+    BlockLayout, clamp_size, content_size, horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::break_cuts;
@@ -63,7 +63,7 @@ fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsi
     let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
         + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
     let limits = size_limits(style, style.min_width, style.max_width, None, edges);
-    let inner = match to_content(style, resolve_size(style.width, None), edges) {
+    let inner = match content_size(style.width, None, edges, style.box_sizing) {
         Some(w) => Intrinsic::new(w, w),
         None => content(),
     };
@@ -146,7 +146,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         if let Some(Some(f)) = self.fonts.get(item) {
             return *f;
         }
-        let f = (self.engine.text.select(&font_query(style)), font_size(style));
+        let f = (
+            self.engine.text.select(&font_query(style)),
+            font_size(style),
+        );
         if let Some(slot) = self.fonts.get_mut(item) {
             *slot = Some(f);
         }
@@ -174,7 +177,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 continue;
             }
             let first = p.runs.partition_point(|r| r.range.end <= lo_part);
-            for run in p.runs[first..].iter().take_while(|r| r.range.start < hi_part) {
+            for run in p.runs[first..]
+                .iter()
+                .take_while(|r| r.range.start < hi_part)
+            {
                 let lo = lo_part.max(run.range.start);
                 let hi = hi_part.min(run.range.end);
                 if lo >= hi {
@@ -188,7 +194,9 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     Some(InlineItem::Text { style, .. }) => {
                         let (font, size) = self.font(run.item, style);
                         let width = match p.text.get(lo..hi) {
-                            Some(slice) => non_negative(self.engine.text.shape(font, size, slice).width),
+                            Some(slice) => {
+                                non_negative(self.engine.text.shape(font, size, slice).width)
+                            }
                             None => 0.0,
                         };
                         (width, width)

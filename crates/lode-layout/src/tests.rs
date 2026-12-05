@@ -4,11 +4,13 @@
 //! `1.2 * size`), and lines may break after spaces.
 
 use lode_css::{
-    Color, ComputedStyle, Display, Edges, LengthPercentage as LP, LengthPercentageAuto as LPA,
-    LineHeight, StyledDocument, TextAlign, WhiteSpace,
+    BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
+    LengthPercentageAuto as LPA, LineHeight, StyledDocument, TextAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
-use lode_text::{BreakOpportunity, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun};
+use lode_text::{
+    BreakOpportunity, DecorationMetrics, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun,
+};
 
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
@@ -24,6 +26,14 @@ impl TextSystem for FakeText {
             ascent: 0.8 * size,
             descent: 0.2 * size,
             line_gap: 0.2 * size,
+        }
+    }
+    fn decoration_metrics(&self, _font: FontId, size: f32) -> DecorationMetrics {
+        DecorationMetrics {
+            underline_offset: 0.15 * size,
+            underline_thickness: 0.1 * size,
+            strikeout_offset: -0.3 * size,
+            strikeout_thickness: 0.1 * size,
         }
     }
     fn shape(&self, _font: FontId, size: f32, text: &str) -> ShapedRun {
@@ -1196,6 +1206,9 @@ fn assert_finite_box(b: &LayoutBox) {
                 assert!(v.is_finite(), "fragment {f:?}");
             }
         }
+        for a in &l.atomics {
+            assert_finite_box(&a.layout);
+        }
     }
     for c in &b.children {
         assert_finite_box(c);
@@ -1495,4 +1508,1127 @@ mod real_fonts {
             assert!(t.document_height.is_finite());
         }
     }
+}
+
+// ---------- min/max sizes and box-sizing ----------
+
+fn lone_div(style: ComputedStyle) -> LayoutBox {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let div = d.el(body, "div", style);
+    get(&d.layout(), div).clone()
+}
+
+fn w(width: LPA, min: LPA, max: LPA) -> ComputedStyle {
+    ComputedStyle {
+        width,
+        min_width: min,
+        max_width: max,
+        ..block()
+    }
+}
+
+fn hh(height: LPA, min: LPA, max: LPA) -> ComputedStyle {
+    ComputedStyle {
+        height,
+        min_height: min,
+        max_height: max,
+        ..block()
+    }
+}
+
+fn centred(style: ComputedStyle) -> ComputedStyle {
+    ComputedStyle {
+        margin: Edges {
+            left: LPA::Auto,
+            right: LPA::Auto,
+            ..Edges::all(LPA::Px(0.0))
+        },
+        ..style
+    }
+}
+
+#[test]
+fn max_width_limits_width_and_min_width_raises_it() {
+    let b = lone_div(w(LPA::Px(500.0), LPA::Auto, LPA::Px(300.0)));
+    assert_eq!(b.dimensions.content.width, 300.0);
+    // Auto width fills 800 but is capped; margin-right absorbs the rest.
+    let b = lone_div(w(LPA::Auto, LPA::Auto, LPA::Px(300.0)));
+    assert_eq!(b.dimensions.content.width, 300.0);
+    assert_eq!(b.dimensions.margin.right, 500.0);
+    let b = lone_div(w(LPA::Px(100.0), LPA::Px(250.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 250.0);
+    let b = lone_div(w(LPA::Auto, LPA::Px(1000.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 1000.0);
+    // Constraints that do not bite leave the width alone.
+    let b = lone_div(w(LPA::Px(100.0), LPA::Px(50.0), LPA::Px(200.0)));
+    assert_eq!(b.dimensions.content.width, 100.0);
+}
+
+#[test]
+fn min_width_beats_max_width() {
+    let b = lone_div(w(LPA::Auto, LPA::Px(400.0), LPA::Px(100.0)));
+    assert_eq!(b.dimensions.content.width, 400.0);
+    let b = lone_div(w(LPA::Px(50.0), LPA::Px(400.0), LPA::Px(100.0)));
+    assert_eq!(b.dimensions.content.width, 400.0);
+}
+
+#[test]
+fn width_percentages_for_min_and_max() {
+    let b = lone_div(w(LPA::Auto, LPA::Auto, LPA::Percent(25.0)));
+    assert_eq!(b.dimensions.content.width, 200.0);
+    let b = lone_div(w(LPA::Px(10.0), LPA::Percent(50.0), LPA::Auto));
+    assert_eq!(b.dimensions.content.width, 400.0);
+}
+
+#[test]
+fn max_width_with_auto_margins_centres() {
+    let b = lone_div(centred(w(LPA::Auto, LPA::Auto, LPA::Px(200.0))));
+    assert_eq!(b.dimensions.content.width, 200.0);
+    assert_eq!(b.dimensions.content.x, 300.0);
+    assert_eq!(b.dimensions.margin.left, 300.0);
+    assert_eq!(b.dimensions.margin.right, 300.0);
+    // An explicit width capped by max-width centres too.
+    let b = lone_div(centred(w(LPA::Px(700.0), LPA::Auto, LPA::Px(400.0))));
+    assert_eq!(b.dimensions.content.x, 200.0);
+}
+
+#[test]
+fn min_and_max_height_clamp_auto_and_specified_heights() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let auto_min = d.el(body, "div", hh(LPA::Auto, LPA::Px(80.0), LPA::Auto));
+    let fixed_max = d.el(body, "div", hh(LPA::Px(100.0), LPA::Auto, LPA::Px(60.0)));
+    let fixed_min = d.el(body, "div", hh(LPA::Px(10.0), LPA::Px(30.0), LPA::Auto));
+    let both = d.el(body, "div", hh(LPA::Auto, LPA::Px(70.0), LPA::Px(20.0)));
+    let capped = d.el(body, "div", hh(LPA::Auto, LPA::Auto, LPA::Px(15.0)));
+    d.el(capped, "div", sized(50.0));
+    let t = d.layout();
+    assert_eq!(get(&t, auto_min).dimensions.content.height, 80.0);
+    assert_eq!(get(&t, fixed_max).dimensions.content.height, 60.0);
+    assert_eq!(get(&t, fixed_min).dimensions.content.height, 30.0);
+    assert_eq!(get(&t, both).dimensions.content.height, 70.0);
+    assert_eq!(get(&t, capped).dimensions.content.height, 15.0);
+    // Stacked: 80 + 60 + 30 + 70 = 240.
+    assert_eq!(get(&t, capped).dimensions.content.y, 240.0);
+}
+
+#[test]
+fn height_percentages_against_indefinite_height_are_ignored() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // Body has auto height, so its child's percentage min/max are 0 / none.
+    let child = d.el(
+        body,
+        "div",
+        hh(LPA::Px(40.0), LPA::Percent(50.0), LPA::Percent(10.0)),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, child).dimensions.content.height, 40.0);
+
+    // Against a definite height they resolve.
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let parent = d.el(body, "div", sized(200.0));
+    let min = d.el(
+        parent,
+        "div",
+        hh(LPA::Px(10.0), LPA::Percent(50.0), LPA::Auto),
+    );
+    let max = d.el(
+        parent,
+        "div",
+        hh(LPA::Px(500.0), LPA::Auto, LPA::Percent(25.0)),
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, min).dimensions.content.height, 100.0);
+    assert_eq!(get(&t, max).dimensions.content.height, 50.0);
+}
+
+#[test]
+fn min_height_prevents_collapsing_through() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized(10.0));
+    let empty = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            margin: margins(20.0, 20.0),
+            min_height: LPA::Px(5.0),
+            ..block()
+        },
+    );
+    let last = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    let e = get(&t, empty).dimensions;
+    assert_eq!((e.content.y, e.content.height), (30.0, 5.0));
+    assert_eq!(get(&t, last).dimensions.content.y, 55.0);
+}
+
+#[test]
+fn border_box_width_and_height_subtract_padding_and_border() {
+    let style = ComputedStyle {
+        width: LPA::Px(200.0),
+        height: LPA::Px(100.0),
+        padding: Edges::all(LP::Px(10.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 170.0);
+    assert_eq!(b.dimensions.content.height, 70.0);
+    assert_eq!(b.dimensions.border_box().width, 200.0);
+    assert_eq!(b.dimensions.border_box().height, 100.0);
+}
+
+#[test]
+fn border_box_applies_to_min_and_max() {
+    let base = ComputedStyle {
+        padding: Edges::all(LP::Px(10.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(ComputedStyle {
+        max_width: LPA::Px(130.0),
+        max_height: LPA::Px(60.0),
+        height: LPA::Px(500.0),
+        ..base.clone()
+    });
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.content.height, 30.0);
+    let b = lone_div(ComputedStyle {
+        width: LPA::Px(40.0),
+        min_width: LPA::Px(130.0),
+        min_height: LPA::Px(60.0),
+        ..base
+    });
+    assert_eq!(b.dimensions.content.width, 100.0);
+    assert_eq!(b.dimensions.border_box().width, 130.0);
+    assert_eq!(b.dimensions.content.height, 30.0);
+}
+
+#[test]
+fn border_box_smaller_than_padding_and_border_floors_at_zero() {
+    let style = ComputedStyle {
+        width: LPA::Px(10.0),
+        height: LPA::Px(10.0),
+        padding: Edges::all(LP::Px(20.0)),
+        border_width: Edges::all(5.0),
+        box_sizing: BoxSizing::BorderBox,
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 0.0);
+    assert_eq!(b.dimensions.content.height, 0.0);
+    assert_eq!(b.dimensions.border_box().width, 50.0);
+    assert_eq!(b.dimensions.border_box().height, 50.0);
+}
+
+#[test]
+fn content_box_ignores_padding_in_sizes() {
+    let style = ComputedStyle {
+        width: LPA::Px(200.0),
+        padding: Edges::all(LP::Px(10.0)),
+        max_width: LPA::Px(150.0),
+        ..block()
+    };
+    let b = lone_div(style);
+    assert_eq!(b.dimensions.content.width, 150.0);
+    assert_eq!(b.dimensions.border_box().width, 170.0);
+}
+
+// ---- calc() ----
+
+fn calc_lp(px: f32, percent: f32) -> lode_css::Calc {
+    lode_css::Calc {
+        value: lode_css::Linear { px, percent },
+        ..lode_css::Calc::default()
+    }
+}
+
+#[test]
+fn calc_percent_plus_px_resolves_against_containing_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            // 50% - 100px of the 800px viewport.
+            width: LPA::Calc(calc_lp(-100.0, 50.0)),
+            ..block()
+        },
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        ComputedStyle {
+            // 100% - 20px of the 300px parent content width.
+            width: LPA::Calc(calc_lp(-20.0, 100.0)),
+            padding: Edges {
+                left: LP::Calc(calc_lp(5.0, 10.0)),
+                ..Edges::all(LP::Px(0.0))
+            },
+            margin: Edges {
+                left: LPA::Calc(calc_lp(-10.0, 10.0)),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, outer).dimensions.content.width, 300.0);
+    let dims = get(&t, inner).dimensions;
+    assert_eq!(dims.content.width, 280.0);
+    assert_eq!(dims.padding.left, 35.0);
+    assert_eq!(dims.margin.left, 20.0);
+}
+
+#[test]
+fn calc_min_max_clamp_use_the_layout_basis() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let lin = |px, percent| lode_css::Linear { px, percent };
+    // min(100%, 500px) on an 800px basis, then on a 300px one.
+    let min = lode_css::Calc {
+        value: lin(0.0, 100.0),
+        hi: [Some(lin(500.0, 0.0)), None],
+        ..lode_css::Calc::default()
+    };
+    let wide = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let narrow_parent = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(300.0),
+            ..block()
+        },
+    );
+    let narrow = d.el(
+        narrow_parent,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, wide).dimensions.content.width, 500.0);
+    assert_eq!(get(&t, narrow).dimensions.content.width, 300.0);
+}
+
+#[test]
+fn calc_height_with_percent_is_auto_when_the_basis_is_unknown() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let auto_parent = d.el(body, "div", block());
+    let child = d.el(
+        auto_parent,
+        "div",
+        ComputedStyle {
+            height: LPA::Calc(calc_lp(10.0, 50.0)),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, child).dimensions.content.height, 0.0);
+}
+
+#[test]
+fn calc_extremes_never_produce_non_finite_boxes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let huge = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(calc_lp(f32::MAX, f32::MAX)),
+            margin: Edges::all(LPA::Calc(calc_lp(f32::NAN, f32::INFINITY))),
+            padding: Edges::all(LP::Calc(calc_lp(-1e30, 1e30))),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let dims = get(&t, huge).dimensions;
+    assert!(dims.content.width.is_finite() && dims.content.x.is_finite());
+    assert!(dims.padding.left.is_finite() && dims.margin.top.is_finite());
+}
+
+// ------------------------------------------------- text decoration and opacity
+
+use crate::DecorationKind;
+use lode_css::{TextDecoration, TextDecorationLine};
+
+fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
+    TextDecoration {
+        line: TextDecorationLine {
+            underline: u,
+            overline: o,
+            line_through: l,
+        },
+        color,
+    }
+}
+
+fn first_fragment(b: &LayoutBox) -> &crate::TextFragment {
+    b.lines[0].fragments.first().expect("fragment")
+}
+
+#[test]
+fn decorations_reach_text_of_a_block_and_are_positioned_from_metrics() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let red = Color::rgb(255, 0, 0);
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            text_decorations: vec![deco(true, true, true, red)],
+            ..block()
+        },
+    );
+    d.text(p, "hello");
+    let tree = d.layout();
+    let f = first_fragment(get(&tree, p));
+    assert_eq!(f.decorations.len(), 3);
+    let base = f.origin.y;
+    let find = |k| f.decorations.iter().find(|l| l.kind == k).unwrap();
+    // Fake metrics at 16px: underline top 2.4 below, strike top 4.8 above, ascent 12.8,
+    // thickness 1.6 -> 2 whole px.
+    let u = find(DecorationKind::Underline);
+    assert_eq!(
+        (u.y, u.thickness, u.color),
+        ((base + 2.4).round(), 2.0, red)
+    );
+    let s = find(DecorationKind::LineThrough);
+    assert_eq!((s.y, s.thickness), ((base - 4.8).round(), 2.0));
+    let o = find(DecorationKind::Overline);
+    assert_eq!((o.y, o.thickness), ((base - 12.8).round(), 2.0));
+}
+
+#[test]
+fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let blue = Color::rgb(0, 0, 255);
+    let p = d.el(body, "p", block());
+    d.text(p, "plain ");
+    let span = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(span, "under ");
+    // A descendant whose own line is `none` still carries the ancestor's decoration.
+    let inner = d.el(
+        span,
+        "b",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(inner, "nested");
+    let tree = d.layout();
+    let frags = &get(&tree, p).lines[0].fragments;
+    let with: Vec<(&str, usize)> = frags
+        .iter()
+        .map(|f| (f.text.as_str(), f.decorations.len()))
+        .collect();
+    assert_eq!(with, vec![("plain ", 0), ("under ", 1), ("nested", 1)]);
+    assert!(frags[1].width > 0.0);
+}
+
+#[test]
+fn decoration_thickness_is_at_least_one_pixel_and_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            font_size: 4.0,
+            text_decorations: vec![deco(true, false, false, Color::BLACK)],
+            ..block()
+        },
+    );
+    d.text(p, "tiny");
+    let tree = d.layout();
+    let l = first_fragment(get(&tree, p)).decorations[0];
+    assert_eq!(l.thickness, 1.0);
+    assert_eq!(l.y, l.y.round());
+}
+
+#[test]
+fn undecorated_text_has_no_decorations() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "text");
+    let tree = d.layout();
+    assert!(first_fragment(get(&tree, p)).decorations.is_empty());
+}
+
+#[test]
+fn inline_opacity_multiplies_into_fragments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let outer = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(outer, "b");
+    let inner = d.el(
+        outer,
+        "i",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(inner, "c");
+    let tree = d.layout();
+    let ops: Vec<f32> = get(&tree, p).lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.opacity)
+        .collect();
+    assert_eq!(ops, vec![1.0, 0.5, 0.25]);
+}
+
+#[test]
+fn opacity_zero_keeps_layout() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            opacity: 0.0,
+            ..sized(30.0)
+        },
+    );
+    let b = d.el(body, "div", sized(10.0));
+    let tree = d.layout();
+    assert_eq!(get(&tree, a).dimensions.content.height, 30.0);
+    assert_eq!(get(&tree, b).dimensions.content.y, 30.0);
+}
+
+// ---------------------------------------------------------------- inline-block
+//
+// Fake metrics at 16px: 8px per character, a line is 19.2px tall with its
+// baseline 14.4px below its top (4.8px below the baseline).
+
+fn ib() -> ComputedStyle {
+    ComputedStyle {
+        display: Display::InlineBlock,
+        ..ComputedStyle::default()
+    }
+}
+
+fn ib_with(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = ib();
+    f(&mut s);
+    s
+}
+
+/// Finds the box generated by `node`, also inside line boxes (inline-blocks).
+fn find_any(b: &LayoutBox, node: NodeId) -> Option<&LayoutBox> {
+    if b.node == Some(node) {
+        return Some(b);
+    }
+    b.children
+        .iter()
+        .find_map(|c| find_any(c, node))
+        .or_else(|| {
+            b.lines
+                .iter()
+                .flat_map(|l| &l.atomics)
+                .find_map(|a| find_any(&a.layout, node))
+        })
+}
+
+fn get_any(tree: &LayoutTree, node: NodeId) -> &LayoutBox {
+    find_any(tree.root.as_ref().expect("root box"), node).expect("box for node")
+}
+
+/// `<p>` (block, no margins) in the body, optionally with a width.
+fn para(d: &mut Doc, body: NodeId, width: Option<f32>) -> NodeId {
+    let style = ComputedStyle {
+        width: width.map_or(LPA::Auto, LPA::Px),
+        ..block()
+    };
+    d.el(body, "p", style)
+}
+
+#[test]
+fn inline_block_shrinks_to_fit_short_text() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "a ");
+    let b = d.el(p, "span", ib());
+    d.text(b, "hello");
+    d.text(p, " z");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(pb.lines.len(), 1);
+    let line = &pb.lines[0];
+    assert_eq!(line.atomics.len(), 1);
+    assert_eq!(line.atomics[0].before_fragment, 1, "between 'a ' and ' z'");
+    let ibox = &line.atomics[0].layout;
+    assert_eq!(ibox.kind, BoxKind::InlineBlock);
+    assert_eq!(ibox.node, Some(b));
+    let c = ibox.dimensions.content;
+    assert_eq!((c.x, c.width), (16.0, 40.0));
+    assert!(approx(c.height, 19.2));
+    assert_eq!(line_texts(ibox), ["hello"]);
+    // The text after the box starts at its right edge.
+    let texts: Vec<(&str, f32)> = line
+        .fragments
+        .iter()
+        .map(|f| (f.text.as_str(), f.origin.x))
+        .collect();
+    assert_eq!(texts, [("a ", 0.0), (" z", 56.0)]);
+}
+
+#[test]
+fn inline_block_with_long_text_fills_the_line_and_wraps_inside() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let b = d.el(p, "span", ib_with(|s| s.padding = Edges::all(LP::Px(10.0))));
+    d.text(b, &"word ".repeat(40)); // 200 chars = 1600px max-content
+    let t = d.layout();
+    let ibox = get_any(&t, b);
+    // available = 800 - 2 * 10 padding
+    assert_eq!(ibox.dimensions.content.width, 780.0);
+    assert_eq!(ibox.dimensions.content.x, 10.0);
+    assert!(ibox.lines.len() > 1);
+    for l in &ibox.lines {
+        let w: f32 = l.fragments.iter().map(|f| f.width).sum();
+        assert!(w <= 780.0, "line fits the inline-block: {w}");
+    }
+    // Narrow container: min-content (the widest word, "word " minus its space).
+    let mut n = Doc::new();
+    let (_, body) = n.html_body();
+    let p = para(&mut n, body, Some(10.0));
+    let b = n.el(p, "span", ib());
+    n.text(b, "aa bbbb c");
+    let t = n.layout();
+    let ibox = get_any(&t, b);
+    assert_eq!(ibox.dimensions.content.width, 32.0);
+    assert_eq!(line_texts(ibox), ["aa", "bbbb", "c"]);
+}
+
+#[test]
+fn inline_block_with_explicit_width_and_box_sizing() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let a = d.el(p, "span", ib_with(|s| s.width = LPA::Px(100.0)));
+    d.text(a, "hi");
+    let b = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.width = LPA::Px(100.0);
+            s.padding = Edges::all(LP::Px(10.0));
+            s.border_width = Edges::all(5.0);
+            s.box_sizing = BoxSizing::BorderBox;
+        }),
+    );
+    d.text(b, "hi");
+    let c = d.el(p, "span", ib_with(|s| s.width = LPA::Percent(25.0)));
+    d.text(c, "hi");
+    let t = d.layout();
+    assert_eq!(get_any(&t, a).dimensions.content.width, 100.0);
+    let bb = get_any(&t, b).dimensions;
+    assert_eq!(bb.content.width, 70.0);
+    assert_eq!(bb.border_box().width, 100.0);
+    assert_eq!(bb.border_box().x, 100.0, "placed after the first box");
+    assert_eq!(get_any(&t, c).dimensions.content.width, 200.0);
+}
+
+#[test]
+fn several_inline_blocks_share_a_line_and_wrap() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, Some(200.0));
+    let mut boxes = Vec::new();
+    for i in 0..5 {
+        if i > 0 {
+            d.text(p, " ");
+        }
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.width = LPA::Px(50.0);
+                s.height = LPA::Px(10.0);
+            }),
+        );
+        boxes.push(b);
+    }
+    let t = d.layout();
+    let pb = get(&t, p);
+    // 50 + 8 + 50 + 8 + 50 = 166 fits in 200; one more box would not.
+    assert_eq!(pb.lines.len(), 2);
+    let xs = |l: usize| -> Vec<f32> {
+        pb.lines[l]
+            .atomics
+            .iter()
+            .map(|a| a.layout.dimensions.content.x)
+            .collect()
+    };
+    assert_eq!(xs(0), [0.0, 58.0, 116.0]);
+    assert_eq!(xs(1), [0.0, 58.0]);
+    let l0 = &pb.lines[0];
+    assert_eq!(pb.lines[1].rect.y, l0.rect.y + l0.rect.height);
+    // A box sits on the baseline: its bottom margin edge is the baseline.
+    let b0 = l0.atomics[0].layout.dimensions.margin_box();
+    assert!(approx(b0.y + b0.height, l0.baseline));
+
+    // Adjacent boxes with no space between them may still wrap between them.
+    let mut a = Doc::new();
+    let (_, body) = a.html_body();
+    let p = para(&mut a, body, Some(200.0));
+    for _ in 0..4 {
+        a.el(p, "span", ib_with(|s| s.width = LPA::Px(60.0)));
+    }
+    let t = a.layout();
+    let counts: Vec<usize> = get(&t, p).lines.iter().map(|l| l.atomics.len()).collect();
+    assert_eq!(counts, [3, 1]);
+    // ...but not under white-space: nowrap.
+    let mut n = Doc::new();
+    let (_, body) = n.html_body();
+    let p = n.el(
+        body,
+        "p",
+        ComputedStyle {
+            width: LPA::Px(200.0),
+            white_space: WhiteSpace::Nowrap,
+            ..block()
+        },
+    );
+    for _ in 0..4 {
+        n.el(p, "span", ib_with(|s| s.width = LPA::Px(60.0)));
+    }
+    let t = n.layout();
+    assert_eq!(get(&t, p).lines.len(), 1);
+}
+
+#[test]
+fn inline_block_baseline_is_its_last_line() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "x ");
+    let b = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.padding = Edges::all(LP::Px(4.0));
+            s.margin = Edges::all(LPA::Px(6.0));
+        }),
+    );
+    d.text(b, "one");
+    d.el(b, "br", inline());
+    d.text(b, "two");
+    d.text(p, " y");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    let ibox = &line.atomics[0].layout;
+    assert_eq!(ibox.lines.len(), 2);
+    // The inner last line's baseline is the outer line's baseline.
+    assert!(approx(ibox.lines[1].baseline, line.baseline));
+    for f in &line.fragments {
+        assert!(approx(f.origin.y, line.baseline));
+    }
+    // Above the baseline: margin 6 + padding 4 + one line + 14.4; below: 4.8 + 4 + 6.
+    assert!(approx(line.baseline, 6.0 + 4.0 + 19.2 + 14.4));
+    assert!(approx(line.rect.height, 6.0 + 4.0 + 38.4 + 4.0 + 6.0));
+    assert!(approx(ibox.dimensions.margin_box().y, line.rect.y));
+}
+
+#[test]
+fn inline_block_without_lines_sits_on_its_bottom_margin_edge() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "x");
+    let e = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.height = LPA::Px(30.0);
+            s.width = LPA::Px(5.0);
+            s.margin = margins(0.0, 2.0);
+        }),
+    );
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert!(approx(line.baseline, 32.0));
+    assert!(approx(line.rect.height, 32.0 + 4.8));
+    let eb = get_any(&t, e).dimensions;
+    assert_eq!((eb.content.y, eb.content.height), (0.0, 30.0));
+    assert!(approx(line.fragments[0].origin.y, 32.0));
+}
+
+#[test]
+fn empty_inline_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let e = d.el(p, "span", ib());
+    let q = para(&mut d, body, None);
+    let padded = d.el(q, "span", ib_with(|s| s.padding = Edges::all(LP::Px(5.0))));
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(
+        pb.lines.len(),
+        1,
+        "an empty inline-block still makes a line"
+    );
+    assert!(approx(pb.lines[0].rect.height, 19.2));
+    let eb = get_any(&t, e).dimensions;
+    assert_eq!((eb.content.width, eb.content.height), (0.0, 0.0));
+    assert!(approx(eb.content.y, pb.lines[0].baseline));
+    let pd = get_any(&t, padded).dimensions;
+    assert_eq!(pd.border_box().width, 10.0);
+    assert_eq!(pd.border_box().height, 10.0);
+    let qb = get(&t, q);
+    assert!(approx(pd.border_box().y + 10.0, qb.lines[0].baseline));
+}
+
+#[test]
+fn inline_block_margins_padding_border_and_no_collapsing() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "x ");
+    let b = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.margin = Edges::all(LPA::Px(10.0));
+            s.padding = Edges::all(LP::Px(4.0));
+            s.border_width = Edges::all(2.0);
+        }),
+    );
+    // A child block's margins stay inside (the box is a BFC root).
+    let inner = d.el(
+        b,
+        "div",
+        ComputedStyle {
+            margin: margins(7.0, 9.0),
+            ..block()
+        },
+    );
+    d.text(inner, "abc");
+    d.text(p, "y");
+    let t = d.layout();
+    let bb = get_any(&t, b).dimensions;
+    assert_eq!(bb.margin_box().x, 16.0);
+    assert_eq!(bb.border_box().x, 26.0);
+    assert_eq!(bb.content.x, 32.0);
+    assert_eq!(bb.content.width, 24.0);
+    assert!(approx(bb.content.height, 7.0 + 19.2 + 9.0));
+    let ib_inner = get_any(&t, inner).dimensions;
+    assert!(approx(ib_inner.content.y, bb.content.y + 7.0));
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.fragments[1].origin.x, 16.0 + 56.0);
+    assert!(
+        approx(bb.margin_box().y, line.rect.y),
+        "top margin is inside the line"
+    );
+    assert!(approx(line.rect.height, bb.margin_box().height));
+}
+
+#[test]
+fn inline_block_min_and_max_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let capped = d.el(p, "span", ib_with(|s| s.max_width = LPA::Px(100.0)));
+    d.text(capped, &"long ".repeat(50));
+    let floor = d.el(p, "span", ib_with(|s| s.min_width = LPA::Px(50.0)));
+    d.text(floor, "ab");
+    let min_wins = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.width = LPA::Px(30.0);
+            s.min_width = LPA::Px(60.0);
+            s.max_width = LPA::Px(40.0);
+        }),
+    );
+    let pct = d.el(p, "span", ib_with(|s| s.max_width = LPA::Percent(25.0)));
+    d.text(pct, &"long ".repeat(50));
+    let border_box = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.max_width = LPA::Px(100.0);
+            s.padding = Edges::all(LP::Px(10.0));
+            s.box_sizing = BoxSizing::BorderBox;
+        }),
+    );
+    d.text(border_box, &"long ".repeat(50));
+    let t = d.layout();
+    let w = |n| get_any(&t, n).dimensions.content.width;
+    assert_eq!(w(capped), 100.0);
+    assert_eq!(w(floor), 50.0);
+    assert_eq!(w(min_wins), 60.0);
+    assert_eq!(w(pct), 200.0);
+    assert_eq!(w(border_box), 80.0);
+    // The capped box wraps its text to the capped width.
+    assert!(get_any(&t, capped).lines.len() > 1);
+}
+
+#[test]
+fn inline_block_min_and_max_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let tall = d.el(
+        p,
+        "span",
+        ib_with(|s| {
+            s.height = LPA::Px(10.0);
+            s.min_height = LPA::Px(40.0);
+        }),
+    );
+    let short = d.el(p, "span", ib_with(|s| s.max_height = LPA::Px(20.0)));
+    d.text(short, "a");
+    d.el(short, "br", inline());
+    d.text(short, "b");
+    let t = d.layout();
+    assert_eq!(get_any(&t, tall).dimensions.content.height, 40.0);
+    assert_eq!(get_any(&t, short).dimensions.content.height, 20.0);
+}
+
+#[test]
+fn inline_block_shrinks_around_block_content() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let b = d.el(p, "span", ib());
+    let first = d.el(b, "div", block());
+    d.text(first, "hello world");
+    let second = d.el(
+        b,
+        "div",
+        ComputedStyle {
+            padding: Edges::all(LP::Px(3.0)),
+            ..block()
+        },
+    );
+    d.text(second, "hi");
+    let t = d.layout();
+    let bb = get_any(&t, b).dimensions;
+    assert_eq!(bb.content.width, 88.0, "widest child: 'hello world'");
+    assert_eq!(get_any(&t, first).dimensions.content.width, 88.0);
+    assert_eq!(get_any(&t, second).dimensions.content.width, 82.0);
+    assert!(approx(bb.content.height, 19.2 + 19.2 + 6.0));
+}
+
+#[test]
+fn nested_inline_blocks() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    d.text(p, "> ");
+    let outer = d.el(p, "span", ib_with(|s| s.padding = Edges::all(LP::Px(1.0))));
+    d.text(outer, "ab ");
+    let inner = d.el(
+        outer,
+        "span",
+        ib_with(|s| s.padding = Edges::all(LP::Px(5.0))),
+    );
+    d.text(inner, "cdef");
+    let t = d.layout();
+    let ib_inner = get_any(&t, inner).dimensions;
+    let ib_outer = get_any(&t, outer).dimensions;
+    assert_eq!(ib_inner.content.width, 32.0);
+    assert_eq!(ib_outer.content.width, 24.0 + 42.0);
+    assert_eq!(ib_outer.content.x, 16.0 + 1.0);
+    assert_eq!(ib_inner.border_box().x, ib_outer.content.x + 24.0);
+    // Baselines line up through both levels.
+    let outer_line = &get(&t, p).lines[0];
+    let inner_line = &get_any(&t, inner).lines[0];
+    assert!(approx(inner_line.baseline, outer_line.baseline));
+}
+
+#[test]
+fn hostile_inline_block_values_stay_finite() {
+    const HUGE: f32 = 3e38;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    for f in [
+        (|s: &mut ComputedStyle| {
+            s.width = LPA::Px(f32::NAN);
+            s.min_width = LPA::Px(f32::INFINITY);
+            s.max_width = LPA::Px(-1.0);
+        }) as fn(&mut ComputedStyle),
+        |s| {
+            s.margin = Edges::all(LPA::Px(-HUGE));
+            s.padding = Edges::all(LP::Px(HUGE));
+        },
+        |s| {
+            s.margin = Edges::all(LPA::Px(HUGE));
+            s.height = LPA::Px(HUGE);
+            s.font_size = HUGE;
+        },
+        |s| {
+            s.border_width = Edges::all(f32::NAN);
+            s.min_height = LPA::Percent(f32::INFINITY);
+            s.line_height = LineHeight::Px(f32::INFINITY);
+        },
+    ] {
+        let b = d.el(p, "span", ib_with(f));
+        d.text(b, "text in a box");
+        let inner = d.el(b, "span", ib_with(f));
+        d.text(inner, "nested");
+    }
+    for vp in [
+        VIEWPORT,
+        Size {
+            width: f32::NAN,
+            height: 0.0,
+        },
+        Size {
+            width: HUGE,
+            height: HUGE,
+        },
+    ] {
+        let t = d.layout_at(vp);
+        assert_finite_box(t.root.as_ref().unwrap());
+        assert!(t.document_height.is_finite());
+    }
+}
+
+/// A chain of inline-blocks nested `depth` deep, each with text before and
+/// after its child.
+fn nested_chain(depth: usize) -> (Doc, NodeId) {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    let mut parent = p;
+    for _ in 0..depth {
+        d.text(parent, "a b ");
+        parent = d.el(
+            parent,
+            "span",
+            ib_with(|s| s.padding = Edges::all(LP::Px(1.0))),
+        );
+        d.text(parent, " c");
+    }
+    d.text(parent, "bottom");
+    (d, p)
+}
+
+#[test]
+fn deeply_nested_inline_blocks_are_bounded() {
+    // Runs on a 2 MiB stack: nesting is capped at MAX_DEPTH and every level's
+    // frames stay small. Intrinsic sizing is memoized per box, so the deepest
+    // chain completes quickly; an exponential algorithm would never finish.
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let (d, p) = nested_chain(10_000);
+            let start = std::time::Instant::now();
+            let t = d.layout();
+            let elapsed = start.elapsed();
+            let mut depth = 0;
+            let mut at = get(&t, p);
+            while let Some(a) = at.lines.iter().flat_map(|l| &l.atomics).next() {
+                depth += 1;
+                at = &a.layout;
+            }
+            assert_finite_box(t.root.as_ref().unwrap());
+            (depth, elapsed)
+        })
+        .expect("spawn");
+    let (depth, elapsed) = handle.join().expect("no stack overflow");
+    // html (1), body (2), p (3): the chain holds the remaining levels.
+    assert_eq!(depth, crate::MAX_DEPTH - 3);
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "took {elapsed:?}"
+    );
+}
+
+#[test]
+fn nested_inline_block_intrinsic_sizing_is_linear() {
+    // Doubling the depth must not much more than double the work (quadratic
+    // moves of nested boxes are bounded by MAX_DEPTH; intrinsic sizing is
+    // linear). Compare a 100-deep and a 200-deep chain.
+    let time = |depth| {
+        let (d, _) = nested_chain(depth);
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            d.layout();
+        }
+        start.elapsed()
+    };
+    let small = time(100);
+    let big = time(200);
+    assert!(
+        big < small * 8 + std::time::Duration::from_millis(200),
+        "100 deep: {small:?}, 200 deep: {big:?}"
+    );
+}
+
+#[test]
+fn hundred_thousand_inline_blocks_in_one_paragraph() {
+    const N: usize = 100_000;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = para(&mut d, body, None);
+    for _ in 0..N {
+        let b = d.el(p, "span", ib());
+        d.text(b, "x");
+        d.text(p, " ");
+    }
+    let start = std::time::Instant::now();
+    let t = d.layout();
+    let elapsed = start.elapsed();
+    let pb = get(&t, p);
+    let placed: usize = pb.lines.iter().map(|l| l.atomics.len()).sum();
+    assert_eq!(placed, N, "every inline-block is placed exactly once");
+    // 8px box + 8px space: 50 per 800px line (the last space hangs).
+    assert_eq!(pb.lines.len(), N / 50);
+    let last = pb.lines.last().unwrap();
+    // Line tops accumulate in f32, so allow rounding drift over 2000 lines.
+    assert!(
+        (last.rect.y - (N / 50 - 1) as f32 * 19.2).abs() < 2.0,
+        "last line at {} (first lines: {:?})",
+        last.rect.y,
+        pb.lines.iter().take(3).map(|l| l.rect).collect::<Vec<_>>()
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(60),
+        "took {elapsed:?}"
+    );
 }

@@ -738,6 +738,19 @@ impl TreeBuilder {
         self.insert_at((parent, None), c);
     }
 
+    /// "Insert a processing instruction" with the adjusted insertion location.
+    fn insert_processing_instruction(&mut self, target: String, data: String) {
+        let place = self.appropriate_place(None);
+        let pi = self.doc.create_processing_instruction(&target, &data);
+        self.insert_at(place, pi);
+    }
+
+    /// "Insert a processing instruction" at an explicit location (section 13.2.6.1).
+    fn insert_processing_instruction_in(&mut self, parent: NodeId, target: String, data: String) {
+        let pi = self.doc.create_processing_instruction(&target, &data);
+        self.insert_at((parent, None), pi);
+    }
+
     fn start_text_element(&mut self, name: &str, attrs: Attrs, state: TextState) {
         let (_, pushed) = self.insert_element(name, attrs);
         self.text_element_pushed = pushed;
@@ -1073,6 +1086,11 @@ impl TreeBuilder {
                 self.insert_comment_in(root, c);
                 None
             }
+            Token::ProcessingInstruction { target, data } => {
+                let root = self.doc.root();
+                self.insert_processing_instruction_in(root, target, data);
+                None
+            }
             Token::Doctype {
                 name,
                 public_id,
@@ -1114,6 +1132,11 @@ impl TreeBuilder {
             Token::Comment(c) => {
                 let root = self.doc.root();
                 self.insert_comment_in(root, c);
+                return None;
+            }
+            Token::ProcessingInstruction { target, data } => {
+                let root = self.doc.root();
+                self.insert_processing_instruction_in(root, target, data);
                 return None;
             }
             Token::Character(ref s) if split_ws(s).1.len() < s.len() => {
@@ -1167,6 +1190,10 @@ impl TreeBuilder {
                 self.insert_comment(c);
                 None
             }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
+                None
+            }
             Token::Doctype { .. } => {
                 self.err("unexpected-doctype");
                 None
@@ -1213,6 +1240,10 @@ impl TreeBuilder {
             }
             Token::Comment(c) => {
                 self.insert_comment(c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
                 None
             }
             Token::Doctype { .. } => {
@@ -1329,7 +1360,7 @@ impl TreeBuilder {
                     Some(Token::Character(rest))
                 };
             }
-            Token::Comment(_) => return self.in_head(tok),
+            Token::Comment(_) | Token::ProcessingInstruction { .. } => return self.in_head(tok),
             Token::StartTag { ref name, .. }
                 if matches!(
                     name.as_str(),
@@ -1368,6 +1399,10 @@ impl TreeBuilder {
             }
             Token::Comment(c) => {
                 self.insert_comment(c);
+                return None;
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
                 return None;
             }
             Token::Doctype { .. } => {
@@ -1471,6 +1506,10 @@ impl TreeBuilder {
             }
             Token::Comment(c) => {
                 self.insert_comment(c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
                 None
             }
             Token::Doctype { .. } => {
@@ -1904,6 +1943,10 @@ impl TreeBuilder {
                 self.insert_comment(c);
                 None
             }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
+                None
+            }
             Token::Doctype { .. } => {
                 self.err("unexpected-doctype");
                 None
@@ -2105,6 +2148,10 @@ impl TreeBuilder {
             }
             Token::Comment(c) => {
                 self.insert_comment(c);
+                return None;
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
                 return None;
             }
             Token::Doctype { .. } => {
@@ -2362,6 +2409,15 @@ impl TreeBuilder {
                 self.insert_comment_in(html, c);
                 None
             }
+            Token::ProcessingInstruction { target, data } => {
+                let html = self
+                    .stack
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| self.doc.root());
+                self.insert_processing_instruction_in(html, target, data);
+                None
+            }
             Token::Doctype { .. } => {
                 self.err("unexpected-doctype");
                 None
@@ -2388,6 +2444,10 @@ impl TreeBuilder {
             }
             Token::Comment(c) => {
                 self.insert_comment(c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
                 None
             }
             Token::StartTag {
@@ -2439,6 +2499,10 @@ impl TreeBuilder {
                 self.insert_comment(c);
                 None
             }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
+                None
+            }
             Token::StartTag { ref name, .. } if name == "html" => self.in_body(tok),
             Token::StartTag { ref name, .. } if name == "noframes" => self.in_head(tok),
             Token::EndTag { ref name } if name == "html" => {
@@ -2458,6 +2522,11 @@ impl TreeBuilder {
             Token::Comment(c) => {
                 let root = self.doc.root();
                 self.insert_comment_in(root, c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                let root = self.doc.root();
+                self.insert_processing_instruction_in(root, target, data);
                 None
             }
             Token::Doctype { .. } => self.in_body(tok),
@@ -2486,6 +2555,11 @@ impl TreeBuilder {
             Token::Comment(c) => {
                 let root = self.doc.root();
                 self.insert_comment_in(root, c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                let root = self.doc.root();
+                self.insert_processing_instruction_in(root, target, data);
                 None
             }
             Token::Doctype { .. } => self.in_body(tok),

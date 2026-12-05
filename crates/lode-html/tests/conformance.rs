@@ -11,7 +11,7 @@ use lode_html::{parse, serialize_html5lib};
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1319;
+const BASELINE: usize = 1325;
 
 struct Case {
     data: String,
