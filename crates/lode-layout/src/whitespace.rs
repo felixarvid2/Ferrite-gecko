@@ -37,7 +37,7 @@
 
 use std::ops::Range;
 
-use lode_css::{TextTransform, WhiteSpace};
+use lode_css::{OverflowWrap, TextTransform, WhiteSpace, WordBreak};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -66,6 +66,23 @@ pub(crate) struct Run {
     pub break_spaces: bool,
     /// The run is the U+FFFC standing for an atomic inline item.
     pub atomic: bool,
+    /// `word-break` of the run's style (`break-word` is folded into `overflow_wrap`).
+    pub word_break: WordBreak,
+    /// `overflow-wrap` of the run's style; `word-break: break-word` makes it `Anywhere`.
+    pub overflow_wrap: OverflowWrap,
+}
+
+/// `(word-break, overflow-wrap)` as they act in layout: `word-break: break-word` behaves as
+/// `normal` with `overflow-wrap: anywhere` (CSS Text 3 §5.2).
+pub(crate) fn word_rules(
+    word_break: WordBreak,
+    overflow_wrap: OverflowWrap,
+) -> (WordBreak, OverflowWrap) {
+    if word_break == WordBreak::BreakWord {
+        (WordBreak::Normal, OverflowWrap::Anywhere)
+    } else {
+        (word_break, overflow_wrap)
+    }
 }
 
 /// An inline element boundary ([`InlineItem::Open`] / [`InlineItem::Close`]) at a byte offset of
@@ -145,6 +162,9 @@ struct Builder {
     /// The `Run::hang` / `Run::break_spaces` of the characters being pushed.
     hang: bool,
     break_spaces: bool,
+    /// The `Run::word_break` / `Run::overflow_wrap` of the characters being pushed.
+    word_break: WordBreak,
+    overflow_wrap: OverflowWrap,
 }
 
 impl Builder {
@@ -196,6 +216,8 @@ impl Builder {
                 hang: self.hang,
                 break_spaces: self.break_spaces,
                 atomic: false,
+                word_break: self.word_break,
+                overflow_wrap: self.overflow_wrap,
             }),
         }
         self.column += 1;
@@ -280,6 +302,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         open_marks: Vec::new(),
         hang: false,
         break_spaces: false,
+        word_break: WordBreak::Normal,
+        overflow_wrap: OverflowWrap::Normal,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -289,6 +313,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
             InlineItem::Atomic(a) => {
                 b.hang = false;
                 b.break_spaces = false;
+                b.word_break = WordBreak::Normal;
+                b.overflow_wrap = OverflowWrap::Normal;
                 b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
                 if let Some(r) = b.current.runs.last_mut() {
                     r.atomic = true;
@@ -304,6 +330,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 let ws = style.white_space;
                 b.hang = ws == WhiteSpace::PreWrap;
                 b.break_spaces = ws == WhiteSpace::BreakSpaces;
+                (b.word_break, b.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
                 match ws {
                     WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
                         let wrap = ws.wraps();

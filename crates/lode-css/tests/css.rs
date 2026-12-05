@@ -2348,3 +2348,112 @@ fn visibility_values_inherit_and_reject_invalid() {
     assert_eq!(st.get(explicit).unwrap().visibility, Visibility::Hidden);
     assert_eq!(st.get(reset).unwrap().visibility, Visibility::Visible);
 }
+
+// ---------- word-break / overflow-wrap ----------
+
+#[test]
+fn word_break_values_and_invalid() {
+    assert_eq!(one("").word_break, WordBreak::Normal);
+    for (v, want) in [
+        ("normal", WordBreak::Normal),
+        ("break-all", WordBreak::BreakAll),
+        ("keep-all", WordBreak::KeepAll),
+        ("break-word", WordBreak::BreakWord),
+        ("BREAK-ALL", WordBreak::BreakAll),
+    ] {
+        assert_eq!(one(&format!("word-break: {v}")).word_break, want, "{v}");
+    }
+    for bad in [
+        "anywhere",
+        "break",
+        "break-all keep-all",
+        "10px",
+        "",
+        "auto",
+    ] {
+        assert_eq!(
+            one(&format!("word-break: keep-all; word-break: {bad}")).word_break,
+            WordBreak::KeepAll,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn overflow_wrap_values_alias_and_invalid() {
+    assert_eq!(one("").overflow_wrap, OverflowWrap::Normal);
+    for (v, want) in [
+        ("normal", OverflowWrap::Normal),
+        ("break-word", OverflowWrap::BreakWord),
+        ("anywhere", OverflowWrap::Anywhere),
+    ] {
+        assert_eq!(
+            one(&format!("overflow-wrap: {v}")).overflow_wrap,
+            want,
+            "{v}"
+        );
+        // `word-wrap` is the legacy alias of the same property.
+        assert_eq!(one(&format!("word-wrap: {v}")).overflow_wrap, want, "{v}");
+    }
+    // Later declaration wins across the two names.
+    assert_eq!(
+        one("overflow-wrap: anywhere; word-wrap: normal").overflow_wrap,
+        OverflowWrap::Normal
+    );
+    for bad in [
+        "break-all",
+        "keep-all",
+        "break",
+        "anywhere break-word",
+        "5",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("overflow-wrap: anywhere; overflow-wrap: {bad}")).overflow_wrap,
+            OverflowWrap::Anywhere,
+            "{bad}"
+        );
+        assert_eq!(
+            one(&format!("overflow-wrap: anywhere; word-wrap: {bad}")).overflow_wrap,
+            OverflowWrap::Anywhere,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn word_break_and_overflow_wrap_inherit_and_reset() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "word-break: break-all; word-wrap: anywhere")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "word-break: initial; overflow-wrap: initial")],
+    );
+    let inherit = el(
+        &mut d,
+        reset,
+        "span",
+        &[("style", "word-break: inherit; overflow-wrap: inherit")],
+    );
+    let st = styled_only_style(&d);
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.word_break, WordBreak::BreakAll);
+    assert_eq!(i.overflow_wrap, OverflowWrap::Anywhere);
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.word_break, WordBreak::Normal);
+    assert_eq!(r.overflow_wrap, OverflowWrap::Normal);
+    let n = st.get(inherit).unwrap();
+    assert_eq!(n.word_break, WordBreak::Normal);
+    // Anonymous boxes inherit too.
+    let a = ComputedStyle::inherit_from(i);
+    assert_eq!(a.word_break, WordBreak::BreakAll);
+    assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
+}

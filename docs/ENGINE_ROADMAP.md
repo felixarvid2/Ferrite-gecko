@@ -108,8 +108,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size`,
-    `overflow-wrap` and `word-break` are not supported. `justify` computes as `left`.
+    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size` is not
+    supported. `justify` computes as `left`.
+  - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
+    `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
+    `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
+    clusters (the word first moves to a fresh line); `anywhere` also makes the widest cluster, not
+    the widest word, the min-content width of its text (`break-word` does not), so inline-blocks
+    shrink-to-fit accordingly. `word-break: break-word` is `overflow-wrap: anywhere`. `break-all`
+    treats letters and digits as ideographs in UAX #14 (so no break before closing punctuation or
+    inside combining sequences, and Thai/other letters break between every letter); `keep-all`
+    removes the breaks between two letters/digits, which this line breaker only has between
+    ideographs, kana and Hangul. Deviations: chunks of a broken word are chosen from single-cluster
+    widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
+    counted when choosing breaks, hyphens are not inserted, and nothing breaks when `white-space`
+    is `nowrap` or `pre`.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)

@@ -272,6 +272,12 @@ note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-li
 demo = "text"
 
 [[category.feature]]
+name = "`overflow-wrap` / `word-wrap`, `word-break`"
+status = "supported"
+note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`, `word-break: break-word`; breaks between shaped clusters, never under `nowrap` or `pre`"
+demo = "text"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"
