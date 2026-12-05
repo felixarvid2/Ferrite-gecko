@@ -99,6 +99,14 @@ In place or being built:
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
   built per side stays bounded whatever the box size. Outlines reuse the border painter and add
   one display item per box with a bounded extent.
+- `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
+  the rest dropped at parse time); the blur radius is capped at 100 CSS px
+  (`lode_paint::MAX_SHADOW_BLUR`, larger values paint as 100, and the display-list extent uses the
+  capped value); each shadow is rasterized only inside the visible surface (frame or layer, and
+  the open clip), padded by the blur reach (at most about 150 CSS px times the scale), into
+  one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
+  painted. Blur cost is linear in the mask size (three box passes in each direction, no
+  per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
 
 Known limits of these controls:
 

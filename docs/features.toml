@@ -326,7 +326,12 @@ status = "supported"
 note = "Rectangular even with border-radius; not painted for inline elements"
 
 [[category.feature]]
-name = "`box-shadow`, gradients"
+name = "`box-shadow` (outer, inset, blur, spread, several layers)"
+status = "supported"
+note = "Blur is three box passes approximating a Gaussian, capped at 100px; at most 16 layers; not painted for inline elements"
+
+[[category.feature]]
+name = "Gradients"
 status = "planned"
 
 [[category.feature]]

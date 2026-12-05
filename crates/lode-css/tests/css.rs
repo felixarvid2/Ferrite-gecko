@@ -2348,3 +2348,105 @@ fn visibility_values_inherit_and_reject_invalid() {
     assert_eq!(st.get(explicit).unwrap().visibility, Visibility::Hidden);
     assert_eq!(st.get(reset).unwrap().visibility, Visibility::Visible);
 }
+
+fn sh(x: f32, y: f32, blur: f32, spread: f32, color: Option<Color>, inset: bool) -> BoxShadow {
+    BoxShadow {
+        offset_x: x,
+        offset_y: y,
+        blur,
+        spread,
+        color,
+        inset,
+    }
+}
+
+#[test]
+fn box_shadow_initial_none_and_not_inherited() {
+    assert!(one("color: red").box_shadow.is_empty());
+    assert!(one("box-shadow: none").box_shadow.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "box-shadow: 1px 1px red")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "box-shadow: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().box_shadow.len(), 1);
+    assert!(st.get(inner).unwrap().box_shadow.is_empty());
+    // `inherit` takes the parent's value.
+    assert_eq!(st.get(inh).unwrap().box_shadow.len(), 1);
+}
+
+#[test]
+fn box_shadow_forms() {
+    let red = Some(Color::rgb(255, 0, 0));
+    // Two lengths; colour defaults to currentcolor (None).
+    assert_eq!(
+        one("box-shadow: 2px 3px").box_shadow,
+        vec![sh(2.0, 3.0, 0.0, 0.0, None, false)]
+    );
+    assert_eq!(
+        one("box-shadow: 2px 3px 4px 5px red").box_shadow,
+        vec![sh(2.0, 3.0, 4.0, 5.0, red, false)]
+    );
+    // Colour first or last, inset first or last, negative offsets and spread, unitless 0.
+    assert_eq!(
+        one("box-shadow: red -2px 0 3px -1px inset").box_shadow,
+        vec![sh(-2.0, 0.0, 3.0, -1.0, red, true)]
+    );
+    assert_eq!(
+        one("box-shadow: inset 1px 2px red").box_shadow,
+        vec![sh(1.0, 2.0, 0.0, 0.0, red, true)]
+    );
+    assert_eq!(
+        one("box-shadow: inset rgb(255, 0, 0) 1px 2px").box_shadow,
+        vec![sh(1.0, 2.0, 0.0, 0.0, red, true)]
+    );
+    // Units and calc().
+    assert_eq!(
+        one("box-shadow: 1em 2rem calc(1px + 2px) red; font-size: 10px").box_shadow,
+        vec![sh(10.0, 32.0, 3.0, 0.0, red, false)]
+    );
+    // Several layers keep their order (first paints on top).
+    let s = one("box-shadow: 1px 1px red, inset 2px 2px blue , 0 0 1px");
+    assert_eq!(s.box_shadow.len(), 3);
+    assert_eq!(s.box_shadow[0].offset_x, 1.0);
+    assert!(s.box_shadow[1].inset);
+    assert_eq!(s.box_shadow[2].blur, 1.0);
+    // currentcolor is kept symbolic.
+    assert_eq!(
+        one("box-shadow: 1px 1px currentcolor").box_shadow[0].color,
+        None
+    );
+}
+
+#[test]
+fn box_shadow_invalid_values_are_dropped() {
+    let keep = "box-shadow: 1px 1px red; ";
+    for bad in [
+        "1px",                    // too few lengths
+        "red",                    // no lengths
+        "1px 2px -3px red",       // negative blur
+        "1px 2px 3px 4px 5px",    // too many lengths
+        "1px red 2px",            // lengths not contiguous
+        "1px 2px red blue",       // two colours
+        "inset inset 1px 2px",    // two insets
+        "1px 2px 5%",             // percentage
+        "1 2",                    // unitless
+        "1px 2px,",               // trailing comma
+        ", 1px 2px",              // leading comma
+        "none, 1px 2px",          // none inside a list
+        "1px 2px outset",         // unknown keyword
+        "1px 2px calc(1px + 5%)", // percentage in calc
+        "",
+    ] {
+        let s = one(&format!("{keep}box-shadow: {bad}"));
+        assert_eq!(s.box_shadow.len(), 1, "{bad:?} must be invalid");
+    }
+}
+
+#[test]
+fn box_shadow_list_is_capped() {
+    let layers = vec!["1px 1px red"; 40].join(", ");
+    let s = one(&format!("box-shadow: {layers}"));
+    assert_eq!(s.box_shadow.len(), MAX_BOX_SHADOWS);
+    assert_eq!(MAX_BOX_SHADOWS, 16);
+}
