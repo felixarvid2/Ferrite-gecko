@@ -635,7 +635,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.has_content = true;
     }
 
-    /// Lays out the content of `b` (flex items, block children or lines) into `st`.
+    /// Lays out the content of `b` (flex items, block children or lines) into `st`. Only picks
+    /// the step: each one is out of line so that its locals stay off the recursive frame.
     #[inline(never)]
     fn flow_content<'b>(
         &self,
@@ -645,76 +646,109 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         top_set: CollapsedMargin,
         st: &mut Flowed<'b>,
     ) {
+        match &b.content {
+            BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
+            BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
+            BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
+        }
+    }
+
+    /// The flex items of `b`.
+    #[inline(never)]
+    fn flow_flex<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        y: f32,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st.content_y.unwrap_or(y);
+        st.record_abs(b, g, usize::MAX, start);
+        let out = self.layout_flex(
+            b,
+            boxes,
+            FlexArea {
+                x: g.h.content_x,
+                y: start,
+                width: g.h.width,
+                height: g.specified_height,
+                min_height: g.min_h,
+                max_height: g.max_h,
+            },
+        );
+        st.abs.extend(out.abs);
+        st.children = out.children;
+        st.first_baseline = out.first_baseline;
+        st.baseline = out.first_baseline;
+        st.content_y = Some(start);
+        st.cursor = finite(start + out.height);
+        st.pending = CollapsedMargin::default();
+        // The container is never collapsed through: its height is final.
+        st.has_content = true;
+    }
+
+    /// The block-level children of `b`.
+    #[inline(never)]
+    fn flow_blocks<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+    ) {
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
         };
-        match &b.content {
-            BoxContent::Blocks(boxes) if g.is_flex => {
-                let start = st.content_y.unwrap_or(y);
-                st.record_abs(b, g, usize::MAX, start);
-                let out = self.layout_flex(
-                    b,
-                    boxes,
-                    FlexArea {
-                        x: g.h.content_x,
-                        y: start,
-                        width: g.h.width,
-                        height: g.specified_height,
-                        min_height: g.min_h,
-                        max_height: g.max_h,
-                    },
-                );
-                st.abs.extend(out.abs);
-                st.children = out.children;
-                st.first_baseline = out.first_baseline;
-                st.baseline = out.first_baseline;
-                st.content_y = Some(start);
-                st.cursor = finite(start + out.height);
-                st.pending = CollapsedMargin::default();
-                // The container is never collapsed through: its height is final.
-                st.has_content = true;
-            }
-            BoxContent::Blocks(boxes) => {
-                for (i, child) in boxes.iter().enumerate() {
-                    st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-                    let flow = self.child_flow(child, child_cb);
-                    let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
-                    st.absorb(r, child_cb);
-                }
-                st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
-            }
-            BoxContent::Inline(items) => {
-                let start = st
-                    .content_y
-                    .unwrap_or_else(|| finite(y + top_set.resolve()));
-                st.record_abs(b, g, 0, start);
-                // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
-                // clipping block carry its value (see `box_gen`).
-                let style = &b.style;
-                let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
-                    && (style.overflow_x != lode_css::Overflow::Visible
-                        || b.kind == crate::BoxKind::AnonymousBlock);
-                st.lines = layout_inline(
-                    items,
-                    style,
-                    ellipsis,
-                    self,
-                    (g.h.content_x, start, g.h.width),
-                    g.specified_height,
-                );
-                st.first_baseline = st.lines.first().map(|l| l.baseline);
-                if let Some(last) = st.lines.last() {
-                    st.baseline = Some(last.baseline);
-                    st.content_y = Some(start);
-                    st.cursor = finite(last.rect.y + last.rect.height);
-                    st.pending = CollapsedMargin::default();
-                    st.has_content = true;
-                }
-                st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
-            }
+        for (i, child) in boxes.iter().enumerate() {
+            st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
+            let flow = self.child_flow(child, child_cb);
+            let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
+            st.absorb(r, child_cb);
         }
+        st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
+    }
+
+    /// The lines of `b`.
+    #[inline(never)]
+    fn flow_inline<'b>(
+        &self,
+        b: &'b BoxNode,
+        items: &'b [crate::box_gen::InlineItem],
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st
+            .content_y
+            .unwrap_or_else(|| finite(y + top_set.resolve()));
+        st.record_abs(b, g, 0, start);
+        // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
+        // clipping block carry its value (see `box_gen`).
+        let style = &b.style;
+        let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
+            && (style.overflow_x != lode_css::Overflow::Visible
+                || b.kind == crate::BoxKind::AnonymousBlock);
+        st.lines = layout_inline(
+            items,
+            style,
+            ellipsis,
+            self,
+            (g.h.content_x, start, g.h.width),
+            g.specified_height,
+        );
+        st.first_baseline = st.lines.first().map(|l| l.baseline);
+        if let Some(last) = st.lines.last() {
+            st.baseline = Some(last.baseline);
+            st.content_y = Some(start);
+            st.cursor = finite(last.rect.y + last.rect.height);
+            st.pending = CollapsedMargin::default();
+            st.has_content = true;
+        }
+        st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
     }
 
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
