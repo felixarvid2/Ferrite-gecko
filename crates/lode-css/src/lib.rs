@@ -275,6 +275,34 @@ pub enum GenericFamily {
     Monospace,
 }
 
+/// The font metrics behind the `ch` and `ex` units, as parts of the font size.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FontUnitRatios {
+    /// Advance of "0" (`ch`).
+    pub ch: f32,
+    /// x-height (`ex`).
+    pub ex: f32,
+}
+
+/// `ch` and `ex` of the bundled face that `family` and `weight` select (weight >= 600 is the
+/// bold sans face; serif and monospace have no bold, as in `lode-text`).
+///
+/// This crate must not depend on `lode-text`, so the ratios are constants (font units over the
+/// 2048 units per em of DejaVu): the test `font_unit_ratios_match_the_bundled_fonts` in the
+/// `lodestone` crate asserts that they equal what `lode-text` measures.
+pub fn font_unit_ratios(family: GenericFamily, weight: u16) -> FontUnitRatios {
+    let r = |ch: f32, ex: f32| FontUnitRatios {
+        ch: ch / 2048.0,
+        ex: ex / 2048.0,
+    };
+    match family {
+        GenericFamily::SansSerif if weight >= 600 => r(1425.0, 1120.0),
+        GenericFamily::SansSerif => r(1303.0, 1120.0),
+        GenericFamily::Serif => r(1303.0, 1063.0),
+        GenericFamily::Monospace => r(1233.0, 1120.0),
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FontStyle {
     Normal,
@@ -342,6 +370,18 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+}
+
+/// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
+/// `visible` shows where a line overflows its content box at the end. Not inherited. The
+/// two-value syntax and `<string>` values are not supported (the declaration is invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// The line is clipped at the content box edge.
+    #[default]
+    Clip,
+    /// The end of the line is replaced by "\u{2026}" so that it fits.
+    Ellipsis,
 }
 
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
@@ -716,6 +756,8 @@ pub struct ComputedStyle {
     /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
     /// on elements it is computed but has no effect.
     pub content: Option<Arc<str>>,
+    /// `text-overflow` (not inherited).
+    pub text_overflow: TextOverflow,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -796,6 +838,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             content: None,
+            text_overflow: TextOverflow::Clip,
         }
     }
 }

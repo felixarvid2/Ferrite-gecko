@@ -150,7 +150,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
-  `ch` and `ex` are 0.5em (the CSS fallback; style computation has no font metrics).
+  `ch` is the advance of "0" and `ex` the x-height of the bundled
+  face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
+  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
@@ -274,7 +277,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
   to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
-  parent's font size (no font subscript metrics), `middle` uses an x-height of 0.5em like `ex`,
+  parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
@@ -404,6 +407,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
   to contain), so `hidden` and `clip` differ only through the computed-value rule;
   `overflow-clip-margin` is not supported.
+- `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
+  block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
+  inherited. A line whose content is wider than the content box loses whole shaping clusters from the
+  end (an atomic inline that does not fit entirely is removed) until the U+2026 of the block's own
+  font fits; it is appended as a text fragment, so painting and hit boxes see only the shortened line.
+  Inline element backgrounds and borders end where the remaining content ends (their end edge goes
+  with the removed content); an element that starts after the cut loses its box. With `white-space`
+  other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
+  ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
+  behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
+  text decoration; only the end edge of a left-to-right line (no bidi, no `direction: rtl`);
+  clusters are the shaper's, so ligature parts may separate.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always

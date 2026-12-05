@@ -5140,11 +5140,11 @@ mod vertical_align {
 
     #[test]
     fn middle_centres_on_baseline_plus_half_the_x_height() {
-        // Box midpoint (leading included) at baseline - 0.25em: the box is 14.4 above and 4.8
-        // below its own baseline, so that baseline is -4 + 4.8 = 0.8px below the parent's.
+        // Box midpoint (leading included) at baseline - half the 8.75px x-height: the box is 14.4 above and 4.8
+        // below its own baseline, so that baseline is -4.375 + 4.8 = 0.425px below the parent's.
         let (h, _, off) = measure(span(VA::Middle));
-        assert!(approx(off, 0.8), "{off}");
-        assert!(approx(h, 14.4 + 4.8 + 0.8), "{h}");
+        assert!(approx(off, 0.425), "{off}");
+        assert!(approx(h, 14.4 + 4.8 + 0.425), "{h}");
     }
 
     #[test]
@@ -5352,11 +5352,12 @@ mod vertical_align {
 
     #[test]
     fn inline_block_middle_and_text_top() {
-        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint 4px above the baseline.
+        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint half an x-height (16px sans:
+        // 8.75 / 2) above the baseline.
         let (t, p, b) = ibox(VA::Middle, |_| {});
         let l = &get(&t, p).lines[0];
         let c = get_any(&t, b).dimensions.content;
-        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.0), "{c:?}");
+        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.375), "{c:?}");
         let (t, p, b) = ibox(VA::TextTop, |s| s.height = LPA::Px(30.0));
         let l = &get(&t, p).lines[0];
         let bx = get_any(&t, b);
@@ -7211,5 +7212,256 @@ mod flex_tests {
             f(&mut self);
             self
         }
+    }
+}
+
+// ---------------------------------------------------------------- text-overflow
+
+mod text_overflow {
+    use super::*;
+    use lode_css::TextOverflow;
+
+    /// A clipping block `width` px wide (the fake font is 8 px per character at 16 px, so the
+    /// ellipsis is 8 px wide).
+    fn clip_block(
+        width: f32,
+        to: TextOverflow,
+        f: impl FnOnce(&mut ComputedStyle),
+    ) -> ComputedStyle {
+        text_block(width, |s| {
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+            s.white_space = WhiteSpace::Nowrap;
+            s.text_overflow = to;
+            f(s);
+        })
+    }
+
+    fn lines(style: ComputedStyle, text: &str) -> Vec<String> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", style);
+        d.text(p, text);
+        let t = d.layout();
+        line_texts(get(&t, p))
+    }
+
+    const LONG: &str = "abcdefghijklmnopqrstuvwxyz";
+
+    /// [`boxed_inline`] with the `nowrap` its clipping parent would pass on.
+    fn nowrap_boxed() -> ComputedStyle {
+        ComputedStyle {
+            white_space: WhiteSpace::Nowrap,
+            ..boxed_inline(2.0, 1.0)
+        }
+    }
+
+    #[test]
+    fn overflowing_line_ends_in_an_ellipsis_that_fits() {
+        // 80 px: 9 characters (72 px) and the 8 px ellipsis.
+        let l = lines(clip_block(80.0, TextOverflow::Ellipsis, |_| {}), LONG);
+        assert_eq!(l, ["abcdefghi\u{2026}"]);
+        // The line is exactly as wide as the block.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, LONG);
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let e = line.fragments.last().unwrap();
+        assert!(approx(e.origin.x + e.width, 80.0), "{e:?}");
+        assert!(approx(e.origin.y, line.baseline) && e.visible);
+    }
+
+    #[test]
+    fn whole_clusters_only_and_odd_widths() {
+        // 75 px: 8 characters fit with the ellipsis (64 + 8 = 72), the ninth would need 80.
+        let l = lines(clip_block(75.0, TextOverflow::Ellipsis, |_| {}), LONG);
+        assert_eq!(l, ["abcdefgh\u{2026}"]);
+        // Multi-byte characters are cut at character boundaries.
+        let l = lines(
+            clip_block(40.0, TextOverflow::Ellipsis, |_| {}),
+            "\u{e4}\u{f6}\u{fc}\u{df}\u{e4}\u{f6}\u{fc}\u{df}",
+        );
+        assert_eq!(l, ["\u{e4}\u{f6}\u{fc}\u{df}\u{2026}"]);
+    }
+
+    #[test]
+    fn short_text_and_exact_fit_are_untouched() {
+        let s = clip_block(80.0, TextOverflow::Ellipsis, |_| {});
+        assert_eq!(lines(s.clone(), "abc"), ["abc"]);
+        assert_eq!(lines(s, "abcdefghij"), ["abcdefghij"]);
+    }
+
+    #[test]
+    fn clip_and_visible_overflow_add_no_ellipsis() {
+        let clip = clip_block(80.0, TextOverflow::Clip, |_| {});
+        assert_eq!(lines(clip, LONG), [LONG]);
+        let visible = clip_block(80.0, TextOverflow::Ellipsis, |s| {
+            s.overflow_x = Overflow::Visible;
+            s.overflow_y = Overflow::Visible;
+        });
+        assert_eq!(lines(visible, LONG), [LONG]);
+        // `scroll`, `auto` and `clip` overflow all qualify.
+        for o in [Overflow::Scroll, Overflow::Auto, Overflow::Clip] {
+            let s = clip_block(80.0, TextOverflow::Ellipsis, |s| s.overflow_x = o);
+            assert_eq!(lines(s, LONG), ["abcdefghi\u{2026}"], "{o:?}");
+        }
+    }
+
+    #[test]
+    fn wrapping_text_only_gets_an_ellipsis_on_lines_that_overflow() {
+        let wrap = |s: &mut ComputedStyle| s.white_space = WhiteSpace::Normal;
+        let s = clip_block(80.0, TextOverflow::Ellipsis, wrap);
+        // Everything wraps and fits: nothing changes.
+        assert_eq!(lines(s.clone(), "aaaa bbbb cccc"), ["aaaa bbbb", "cccc"]);
+        // The unbreakable word overflows its line; the others do not.
+        assert_eq!(
+            lines(s, "aa bbbbbbbbbbbbbbbb cc"),
+            ["aa", "bbbbbbbbb\u{2026}", "cc"]
+        );
+    }
+
+    #[test]
+    fn every_overflowing_line_after_forced_breaks_gets_one() {
+        let s = clip_block(80.0, TextOverflow::Ellipsis, |s| {
+            s.white_space = WhiteSpace::Pre
+        });
+        assert_eq!(
+            lines(s, "abcdefghijklmnop\nxy\nabcdefghijklmnop"),
+            ["abcdefghi\u{2026}", "xy", "abcdefghi\u{2026}"]
+        );
+    }
+
+    #[test]
+    fn text_of_child_elements_is_cut_too() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "ab");
+        let s = d.el(p, "span", inline());
+        d.text(s, "cdefghijklmnop");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), ["abcdefghi\u{2026}"]);
+    }
+
+    #[test]
+    fn inline_element_boxes_end_where_the_text_ends() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "ab ");
+        let s = d.el(p, "span", nowrap_boxed());
+        d.text(s, "cdefghijkl");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        assert_eq!(line_texts(get(&t, p)), ["ab cdefg\u{2026}"]);
+        let b = &line.inline_boxes[0];
+        // Starts at 24, text from 27 to 67; the end edge went with the removed text.
+        assert!(
+            approx(b.rect.x, 24.0) && approx(b.rect.width, 43.0),
+            "{b:?}"
+        );
+        assert_eq!(b.border.right, 0.0);
+        let e = line.fragments.last().unwrap();
+        assert!(approx(e.origin.x, 67.0));
+    }
+
+    #[test]
+    fn an_element_that_fits_keeps_its_box_and_end_edge() {
+        // "ab " + span "cd" with 3 px edges ends at 46; the text after it is cut.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "ab ");
+        let s = d.el(p, "span", nowrap_boxed());
+        d.text(s, "cd");
+        d.text(p, "efghijklmnopqrstuv");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let b = &line.inline_boxes[0];
+        assert!(approx(b.rect.width, 22.0), "{b:?}");
+        assert_eq!(b.border.right, 1.0);
+        assert_eq!(line_texts(get(&t, p)), ["ab cdefg\u{2026}"]);
+    }
+
+    #[test]
+    fn an_element_that_starts_after_the_cut_loses_its_box() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "abcdefghijklmnop");
+        let s = d.el(p, "span", nowrap_boxed());
+        d.text(s, "xyz");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        assert!(line.inline_boxes.is_empty(), "{:?}", line.inline_boxes);
+        assert_eq!(line_texts(get(&t, p)), ["abcdefghi\u{2026}"]);
+    }
+
+    #[test]
+    fn atomic_inlines_that_do_not_fit_are_removed() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "ab");
+        let b = d.el(p, "span", ib_with(|s| s.width = LPA::Px(100.0)));
+        d.text(b, "x");
+        let t = d.layout();
+        assert!(get(&t, p).lines[0].atomics.is_empty());
+        assert_eq!(line_texts(get(&t, p)), ["ab\u{2026}"]);
+        // One that fits stays, and the text after it is cut.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", clip_block(80.0, TextOverflow::Ellipsis, |_| {}));
+        d.text(p, "ab");
+        let b = d.el(p, "span", ib_with(|s| s.width = LPA::Px(20.0)));
+        d.text(b, "x");
+        d.text(p, "cdefghijklmnop");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        assert_eq!(line.atomics.len(), 1);
+        assert_eq!(line.atomics[0].before_fragment, 1);
+        assert_eq!(line_texts(get(&t, p)), ["abcdef\u{2026}"]);
+    }
+
+    #[test]
+    fn a_block_too_narrow_for_the_ellipsis_still_gets_it_at_the_line_start() {
+        let l = lines(clip_block(4.0, TextOverflow::Ellipsis, |_| {}), LONG);
+        assert_eq!(l, ["\u{2026}"]);
+    }
+
+    #[test]
+    fn anonymous_blocks_inside_a_clipping_block_get_the_ellipsis() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(
+            body,
+            "div",
+            clip_block(80.0, TextOverflow::Ellipsis, |_| {}),
+        );
+        d.text(outer, LONG);
+        let inner = d.el(outer, "div", block());
+        d.text(inner, "short");
+        let t = d.layout();
+        let anon = &get(&t, outer).children[0];
+        assert_eq!(anon.kind, crate::BoxKind::AnonymousBlock);
+        assert_eq!(line_texts(anon), ["abcdefghi\u{2026}"]);
+        // Without a clipping parent the anonymous block is untouched.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(
+            body,
+            "div",
+            text_block(80.0, |s| {
+                s.white_space = WhiteSpace::Nowrap;
+                s.text_overflow = TextOverflow::Ellipsis;
+            }),
+        );
+        d.text(outer, LONG);
+        let inner = d.el(outer, "div", block());
+        d.text(inner, "short");
+        let t = d.layout();
+        assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
     }
 }
