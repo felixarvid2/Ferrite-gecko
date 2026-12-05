@@ -717,3 +717,49 @@ fn frame_to_png_has_signature() {
     let png = v.render().to_png();
     assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
 }
+
+#[test]
+fn unlimited_document_size_loads_small_file() {
+    let e = file_engine(u64::MAX);
+    let mut v = view(&e);
+    let path = temp_file("<title>big</title><p>ok");
+    v.load_url(Url::from_file_path(&path).unwrap().as_str());
+    let ev = v.drain_events();
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, ViewEvent::LoadFinished { .. })),
+        "{ev:?}"
+    );
+    assert_eq!(v.title().as_deref(), Some("big"));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn directory_is_not_loadable() {
+    let e = file_engine(1024);
+    let mut v = view(&e);
+    let dir = std::env::temp_dir();
+    v.load_url(Url::from_directory_path(&dir).unwrap().as_str());
+    let ev = v.drain_events();
+    assert!(
+        ev.iter().any(|e| matches!(
+            e,
+            ViewEvent::LoadFailed { error: LoadError::Io(m), .. } if m == "not a regular file"
+        )),
+        "{ev:?}"
+    );
+    assert!(v.url().is_none());
+}
+
+#[test]
+fn diagnostics_come_after_url_changed() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html("<p>a</b></i><div><span></div>", u("https://example.test/"));
+    let ev = v.drain_events();
+    let pos = |f: &dyn Fn(&ViewEvent) -> bool| ev.iter().position(f).unwrap();
+    let url = pos(&|e| matches!(e, ViewEvent::UrlChanged { .. }));
+    let diag = pos(&|e| matches!(e, ViewEvent::Diagnostics { .. }));
+    let frame = pos(&|e| matches!(e, ViewEvent::FrameInvalidated));
+    assert!(url < diag && diag < frame, "{ev:?}");
+}

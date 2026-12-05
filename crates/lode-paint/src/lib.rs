@@ -1,7 +1,7 @@
 //! Lodestone paint: display lists and CPU rasterization (tiny-skia).
 //!
 //! CONTRACT (shared with lodestone): the public types and the signatures of
-//! `build_display_list`, `rasterize` and `encode_png` must not change without
+//! `build_display_list`, `rasterize`, `rasterize_viewport` and `encode_png` must not change without
 //! the architect's agreement.
 
 use std::collections::HashMap;
@@ -208,16 +208,44 @@ fn draw_border(
 
 /// Rasterizes the document region starting at the origin into a
 /// `width` x `height` device-pixel image; `scale` = device pixels per CSS px.
-///
-/// Each dimension is clamped to `1..=16384`; if the allocation still fails a
-/// 1x1 image is returned. A non-finite or non-positive `scale` is treated as 1.
-/// Output is deterministic (CPU only, no threading).
+/// Equivalent to [`rasterize_viewport`] with a scroll of (0, 0).
 pub fn rasterize(
     list: &DisplayList,
     fonts: &lode_text::FontContext,
     width: u32,
     height: u32,
     scale: f32,
+) -> Image {
+    rasterize_viewport(list, fonts, width, height, scale, Point { x: 0.0, y: 0.0 })
+}
+
+/// Whether the span `[a0, a1]` can intersect `[v0, v1]`. NaN bounds are
+/// treated as visible (never culled), matching the unculled behaviour.
+fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
+    !(a1 < v0 || a0 > v1)
+}
+
+/// Rasterizes the document region whose top-left is `scroll` (CSS px) into a
+/// `width` x `height` device-pixel image; `scale` = device pixels per CSS px.
+///
+/// The scroll is applied as a translation in the transform, so the display
+/// list is never copied, and items that cannot intersect the visible region
+/// are skipped (still O(items) per call; a spatial index is a follow-up for
+/// very long documents).
+///
+/// The frame is always fully opaque: the canvas starts opaque white and
+/// `list.background` is composited over it (source-over).
+/// Each dimension is clamped to `1..=16384`; if the allocation still fails a
+/// 1x1 image is returned. A non-finite or non-positive `scale` is treated as 1;
+/// a non-finite `scroll` component as 0.
+/// Output is deterministic (CPU only, no threading).
+pub fn rasterize_viewport(
+    list: &DisplayList,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
 ) -> Image {
     let (w, h) = (
         width.clamp(1, MAX_DIMENSION),
@@ -233,20 +261,37 @@ pub fn rasterize(
             };
         }
     };
+    pm.fill(tiny_skia::Color::WHITE);
     let bg = list.background;
-    pm.fill(tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
+    if !bg.is_transparent()
+        && let Some(full) =
+            tiny_skia::Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32)
+    {
+        pm.fill_rect(full, &paint_for(bg), Transform::identity(), None);
+    }
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
-    let ts = Transform::from_scale(scale, scale);
+    let sx = if scroll.x.is_finite() { scroll.x } else { 0.0 };
+    let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
+    let ts = Transform::from_scale(scale, scale).pre_translate(-sx, -sy);
+    // Visible region in document CSS px.
+    let (vx0, vy0) = (sx, sy);
+    let (vx1, vy1) = (
+        sx + pm.width() as f32 / scale,
+        sy + pm.height() as f32 / scale,
+    );
     let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
 
     for item in &list.items {
         match item {
             DisplayItem::SolidRect { rect, color } => {
-                if color.is_transparent() {
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
                     continue;
                 }
                 if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
@@ -260,6 +305,11 @@ pub fn rasterize(
                 colors,
                 styles,
             } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
                 draw_border(&mut pm, ts, *rect, *widths, *colors, *styles);
             }
             DisplayItem::Text {
@@ -270,6 +320,12 @@ pub fn rasterize(
                 glyphs,
             } => {
                 if color.is_transparent() {
+                    continue;
+                }
+                let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+                if !overlaps(origin.x, origin.x + advance, vx0, vx1)
+                    || !overlaps(origin.y - 2.0 * font_size, origin.y + font_size, vy0, vy1)
+                {
                     continue;
                 }
                 let paint = paint_for(*color);
@@ -652,6 +708,71 @@ mod tests {
         let p = img.pixel(5, 5);
         assert!((126..=129).contains(&p[0]), "{p:?}");
         assert_eq!(p[3], 255);
+    }
+
+    #[test]
+    fn viewport_scroll_moves_content() {
+        let l = list(vec![DisplayItem::SolidRect {
+            rect: rect(10.0, 100.0, 20.0, 20.0),
+            color: RED,
+        }]);
+        let f = fonts();
+        let img = rasterize_viewport(&l, &f, 50, 50, 1.0, Point { x: 0.0, y: 90.0 });
+        assert_eq!(img.pixel(20, 20), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(20, 5), [255, 255, 255, 255]);
+        let img = rasterize_viewport(&l, &f, 50, 50, 1.0, Point { x: 5.0, y: 90.0 });
+        assert_eq!(img.pixel(7, 20), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(40, 20), [255, 255, 255, 255]);
+        assert_eq!(
+            rasterize(&l, &f, 50, 50, 1.0).pixel(20, 20),
+            [255, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn culled_items_do_not_affect_output() {
+        let f = fonts();
+        let visible = DisplayItem::SolidRect {
+            rect: rect(5.0, 5.0, 10.0, 10.0),
+            color: RED,
+        };
+        let mut items: Vec<DisplayItem> = (0..100_000)
+            .map(|i| DisplayItem::SolidRect {
+                rect: rect(0.0, 1000.0 + i as f32 * 3.0, 40.0, 2.0),
+                color: BLUE,
+            })
+            .collect();
+        items.push(visible.clone());
+        let start = std::time::Instant::now();
+        let big = rasterize(&list(items), &f, 40, 40, 1.0);
+        let elapsed = start.elapsed();
+        assert_eq!(big, rasterize(&list(vec![visible]), &f, 40, 40, 1.0));
+        assert!(elapsed.as_secs() < 5, "{elapsed:?}");
+    }
+
+    #[test]
+    fn translucent_background_is_opaque() {
+        let l = DisplayList {
+            background: Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 128,
+            },
+            items: vec![],
+        };
+        let p = rasterize(&l, &fonts(), 4, 4, 1.0).pixel(1, 1);
+        assert_eq!(p[0], 255);
+        assert!(
+            (126..=129).contains(&p[1]) && (126..=129).contains(&p[2]),
+            "{p:?}"
+        );
+        assert_eq!(p[3], 255);
+        let clear = DisplayList {
+            background: Color::TRANSPARENT,
+            items: vec![],
+        };
+        assert_eq!(rasterize(&clear, &fonts(), 2, 2, 1.0).pixel(0, 0), [255; 4]);
     }
 
     #[test]

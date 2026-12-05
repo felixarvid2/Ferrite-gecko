@@ -5,8 +5,10 @@
 //!
 //! # Threading and ownership
 //!
-//! [`Engine`] and [`View`] are `!Send`: create and use them on one thread (the
-//! embedder's UI thread). Loading is synchronous in this milestone (local files
+//! [`Engine`] and [`View`] are deliberately `!Send`: the embedding model is
+//! single-threaded, so create and use them on one thread (the embedder's UI
+//! thread). The shared font context is an `Arc` and is itself thread-safe, so
+//! this restriction can be lifted later without changing its ownership. Loading is synchronous in this milestone (local files
 //! and strings only). The view never calls back into the embedder except
 //! through [`EmbedderDelegate`] decision methods, and those must not call back
 //! into the view. Everything else is reported as [`ViewEvent`]s that the
@@ -24,7 +26,9 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::Read;
+use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use lode_layout::Size;
 use lode_text::FontContext;
@@ -55,14 +59,17 @@ impl Default for EngineConfig {
 #[derive(Debug)]
 pub struct Engine {
     config: EngineConfig,
-    fonts: Rc<FontContext>,
+    fonts: Arc<FontContext>,
+    /// Keeps the engine `!Send` on purpose (single-threaded embedding model).
+    _not_send: PhantomData<Rc<()>>,
 }
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Engine {
         Engine {
             config,
-            fonts: Rc::new(FontContext::with_bundled_fonts()),
+            fonts: Arc::new(FontContext::with_bundled_fonts()),
+            _not_send: PhantomData,
         }
     }
 
@@ -74,7 +81,7 @@ impl Engine {
     pub fn create_view(&self, config: ViewConfig, delegate: Box<dyn EmbedderDelegate>) -> View {
         View {
             engine_config: self.config.clone(),
-            fonts: Rc::clone(&self.fonts),
+            fonts: Arc::clone(&self.fonts),
             delegate,
             viewport: config.sanitized(),
             history: Vec::new(),
@@ -82,6 +89,7 @@ impl Engine {
             page: None,
             scroll_y: 0.0,
             events: VecDeque::new(),
+            _not_send: PhantomData,
         }
     }
 }
@@ -177,6 +185,8 @@ pub enum LoadError {
     TooLarge {
         limit: u64,
     },
+    /// An I/O failure. Non-regular `file:` targets (directories, devices,
+    /// FIFOs) fail with the message `not a regular file` without being opened.
     Io(String),
 }
 
@@ -195,7 +205,10 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// Things that happened in a view, in order.
+/// Things that happened in a view, in order. A successful load emits
+/// `NavigationStarted`, `UrlChanged`, `TitleChanged` (only if the title
+/// changed), `Diagnostics` (only if there were problems), `FrameInvalidated`
+/// and `LoadFinished`, in that order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
     NavigationStarted {
@@ -284,7 +297,7 @@ struct HistoryEntry {
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
-    fonts: Rc<FontContext>,
+    fonts: Arc<FontContext>,
     delegate: Box<dyn EmbedderDelegate>,
     viewport: ViewConfig,
     history: Vec<HistoryEntry>,
@@ -292,6 +305,8 @@ pub struct View {
     page: Option<Page>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
+    /// Keeps the view `!Send` on purpose (single-threaded embedding model).
+    _not_send: PhantomData<Rc<()>>,
 }
 
 impl fmt::Debug for View {
@@ -340,18 +355,22 @@ impl View {
             .is_some_and(|i| i + 1 < self.history.len())
     }
 
+    /// Goes back one entry. Like reload and forward, the page is rebuilt and
+    /// the scroll position resets to the top (it is not restored).
     pub fn go_back(&mut self) {
         if let Some(i) = self.history_index.filter(|&i| i > 0) {
             self.traverse(i - 1, NavigationCause::BackForward);
         }
     }
 
+    /// Goes forward one entry; the scroll position resets to the top.
     pub fn go_forward(&mut self) {
         if let Some(i) = self.history_index.filter(|&i| i + 1 < self.history.len()) {
             self.traverse(i + 1, NavigationCause::BackForward);
         }
     }
 
+    /// Reloads the current entry; the scroll position resets to the top.
     pub fn reload(&mut self) {
         if let Some(i) = self.history_index {
             self.traverse(i, NavigationCause::Reload);
@@ -434,10 +453,17 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) => {
-                let list = scrolled(&page.display_list, self.scroll_y);
-                lode_paint::rasterize(&list, &self.fonts, w, h, scale)
-            }
+            Some(page) => lode_paint::rasterize_viewport(
+                &page.display_list,
+                &self.fonts,
+                w,
+                h,
+                scale,
+                lode_layout::Point {
+                    x: 0.0,
+                    y: self.scroll_y,
+                },
+            ),
             None => {
                 let list = lode_paint::DisplayList {
                     background: lode_css::Color::WHITE,
@@ -521,7 +547,7 @@ impl View {
         };
 
         let old_title = self.title();
-        let page = self.build_page(url.clone(), html);
+        let (page, html_errors, css_errors) = self.build_page(url.clone(), html);
         self.page = Some(page);
         self.scroll_y = 0.0;
         self.events
@@ -530,12 +556,19 @@ impl View {
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
         }
+        if html_errors > 0 || css_errors > 0 {
+            self.events.push_back(ViewEvent::Diagnostics {
+                html_errors,
+                css_errors,
+            });
+        }
         self.events.push_back(ViewEvent::FrameInvalidated);
         self.events.push_back(ViewEvent::LoadFinished { url });
         true
     }
 
-    fn build_page(&mut self, url: Url, html: Rc<str>) -> Page {
+    /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
+    fn build_page(&mut self, url: Url, html: Rc<str>) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
         let document = parsed.document;
         let author = lode_css::author_stylesheets(&document);
@@ -546,20 +579,15 @@ impl View {
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
         let display_list = lode_paint::build_display_list(&layout);
         let html_errors = parsed.errors.len();
-        if html_errors > 0 || css_errors > 0 {
-            self.events.push_back(ViewEvent::Diagnostics {
-                html_errors,
-                css_errors,
-            });
-        }
-        Page {
+        let page = Page {
             url,
             html,
             document,
             styles,
             layout,
             display_list,
-        }
+        };
+        (page, html_errors, css_errors)
     }
 }
 
@@ -569,71 +597,17 @@ fn read_file(url: &Url, limit: u64) -> Result<String, LoadError> {
     let path = url
         .to_file_path()
         .map_err(|()| LoadError::InvalidUrl(url.to_string()))?;
+    let meta = std::fs::metadata(&path).map_err(|e| LoadError::Io(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(LoadError::Io("not a regular file".into()));
+    }
     let file = std::fs::File::open(&path).map_err(|e| LoadError::Io(e.to_string()))?;
     let mut bytes = Vec::new();
-    file.take(limit + 1)
+    file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| LoadError::Io(e.to_string()))?;
     if bytes.len() as u64 > limit {
         return Err(LoadError::TooLarge { limit });
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The display list translated by the scroll offset.
-fn scrolled(list: &lode_paint::DisplayList, scroll_y: f32) -> lode_paint::DisplayList {
-    use lode_paint::DisplayItem;
-    if scroll_y == 0.0 {
-        return list.clone();
-    }
-    let items = list
-        .items
-        .iter()
-        .map(|item| match item {
-            DisplayItem::SolidRect { rect, color } => {
-                let mut rect = *rect;
-                rect.y -= scroll_y;
-                DisplayItem::SolidRect {
-                    rect,
-                    color: *color,
-                }
-            }
-            DisplayItem::Border {
-                rect,
-                widths,
-                colors,
-                styles,
-            } => {
-                let mut rect = *rect;
-                rect.y -= scroll_y;
-                DisplayItem::Border {
-                    rect,
-                    widths: *widths,
-                    colors: *colors,
-                    styles: *styles,
-                }
-            }
-            DisplayItem::Text {
-                origin,
-                font,
-                font_size,
-                color,
-                glyphs,
-            } => {
-                let mut origin = *origin;
-                origin.y -= scroll_y;
-                DisplayItem::Text {
-                    origin,
-                    font: *font,
-                    font_size: *font_size,
-                    color: *color,
-                    glyphs: glyphs.clone(),
-                }
-            }
-        })
-        .collect();
-    lode_paint::DisplayList {
-        background: list.background,
-        items,
-    }
 }
