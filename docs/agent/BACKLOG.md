@@ -341,6 +341,35 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   Items inside a group skip the outer clips when the list is built, `DisplayIndex` uses the transformed
   vertical extent of the outermost group, a non-invertible or non-finite matrix paints nothing for the box.
   A transformed box is a stacking context (the whole context incl. z-index layers is one group) and the
-  containing block of `absolute` and `fixed` descendants. Limits: no hit testing exists yet, upscaled
+  containing block of `absolute` and `fixed` descendants (hit testing follows transforms, see above). Limits: upscaled
   groups are resampled (blurry), a group needing more than 2^25 surface pixels paints nothing,
   scrollable overflow is not extended, inline (non-replaced) boxes ignore `transform`.
+
+## CSS and layout, part 4
+
+- [ ] (claimed: claude) Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
+  `grid-template-rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`,
+  `minmax()`, `repeat()` with an integer count), line-number placement (`grid-column`, `grid-row`,
+  `span`), row-major auto-placement (`grid-auto-flow: row`, sparse), `grid-auto-rows` /
+  `grid-auto-columns`, `gap`, and `justify-items` / `align-items` / `justify-self` / `align-self`
+  (CSS Grid 1 §7, §8, §11 track sizing).
+- [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
+  alignment.
+- [ ] (claimed: claude) `radial-gradient()`, `repeating-linear-gradient()`,
+  `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
+  colour-stop rules as `linear-gradient()`.
+- [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
+  `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
+  `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).
+- [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
+  bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
+  layout, paint and hit testing.
+- [ ] (claimed: claude) `text-shadow` (one or more shadows with offset, blur and colour, painted
+  below the text and its decorations; blur capped like `box-shadow`).
+- [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
+  `auto && <ratio>`), with min/max clamping.
+- [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+  `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
+  boxes, using the existing intrinsic sizing.
+- [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
