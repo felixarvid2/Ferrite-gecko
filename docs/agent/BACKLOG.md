@@ -260,5 +260,5 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
   under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
   tests. No event dispatch yet.
-- [ ] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
+- [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.
