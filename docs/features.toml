@@ -386,7 +386,12 @@ status = "planned"
 note = "Phase 6"
 
 [[category.feature]]
-name = "Mouse and keyboard input, hit testing, links"
+name = "Hit testing"
+status = "partial"
+note = "View::hit_test: topmost element by paint order, clips, visibility, scroll and border-radius; no pointer-events, opacity:0 subtrees or transforms"
+
+[[category.feature]]
+name = "Mouse and keyboard input, event dispatch, links"
 status = "planned"
 note = "Phase 6"
 

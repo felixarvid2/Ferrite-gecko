@@ -13,9 +13,7 @@ workspace = true
 [dependencies]
 lode-layout.workspace = true
 lode-css.workspace = true
+lode-dom.workspace = true
 lode-text.workspace = true
 tiny-skia.workspace = true
 png.workspace = true
-
-[dev-dependencies]
-lode-dom.workspace = true
