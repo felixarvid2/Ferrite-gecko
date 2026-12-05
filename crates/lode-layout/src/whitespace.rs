@@ -322,9 +322,15 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 b.prev_space = false;
                 b.word_start = true;
             }
-            InlineItem::Text { node, style } => {
-                let NodeData::Text(text) = doc.data(*node) else {
-                    continue;
+            InlineItem::Text {
+                node,
+                style,
+                generated,
+            } => {
+                let text: &str = match (generated, doc.data(*node)) {
+                    (Some(g), _) => g,
+                    (None, NodeData::Text(t)) => t,
+                    _ => continue,
                 };
                 let t = style.text_transform;
                 let ws = style.white_space;
@@ -400,6 +406,7 @@ mod tests {
                     InlineItem::Text {
                         node,
                         style: Box::new(style),
+                        generated: None,
                     }
                 }
             })

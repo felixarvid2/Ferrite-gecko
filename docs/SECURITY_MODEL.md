@@ -75,6 +75,10 @@ In place or being built:
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
+  - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
+    bounded only by the layout depth cap); a layered box records the `overflow` clips between it
+    and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
+    integers clamp).
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
     with a 2^27-pixel layer budget.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
@@ -111,6 +115,12 @@ In place or being built:
   one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
   painted. Blur cost is linear in the mask size (three box passes in each direction, no
   per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
+  (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
+  of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
+  generate no box), so text layout stays linear in the input however many elements a page
+  styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
+  match per element and pseudo-element, charged to the same match budget.
 - Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
@@ -118,6 +128,12 @@ In place or being built:
   item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
   most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
   paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+
+- Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
+  out per document (later ones generate no box); each is laid out once, so the work stays linear
+  in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
+  Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
+  and results are clamped finite.
 
 Known limits of these controls:
 

@@ -13,8 +13,21 @@
 //!   at the end of a line are removed and do not count towards fitting.
 //! - Vertical metrics use the half-leading model: every fragment contributes its
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
-//!   does the block's strut. All fragments share one baseline (`vertical-align:
-//!   baseline` only).
+//!   does the block's strut.
+//! - `vertical-align` (CSS 2.1 §10.8.1) positions each inline element and each atomic inline
+//!   relative to its parent's baseline: `sub` lowers by 0.2em and `super` raises by 0.34em of the
+//!   parent's font size (fixed factors, no font subscript metrics); `middle` puts the vertical
+//!   midpoint of the box (leading included) at the parent's baseline plus half its x-height, with
+//!   the x-height taken as 0.5ex = 0.25em like `ex` in lode-css; `text-top` / `text-bottom` align
+//!   the box's content area (font ascent / descent, the margin box of an atomic inline) with the
+//!   parent's; a `<length>` raises and a `<percentage>` raises by that part of the element's own
+//!   used `line-height`. Descendants keep their offsets relative to the element, so nested
+//!   elements add up. `top` / `bottom` (the element with everything in it) are resolved last:
+//!   the line box first fits all other boxes, then grows to the tallest top / bottom aligned
+//!   box (the extra is added below the baseline), and those boxes are placed against the line
+//!   box's top / bottom edge. A nested top / bottom element is aligned on its own, not with its
+//!   ancestor. An element's own empty box (no text, no atomic inside) never changes the line
+//!   height. An element with `vertical-align` always gets `Open` / `Close` items.
 //! - `text-align` shifts each line; overflowing lines are start-aligned. `justify` (CSS Text 3
 //!   §6.4) adds the line's free space equally to its word separators (U+0020 and U+00A0, including
 //!   preserved spaces of `pre-wrap`) by widening their glyph advances, so painting and inline
@@ -54,8 +67,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, LengthPercentage, LineHeight, OverflowWrap, TextAlign, TextAlignLast,
-    TextDecoration, WordBreak,
+    ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TextAlign, TextAlignLast,
+    TextDecoration, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -144,6 +157,17 @@ pub(crate) struct ItemFont {
     size: f32,
     pub(crate) above: f32,
     below: f32,
+    /// Font ascent and descent (the content area, no leading); for an atomic inline its
+    /// margin box above and below the baseline.
+    ascent: f32,
+    descent: f32,
+    /// Used `line-height` in px (the basis of `vertical-align` percentages).
+    line_height: f32,
+}
+
+/// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
+fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
+    vertical_metrics(text, style).line_height
 }
 
 pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
@@ -162,6 +186,9 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         size,
         above: finite(ascent + half_leading),
         below: finite(descent + half_leading),
+        ascent,
+        descent,
+        line_height,
     }
 }
 
@@ -229,7 +256,15 @@ fn layout_atomic<T: TextSystem>(
     );
     let m = r.layout.dimensions.margin_box();
     let height = finite(m.height);
-    let above = r.baseline.map_or(height, |b| finite(b - m.y));
+    // CSS 2.1 §10.8.1: with `overflow` other than `visible` the baseline is the bottom margin edge.
+    let above = match r.baseline {
+        Some(b)
+            if style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible =>
+        {
+            finite(b - m.y)
+        }
+        _ => height,
+    };
     Box::new(PlacedAtomic {
         advance: non_negative(m.width),
         above,
@@ -658,6 +693,124 @@ impl<T: TextSystem> InlineContext<'_, T> {
         })
     }
 
+    /// Vertical placement of the content of one line (CSS 2.1 §10.8): the offset of every run's
+    /// baseline from its frame's baseline, the frames (the line's baseline and one per `top` /
+    /// `bottom` aligned element) and the resulting line box height. `runs` are the merged runs
+    /// of the line; the elements in `self.open` are open at its start. Linear in the number of
+    /// runs and open elements.
+    fn align_line(&mut self, runs: &[(usize, String, Vec<ShapedGlyph>, f32)]) -> LineAlign {
+        let strut = self.strut;
+        let mut frames = vec![Frame {
+            top_bottom: None,
+            extent: Some((strut.above, strut.below)),
+            baseline: 0.0,
+        }];
+        let mut stack: Vec<(ItemFont, usize, f32)> = Vec::new();
+        let mut start = Vec::new();
+        for i in 0..self.open.len() {
+            let item = self.open[i];
+            let placed = self.enter_element(item, &stack, &mut frames);
+            start.push((placed.1, placed.2));
+            stack.push(placed);
+        }
+        let mut placed_runs = Vec::with_capacity(runs.len());
+        for (item, ..) in runs {
+            let (frame, dy) = match self.items.get(*item) {
+                Some(InlineItem::Open(_)) => {
+                    let placed = self.enter_element(*item, &stack, &mut frames);
+                    stack.push(placed);
+                    (placed.1, placed.2)
+                }
+                Some(InlineItem::Close) => {
+                    stack.pop();
+                    (0, 0.0)
+                }
+                other => {
+                    let (own, va) =
+                        match (other, self.atomics.get(*item).and_then(|a| a.as_deref())) {
+                            (Some(InlineItem::Atomic(a)), Some(placed)) => {
+                                let mut f = strut;
+                                let lh = used_line_height(self.text, &a.node.style);
+                                (f.above, f.below) = (placed.above, placed.below);
+                                (f.ascent, f.descent, f.line_height) =
+                                    (placed.above, placed.below, lh);
+                                (f, a.node.style.vertical_align)
+                            }
+                            _ => (self.item_font(*item), VerticalAlign::Baseline),
+                        };
+                    let place = place_box(va, &own, stack.last().unwrap_or(&(strut, 0, 0.0)));
+                    let (frame, dy) = match place {
+                        Place::Shift(frame, dy) => (frame, dy),
+                        Place::Aligned(kind) => {
+                            frames.push(Frame {
+                                top_bottom: Some(kind),
+                                extent: None,
+                                baseline: 0.0,
+                            });
+                            (frames.len() - 1, 0.0)
+                        }
+                    };
+                    if let Some(f) = frames.get_mut(frame) {
+                        let (a, b) = (own.above - dy, own.below + dy);
+                        f.extent = Some(f.extent.map_or((a, b), |(x, y)| (x.max(a), y.max(b))));
+                    }
+                    (frame, dy)
+                }
+            };
+            placed_runs.push((frame, dy));
+        }
+        // The line fits everything in the root frame, then grows to the tallest aligned box
+        // (the extra goes below the baseline).
+        let (above, below) = frames[0].extent.unwrap_or((strut.above, strut.below));
+        let mut height = finite(above + below);
+        for f in &frames[1..] {
+            if let Some((a, b)) = f.extent {
+                height = height.max(finite(a + b));
+            }
+        }
+        let root_baseline = finite(self.y + above);
+        for f in &mut frames {
+            f.baseline = match (f.top_bottom, f.extent) {
+                (Some(VerticalAlign::Top), Some((a, _))) => finite(self.y + a),
+                (Some(_), Some((_, b))) => finite(self.y + height - b),
+                _ => root_baseline,
+            };
+        }
+        LineAlign {
+            height,
+            root_baseline,
+            frames,
+            start,
+            runs: placed_runs,
+        }
+    }
+
+    /// Enters the inline element opened by item `item` inside `stack`'s top: its font and the
+    /// frame and offset of its own baseline.
+    fn enter_element(
+        &self,
+        item: usize,
+        stack: &[(ItemFont, usize, f32)],
+        frames: &mut Vec<Frame>,
+    ) -> (ItemFont, usize, f32) {
+        let Some(o) = self.open_item(item) else {
+            return stack.last().copied().unwrap_or((self.strut, 0, 0.0));
+        };
+        let own = vertical_metrics(self.text, &o.style);
+        let parent = stack.last().copied().unwrap_or((self.strut, 0, 0.0));
+        match place_box(o.style.vertical_align, &own, &parent) {
+            Place::Shift(frame, dy) => (own, frame, dy),
+            Place::Aligned(kind) => {
+                frames.push(Frame {
+                    top_bottom: Some(kind),
+                    extent: None,
+                    baseline: 0.0,
+                });
+                (own, frames.len() - 1, 0.0)
+            }
+        }
+    }
+
     /// Lays out the pieces of one line. With `carry`, start edges left at the end of the line (no
     /// content follows them on it) are taken off and returned for the next line.
     fn finish_line(&mut self, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
@@ -697,20 +850,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if align == TextAlign::Justify {
             justify(&mut pieces, avail);
         }
-        let mut above = self.strut.above;
-        let mut below = self.strut.below;
         // (item, text, glyphs, width)
         let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32)> = Vec::new();
         for piece in pieces {
-            let (a, b) = match self.atomics.get(piece.item).and_then(|a| a.as_deref()) {
-                Some(placed) => (placed.above, placed.below),
-                None => {
-                    let f = self.item_font(piece.item);
-                    (f.above, f.below)
-                }
-            };
-            above = above.max(a);
-            below = below.max(b);
             let piece_text = piece.text;
             match runs.last_mut() {
                 Some(last) if last.0 == piece.item => {
@@ -733,9 +875,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
         };
-        let (above, below) = (finite(above), finite(below));
-        let height = finite(above + below);
-        let baseline = finite(self.y + above);
+        let align = self.align_line(&runs);
+        let height = align.height;
+        let baseline = align.root_baseline;
         let mut pen = finite(line_x + shift);
         let mut fragments = Vec::with_capacity(runs.len());
         let mut atomics = Vec::new();
@@ -745,17 +887,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut active: Vec<Option<usize>> = Vec::new();
         for i in 0..self.open.len() {
             let open = self.open[i];
-            active.push(self.start_box(open, pen, baseline, 0, false).map(|b| {
+            let own = align.baseline(align.start.get(i).copied());
+            active.push(self.start_box(open, pen, own, 0, false).map(|b| {
                 boxes.push(b);
                 boxes.len() - 1
             }));
         }
-        for (item, text, glyphs, width) in runs {
+        for (run_index, (item, text, glyphs, width)) in runs.into_iter().enumerate() {
+            let base = align.baseline(align.runs.get(run_index).copied());
             match self.items.get(item) {
                 Some(InlineItem::Open(_)) => {
                     self.open.push(item);
                     active.push(
-                        self.start_box(item, pen, baseline, fragments.len(), true)
+                        self.start_box(item, pen, base, fragments.len(), true)
                             .map(|b| {
                                 boxes.push(b);
                                 boxes.len() - 1
@@ -782,9 +926,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 _ => {}
             }
-            let Some(InlineItem::Text { node, style }) = self.items.get(item) else {
+            let Some(InlineItem::Text { node, style, .. }) = self.items.get(item) else {
                 if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
-                    translate(&mut placed.layout, pen, finite(baseline - placed.above));
+                    translate(&mut placed.layout, pen, finite(base - placed.above));
                     atomics.push(AtomicInline {
                         before_fragment: fragments.len(),
                         layout: placed.layout,
@@ -795,7 +939,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             };
             let f = self.item_font(item);
             let decorations = if width > 0.0 {
-                self.decoration_lines(&style.text_decorations, f, baseline)
+                self.decoration_lines(&style.text_decorations, f, base)
             } else {
                 Vec::new()
             };
@@ -805,10 +949,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 font: f.font,
                 font_size: f.size,
                 color: style.color,
-                origin: Point {
-                    x: pen,
-                    y: baseline,
-                },
+                origin: Point { x: pen, y: base },
                 glyphs,
                 width,
                 decorations,
@@ -840,6 +981,76 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.y = finite(self.y + height);
         carried
     }
+}
+
+/// A reference frame of a line for `vertical-align` offsets: the line's baseline (frame 0) or the
+/// `top` / `bottom` aligned element whose content is positioned relative to it.
+#[derive(Debug)]
+struct Frame {
+    /// `Top` or `Bottom` for an aligned element, `None` for the root frame.
+    top_bottom: Option<VerticalAlign>,
+    /// Extent above and below the frame's baseline of the boxes in it, once it has any.
+    extent: Option<(f32, f32)>,
+    /// Absolute y of the frame's baseline.
+    baseline: f32,
+}
+
+/// The result of [`InlineContext::align_line`].
+struct LineAlign {
+    height: f32,
+    root_baseline: f32,
+    frames: Vec<Frame>,
+    /// (frame, offset) of the elements open at the start of the line.
+    start: Vec<(usize, f32)>,
+    /// (frame, offset) of every run of the line (for `Open` runs: of the element).
+    runs: Vec<(usize, f32)>,
+}
+
+impl LineAlign {
+    /// Absolute baseline of a (frame, offset below the frame's baseline) placement.
+    fn baseline(&self, placed: Option<(usize, f32)>) -> f32 {
+        let (frame, dy) = placed.unwrap_or((0, 0.0));
+        let base = self
+            .frames
+            .get(frame)
+            .map_or(self.root_baseline, |f| f.baseline);
+        finite(base + dy)
+    }
+}
+
+enum Place {
+    /// In a frame, `dy` px below its baseline.
+    Shift(usize, f32),
+    /// `top` / `bottom`: a new frame, aligned with the line box edge.
+    Aligned(VerticalAlign),
+}
+
+/// `sub` lowers the baseline by this part of the parent's font size.
+const SUB_SHIFT: f32 = 0.2;
+/// `super` raises the baseline by this part of the parent's font size.
+const SUPER_SHIFT: f32 = 0.34;
+/// The x-height as part of the font size (`ex` is 0.5em in lode-css), for `middle`.
+const X_HEIGHT: f32 = 0.5;
+
+/// Where a box with metrics `own` and `vertical-align: va` goes inside `parent` (its font, frame
+/// and baseline offset in that frame). Offsets are y-down: positive lowers the box.
+fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32)) -> Place {
+    let (pf, frame, pdy) = parent;
+    let shift = match va {
+        VerticalAlign::Top | VerticalAlign::Bottom => return Place::Aligned(va),
+        VerticalAlign::Baseline => 0.0,
+        VerticalAlign::Sub => pf.size * SUB_SHIFT,
+        VerticalAlign::Super => -pf.size * SUPER_SHIFT,
+        VerticalAlign::TextTop => own.ascent - pf.ascent,
+        VerticalAlign::TextBottom => pf.descent - own.descent,
+        VerticalAlign::Middle => -pf.size * X_HEIGHT / 2.0 - (own.below - own.above) / 2.0,
+        VerticalAlign::Length(lp) => -match lp {
+            LengthPercentage::Px(px) => px,
+            LengthPercentage::Percent(p) => p / 100.0 * own.line_height,
+            LengthPercentage::Calc(c) => c.resolve(own.line_height),
+        },
+    };
+    Place::Shift(*frame, finite(pdy + finite(shift)))
 }
 
 /// What [`cluster_widths`] needs to know about an inline item: font, size, letter spacing and, for

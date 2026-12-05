@@ -21,23 +21,33 @@
 //! a box and its whole subtree (line boxes, text, decorations, `inline-block` boxes and list
 //! markers) after layout; siblings and the parent's height are computed from the unshifted
 //! position. Only block-level boxes are offset (a relatively positioned inline element's text
-//! is not; a relatively positioned `inline-block` is not offset either). `absolute`, `fixed`
-//! and `sticky` compute to `static` (a deliberate deviation: the box stays in normal flow).
-//! There is no z-index: relatively positioned boxes paint in normal tree order (CSS 2.1
-//! Appendix E would paint them above in-flow non-positioned content).
+//! is not; a relatively positioned `inline-block` is not offset either). `sticky` computes to `static` (a deliberate deviation: the box stays in
+//! normal flow). There is no z-index: relatively positioned boxes paint in normal tree order (CSS
+//! 2.1 Appendix E would paint them above in-flow non-positioned content).
 //!
-//! Overflow: `overflow` is carried in the computed style and painted as a clip to the padding
-//! box (see lode-paint); layout itself is unaffected, the root's and (for an HTML root) the
-//! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
+//! `position: absolute | fixed` (CSS 2.1 §9.6, §10.3.7, §10.6.4): the box leaves normal flow and
+//! is laid out, after its containing block's size is known, against the padding box of the
+//! nearest block-level ancestor with `position` other than `static` (or the initial containing
+//! block: the viewport at the origin). It is appended to that box's `children`, so it paints after
+//! the box's in-flow content and is clipped only by that box's `overflow` and its ancestors'
+//! (§11.1.1); such a box may therefore have both `lines` and `children`. Deviations: `fixed` is
+//! `absolute` against the initial containing block and scrolls with the page; an `inline-block`
+//! is a containing block for its out-of-flow descendants; the static position is where a block
+//! would start after the preceding in-flow siblings (below the lines for inline content);
+//! out-of-flow boxes do not grow `document_height`; at most `block::MAX_ABS_BOXES` per document.
+//!
+//! Overflow: `overflow-x`/`overflow-y` are carried in the computed style and painted as a clip
+//! to the padding box on each clipping axis (see lode-paint); layout itself is unaffected (no
+//! BFC modelling), the root's and (for an HTML root) the `<body>`'s values are reset to
+//! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-flex` /
+//! Not supported in milestone 1: floats, sticky positioning, `inline-flex` /
 //! `inline-grid` / `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored; `inline-block` boxes are painted), `vertical-align`
-//! other than baseline, bidi and vertical writing modes. `min-*` / `max-*`
+//! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod block;
@@ -229,7 +239,8 @@ pub enum BoxKind {
 }
 
 /// A block-level box. Inline content is flattened into `lines`; a box has
-/// either block `children` or `lines`, never both.
+/// either in-flow block `children` or `lines`, never both. The exception is out-of-flow boxes
+/// (`position: absolute | fixed`), which are appended to `children` of their containing block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutBox {
     pub kind: BoxKind,
@@ -290,11 +301,23 @@ pub(crate) fn layout_with<T: TextSystem>(
             width: viewport.width,
             height: Some(viewport.height),
         };
-        let engine = BlockLayout { doc, text };
-        let mut laid_out = engine
-            .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root)
-            .layout;
+        let engine = BlockLayout {
+            doc,
+            text,
+            abs_count: std::cell::Cell::new(0),
+        };
+        let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
+        let mut laid_out = r.layout;
         block::apply_relative(&mut laid_out, cb);
+        // Out-of-flow boxes without a positioned ancestor, and every `fixed` one, use the
+        // initial containing block (the viewport at the canvas origin).
+        let icb = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: viewport.width,
+            height: viewport.height,
+        };
+        engine.claim(r.abs, icb, &mut laid_out.children, true);
         laid_out
     });
     let canvas_background = match root.as_mut() {
@@ -325,8 +348,9 @@ fn propagate_overflow(
     styles: &lode_css::StyledDocument,
     root_box: &mut LayoutBox,
 ) {
-    if root_box.style.overflow != Overflow::Visible {
-        root_box.style.overflow = Overflow::Visible;
+    if root_box.style.overflow_x.clips() || root_box.style.overflow_y.clips() {
+        root_box.style.overflow_x = Overflow::Visible;
+        root_box.style.overflow_y = Overflow::Visible;
         return;
     }
     if let Some(root) = doc.document_element()
@@ -334,10 +358,11 @@ fn propagate_overflow(
         && let Some(body) = doc.body()
         && styles
             .get(body)
-            .is_some_and(|s| s.overflow != Overflow::Visible)
+            .is_some_and(|s| s.overflow_x.clips() || s.overflow_y.clips())
         && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
     {
-        b.style.overflow = Overflow::Visible;
+        b.style.overflow_x = Overflow::Visible;
+        b.style.overflow_y = Overflow::Visible;
     }
 }
 
