@@ -2185,32 +2185,107 @@ fn position_and_offsets_are_not_inherited_but_can_be_forced() {
     assert_eq!(st.get(inner).unwrap().inset.top, px(4.0));
 }
 
+fn ov(decls: &str) -> (Overflow, Overflow) {
+    let s = one_div_style(&format!("div {{ {decls} }}"));
+    (s.overflow_x, s.overflow_y)
+}
+
 #[test]
-fn overflow_keywords() {
+fn overflow_keywords_and_shorthand() {
+    use Overflow::*;
     for (v, want) in [
-        ("visible", Overflow::Visible),
-        ("hidden", Overflow::Hidden),
-        ("clip", Overflow::Clip),
-        ("scroll", Overflow::Hidden),
-        ("auto", Overflow::Hidden),
-        ("visible visible", Overflow::Visible),
-        ("clip clip", Overflow::Clip),
-        ("hidden visible", Overflow::Hidden),
-        ("visible auto", Overflow::Hidden),
+        ("visible", (Visible, Visible)),
+        ("hidden", (Hidden, Hidden)),
+        ("clip", (Clip, Clip)),
+        ("scroll", (Scroll, Scroll)),
+        ("auto", (Auto, Auto)),
+        ("visible visible", (Visible, Visible)),
+        ("clip clip", (Clip, Clip)),
+        ("hidden visible", (Hidden, Auto)),
+        ("visible auto", (Auto, Auto)),
+        ("clip scroll", (Hidden, Scroll)),
+        ("scroll clip", (Scroll, Hidden)),
+        ("visible clip", (Visible, Clip)),
+        ("clip visible", (Clip, Visible)),
+        ("hidden auto", (Hidden, Auto)),
+        ("HIDDEN Scroll", (Hidden, Scroll)),
     ] {
+        assert_eq!(ov(&format!("overflow: {v}")), want, "{v}");
+    }
+    for bad in [
+        "bogus",
+        "hidden hidden hidden",
+        "",
+        "hidden bogus",
+        "10px",
+        "overlay",
+        "hidden, auto",
+    ] {
+        let css = format!("div {{ overflow: hidden; overflow: {bad} }}");
         assert_eq!(
-            one_div_style(&format!("div {{ overflow: {v} }}")).overflow,
-            want,
-            "{v}"
+            ov(&format!("overflow: hidden; overflow: {bad}")),
+            (Hidden, Hidden),
+            "{css}"
+        );
+        assert!(!author(&css).diagnostics().is_empty(), "{css}");
+    }
+    assert_eq!(ov(""), (Visible, Visible));
+}
+
+#[test]
+fn overflow_longhands_and_computed_value_rules() {
+    use Overflow::*;
+    assert_eq!(ov("overflow-x: hidden"), (Hidden, Auto));
+    assert_eq!(ov("overflow-y: hidden"), (Auto, Hidden));
+    assert_eq!(ov("overflow-x: clip"), (Clip, Visible));
+    assert_eq!(ov("overflow-y: clip"), (Visible, Clip));
+    assert_eq!(ov("overflow-x: clip; overflow-y: auto"), (Hidden, Auto));
+    assert_eq!(ov("overflow-x: scroll; overflow-y: clip"), (Scroll, Hidden));
+    assert_eq!(ov("overflow-x: clip; overflow-y: clip"), (Clip, Clip));
+    assert_eq!(
+        ov("overflow-x: visible; overflow-y: visible"),
+        (Visible, Visible)
+    );
+    // A longhand after the shorthand overrides one axis; the shorthand resets both.
+    assert_eq!(ov("overflow: scroll; overflow-y: visible"), (Scroll, Auto));
+    assert_eq!(ov("overflow-x: scroll; overflow: clip"), (Clip, Clip));
+    // Longhands take exactly one keyword.
+    for bad in [
+        "overflow-x: hidden hidden",
+        "overflow-y: bogus",
+        "overflow-x:",
+    ] {
+        assert!(
+            !author(&format!("div {{ {bad} }}")).diagnostics().is_empty(),
+            "{bad}"
         );
     }
-    assert!(!author("div { overflow: bogus }").diagnostics().is_empty());
-    assert!(
-        !author("div { overflow: hidden hidden hidden }")
-            .diagnostics()
-            .is_empty()
+    assert_eq!(ov("overflow-x: hidden; overflow-x: bogus"), (Hidden, Auto));
+}
+
+#[test]
+fn overflow_is_not_inherited_but_inherit_and_initial_work_per_axis() {
+    use Overflow::*;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let plain = el(&mut d, outer, "p", &[("id", "a")]);
+    let inh = el(&mut d, outer, "p", &[("id", "b")]);
+    let init = el(&mut d, outer, "p", &[("id", "c")]);
+    let st = only(
+        &d,
+        "div { overflow-x: clip; overflow-y: scroll } \
+         #b { overflow-x: inherit } #c { overflow: hidden; overflow-y: initial }",
     );
-    assert_eq!(one_div_style("div { }").overflow, Overflow::Visible);
+    let pair = |n| {
+        let s = st.get(n).unwrap();
+        (s.overflow_x, s.overflow_y)
+    };
+    assert_eq!(pair(outer), (Hidden, Scroll));
+    assert_eq!(pair(plain), (Visible, Visible));
+    // `inherit` takes the parent's computed value (clip became hidden next to scroll).
+    assert_eq!(pair(inh), (Hidden, Auto));
+    // Computed rules run after the cascade: hidden next to an initial (visible) y.
+    assert_eq!(pair(init), (Hidden, Auto));
 }
 
 // ---------- text-transform / letter-spacing / text-indent ----------

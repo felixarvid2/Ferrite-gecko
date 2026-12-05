@@ -3398,7 +3398,8 @@ fn deeply_nested_relative_boxes_do_not_overflow_the_stack() {
 #[test]
 fn overflow_on_the_root_and_body_belongs_to_the_viewport() {
     let hidden = |s: ComputedStyle| ComputedStyle {
-        overflow: Overflow::Hidden,
+        overflow_x: Overflow::Hidden,
+        overflow_y: Overflow::Hidden,
         ..s
     };
     // Body only: it propagates and the body box does not clip.
@@ -3407,8 +3408,10 @@ fn overflow_on_the_root_and_body_belongs_to_the_viewport() {
     d.styles.set(body, hidden(block()));
     let div = d.el(body, "div", hidden(sized(10.0)));
     let t = d.layout();
-    assert_eq!(get(&t, body).style.overflow, Overflow::Visible);
-    assert_eq!(get(&t, div).style.overflow, Overflow::Hidden);
+    assert_eq!(get(&t, body).style.overflow_x, Overflow::Visible);
+    assert_eq!(get(&t, body).style.overflow_y, Overflow::Visible);
+    assert_eq!(get(&t, div).style.overflow_x, Overflow::Hidden);
+    assert_eq!(get(&t, div).style.overflow_y, Overflow::Hidden);
 
     // Root and body: the root's propagates, the body's applies to the body.
     let mut d = Doc::new();
@@ -3416,8 +3419,10 @@ fn overflow_on_the_root_and_body_belongs_to_the_viewport() {
     d.styles.set(html, hidden(block()));
     d.styles.set(body, hidden(block()));
     let t = d.layout();
-    assert_eq!(get(&t, html).style.overflow, Overflow::Visible);
-    assert_eq!(get(&t, body).style.overflow, Overflow::Hidden);
+    assert_eq!(get(&t, html).style.overflow_x, Overflow::Visible);
+    assert_eq!(get(&t, html).style.overflow_y, Overflow::Visible);
+    assert_eq!(get(&t, body).style.overflow_x, Overflow::Hidden);
+    assert_eq!(get(&t, body).style.overflow_y, Overflow::Hidden);
 }
 
 #[test]
@@ -3429,7 +3434,8 @@ fn overflow_does_not_change_layout() {
             body,
             "div",
             ComputedStyle {
-                overflow: o,
+                overflow_x: o,
+                overflow_y: o,
                 ..sized(10.0)
             },
         );

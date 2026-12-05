@@ -171,8 +171,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (no scrolling exists yet); document this.
 - [ ] (claimed: claude) `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates.
-- [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
-  `visible`/`clip` computed-value rules); clip each axis independently.
+- [x] `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
+  `visible`/`clip` computed-value rules); clip each axis independently. Done: `Overflow` is
+  `visible | hidden | clip | scroll | auto` per axis (`ComputedStyle::overflow_x/_y`), `overflow` is a
+  one/two-value shorthand (x first), `Overflow::computed_pair` applies visible->auto / clip->hidden next
+  to a scrollable axis. Paint emits the padding box clipped on clipping axes and effectively unbounded
+  (+-1e7 px) on the other. Layout is unaffected (no BFC modelling, nothing to scroll); rounded corners
+  are still not clipped to (also per axis); `overflow-clip-margin` not supported.
 - [x] `text-align: justify` (distribute space between words on all lines but the last, and before
   forced breaks). Done: `TextAlign::Justify` and an inherited `text-align-last` (`auto | start |
   end | left | right | center | justify`). Soft-wrapped lines widen the glyph advance of each U+0020 /

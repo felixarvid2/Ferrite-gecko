@@ -301,11 +301,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.
-- `overflow: hidden` clipping: **Implemented**. Descendants are clipped to the padding box with a clip
-  stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+- `overflow` / `overflow-x` / `overflow-y` clipping: **Implemented**. `overflow` is a shorthand for the
+  two longhands (`visible | hidden | clip | scroll | auto`, one or two values, x first) with the CSS
+  Overflow 3 §3.1 computed rule (`visible` next to `hidden`/`scroll`/`auto` computes to `auto`, `clip` to
+  `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
+  unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
-  Deviations: `overflow-x`/`overflow-y` are not supported; `scroll` and `auto` clip like `hidden`
-  (no scrolling or scrollbars).
+  Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
+  `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
+  to contain), so `hidden` and `clip` differ only through the computed-value rule;
+  `overflow-clip-margin` is not supported.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
