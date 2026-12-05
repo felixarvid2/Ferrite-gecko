@@ -4,18 +4,18 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1135 passed,
   0 failed, 0 ignored.
-  - lode-css 291 (75 unit, 131 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
+  - lode-css 293 (75 unit, 133 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
     `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 8,
     lode-fuzz 18 (3 unit, 15 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness, 1
-    html5lib conformance harness), lode-layout 319, lode-paint 189, lode-text 12, lode-shell 13 (6
-    unit, 7 CLI), lodestone 182 (61 API tests, 6 in `tests/absolute_position.rs`, 12 in
+    html5lib conformance harness), lode-layout 350, lode-paint 190, lode-text 12, lode-shell 13 (6
+    unit, 7 CLI), lodestone 192 (64 API tests, 6 in `tests/absolute_position.rs`, 12 in
     `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/font_units.rs`, 7 in
     `tests/generated_content.rs`, 14 in `tests/gradients.rs`, 15 in `tests/hit_test.rs`, 3 in
-    `tests/justify.rs`, 6 in `tests/overflow.rs`, 3 in `tests/text_overflow.rs`, 18 in
-    `tests/transforms.rs`, 7 in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 7 in
-    `tests/z_index.rs`, and 1 reftest harness over 5 pages).
+    `tests/justify.rs`, 6 in `tests/overflow.rs`, 7 in `tests/sticky.rs`, 3 in
+    `tests/text_overflow.rs`, 18 in `tests/transforms.rs`, 7 in `tests/vertical_align.rs`, 11 in
+    `tests/visibility_canvas.rs`, 7 in `tests/z_index.rs`, and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
