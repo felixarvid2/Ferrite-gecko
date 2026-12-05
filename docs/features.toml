@@ -338,7 +338,7 @@ demo = "effects"
 [[category.feature]]
 name = "2D transforms (`transform`, `transform-origin`)"
 status = "supported"
-note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, no hit testing, upscaled content is resampled"
+note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, upscaled content is resampled"
 
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
@@ -403,7 +403,7 @@ note = "Phase 6"
 [[category.feature]]
 name = "Hit testing"
 status = "partial"
-note = "View::hit_test: topmost element by paint order, clips, visibility, scroll and border-radius; no pointer-events, opacity:0 subtrees or transforms"
+note = "View::hit_test: topmost element by paint order, clips, visibility, scroll, border-radius and 2D transforms; no pointer-events or opacity:0 subtrees"
 
 [[category.feature]]
 name = "Mouse and keyboard input, event dispatch, links"

@@ -307,8 +307,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   tag, `id` and the point relative to the hit box fragment. Backed by `lode_paint::HitMap`, recorded by
   `build_display_list_with_hits` in paint order with the same clips and indexed by `DisplayIndex`
   (border boxes with `border-radius`, inline element fragments, visible text line slices). Text resolves
-  to its parent element; misses return `<html>`. Not supported: `pointer-events`, `opacity: 0` subtrees,
-  transforms, shadows/outlines/markers as targets, rounded overflow clips.
+  to its parent element; misses return `<html>`. Follows 2D transforms: transform groups are recorded in
+  the hit list (`PushTransform` with the extent of their targets, dropped when the display list drops the
+  group) and `HitMap::hit` maps the point through the inverse matrix per group (non-invertible: not
+  hittable); clips outside a group apply in the outer space, clips inside it in local space; the result's
+  point and `HitRegion.rect` are in the element's untransformed coordinates. Not supported:
+  `pointer-events`, `opacity: 0` subtrees, shadows/outlines/markers as targets, rounded overflow clips.
 - [x] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.
   Done: `transform` (`matrix()`, `translate[XY]()`, `scale[XY]()`, `rotate()`, `skew[XY]()`; angles in
