@@ -104,3 +104,51 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   found, so no engine fix was needed; `regressions.rs` holds 14 hand-picked adversarial tests
   (deep calc, var() cycles and fallback chains, 3000 nested overflow+opacity boxes, huge radii
   and offsets, NaN calc, huge `<ol start>`, selector/@media nesting).
+
+## CSS, part 2
+
+- [ ] `white-space: pre-wrap`, `pre-line` and `break-spaces` (CSS Text 3 §3): collapsing,
+  segment-break and wrapping rules for each value, with layout tests.
+- [ ] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
+  words that would overflow the line, and include the `anywhere` effect in min-content width.
+- [ ] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
+  hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
+- [ ] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
+  against what the cascade really supports (an unsupported value must evaluate to false).
+- [ ] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
+  per Selectors 4.
+- [ ] Background propagation (CSS Backgrounds 3 §2.11.2): the root element's background, or
+  `<body>`'s when the root has none, paints the whole canvas.
+
+## Layout, part 2
+
+- [ ] `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
+  `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and `<percentage>` (CSS 2.1
+  §10.8), with the line-box height computed from the aligned boxes.
+- [ ] `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
+  initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
+  removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
+  (no scrolling exists yet); document this.
+- [ ] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
+  including the stacking contexts that `opacity < 1` creates.
+- [ ] `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
+  `visible`/`clip` computed-value rules); clip each axis independently.
+- [ ] `text-align: justify` (distribute space between words on all lines but the last, and before
+  forced breaks).
+
+## Paint, part 2
+
+- [ ] `border-style: dashed | dotted | double` (straight edges; on rounded corners, fall back to
+  solid and document it), with pixel tests.
+- [ ] `outline` (`outline-width`, `outline-style` solid, `outline-color`, `outline-offset`):
+  painted outside the border box without affecting layout.
+- [ ] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
+  approximates a Gaussian, several shadows); cap the blur radius and document the cap in
+  `docs/SECURITY_MODEL.md`.
+- [ ] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
+  tiny-skia shaders.
+
+## Quality, part 2
+
+- [ ] Performance: a `lode-shell --bench` mode that times parse, style, layout and paint for a
+  generated 10 000-element page and prints a table; add the numbers to `docs/ENGINE_TESTING.md`.
