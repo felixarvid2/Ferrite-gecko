@@ -205,6 +205,7 @@ demo = "lists"
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "partial"
 note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; no `reversed()`, typed `attr()` or `@counter-style`; documented caps"
+demo = "tables"
 
 [[category.feature]]
 name = "`position: relative`"
@@ -265,6 +266,7 @@ note = "`display: grid` computes as `block`"
 name = "Tables (CSS table layout)"
 status = "partial"
 note = "`display: table | table-*`, anonymous table objects, automatic column widths, `border-spacing`, captions on top, header / footer groups; no `colspan` / `rowspan`, `border-collapse`, `table-layout: fixed`, `vertical-align` in cells"
+demo = "tables"
 
 [[category]]
 name = "Text and fonts"
@@ -288,6 +290,7 @@ demo = "text"
 name = "Italic and system fonts"
 status = "partial"
 note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled and there is no system font discovery"
+demo = "tables"
 
 [[category.feature]]
 name = "`text-align`"
