@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 467 passed,
-  0 failed, 0 ignored. Per crate: lode-css 188, lode-dom 7,
-  lode-fuzz 3, lode-html 43, lode-layout 112, lode-paint 49,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 507 passed,
+  0 failed, 0 ignored. Per crate: lode-css 192, lode-dom 7,
+  lode-fuzz 3, lode-html 43, lode-layout 126, lode-paint 71,
   lode-text 10, lodestone 47, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -152,10 +152,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
   fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
-- Not supported: floats, positioning, `vertical-align` other than `baseline`, overflow clipping.
+- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
+  than `baseline`.
 - Floats: **Planned**
-- Positioning: **Planned** (`position: relative` and `top`/`left`/`right`/`bottom` are in progress;
-  not done)
+- `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
+  `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
+  layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
+  (**Planned**); no `z-index` or stacking contexts; a relatively positioned inline element offsets its
+  text, but a relatively positioned `inline-block` itself is not offset.
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
@@ -175,7 +179,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.
-- Overflow clipping: **Planned**.
+- `overflow: hidden` clipping: **Implemented**. Descendants are clipped to the padding box with a clip
+  stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+  most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
+  Deviations: `overflow-x`/`overflow-y` are not supported; `scroll` and `auto` clip like `hidden`
+  (no scrolling or scrollbars).
 - Render culls and translates the display list per frame. The cost is still linear in the number
   of display items; a spatial index is a follow-up.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px

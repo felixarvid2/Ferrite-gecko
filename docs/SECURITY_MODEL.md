@@ -68,6 +68,8 @@ In place or being built:
     - work budget: 2^20 per element and 2^22 + 64 per node per document;
     - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
     - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
+  - Clip stack (`overflow: hidden`): at most 256 nested clip entries (`MAX_CLIP_DEPTH`); deeper clips
+    are intersected into the innermost entry, so the stack stays bounded.
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),

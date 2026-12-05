@@ -68,7 +68,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] Paint inline elements' own background, border and padding (per line fragment).
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
-- [ ] `position: relative` with `top`, `left`, `right` and `bottom`.
+- [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [ ] `text-indent` and `letter-spacing`.
@@ -78,7 +78,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `text-decoration-line: underline | overline | line-through` (color and thickness from font
   metrics). Done: underline, overline, line-through, `text-decoration-color` and the shorthand;
   decorations propagate per CSS Text Decoration 3; other styles are painted solid.
-- [ ] `overflow: hidden` clipping (a clip stack in the display list).
+- [x] `overflow: hidden` clipping (a clip stack in the display list). Done: PushClip/PopClip, MAX_CLIP_DEPTH 256; overflow-x/-y and scrolling remain open.
 - [x] `opacity` (layer compositing in tiny-skia). Done: offscreen layers, 32-layer nesting cap and
   2^27-pixel budget; inline opacity is applied per text fragment (documented deviation).
 - [x] `border-radius` (rounded backgrounds and solid borders). Done: all longhands and the shorthand,

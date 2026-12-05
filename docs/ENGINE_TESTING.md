@@ -4,12 +4,12 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 467 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 507 passed,
   0 failed, 0 ignored.
-  - lode-css 188 (56 unit, 72 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
+  - lode-css 192 (56 unit, 76 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
     `tests/custom_properties.rs`), lode-dom 7,
     lode-fuzz 3, lode-html 43 (24 unit, 18 robustness,
-    1 html5lib conformance harness), lode-layout 112, lode-paint 49, lode-text
+    1 html5lib conformance harness), lode-layout 126, lode-paint 71, lode-text
     10, lode-shell 8 (3 unit, 5 CLI), lodestone 47
     (46 API tests and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and

@@ -16,7 +16,7 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 467 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 507 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -25,10 +25,10 @@ Last updated: 2026-12-05
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (7 unit tests) |
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (43 tests: 24 unit, 18 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 188 tests) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 192 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 10 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers | **Implemented** (minimal scope; 112 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 49 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, `position: relative` | **Implemented** (minimal scope; 126 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 71 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 47 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 8 tests) |
 
@@ -90,14 +90,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   inside those functions, `:has`, other pseudo-classes and pseudo-elements. `@import`,
   `@font-face`, `@property`, background images, `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: no floats, positioning (`position: relative` is **Planned**), `vertical-align` other than
-  `baseline`, tables, replaced elements (images) or overflow clipping. `list-style-image` is not
-  supported.
+- Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
+  `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no
+  tables and no replaced elements (images). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. Non-solid border styles are painted
-  solid. Rounded corners, opacity and text decorations are implemented; gradients, images and
-  overflow clipping are not supported.
+  solid. Rounded corners, opacity, text decorations and `overflow: hidden` clipping (to the
+  padding box, rectangular) are implemented; gradients and images are not supported. `overflow-x`/`-y`
+  are not supported, and `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 42 hand-written cases
   in the same format: 1325 passed, 0 failed, 546 skipped; see the testing document). No other
