@@ -1,0 +1,16 @@
+[package]
+name = "gecko-shell"
+description = "Ferrite Gecko: standalone test host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gecko.workspace = true
+winit = "0.30"
+softbuffer = "0.4"

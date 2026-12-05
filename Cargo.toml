@@ -5,6 +5,10 @@ members = [
     "crates/gecko-html",
     "crates/gecko-css",
     "crates/gecko-text",
+    "crates/gecko-layout",
+    "crates/gecko-paint",
+    "crates/gecko",
+    "shell",
 ]
 
 [workspace.package]
