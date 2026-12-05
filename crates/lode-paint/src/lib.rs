@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use lode_css::{BorderStyle, Color, Edges};
-use lode_layout::{EdgeSizes, Point, Rect};
+use lode_layout::{BulletShape, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
@@ -23,6 +23,13 @@ pub enum DisplayItem {
         widths: EdgeSizes,
         colors: Edges<Color>,
         styles: Edges<BorderStyle>,
+    },
+    /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
+    /// inside `rect`) or a filled square.
+    Bullet {
+        shape: BulletShape,
+        rect: Rect,
+        color: Color,
     },
     /// A shaped run; glyph positions accumulate from `origin` (baseline).
     Text {
@@ -97,6 +104,25 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 colors: b.style.border_color,
                 styles,
             });
+        }
+        match &b.marker {
+            Some(ListMarker::Bullet { shape, rect, color }) => {
+                items.push(DisplayItem::Bullet {
+                    shape: *shape,
+                    rect: *rect,
+                    color: *color,
+                });
+            }
+            Some(ListMarker::Text(f)) if !f.glyphs.is_empty() => {
+                items.push(DisplayItem::Text {
+                    origin: f.origin,
+                    font: f.font,
+                    font_size: f.font_size,
+                    color: f.color,
+                    glyphs: f.glyphs.clone(),
+                });
+            }
+            _ => {}
         }
         for line in &b.lines {
             for f in &line.fragments {
@@ -206,6 +232,38 @@ fn draw_border(
     }
 }
 
+fn draw_bullet(pm: &mut Pixmap, ts: Transform, shape: BulletShape, rect: Rect, color: Color) {
+    if !(rect.width > 0.0 && rect.height > 0.0) {
+        return;
+    }
+    let paint = paint_for(color);
+    let (cx, cy) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let r = rect.width.min(rect.height) / 2.0;
+    match shape {
+        BulletShape::Disc => {
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+                pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        BulletShape::Circle => {
+            // A ring inside the bounds: stroke centred half a line width inwards.
+            let line = (r / 4.0).max(0.5).min(r);
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r - line / 2.0) {
+                let stroke = Stroke {
+                    width: line,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&p, &paint, &stroke, ts, None);
+            }
+        }
+        BulletShape::Square => {
+            if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height) {
+                pm.fill_rect(r, &paint, ts, None);
+            }
+        }
+    }
+}
+
 /// Rasterizes the document region starting at the origin into a
 /// `width` x `height` device-pixel image; `scale` = device pixels per CSS px.
 /// Equivalent to [`rasterize_viewport`] with a scroll of (0, 0).
@@ -311,6 +369,15 @@ pub fn rasterize_viewport(
                     continue;
                 }
                 draw_border(&mut pm, ts, *rect, *widths, *colors, *styles);
+            }
+            DisplayItem::Bullet { shape, rect, color } => {
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                draw_bullet(&mut pm, ts, *shape, *rect, *color);
             }
             DisplayItem::Text {
                 origin,
@@ -489,6 +556,7 @@ mod tests {
             },
             children: vec![],
             lines: vec![],
+            marker: None,
         }
     }
 
@@ -560,6 +628,7 @@ mod tests {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
                 DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::Bullet { .. } => "bullet".into(),
             })
             .collect();
         assert_eq!(
@@ -887,5 +956,178 @@ mod tests {
             }
         }
         assert_eq!(img, rasterize(&l, &f, 200, 100, 1.0));
+    }
+
+    fn bullet_list(shape: BulletShape) -> DisplayList {
+        list(vec![DisplayItem::Bullet {
+            shape,
+            rect: rect(10.0, 10.0, 12.0, 12.0),
+            color: BLUE,
+        }])
+    }
+
+    #[test]
+    fn bullets_rasterize_by_shape() {
+        let f = fonts();
+        let disc = rasterize(&bullet_list(BulletShape::Disc), &f, 40, 40, 1.0);
+        assert_eq!(disc.pixel(16, 16), [0, 0, 255, 255]);
+        // Corners of the bounding box stay empty: it is round.
+        assert_eq!(disc.pixel(10, 10), [255, 255, 255, 255]);
+        assert_eq!(disc.pixel(30, 30), [255, 255, 255, 255]);
+
+        let square = rasterize(&bullet_list(BulletShape::Square), &f, 40, 40, 1.0);
+        assert_eq!(square.pixel(10, 10), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(21, 21), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(22, 22), [255, 255, 255, 255]);
+
+        let circle = rasterize(&bullet_list(BulletShape::Circle), &f, 40, 40, 1.0);
+        // Hollow: the centre is untouched, the ring (left edge) is painted.
+        assert_eq!(circle.pixel(16, 16), [255, 255, 255, 255]);
+        assert!(circle.pixel(10, 16)[0] < 100, "{:?}", circle.pixel(10, 16));
+        assert_eq!(circle.pixel(10, 10), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn bullets_degenerate_input_does_not_panic() {
+        let f = fonts();
+        for r in [
+            rect(0.0, 0.0, 0.0, 0.0),
+            rect(f32::NAN, 0.0, 5.0, 5.0),
+            rect(0.0, 0.0, f32::INFINITY, f32::INFINITY),
+            rect(5.0, 5.0, -3.0, 4.0),
+            rect(5.0, 5.0, 1e30, 1e30),
+        ] {
+            for shape in [BulletShape::Disc, BulletShape::Circle, BulletShape::Square] {
+                let l = list(vec![DisplayItem::Bullet {
+                    shape,
+                    rect: r,
+                    color: RED,
+                }]);
+                let _ = rasterize(&l, &f, 20, 20, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn markers_become_display_items_before_the_text() {
+        let mut item = lbox(rect(0.0, 0.0, 100.0, 20.0), Color::TRANSPARENT);
+        item.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 16.0,
+            fragments: vec![fragment("x")],
+        }];
+        item.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Disc,
+            rect: rect(-10.0, 6.0, 5.0, 5.0),
+            color: GREEN,
+        });
+        let l = build_display_list(&tree(item.clone()));
+        assert_eq!(
+            l.items[0],
+            DisplayItem::Bullet {
+                shape: BulletShape::Disc,
+                rect: rect(-10.0, 6.0, 5.0, 5.0),
+                color: GREEN,
+            }
+        );
+        assert!(matches!(l.items[1], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+
+        item.marker = Some(ListMarker::Text(fragment("1. ")));
+        let l = build_display_list(&tree(item));
+        assert!(matches!(l.items[0], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+    }
+
+    fn page(html_list: &str) -> (lode_dom::Document, lode_css::StyledDocument) {
+        let mut d = lode_dom::Document::new();
+        let root = d.root();
+        let mk = |d: &mut lode_dom::Document, p, name: &str| {
+            let n = d.create_element(name, vec![]);
+            d.append_child(p, n).unwrap();
+            n
+        };
+        let html = mk(&mut d, root, "html");
+        let body = mk(&mut d, html, "body");
+        let ul = mk(&mut d, body, html_list);
+        for t in ["one", "two"] {
+            let li = mk(&mut d, ul, "li");
+            d.append_text(li, t);
+        }
+        let st = lode_css::compute_styles(&d, &[lode_css::user_agent_stylesheet()]);
+        (d, st)
+    }
+
+    #[test]
+    fn unordered_list_paints_a_dark_bullet_left_of_its_text() {
+        let f = fonts();
+        let (d, st) = page("ul");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        let bullets: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Bullet { shape, rect, color } => Some((*shape, *rect, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bullets.len(), 2);
+        let (shape, r, color) = bullets[0];
+        assert_eq!((shape, color), (BulletShape::Disc, Color::BLACK));
+        // Left of the list text (body margin 8 + ul padding 40).
+        assert!(r.x + r.width < 48.0 && r.x > 8.0);
+        assert!(r.y > 0.0 && r.height > 3.0);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let (cx, cy) = (
+            (r.x + r.width / 2.0).round() as u32,
+            (r.y + r.height / 2.0).round() as u32,
+        );
+        let p = img.pixel(cx, cy);
+        assert!(p[0] < 60 && p[1] < 60 && p[2] < 60, "bullet pixel {p:?}");
+        // Nothing painted further left of the bullet in that row.
+        assert_eq!(img.pixel(cx - 12, cy), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn ordered_list_paints_numbers_as_text() {
+        let f = fonts();
+        let (d, st) = page("ol");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        assert!(
+            !dl.items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::Bullet { .. }))
+        );
+        // Per item: marker text, then the line's text.
+        let texts = dl
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::Text { .. }))
+            .count();
+        assert_eq!(texts, 4);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let marker_ink = (8..48)
+            .flat_map(|x| (0..60).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y) != [255, 255, 255, 255])
+            .count();
+        assert!(marker_ink > 10, "marker ink {marker_ink}");
     }
 }

@@ -95,7 +95,7 @@ pub enum LengthPercentageAuto {
 pub enum Display {
     Block,
     Inline,
-    /// Treated as `Block` by layout in milestone 1 (no list markers yet).
+    /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
 }
@@ -141,6 +141,29 @@ pub enum WhiteSpace {
     Nowrap,
 }
 
+/// `list-style-type` (CSS Lists 3 §3.1): the predefined counter styles that are supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// `list-style-position`. Both values are parsed and computed, but layout only
+/// implements `Outside`; `Inside` is laid out as `Outside`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStylePosition {
+    Outside,
+    Inside,
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -157,6 +180,8 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub list_style_type: ListStyleType,
+    pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
     pub margin: Edges<LengthPercentageAuto>,
@@ -181,6 +206,8 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
@@ -206,6 +233,8 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            list_style_type: parent.list_style_type,
+            list_style_position: parent.list_style_position,
             ..ComputedStyle::default()
         }
     }
