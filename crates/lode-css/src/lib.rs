@@ -266,6 +266,30 @@ pub enum WhiteSpace {
     Normal,
     Pre,
     Nowrap,
+    PreWrap,
+    PreLine,
+    BreakSpaces,
+}
+
+impl WhiteSpace {
+    /// Soft wrapping is allowed (CSS Text 3 §3: everything but `pre` and `nowrap`).
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap)
+    }
+
+    /// Spaces and tabs are collapsed (`normal`, `nowrap`, `pre-line`).
+    pub fn collapses_spaces(self) -> bool {
+        matches!(
+            self,
+            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
+        )
+    }
+
+    /// Segment breaks (line feeds) force a line break (`pre`, `pre-wrap`, `pre-line`,
+    /// `break-spaces`).
+    pub fn preserves_newlines(self) -> bool {
+        !matches!(self, WhiteSpace::Normal | WhiteSpace::Nowrap)
+    }
 }
 
 /// `list-style-type` (CSS Lists 3 §3.1): the predefined counter styles that are supported.

@@ -264,8 +264,8 @@ demo = "text"
 
 [[category.feature]]
 name = "`white-space`"
-status = "partial"
-note = "`normal`, `pre`, `nowrap`; `pre-wrap` acts as `pre`, `pre-line` as `normal`"
+status = "supported"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; tab stops fixed at 8 characters, hanging before a forced break is unconditional"
 demo = "text"
 
 [[category.feature]]

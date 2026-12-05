@@ -1041,3 +1041,24 @@ fn unbalanced_inline_boxes_around_blocks_and_breaks_render() {
     );
     let _ = v.render();
 }
+
+#[test]
+fn white_space_pre_line_and_pre_wrap_keep_line_breaks() {
+    let e = engine();
+    let height = |ws: &str| {
+        let mut v = view(&e);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='white-space:{ws};line-height:200px'>a\n\nb  \n   c</div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    let normal = height("normal");
+    let pre_line = height("pre-line");
+    let pre_wrap = height("pre-wrap");
+    assert!(pre_line >= normal + 400.0, "{pre_line} vs {normal}");
+    assert_eq!(pre_line, pre_wrap, "same four lines");
+    assert_eq!(height("break-spaces"), pre_wrap);
+}

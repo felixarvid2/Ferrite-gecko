@@ -94,7 +94,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: flex`, `grid` and `table` compute as `block`; `inline-block` is an atomic inline (see
     Layout); `inline-flex`, `inline-grid` and `inline-table` compute as `inline`.
-  - `pre-wrap` computes as `pre`; `pre-line` as `normal`. `justify` computes as `left`.
+  - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
+    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
+    feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
+    cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
+    forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
+    line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
+    wrap opportunity after every preserved space. Deviations: hanging before a forced break is
+    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size`,
+    `overflow-wrap` and `word-break` are not supported. `justify` computes as `left`.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)

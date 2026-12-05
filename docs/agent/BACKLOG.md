@@ -112,8 +112,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, part 2
 
-- [ ] `white-space: pre-wrap`, `pre-line` and `break-spaces` (CSS Text 3 §3): collapsing,
-  segment-break and wrapping rules for each value, with layout tests.
+- [x] `white-space: pre-wrap`, `pre-line` and `break-spaces` (CSS Text 3 §3): collapsing,
+  segment-break and wrapping rules for each value, with layout tests. Done: `WhiteSpace` has
+  `PreWrap`, `PreLine` and `BreakSpaces`; `Run` carries `hang` / `break_spaces`; trailing preserved
+  spaces hang (kept, excluded from fitting, alignment and intrinsic widths); `pre-line` trims the
+  spaces before a line feed; `break_cuts` adds a cut after every `break-spaces` space. Remaining
+  deviation: hanging before a forced break is unconditional.
 - [ ] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
   words that would overflow the line, and include the `anywhere` effect in min-content width.
 - [ ] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):

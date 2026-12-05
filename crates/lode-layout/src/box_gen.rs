@@ -214,7 +214,7 @@ impl Builder<'_> {
                             }
                         }
                         Display::InlineBlock => {
-                            let wrap = style.white_space == WhiteSpace::Normal;
+                            let wrap = style.white_space.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
                     }
@@ -326,7 +326,7 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
 fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
     match item {
         InlineItem::Text { node, style } => {
-            style.white_space != WhiteSpace::Pre
+            style.white_space == WhiteSpace::Normal
                 && match doc.data(*node) {
                     NodeData::Text(t) => t.chars().all(is_collapsible_ws),
                     _ => true,

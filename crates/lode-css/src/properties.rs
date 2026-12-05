@@ -1161,9 +1161,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "white-space" => {
             let w = match kw(one()?)?.as_str() {
-                "normal" | "pre-line" => WhiteSpace::Normal,
-                "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Pre,
+                "normal" => WhiteSpace::Normal,
+                "pre" => WhiteSpace::Pre,
                 "nowrap" => WhiteSpace::Nowrap,
+                "pre-wrap" => WhiteSpace::PreWrap,
+                "pre-line" => WhiteSpace::PreLine,
+                "break-spaces" => WhiteSpace::BreakSpaces,
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));

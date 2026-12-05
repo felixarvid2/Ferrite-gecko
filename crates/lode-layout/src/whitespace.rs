@@ -11,6 +11,13 @@
 //!   return is dropped, and a tab advances to the next multiple of 8 characters
 //!   counted from the start of the line (a character-count approximation of
 //!   `tab-size: 8`, exact for monospace text).
+//! - `pre-wrap`: as `pre`, but soft wrapping is allowed after preserved spaces, and preserved
+//!   spaces at the end of a line hang (they take no part in fitting or alignment; CSS Text 3
+//!   §4.1.3). Hanging is unconditional here, also before a forced break.
+//! - `break-spaces`: as `pre-wrap`, but the spaces do not hang, and a line may break after every
+//!   preserved space (so a run of spaces can wrap in the middle).
+//! - `pre-line`: spaces and tabs collapse like `normal`; a line feed forces a line break, and the
+//!   collapsible spaces before it and after it are removed (§4.1.2).
 //!
 //! - An atomic inline (`inline-block`) becomes one U+FFFC OBJECT REPLACEMENT
 //!   CHARACTER in its own run: it is not white space, so spaces on both sides
@@ -53,6 +60,10 @@ pub(crate) struct Run {
     pub wrap: bool,
     /// Spaces are collapsible (and so removed at line end).
     pub collapsible: bool,
+    /// Preserved spaces at the end of a line hang (`pre-wrap`).
+    pub hang: bool,
+    /// A line may break after every preserved space (`break-spaces`).
+    pub break_spaces: bool,
     /// The run is the U+FFFC standing for an atomic inline item.
     pub atomic: bool,
 }
@@ -98,6 +109,21 @@ impl Paragraph {
         })
     }
 
+    /// Where the trailing spaces of the segment `start..end` begin: the spaces that hang at the
+    /// end of a line (collapsible ones, removed there, and preserved ones of `pre-wrap`, kept
+    /// but excluded from fitting and alignment). `end` when there are none.
+    pub fn hang_start(&self, start: usize, end: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        let mut at = end;
+        while at > start
+            && bytes.get(at - 1) == Some(&b' ')
+            && self.run_at(at - 1).is_some_and(|r| r.collapsible || r.hang)
+        {
+            at -= 1;
+        }
+        at
+    }
+
     /// The run containing byte `offset`, if any.
     pub fn run_at(&self, offset: usize) -> Option<&Run> {
         let i = self.runs.partition_point(|r| r.range.end <= offset);
@@ -116,6 +142,9 @@ struct Builder {
     word_start: bool,
     /// Indices into `current.marks` of the `Open` marks without a `Close` yet in this paragraph.
     open_marks: Vec<usize>,
+    /// The `Run::hang` / `Run::break_spaces` of the characters being pushed.
+    hang: bool,
+    break_spaces: bool,
 }
 
 impl Builder {
@@ -164,6 +193,8 @@ impl Builder {
                 item,
                 wrap,
                 collapsible,
+                hang: self.hang,
+                break_spaces: self.break_spaces,
                 atomic: false,
             }),
         }
@@ -207,6 +238,26 @@ impl Builder {
         }
     }
 
+    /// Removes the collapsible space at the end of the paragraph, if any (`pre-line`: spaces
+    /// before a preserved line feed), keeping runs and marks consistent.
+    fn trim_collapsible_space(&mut self) {
+        let p = &mut self.current;
+        let Some(run) = p.runs.last_mut() else { return };
+        if !run.collapsible || run.atomic || !p.text.ends_with(' ') {
+            return;
+        }
+        let new_len = p.text.len() - 1;
+        p.text.truncate(new_len);
+        run.range.end = new_len;
+        if run.range.is_empty() {
+            p.runs.pop();
+        }
+        for m in &mut p.marks {
+            m.offset = m.offset.min(new_len);
+        }
+        self.column = self.column.saturating_sub(1);
+    }
+
     fn forced_break(&mut self) {
         let mut p = std::mem::take(&mut self.current);
         p.forced_end = true;
@@ -227,6 +278,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         column: 0,
         word_start: true,
         open_marks: Vec::new(),
+        hang: false,
+        break_spaces: false,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -234,6 +287,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
             InlineItem::Open(_) => b.mark(index, true),
             InlineItem::Close => b.mark(index, false),
             InlineItem::Atomic(a) => {
+                b.hang = false;
+                b.break_spaces = false;
                 b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
                 if let Some(r) = b.current.runs.last_mut() {
                     r.atomic = true;
@@ -246,11 +301,17 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                     continue;
                 };
                 let t = style.text_transform;
-                match style.white_space {
-                    WhiteSpace::Normal | WhiteSpace::Nowrap => {
-                        let wrap = style.white_space == WhiteSpace::Normal;
+                let ws = style.white_space;
+                b.hang = ws == WhiteSpace::PreWrap;
+                b.break_spaces = ws == WhiteSpace::BreakSpaces;
+                match ws {
+                    WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
+                        let wrap = ws.wraps();
                         for c in text.chars() {
-                            if is_collapsible_ws(c) {
+                            if c == '\n' && ws == WhiteSpace::PreLine {
+                                b.trim_collapsible_space();
+                                b.forced_break();
+                            } else if is_collapsible_ws(c) {
                                 if !b.prev_space {
                                     b.push_text(' ', index, wrap, true, t);
                                     b.prev_space = true;
@@ -261,7 +322,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                             }
                         }
                     }
-                    WhiteSpace::Pre => {
+                    WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+                        let wrap = ws.wraps();
                         for c in text.chars() {
                             match c {
                                 '\n' => b.forced_break(),
@@ -269,12 +331,12 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                                 '\t' => {
                                     let n = TAB_SIZE - b.column % TAB_SIZE;
                                     for _ in 0..n {
-                                        b.push_text(' ', index, false, false, t);
+                                        b.push_text(' ', index, wrap, false, t);
                                     }
                                     b.prev_space = false;
                                 }
                                 c => {
-                                    b.push_text(c, index, false, false, t);
+                                    b.push_text(c, index, wrap, false, t);
                                     b.prev_space = false;
                                 }
                             }

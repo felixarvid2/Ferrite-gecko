@@ -247,8 +247,11 @@ struct Piece {
     text: String,
     glyphs: Vec<ShapedGlyph>,
     width: f32,
-    /// A collapsible space at the end of a segment: removed at the end of a line.
+    /// A space at the end of a segment that does not count towards fitting at the end of a line.
     hang: bool,
+    /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
+    /// alignment; otherwise a collapsible space, removed at the end of a line.
+    keep: bool,
 }
 
 struct InlineContext<'a, T> {
@@ -402,14 +405,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// Shapes `range` of the paragraph, one piece per run, splitting off
     /// trailing collapsible spaces as hanging pieces.
     fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>) -> Vec<Piece> {
-        let bytes = p.text.as_bytes();
-        let mut body_end = range.end;
-        while body_end > range.start
-            && bytes[body_end - 1] == b' '
-            && p.run_at(body_end - 1).is_some_and(|r| r.collapsible)
-        {
-            body_end -= 1;
-        }
+        let body_end = p.hang_start(range.start, range.end);
         let mut pieces = Vec::new();
         // Element edges, emitted in front of the first run starting at or after their offset.
         let marks: Vec<(usize, usize, bool)> = p
@@ -451,6 +447,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         glyphs: Vec::new(),
                         width,
                         hang,
+                        keep: false,
                     });
                     continue;
                 }
@@ -464,6 +461,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     glyphs: shaped.glyphs,
                     width: non_negative(shaped.width),
                     hang,
+                    keep: !run.collapsible,
                 });
             }
         }
@@ -492,6 +490,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             glyphs: Vec::new(),
             width,
             hang: false,
+            keep: false,
         }
     }
 
@@ -568,9 +567,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // Hanging spaces after the last content go; end edges after them stay.
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
+        let mut hanging = 0.0f32;
         pieces.retain(|p| {
             index += 1;
-            !p.hang || last_content.is_some_and(|k| index <= k + 1)
+            let trailing = !last_content.is_some_and(|k| index <= k + 1);
+            if p.hang && trailing && p.keep {
+                // Preserved trailing spaces stay but take no part in alignment.
+                hanging += p.width;
+            }
+            !p.hang || !trailing || p.keep
         });
         let mut carried = Vec::new();
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
@@ -604,7 +609,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 _ => runs.push((piece.item, piece_text, piece.glyphs, piece.width)),
             }
         }
-        let content_width = finite(runs.iter().map(|r| r.3).sum());
+        let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
         let (line_x, avail) = (self.line_x(), self.line_width());
         let slack = non_negative(avail - content_width);
         let shift = match self.align {
@@ -742,6 +747,14 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
         for o in [r.range.start, r.range.end] {
             if o > 0 && o < len && bytes.get(o) != Some(&b' ') && wrap_allowed(p, o) {
                 cuts.push((o, false));
+            }
+        }
+    }
+    // `break-spaces`: a soft wrap opportunity after every preserved space.
+    for r in p.runs.iter().filter(|r| r.break_spaces) {
+        for o in r.range.clone() {
+            if bytes.get(o) == Some(&b' ') && o + 1 < len && wrap_allowed(p, o + 1) {
+                cuts.push((o + 1, false));
             }
         }
     }

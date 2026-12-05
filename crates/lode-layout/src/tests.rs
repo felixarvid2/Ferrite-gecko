@@ -4154,3 +4154,284 @@ fn inline_box_moves_with_a_relatively_positioned_block() {
     assert!(approx(b.rect.y, line.baseline - 12.8 - 1.0));
     assert!(approx(line.fragments[0].origin.x, 8.0));
 }
+
+// ---------------------------------------------------------------- white-space values
+//
+// Fake metrics at 16px: 8px per character.
+
+mod white_space_values {
+    use super::*;
+
+    fn ws_block(ws: WhiteSpace, width: f32, align: TextAlign) -> ComputedStyle {
+        ComputedStyle {
+            white_space: ws,
+            width: LPA::Px(width),
+            text_align: align,
+            ..block()
+        }
+    }
+
+    /// Lines of `text` in a block of `width` px with the given `white-space`.
+    fn lines_of(ws: WhiteSpace, width: f32, text: &str) -> Vec<String> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", ws_block(ws, width, TextAlign::Left));
+        d.text(p, text);
+        let t = d.layout();
+        line_texts(get(&t, p))
+    }
+
+    #[test]
+    fn pre_wrap_preserves_spaces_and_wraps() {
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 80.0, "aa  bb cc dd ee"),
+            ["aa  bb cc ", "dd ee"]
+        );
+        // A word longer than the line overflows alone.
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 16.0, "abcdef gh"),
+            ["abcdef ", "gh"]
+        );
+        // Leading spaces are kept.
+        assert_eq!(lines_of(WhiteSpace::PreWrap, 800.0, "   a"), ["   a"]);
+    }
+
+    #[test]
+    fn pre_wrap_newlines_force_breaks() {
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 800.0, "a\nb  c\n\nd\r\ne"),
+            ["a", "b  c", "", "d", "e"]
+        );
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 24.0, "aa bb\ncc dd"),
+            ["aa ", "bb", "cc ", "dd"]
+        );
+    }
+
+    #[test]
+    fn pre_wrap_trailing_spaces_hang_without_wrapping() {
+        // "ab" fits in 3 characters; its 5 trailing spaces hang instead of wrapping.
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 24.0, "ab     cd"),
+            ["ab     ", "cd"]
+        );
+        // Also before a forced break.
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 24.0, "ab     \ncd"),
+            ["ab     ", "cd"]
+        );
+    }
+
+    #[test]
+    fn pre_wrap_hanging_spaces_do_not_affect_alignment() {
+        for (align, x) in [(TextAlign::Center, 32.0), (TextAlign::Right, 64.0)] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", ws_block(WhiteSpace::PreWrap, 80.0, align));
+            d.text(p, "ab    ");
+            let t = d.layout();
+            let l = &get(&t, p).lines[0];
+            assert_eq!(l.fragments[0].text, "ab    ");
+            assert!(approx(l.fragments[0].origin.x, x), "{align:?}");
+        }
+        // Spaces inside the line still count.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ws_block(WhiteSpace::PreWrap, 80.0, TextAlign::Center),
+        );
+        d.text(p, "a  b");
+        let t = d.layout();
+        assert!(approx(get(&t, p).lines[0].fragments[0].origin.x, 24.0));
+    }
+
+    #[test]
+    fn pre_wrap_tabs_use_tab_stops() {
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 800.0, "a\tb\n1234567\tc"),
+            ["a       b", "1234567 c"]
+        );
+        assert_eq!(
+            lines_of(WhiteSpace::BreakSpaces, 800.0, "a\tb"),
+            ["a       b"]
+        );
+    }
+
+    #[test]
+    fn pre_line_collapses_spaces_and_keeps_newlines() {
+        assert_eq!(
+            lines_of(WhiteSpace::PreLine, 800.0, "  a   b  \n   c \t \n\n d  "),
+            ["a b", "c", "", "d"]
+        );
+        // Wraps like normal text.
+        assert_eq!(
+            lines_of(WhiteSpace::PreLine, 24.0, "aa bb\ncc dd"),
+            ["aa", "bb", "cc", "dd"]
+        );
+    }
+
+    #[test]
+    fn pre_line_removes_spaces_around_newlines_across_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ws_block(WhiteSpace::PreLine, 800.0, TextAlign::Left),
+        );
+        d.text(p, "ab ");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                white_space: WhiteSpace::PreLine,
+                padding: Edges {
+                    left: LP::Px(4.0),
+                    right: LP::Px(4.0),
+                    ..Edges::all(LP::Px(0.0))
+                },
+                ..inline()
+            },
+        );
+        d.text(span, "cd ");
+        d.text(p, "\n ef");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["ab cd", "ef"]);
+        let f = &pb.lines[0].fragments;
+        // "ab " (24) then the start edge (4) then "cd".
+        assert!(approx(f[1].origin.x, 28.0), "{:?}", f[1].origin);
+    }
+
+    #[test]
+    fn break_spaces_wraps_inside_a_space_run() {
+        assert_eq!(
+            lines_of(WhiteSpace::BreakSpaces, 32.0, "ab        cd"),
+            ["ab  ", "    ", "  cd"]
+        );
+        // pre-wrap hangs the same spaces instead.
+        assert_eq!(
+            lines_of(WhiteSpace::PreWrap, 32.0, "ab        cd"),
+            ["ab        ", "cd"]
+        );
+        // A space that does not fit moves to the next line.
+        assert_eq!(
+            lines_of(WhiteSpace::BreakSpaces, 24.0, "ab  cd"),
+            ["ab ", " cd"]
+        );
+    }
+
+    #[test]
+    fn break_spaces_trailing_spaces_take_space_in_alignment() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ws_block(WhiteSpace::BreakSpaces, 80.0, TextAlign::Right),
+        );
+        d.text(p, "ab  ");
+        let t = d.layout();
+        assert!(approx(get(&t, p).lines[0].fragments[0].origin.x, 48.0));
+    }
+
+    #[test]
+    fn nowrap_and_pre_are_unchanged() {
+        assert_eq!(lines_of(WhiteSpace::Pre, 8.0, "a  b\nc"), ["a  b", "c"]);
+        assert_eq!(lines_of(WhiteSpace::Nowrap, 8.0, " a \n b "), ["a b"]);
+    }
+
+    #[test]
+    fn wrap_values_allow_wraps_around_inline_blocks() {
+        for ws in [
+            WhiteSpace::PreWrap,
+            WhiteSpace::PreLine,
+            WhiteSpace::BreakSpaces,
+        ] {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", ws_block(ws, 60.0, TextAlign::Left));
+            d.text(p, "aaaa");
+            let b = d.el(p, "span", ib());
+            d.text(b, "bbbb");
+            let t = d.layout();
+            assert_eq!(get(&t, p).lines.len(), 2, "{ws:?}");
+            assert!(find_any(get(&t, p), b).is_some());
+        }
+    }
+
+    #[test]
+    fn text_transform_and_letter_spacing_apply() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                text_transform: TextTransform::Uppercase,
+                ..ws_block(WhiteSpace::PreLine, 800.0, TextAlign::Left)
+            },
+        );
+        d.text(p, "ab \n cd");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), ["AB", "CD"]);
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                letter_spacing: 2.0,
+                ..ws_block(WhiteSpace::PreWrap, 800.0, TextAlign::Left)
+            },
+        );
+        d.text(p, "a  b");
+        let t = d.layout();
+        let w = get(&t, p).lines[0].fragments[0].width;
+        assert!(approx(w, 4.0 * 10.0), "{w}");
+    }
+
+    /// Content width of an inline-block holding `text` in a paragraph of `avail` px.
+    fn ib_width(ws: WhiteSpace, avail: f32, text: &str) -> f32 {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(avail));
+        let b = d.el(p, "span", ib_with(|s| s.white_space = ws));
+        d.text(b, text);
+        let t = d.layout();
+        get_any(&t, b).dimensions.content.width
+    }
+
+    #[test]
+    fn intrinsic_sizes_pre_wrap() {
+        let text = "aaaa  bb\ncc dd   \nz";
+        // Max-content: the widest line, hanging spaces excluded ("aaaa  bb" = 8 chars).
+        assert_eq!(ib_width(WhiteSpace::PreWrap, 800.0, text), 64.0);
+        // Min-content: the widest word; the spaces after it hang.
+        assert_eq!(ib_width(WhiteSpace::PreWrap, 10.0, text), 32.0);
+    }
+
+    #[test]
+    fn intrinsic_sizes_break_spaces() {
+        let text = "aaaa  bb\ncc dd   \nz";
+        // Trailing spaces count: "cc dd   " = 8 chars, "aaaa  bb" = 8.
+        assert_eq!(ib_width(WhiteSpace::BreakSpaces, 800.0, text), 64.0);
+        // Min-content: "aaaa " (the space after a word goes with it).
+        assert_eq!(ib_width(WhiteSpace::BreakSpaces, 10.0, text), 40.0);
+        assert_eq!(ib_width(WhiteSpace::BreakSpaces, 800.0, "ab   "), 40.0);
+        assert_eq!(ib_width(WhiteSpace::PreWrap, 800.0, "ab   "), 16.0);
+    }
+
+    #[test]
+    fn intrinsic_sizes_pre_line() {
+        let text = "aaaa  bb  \n  cc   dd   ";
+        // Collapsed: "aaaa bb" = 7 chars and "cc dd" = 5.
+        assert_eq!(ib_width(WhiteSpace::PreLine, 800.0, text), 56.0);
+        assert_eq!(ib_width(WhiteSpace::PreLine, 10.0, text), 32.0);
+        // Normal text ignores the newline.
+        assert_eq!(ib_width(WhiteSpace::Normal, 800.0, "a\nb"), 24.0);
+        assert_eq!(ib_width(WhiteSpace::PreLine, 800.0, "a\nb"), 8.0);
+    }
+}

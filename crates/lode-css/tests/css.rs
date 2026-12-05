@@ -925,8 +925,20 @@ fn font_properties() {
     assert_eq!(one("text-align: end").text_align, TextAlign::Right);
     assert_eq!(one("text-align: start").text_align, TextAlign::Left);
     assert_eq!(one("text-align: justify").text_align, TextAlign::Left);
-    assert_eq!(one("white-space: pre-wrap").white_space, WhiteSpace::Pre);
-    assert_eq!(one("white-space: pre-line").white_space, WhiteSpace::Normal);
+    assert_eq!(
+        one("white-space: pre-wrap").white_space,
+        WhiteSpace::PreWrap
+    );
+    assert_eq!(
+        one("white-space: pre-line").white_space,
+        WhiteSpace::PreLine
+    );
+    assert_eq!(
+        one("white-space: break-spaces").white_space,
+        WhiteSpace::BreakSpaces
+    );
+    assert_eq!(one("white-space: pre").white_space, WhiteSpace::Pre);
+    assert_eq!(one("white-space: normal").white_space, WhiteSpace::Normal);
     assert_eq!(one("white-space: nowrap").white_space, WhiteSpace::Nowrap);
 }
 
@@ -2080,4 +2092,40 @@ fn text_indent_values() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn white_space_values_inherit_and_reset() {
+    for (kw, v) in [
+        ("normal", WhiteSpace::Normal),
+        ("pre", WhiteSpace::Pre),
+        ("nowrap", WhiteSpace::Nowrap),
+        ("pre-wrap", WhiteSpace::PreWrap),
+        ("pre-line", WhiteSpace::PreLine),
+        ("break-spaces", WhiteSpace::BreakSpaces),
+    ] {
+        let (mut d, _, _, body) = skeleton("");
+        let outer = el(&mut d, body, "div", &[]);
+        let inner = el(&mut d, outer, "span", &[("id", "i")]);
+        let reset = el(&mut d, outer, "span", &[("id", "r")]);
+        let st = only(
+            &d,
+            &format!("div {{ white-space: {kw} }} #r {{ white-space: initial }}"),
+        );
+        assert_eq!(st.get(outer).unwrap().white_space, v, "{kw}");
+        assert_eq!(st.get(inner).unwrap().white_space, v, "{kw} inherits");
+        assert_eq!(st.get(reset).unwrap().white_space, WhiteSpace::Normal);
+    }
+    // Invalid keywords are dropped; the property keeps its inherited value.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = only(
+        &d,
+        "div { white-space: pre-wrap } span { white-space: preserve }",
+    );
+    assert_eq!(st.get(inner).unwrap().white_space, WhiteSpace::PreWrap);
+    assert!(WhiteSpace::PreLine.preserves_newlines() && WhiteSpace::PreLine.wraps());
+    assert!(WhiteSpace::PreLine.collapses_spaces());
+    assert!(!WhiteSpace::PreWrap.collapses_spaces() && !WhiteSpace::Pre.wraps());
 }

@@ -204,14 +204,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing
     /// collapsible spaces) and the hanging spaces, each measured per run.
     fn segment(&mut self, p: &Paragraph, start: usize, end: usize) -> SegmentWidths {
-        let bytes = p.text.as_bytes();
-        let mut body_end = end;
-        while body_end > start
-            && bytes.get(body_end - 1) == Some(&b' ')
-            && p.run_at(body_end - 1).is_some_and(|r| r.collapsible)
-        {
-            body_end -= 1;
-        }
+        let body_end = p.hang_start(start, end);
         let mut w = SegmentWidths {
             body_min: 0.0,
             body_max: 0.0,
