@@ -254,11 +254,11 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
   4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
   boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
-- [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+- [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
   available bundled face) instead of the 0.5em fallback.
-- [ ] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+- [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
   order of CSS Cascade 5; `!important` reverses layer order.
-- [ ] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+- [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
   `visible` and `white-space: nowrap`.
 
 ## Layout, part 3
@@ -278,7 +278,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Platform, part 3
 
-- [ ] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
+- [ ] (claimed: claude) Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
   under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
   tests. No event dispatch yet.
 - [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
