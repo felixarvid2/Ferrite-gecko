@@ -1510,6 +1510,477 @@ mod real_fonts {
     }
 }
 
+// ---------------------------------------------------------------- list markers
+
+mod list_markers {
+    use super::*;
+    use crate::{BulletShape, ListMarker};
+    use lode_css::ListStyleType;
+    use lode_dom::Attribute;
+
+    fn item(ty: ListStyleType) -> ComputedStyle {
+        ComputedStyle {
+            display: Display::ListItem,
+            list_style_type: ty,
+            ..ComputedStyle::default()
+        }
+    }
+
+    fn el_attrs(
+        d: &mut Doc,
+        parent: NodeId,
+        name: &str,
+        style: ComputedStyle,
+        attrs: &[(&str, &str)],
+    ) -> NodeId {
+        let a = attrs.iter().map(|(k, v)| Attribute::new(*k, *v)).collect();
+        let n = d.doc.create_element(name, a);
+        d.doc.append_child(parent, n).unwrap();
+        d.styles.set(n, style);
+        n
+    }
+
+    /// `<ul>` (block, 40px left padding) in the body, with `n` items of `ty`, each with text.
+    fn list(
+        d: &mut Doc,
+        body: NodeId,
+        name: &str,
+        attrs: &[(&str, &str)],
+        ty: ListStyleType,
+        n: usize,
+    ) -> (NodeId, Vec<NodeId>) {
+        let ul = el_attrs(
+            d,
+            body,
+            name,
+            ComputedStyle {
+                padding: Edges {
+                    left: LP::Px(40.0),
+                    ..Edges::all(LP::Px(0.0))
+                },
+                ..block()
+            },
+            attrs,
+        );
+        let items = (0..n)
+            .map(|i| {
+                let li = d.el(ul, "li", item(ty));
+                d.text(li, &format!("item {i}"));
+                li
+            })
+            .collect();
+        (ul, items)
+    }
+
+    fn marker_text(t: &LayoutTree, n: NodeId) -> Option<String> {
+        match &get(t, n).marker {
+            Some(ListMarker::Text(f)) => Some(f.text.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn numbers_are_text_ending_at_the_content_box() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let (_, lis) = list(&mut d, body, "ol", &[], ListStyleType::Decimal, 3);
+        let t = d.layout();
+        let texts: Vec<_> = lis.iter().map(|&l| marker_text(&t, l).unwrap()).collect();
+        assert_eq!(texts, ["1. ", "2. ", "3. "]);
+        let li = get(&t, lis[1]);
+        let Some(ListMarker::Text(f)) = &li.marker else {
+            panic!("text marker")
+        };
+        // "2. " is three 8px glyphs at 16px; it ends where the content box starts.
+        assert_eq!(f.width, 24.0);
+        assert!(approx(f.origin.x + f.width, li.dimensions.content.x));
+        assert!(approx(f.origin.x, 40.0 - 24.0));
+        // Same baseline as the first line, same font size and colour.
+        assert!(approx(f.origin.y, li.lines[0].baseline));
+        assert_eq!(f.font_size, 16.0);
+        assert_eq!(f.glyphs.len(), 3);
+    }
+
+    #[test]
+    fn marker_uses_the_principal_boxs_font() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ul = d.el(body, "ol", block());
+        let li = d.el(
+            ul,
+            "li",
+            ComputedStyle {
+                font_size: 32.0,
+                font_weight: 700,
+                color: Color::rgb(1, 2, 3),
+                ..item(ListStyleType::Decimal)
+            },
+        );
+        d.text(li, "x");
+        let t = d.layout();
+        let Some(ListMarker::Text(f)) = &get(&t, li).marker else {
+            panic!("text marker")
+        };
+        assert_eq!(f.font_size, 32.0);
+        assert_eq!(f.font, FontId(7));
+        assert_eq!(f.color, Color::rgb(1, 2, 3));
+        assert_eq!(f.width, 48.0);
+    }
+
+    #[test]
+    fn bullet_is_sized_from_the_font_and_left_of_the_text() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let (_, lis) = list(&mut d, body, "ul", &[], ListStyleType::Disc, 1);
+        let t = d.layout();
+        let li = get(&t, lis[0]);
+        let Some(ListMarker::Bullet { shape, rect, color }) = &li.marker else {
+            panic!("bullet")
+        };
+        assert_eq!(*shape, BulletShape::Disc);
+        assert_eq!(*color, Color::BLACK);
+        assert!(approx(rect.width, 16.0 * 0.33) && approx(rect.height, rect.width));
+        let content_x = li.dimensions.content.x;
+        assert!(rect.x + rect.width < content_x && rect.x > 0.0);
+        // Vertically centred between the baseline and the x-height, inside the line.
+        let line = &li.lines[0];
+        let cy = rect.y + rect.height / 2.0;
+        assert!(cy < line.baseline && cy > line.rect.y);
+
+        // Twice the font size: twice the bullet.
+        let mut d2 = Doc::new();
+        let (_, body2) = d2.html_body();
+        let ul = d2.el(body2, "ul", block());
+        let li2 = d2.el(
+            ul,
+            "li",
+            ComputedStyle {
+                font_size: 32.0,
+                ..item(ListStyleType::Square)
+            },
+        );
+        d2.text(li2, "x");
+        let t2 = d2.layout();
+        let Some(ListMarker::Bullet {
+            shape, rect: r2, ..
+        }) = &get(&t2, li2).marker
+        else {
+            panic!("bullet")
+        };
+        assert_eq!(*shape, BulletShape::Square);
+        assert!(approx(r2.width, 2.0 * rect.width));
+    }
+
+    #[test]
+    fn none_and_non_list_items_have_no_marker_but_count() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", item(ListStyleType::None));
+        d.text(a, "a");
+        let b = d.el(ol, "li", item(ListStyleType::Decimal));
+        d.text(b, "b");
+        let plain = d.el(ol, "div", block());
+        d.text(plain, "c");
+        let t = d.layout();
+        assert!(get(&t, a).marker.is_none());
+        assert_eq!(marker_text(&t, b).as_deref(), Some("2. "));
+        assert!(get(&t, plain).marker.is_none());
+        assert!(get(&t, body).marker.is_none());
+    }
+
+    #[test]
+    fn start_value_and_reversed() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let (_, lis) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("start", "5")],
+            ListStyleType::Decimal,
+            3,
+        );
+        let (_, rev) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("reversed", "")],
+            ListStyleType::Decimal,
+            3,
+        );
+        let (_, rev_start) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("reversed", ""), ("start", "10")],
+            ListStyleType::Decimal,
+            2,
+        );
+        let (_, plain_ul) = list(
+            &mut d,
+            body,
+            "ul",
+            &[("start", "9")],
+            ListStyleType::Decimal,
+            1,
+        );
+        let valued = el_attrs(&mut d, body, "ol", block(), &[]);
+        let mut vs = Vec::new();
+        for v in [None, Some("10"), None, Some("bogus"), Some("-2"), None] {
+            let attrs: Vec<(&str, &str)> = v.map(|v| ("value", v)).into_iter().collect();
+            let li = el_attrs(&mut d, valued, "li", item(ListStyleType::Decimal), &attrs);
+            d.text(li, "v");
+            vs.push(li);
+        }
+        let t = d.layout();
+        let texts = |ids: &[NodeId]| -> Vec<String> {
+            ids.iter().map(|&l| marker_text(&t, l).unwrap()).collect()
+        };
+        assert_eq!(texts(&lis), ["5. ", "6. ", "7. "]);
+        assert_eq!(texts(&rev), ["3. ", "2. ", "1. "]);
+        assert_eq!(texts(&rev_start), ["10. ", "9. "]);
+        // `start` only applies to `ol`.
+        assert_eq!(texts(&plain_ul), ["1. "]);
+        assert_eq!(texts(&vs), ["1. ", "10. ", "11. ", "12. ", "-2. ", "-1. "]);
+    }
+
+    #[test]
+    fn huge_numbers_are_clamped() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let (_, lis) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("start", "99999999999999999999999999")],
+            ListStyleType::Decimal,
+            3,
+        );
+        let t = d.layout();
+        let m = i32::MAX.to_string();
+        for &l in &lis {
+            assert_eq!(marker_text(&t, l).unwrap(), format!("{m}. "));
+        }
+    }
+
+    #[test]
+    fn alpha_and_roman_markers_fall_back_to_decimal() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let (_, a) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("start", "0")],
+            ListStyleType::LowerAlpha,
+            3,
+        );
+        let (_, r) = list(
+            &mut d,
+            body,
+            "ol",
+            &[("start", "3999")],
+            ListStyleType::UpperRoman,
+            2,
+        );
+        let t = d.layout();
+        let texts = |ids: &[NodeId]| -> Vec<String> {
+            ids.iter().map(|&l| marker_text(&t, l).unwrap()).collect()
+        };
+        assert_eq!(texts(&a), ["0. ", "a. ", "b. "]);
+        assert_eq!(texts(&r), ["MMMCMXCIX. ", "4000. "]);
+    }
+
+    #[test]
+    fn list_items_inside_inline_wrappers_share_the_counter() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", item(ListStyleType::Decimal));
+        d.text(a, "a");
+        let span = d.el(ol, "span", inline());
+        let b = d.el(span, "li", item(ListStyleType::Decimal));
+        d.text(b, "b");
+        let c = d.el(ol, "li", item(ListStyleType::Decimal));
+        d.text(c, "c");
+        let t = d.layout();
+        assert_eq!(marker_text(&t, a).as_deref(), Some("1. "));
+        assert_eq!(marker_text(&t, b).as_deref(), Some("2. "));
+        assert_eq!(marker_text(&t, c).as_deref(), Some("3. "));
+    }
+
+    #[test]
+    fn nested_lists_count_separately() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", item(ListStyleType::Decimal));
+        d.text(a, "a");
+        let inner = d.el(a, "ol", block());
+        let i1 = d.el(inner, "li", item(ListStyleType::LowerAlpha));
+        d.text(i1, "x");
+        let i2 = d.el(inner, "li", item(ListStyleType::LowerAlpha));
+        d.text(i2, "y");
+        let b = d.el(ol, "li", item(ListStyleType::Decimal));
+        d.text(b, "b");
+        let t = d.layout();
+        assert_eq!(marker_text(&t, a).as_deref(), Some("1. "));
+        assert_eq!(marker_text(&t, i1).as_deref(), Some("a. "));
+        assert_eq!(marker_text(&t, i2).as_deref(), Some("b. "));
+        assert_eq!(marker_text(&t, b).as_deref(), Some("2. "));
+    }
+
+    #[test]
+    fn marker_follows_the_first_line_of_a_block_child() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ul = d.el(body, "ul", block());
+        let li = d.el(ul, "li", item(ListStyleType::Disc));
+        let empty = d.el(li, "div", sized(0.0));
+        let _ = empty;
+        let spacer = d.el(li, "div", sized(30.0));
+        let _ = spacer;
+        let p = d.el(li, "p", block());
+        d.text(p, "text");
+        let t = d.layout();
+        let li_box = get(&t, li);
+        assert!(li_box.lines.is_empty());
+        let Some(ListMarker::Bullet { rect, .. }) = &li_box.marker else {
+            panic!("bullet")
+        };
+        let baseline = get(&t, p).lines[0].baseline;
+        assert!(baseline > 30.0);
+        let cy = rect.y + rect.height / 2.0;
+        assert!(cy < baseline && cy > baseline - 16.0);
+    }
+
+    #[test]
+    fn empty_item_still_gets_its_marker_at_its_top() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let before = d.el(body, "div", sized(50.0));
+        let _ = before;
+        let ol = d.el(body, "ol", block());
+        let li = d.el(ol, "li", item(ListStyleType::Decimal));
+        let ul = d.el(body, "ul", block());
+        let bullet = d.el(ul, "li", item(ListStyleType::Circle));
+        let t = d.layout();
+        let b = get(&t, li);
+        assert!(b.lines.is_empty() && b.children.is_empty());
+        let Some(ListMarker::Text(f)) = &b.marker else {
+            panic!("text marker")
+        };
+        assert_eq!(f.text, "1. ");
+        // Baseline of a would-be first line: top + strut ascent with half-leading.
+        assert!(approx(f.origin.y, b.dimensions.content.y + 14.4));
+        assert!(approx(f.origin.y, 50.0 + 14.4));
+        let Some(ListMarker::Bullet { shape, rect, .. }) = &get(&t, bullet).marker else {
+            panic!("bullet")
+        };
+        assert_eq!(*shape, BulletShape::Circle);
+        assert!(rect.y >= 50.0 && rect.y + rect.height <= 50.0 + 19.2 + 1.0);
+    }
+
+    #[test]
+    fn marker_does_not_change_the_flow() {
+        let flow = |ty| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let (_, lis) = list(&mut d, body, "ul", &[], ty, 4);
+            let t = d.layout();
+            lis.iter()
+                .map(|&l| get(&t, l).dimensions)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(flow(ListStyleType::None), flow(ListStyleType::Disc));
+        assert_eq!(flow(ListStyleType::None), flow(ListStyleType::Decimal));
+    }
+
+    #[test]
+    fn hundred_thousand_items_are_numbered_in_linear_time() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let n = 100_000;
+        let ol = d.el(body, "ol", block());
+        let mut last = ol;
+        for _ in 0..n {
+            let li = d.el(ol, "li", item(ListStyleType::Decimal));
+            d.text(li, "x");
+            last = li;
+        }
+        let t = d.layout();
+        assert_eq!(marker_text(&t, last).as_deref(), Some("100000. "));
+    }
+
+    #[test]
+    fn reversed_hundred_thousand_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = el_attrs(&mut d, body, "ol", block(), &[("reversed", "")]);
+        let mut first = None;
+        let mut last = ol;
+        for _ in 0..100_000 {
+            let li = d.el(ol, "li", item(ListStyleType::UpperRoman));
+            first.get_or_insert(li);
+            last = li;
+        }
+        let t = d.layout();
+        assert_eq!(marker_text(&t, first.unwrap()).as_deref(), Some("100000. "));
+        assert_eq!(marker_text(&t, last).as_deref(), Some("I. "));
+    }
+
+    #[test]
+    fn deep_nesting_is_bounded_and_does_not_overflow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut parent = body;
+        for i in 0..100_000 {
+            let name = if i % 2 == 0 { "ul" } else { "li" };
+            let style = if i % 2 == 0 {
+                block()
+            } else {
+                item(ListStyleType::Disc)
+            };
+            parent = d.el(parent, name, style);
+        }
+        let t = d.layout();
+        assert!(t.document_height.is_finite());
+        // Content nested deeper than MAX_DEPTH is dropped, the rest keeps its markers.
+        let mut b = t.root.as_ref().unwrap();
+        let mut markers = 0usize;
+        loop {
+            markers += usize::from(b.marker.is_some());
+            match b.children.first() {
+                Some(c) => b = c,
+                None => break,
+            }
+        }
+        assert!(markers > 100 && markers <= crate::MAX_DEPTH);
+    }
+
+    #[test]
+    fn degenerate_fonts_do_not_panic() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        for size in [0.0, -5.0, f32::NAN, f32::INFINITY, 1e30] {
+            let ul = d.el(body, "ol", block());
+            for ty in [ListStyleType::Disc, ListStyleType::Decimal] {
+                let li = d.el(
+                    ul,
+                    "li",
+                    ComputedStyle {
+                        font_size: size,
+                        ..item(ty)
+                    },
+                );
+                d.text(li, "x");
+            }
+        }
+        let t = d.layout();
+        assert!(t.document_height.is_finite());
+    }
+}
 // ---------- min/max sizes and box-sizing ----------
 
 fn lone_div(style: ComputedStyle) -> LayoutBox {

@@ -768,6 +768,47 @@ fn diagnostics_come_after_url_changed() {
 }
 
 #[test]
+fn resize_re_evaluates_media_queries() {
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 1.0);
+    v.load_html(
+        "<style>body{margin:0;background:#00f} \
+         @media (min-width: 600px) { body{background:#f00} } \
+         @media (orientation: portrait) { div{height:100px;background:#0f0} }</style><div></div>",
+        u("https://example.test/"),
+    );
+    // 400x300: narrow and landscape
+    assert_eq!(pixel(&v.render(), 350, 250), [0, 0, 255, 255]);
+    v.resize(ViewConfig {
+        width: 700,
+        height: 300,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 650, 250), [255, 0, 0, 255]);
+    // portrait: the div rule applies too
+    v.resize(ViewConfig {
+        width: 700,
+        height: 800,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 10, 50), [0, 255, 0, 255]);
+    // back to narrow
+    v.resize(ViewConfig {
+        width: 400,
+        height: 300,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 350, 250), [0, 0, 255, 255]);
+    // the scale factor changes the CSS width: 700 device px at scale 2 is 350 CSS px
+    v.resize(ViewConfig {
+        width: 700,
+        height: 300,
+        scale_factor: 2.0,
+    });
+    assert_eq!(pixel(&v.render(), 650, 250), [0, 0, 255, 255]);
+}
+
+#[test]
 fn resize_recomputes_viewport_units() {
     let e = engine();
     let mut v = view_with(&e, 800, 600, 1.0);

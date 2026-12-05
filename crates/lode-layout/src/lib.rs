@@ -18,8 +18,9 @@
 //! The root's containing block is the viewport (initial containing block).
 //!
 //! Not supported in milestone 1: floats, positioning, `inline-flex` /
-//! `inline-grid` / `inline-table` (they compute to `inline`), tables, list
-//! markers, overflow and clipping, replaced elements (`<img>`), painting of
+//! `inline-grid` / `inline-table` (they compute to `inline`), tables,
+//! `list-style-position: inside`, list images, overflow and clipping, replaced
+//! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
 //! elements are ignored; `inline-block` boxes are painted), `vertical-align`
 //! other than baseline, bidi and vertical writing modes. `min-*` / `max-*`
@@ -29,6 +30,7 @@ mod block;
 mod box_gen;
 mod inline;
 mod intrinsic;
+mod list;
 mod text_system;
 mod whitespace;
 
@@ -40,6 +42,7 @@ use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
+pub use list::{BulletShape, ListMarker};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
 use text_system::{TextSystem, finite, non_negative};
@@ -193,6 +196,9 @@ pub struct LayoutBox {
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
     pub lines: Vec<LineBox>,
+    /// The outside list marker of a `display: list-item` box (`None` for
+    /// `list-style-type: none` and for other boxes).
+    pub marker: Option<ListMarker>,
 }
 
 /// The result of laying out a document.

@@ -64,7 +64,7 @@ fn bad_declarations_are_dropped_up_to_semicolon() {
 
 #[test]
 fn unknown_at_rules_and_blocks_are_skipped() {
-    let css = "@import url(x.css); @media screen { p { color: red } a { b: c } } \
+    let css = "@import url(x.css); @supports (display: grid) { p { color: red } a { b: c } } \
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);
@@ -1033,6 +1033,494 @@ fn hr_ua_style() {
     assert_eq!(s.margin.top, px(8.0));
 }
 
+// ---------- @media ----------
+
+fn vp(w: f32, h: f32) -> Viewport {
+    Viewport {
+        width: w,
+        height: h,
+    }
+}
+
+/// Color of a `<p>` styled by `css` (no UA sheet) at viewport `v`.
+fn p_color(css: &str, v: Viewport) -> Color {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let s = author(css);
+    compute_styles_with_viewport(&d, &[&s], v)
+        .get(p)
+        .unwrap()
+        .color
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+#[test]
+fn media_rule_applies_at_one_width_and_not_another() {
+    let css = "p { color: blue } @media (min-width: 600px) { p { color: red } }";
+    assert_eq!(p_color(css, vp(800.0, 600.0)), RED);
+    assert_eq!(p_color(css, vp(599.0, 600.0)), BLUE);
+    assert_eq!(p_color(css, vp(600.0, 600.0)), RED);
+    // the same parsed sheet re-evaluated: no state is cached in it
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let s = author(css);
+    let wide = compute_styles_with_viewport(&d, &[&s], vp(900.0, 500.0));
+    let narrow = compute_styles_with_viewport(&d, &[&s], vp(300.0, 500.0));
+    assert_eq!(wide.get(p).unwrap().color, RED);
+    assert_eq!(narrow.get(p).unwrap().color, BLUE);
+}
+
+#[test]
+fn compute_styles_uses_the_default_viewport() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let s = author("@media (width: 800px) and (height: 600px) { p { color: red } }");
+    assert_eq!(compute_styles(&d, &[&s]).get(p).unwrap().color, RED);
+}
+
+#[test]
+fn media_rules_keep_source_order_and_specificity() {
+    let css = "@media screen { p { color: red } } p { color: blue }";
+    assert_eq!(p_color(css, vp(800.0, 600.0)), BLUE);
+    let css = "#a { color: red } @media screen { p { color: blue } }";
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[("id", "a")]);
+    let s = author(css);
+    let st = compute_styles(&d, &[&s]);
+    assert_eq!(st.get(p).unwrap().color, RED);
+}
+
+#[test]
+fn nested_media_needs_all_levels() {
+    let css = "@media (min-width: 500px) { @media (max-width: 700px) { p { color: red } } \
+               p { margin-left: 5px } }";
+    assert_eq!(p_color(css, vp(600.0, 400.0)), RED);
+    assert_ne!(p_color(css, vp(800.0, 400.0)), RED);
+    assert_ne!(p_color(css, vp(400.0, 400.0)), RED);
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[]);
+    let s = author(css);
+    let st = compute_styles_with_viewport(&d, &[&s], vp(800.0, 400.0));
+    assert_eq!(st.get(p).unwrap().margin.left, px(5.0));
+    let st = compute_styles_with_viewport(&d, &[&s], vp(400.0, 400.0));
+    assert_eq!(st.get(p).unwrap().margin.left, px(0.0));
+}
+
+#[test]
+fn media_query_lists_and_malformed_queries() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| p_color(&format!("@media {q} {{ p {{ color: red }} }}"), v) == RED;
+    assert!(red("print, (min-width: 700px)"));
+    assert!(!red("print"));
+    assert!(!red("(min-width: 700px) and"));
+    assert!(!red("(nonsense: 1)"));
+    assert!(!red("not (nonsense: 1)"));
+    assert!(red(""));
+    assert!(red("not print and (min-width: 1px)"));
+    assert!(red("ONLY SCREEN AND (400px <= width <= 900px)"));
+}
+
+#[test]
+fn media_diagnostics_and_rule_counts() {
+    let s =
+        author("@media (min-width: 1px) { p { color: red } q { color: blue } } r { color: red }");
+    assert_eq!(s.rule_count(), 3);
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    // missing block
+    let s = author("@media screen; p { color: red }");
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 1);
+    // unclosed @media still keeps what was inside
+    let s = author("@media screen { p { color: red }");
+    assert_eq!(s.rule_count(), 1);
+}
+
+#[test]
+fn media_depth_cap_drops_deeper_rules_with_a_diagnostic() {
+    let nest = |n: usize| {
+        let mut css = "@media all {".repeat(n);
+        css.push_str("p { color: red }");
+        css.push_str(&"}".repeat(n));
+        css
+    };
+    let ok = author(&nest(16));
+    assert_eq!(ok.rule_count(), 1);
+    assert!(ok.diagnostics().is_empty());
+    let deep = author(&nest(17));
+    assert_eq!(deep.rule_count(), 0);
+    assert_eq!(deep.diagnostics().len(), 1);
+    assert_eq!(p_color(&nest(16), vp(1.0, 1.0)), RED);
+    assert_ne!(p_color(&nest(17), vp(1.0, 1.0)), RED);
+}
+
+#[test]
+fn media_rules_share_the_selector_budget() {
+    // 70_000 selectors inside @media exceed the 65_536 per-sheet cap like top-level ones.
+    let mut css = String::from("@media all {");
+    for i in 0..70_000 {
+        css.push_str(&format!(".c{i}{{color:red}}"));
+    }
+    css.push('}');
+    let s = author(&css);
+    assert_eq!(s.rule_count(), 65_536);
+    assert!(
+        s.diagnostics()
+            .iter()
+            .any(|d| d.contains("rule(s) dropped")),
+        "{:?}",
+        s.diagnostics()
+    );
+}
+
+#[test]
+fn media_robustness_huge_lists_and_deep_nesting() {
+    let v = vp(800.0, 600.0);
+    // huge query list: the whole rule is dropped with a diagnostic
+    let list = vec!["(min-width: 1px)"; 100_000].join(",");
+    let s = author(&format!(
+        "@media {list} {{ p {{ color: red }} }} p {{ color: blue }}"
+    ));
+    assert_eq!(s.rule_count(), 1);
+    assert_eq!(s.diagnostics().len(), 1);
+    // one huge query
+    let long = vec!["(min-width: 1px)"; 100_000].join(" and ");
+    let css = format!("@media {long} {{ p {{ color: red }} }}");
+    assert_ne!(p_color(&css, v), RED);
+    // deep parentheses in the prelude
+    let deep = format!(
+        "@media {}width > 1px{} {{ p {{ color: red }} }}",
+        "(".repeat(50_000),
+        ")".repeat(50_000)
+    );
+    assert_ne!(p_color(&deep, v), RED);
+    // deep unbalanced nesting
+    let _ = author(&"@media all{".repeat(50_000));
+    let _ = author(&"@media all{(".repeat(50_000));
+    // many sibling @media blocks are capped
+    let many = "@media all { p { color: red } }".repeat(10_000);
+    let s = author(&many);
+    assert!(s.rule_count() <= 4096);
+    assert!(!s.diagnostics().is_empty());
+    assert_eq!(p_color(&many, v), RED);
+    // junk preludes never panic
+    for junk in [
+        "@media (",
+        "@media )",
+        "@media (width:",
+        "@media ((((",
+        "@media {",
+        "@media",
+        "@media ,,, {}",
+        "@media (width >= ) {}",
+        "@media (= width) {}",
+        "@media (<= <= width) {}",
+    ] {
+        let _ = author(junk).rule_count();
+    }
+}
+
+// ---------- font shorthand ----------
+
+fn font_of(decls: &str) -> ComputedStyle {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(&mut d, body, "p", &[("style", decls)]);
+    compute_styles(&d, &[]).get(p).unwrap().clone()
+}
+
+#[test]
+fn font_shorthand_full_form() {
+    let s = font_of("font: italic small-caps bold condensed 20px/30px monospace");
+    assert_eq!(s.font_style, FontStyle::Italic);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.line_height, LineHeight::Px(30.0));
+    assert_eq!(s.font_family, GenericFamily::Monospace);
+}
+
+#[test]
+fn font_shorthand_minimal_and_orders() {
+    let s = font_of("font: 12px serif");
+    assert_eq!(s.font_size, 12.0);
+    assert_eq!(s.font_family, GenericFamily::Serif);
+    assert_eq!(s.font_weight, 400);
+    assert_eq!(s.font_style, FontStyle::Normal);
+    assert_eq!(s.line_height, LineHeight::Normal);
+    let s = font_of("font: 600 italic 10px/2 'Times New Roman', serif");
+    assert_eq!(s.font_weight, 600);
+    assert_eq!(s.font_style, FontStyle::Italic);
+    assert_eq!(s.line_height, LineHeight::Px(20.0));
+    assert_eq!(s.font_family, GenericFamily::Serif);
+    let s = font_of("font: normal normal normal normal 15px/normal monospace");
+    assert_eq!(s.font_size, 15.0);
+    assert_eq!(s.line_height, LineHeight::Normal);
+    let s = font_of("font: bold 150% sans-serif");
+    assert_eq!(s.font_size, 24.0);
+    assert_eq!(s.font_weight, 700);
+    let s = font_of("font: large serif; ");
+    assert_eq!(s.font_size, 18.0);
+}
+
+#[test]
+fn font_shorthand_resets_unset_longhands() {
+    let s = font_of(
+        "font-style: italic; font-weight: bold; line-height: 40px; font-family: monospace; \
+         font: 14px serif",
+    );
+    assert_eq!(s.font_style, FontStyle::Normal);
+    assert_eq!(s.font_weight, 400);
+    assert_eq!(s.line_height, LineHeight::Normal);
+    assert_eq!(s.font_family, GenericFamily::Serif);
+    // a later longhand overrides the shorthand
+    let s = font_of("font: bold 14px serif; font-weight: 300");
+    assert_eq!(s.font_weight, 300);
+    // the shorthand also overrides inherited values
+    let (mut d, _, _, body) = skeleton("");
+    let style = "line-height: 50px; font-style: italic";
+    let div = el(&mut d, body, "div", &[("style", style)]);
+    let p = el(&mut d, div, "p", &[("style", "font: 10px serif")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(p).unwrap().line_height, LineHeight::Normal);
+    assert_eq!(st.get(p).unwrap().font_style, FontStyle::Normal);
+}
+
+#[test]
+fn font_shorthand_css_wide_keywords() {
+    let (mut d, _, _, body) = skeleton("");
+    let style = "font: italic bold 30px monospace";
+    let div = el(&mut d, body, "div", &[("style", style)]);
+    let p = el(&mut d, div, "p", &[("style", "font: inherit")]);
+    let q = el(
+        &mut d,
+        div,
+        "p",
+        &[("style", "font: italic 9px serif; font: initial")],
+    );
+    let st = compute_styles(&d, &[]);
+    let s = st.get(p).unwrap();
+    assert_eq!(
+        (s.font_size, s.font_weight, s.font_style),
+        (30.0, 700, FontStyle::Italic)
+    );
+    assert_eq!(s.font_family, GenericFamily::Monospace);
+    let s = st.get(q).unwrap();
+    assert_eq!(
+        (s.font_size, s.font_weight, s.font_style),
+        (16.0, 400, FontStyle::Normal)
+    );
+}
+
+#[test]
+fn font_shorthand_invalid_forms_are_dropped() {
+    for bad in [
+        "font: caption",
+        "font: menu",
+        "font: small-caption",
+        "font: status-bar",
+        "font: 12px",
+        "font: serif",
+        "font: bold",
+        "font: bold italic bold 12px serif",
+        "font: italic oblique 12px serif",
+        "font: normal normal normal normal normal 12px serif",
+        "font: 12px/ serif",
+        "font: 12px/-1 serif",
+        "font: 12px / 1.5 / 2 serif",
+        "font: 12px/1.5",
+        "font: bold 12px, serif",
+        "font: 12 serif",
+        "font: small-caps small-caps 12px serif",
+        "font: condensed expanded 12px serif",
+        "font: -5px serif",
+        "font: bold 12px inherit",
+    ] {
+        let b = parse_declaration_list(bad);
+        assert!(b.declarations.is_empty(), "`{bad}` should be dropped");
+        assert_eq!(b.diagnostics.len(), 1, "`{bad}`");
+    }
+    // a dropped declaration leaves earlier values alone
+    let s = font_of("font-weight: bold; font: caption");
+    assert_eq!(s.font_weight, 700);
+}
+
+// ---------- border-radius ----------
+
+fn lpx(v: f32) -> LengthPercentage {
+    LengthPercentage::Px(v)
+}
+
+fn corner(h: LengthPercentage, v: LengthPercentage) -> CornerRadius {
+    CornerRadius {
+        horizontal: h,
+        vertical: v,
+    }
+}
+
+fn radii_of(decl: &str) -> [CornerRadius; 4] {
+    let r = one(decl).border_radius;
+    [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+}
+
+#[test]
+fn border_radius_initial_is_zero() {
+    assert_eq!(one("color: red").border_radius, BorderRadius::ZERO);
+    assert_eq!(ComputedStyle::default().border_radius, BorderRadius::ZERO);
+}
+
+#[test]
+fn border_radius_longhands() {
+    let r = one("border-top-left-radius: 4px").border_radius;
+    assert_eq!(r.top_left, corner(lpx(4.0), lpx(4.0)));
+    assert_eq!(r.top_right, CornerRadius::ZERO);
+    let r = one("border-bottom-right-radius: 4px 8px").border_radius;
+    assert_eq!(r.bottom_right, corner(lpx(4.0), lpx(8.0)));
+    let r = one("border-top-right-radius: 10% 50%").border_radius;
+    assert_eq!(
+        r.top_right,
+        corner(
+            LengthPercentage::Percent(10.0),
+            LengthPercentage::Percent(50.0)
+        )
+    );
+    let r = one("border-bottom-left-radius: 1em; font-size: 10px").border_radius;
+    assert_eq!(r.bottom_left, corner(lpx(10.0), lpx(10.0)));
+}
+
+#[test]
+fn border_radius_shorthand_expansion() {
+    let c = |v: f32| corner(lpx(v), lpx(v));
+    assert_eq!(
+        radii_of("border-radius: 1px"),
+        [c(1.0), c(1.0), c(1.0), c(1.0)]
+    );
+    // TL+BR, TR+BL.
+    assert_eq!(
+        radii_of("border-radius: 1px 2px"),
+        [c(1.0), c(2.0), c(1.0), c(2.0)]
+    );
+    // TL, TR+BL, BR.
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px"),
+        [c(1.0), c(2.0), c(3.0), c(2.0)]
+    );
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px 4px"),
+        [c(1.0), c(2.0), c(3.0), c(4.0)]
+    );
+}
+
+#[test]
+fn border_radius_slash_syntax() {
+    assert_eq!(
+        radii_of("border-radius: 10px / 20px"),
+        [corner(lpx(10.0), lpx(20.0)); 4]
+    );
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px 4px / 5px 6px"),
+        [
+            corner(lpx(1.0), lpx(5.0)),
+            corner(lpx(2.0), lpx(6.0)),
+            corner(lpx(3.0), lpx(5.0)),
+            corner(lpx(4.0), lpx(6.0)),
+        ]
+    );
+    // No spaces around the slash, percentages and 0.
+    let pct = LengthPercentage::Percent(50.0);
+    assert_eq!(
+        radii_of("border-radius: 50%/10px 0"),
+        [
+            corner(pct, lpx(10.0)),
+            corner(pct, lpx(0.0)),
+            corner(pct, lpx(10.0)),
+            corner(pct, lpx(0.0)),
+        ]
+    );
+}
+
+#[test]
+fn border_radius_invalid_values_are_dropped() {
+    for bad in [
+        "border-radius: -1px",
+        "border-radius: 1px 2px 3px 4px 5px",
+        "border-radius: 1px /",
+        "border-radius: / 1px",
+        "border-radius: 1px / 2px / 3px",
+        "border-radius: 1px / 2px 3px 4px 5px 6px",
+        "border-radius: red",
+        "border-radius: 5",
+        "border-radius: auto",
+        "border-radius: calc(1px + 2px) calc(1 + 2)",
+        "border-top-left-radius: 1px 2px 3px",
+        "border-top-left-radius: -5%",
+        "border-top-left-radius: 1px / 2px",
+    ] {
+        assert_eq!(one(bad).border_radius, BorderRadius::ZERO, "{bad}");
+    }
+    // An invalid declaration does not discard an earlier valid one.
+    assert_eq!(
+        one("border-radius: 3px; border-radius: -1px")
+            .border_radius
+            .top_left,
+        corner(lpx(3.0), lpx(3.0))
+    );
+}
+
+#[test]
+fn border_radius_cascade_keywords_and_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let parent = el(&mut d, body, "div", &[("style", "border-radius: 7px")]);
+    let plain = el(&mut d, parent, "div", &[]);
+    let inherit = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-radius: inherit")],
+    );
+    let initial = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-radius: initial")],
+    );
+    let mixed = el(
+        &mut d,
+        parent,
+        "div",
+        &[(
+            "style",
+            "border-radius: 9px; border-top-left-radius: inherit; border-top-right-radius: 1px 2px",
+        )],
+    );
+    let st = styled_only_style(&d);
+    let seven = corner(lpx(7.0), lpx(7.0));
+    assert_eq!(st.get(parent).unwrap().border_radius.top_left, seven);
+    assert_eq!(st.get(plain).unwrap().border_radius, BorderRadius::ZERO);
+    assert_eq!(
+        st.get(inherit).unwrap().border_radius,
+        st.get(parent).unwrap().border_radius
+    );
+    assert_eq!(st.get(initial).unwrap().border_radius, BorderRadius::ZERO);
+    let m = st.get(mixed).unwrap().border_radius;
+    assert_eq!(m.top_left, seven);
+    assert_eq!(m.top_right, corner(lpx(1.0), lpx(2.0)));
+    assert_eq!(m.bottom_right, corner(lpx(9.0), lpx(9.0)));
+}
+
+#[test]
+fn border_radius_huge_values_stay_finite() {
+    let r = one("border-radius: 3e38in 1e300px / 1e9% 1e10em").border_radius;
+    for c in [r.top_left, r.top_right, r.bottom_right, r.bottom_left] {
+        for v in [c.horizontal, c.vertical] {
+            match v {
+                LengthPercentage::Px(p) | LengthPercentage::Percent(p) => {
+                    assert!(p.is_finite() && p >= 0.0, "{p}");
+                }
+                LengthPercentage::Calc(_) => {}
+            }
+        }
+    }
+}
 // ---------- min/max sizes and box-sizing ----------
 
 #[test]
@@ -1235,4 +1723,132 @@ fn adversarial_selectors_and_wide_trees_stay_bounded() {
         elapsed < Duration::from_secs(60),
         "adversarial selectors took {elapsed:?}"
     );
+}
+
+// ---------- list-style ----------
+
+fn list_style_of(css: &str) -> (ListStyleType, ListStylePosition) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let li = el(&mut d, html, "li", &[]);
+    let st = only(&d, &format!("li {{ {css} }}"));
+    let s = st.get(li).unwrap();
+    (s.list_style_type, s.list_style_position)
+}
+
+#[test]
+fn list_style_type_keywords() {
+    use ListStyleType::*;
+    for (kw, want) in [
+        ("none", None),
+        ("disc", Disc),
+        ("circle", Circle),
+        ("square", Square),
+        ("decimal", Decimal),
+        ("decimal-leading-zero", DecimalLeadingZero),
+        ("lower-alpha", LowerAlpha),
+        ("lower-latin", LowerAlpha),
+        ("UPPER-ALPHA", UpperAlpha),
+        ("upper-latin", UpperAlpha),
+        ("lower-roman", LowerRoman),
+        ("upper-roman", UpperRoman),
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {kw}")).0,
+            want,
+            "{kw}"
+        );
+    }
+    // Unsupported keywords and strings drop the declaration: the initial value stays.
+    assert_eq!(list_style_of("list-style-type: armenian").0, Disc);
+    assert_eq!(list_style_of("list-style-type: 'x'").0, Disc);
+}
+
+#[test]
+fn list_style_shorthand() {
+    use ListStylePosition::*;
+    use ListStyleType::*;
+    assert_eq!(list_style_of("list-style: square inside"), (Square, Inside));
+    assert_eq!(
+        list_style_of("list-style: inside lower-roman"),
+        (LowerRoman, Inside)
+    );
+    assert_eq!(list_style_of("list-style: none"), (None, Outside));
+    assert_eq!(
+        list_style_of("list-style: decimal none"),
+        (Decimal, Outside)
+    );
+    assert_eq!(list_style_of("list-style: none none"), (None, Outside));
+    assert_eq!(list_style_of("list-style: inside"), (Disc, Inside));
+    // The shorthand resets omitted parts.
+    assert_eq!(
+        list_style_of("list-style-position: inside; list-style: circle"),
+        (Circle, Outside)
+    );
+    // Invalid: duplicates, images, unknown words; the whole declaration is dropped.
+    assert_eq!(list_style_of("list-style: disc square"), (Disc, Outside));
+    assert_eq!(
+        list_style_of("list-style: url(a.png) square"),
+        (Disc, Outside)
+    );
+    assert_eq!(list_style_of("list-style: square foo"), (Disc, Outside));
+    assert_eq!(
+        list_style_of("list-style: square; list-style: none none none"),
+        (Square, Outside)
+    );
+}
+
+#[test]
+fn list_style_inherits_and_wide_keywords() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let ul = el(&mut d, html, "ul", &[]);
+    let li = el(&mut d, ul, "li", &[]);
+    let st = only(
+        &d,
+        "ul { list-style: square inside } li { list-style-position: initial }",
+    );
+    assert_eq!(st.get(li).unwrap().list_style_type, ListStyleType::Square);
+    assert_eq!(
+        st.get(li).unwrap().list_style_position,
+        ListStylePosition::Outside
+    );
+    assert_eq!(
+        st.get(ul).unwrap().list_style_position,
+        ListStylePosition::Inside
+    );
+    let st = only(
+        &d,
+        "ul { list-style-type: circle } li { list-style: inherit }",
+    );
+    assert_eq!(st.get(li).unwrap().list_style_type, ListStyleType::Circle);
+}
+
+#[test]
+fn ua_list_styles_by_nesting() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let ul1 = el(&mut d, html, "ul", &[]);
+    let li1 = el(&mut d, ul1, "li", &[]);
+    let ul2 = el(&mut d, li1, "ul", &[]);
+    let li2 = el(&mut d, ul2, "li", &[]);
+    let ul3 = el(&mut d, li2, "ul", &[]);
+    let li3 = el(&mut d, ul3, "li", &[]);
+    let ul4 = el(&mut d, li3, "ul", &[]);
+    let ol = el(&mut d, html, "ol", &[]);
+    let oli = el(&mut d, ol, "li", &[]);
+    let oul = el(&mut d, oli, "ul", &[]);
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let ty = |n| st.get(n).unwrap().list_style_type;
+    assert_eq!(ty(li1), ListStyleType::Disc);
+    assert_eq!(ty(ul2), ListStyleType::Circle);
+    assert_eq!(ty(li2), ListStyleType::Circle);
+    assert_eq!(ty(ul3), ListStyleType::Square);
+    assert_eq!(ty(ul4), ListStyleType::Square);
+    assert_eq!(ty(oli), ListStyleType::Decimal);
+    assert_eq!(ty(oul), ListStyleType::Circle);
+    assert!(user_agent_stylesheet().diagnostics().is_empty());
 }

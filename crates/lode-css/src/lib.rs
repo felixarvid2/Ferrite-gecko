@@ -8,6 +8,7 @@
 
 mod calc;
 mod cascade;
+mod media;
 mod parser;
 mod properties;
 mod selector;
@@ -87,6 +88,39 @@ pub enum LengthPercentage {
     Calc(Calc),
 }
 
+/// The computed radii of one corner (CSS Backgrounds 3 §5.1). Percentages are of the border
+/// box width (`horizontal`) and height (`vertical`); both are non-negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CornerRadius {
+    pub horizontal: LengthPercentage,
+    pub vertical: LengthPercentage,
+}
+
+impl CornerRadius {
+    pub const ZERO: CornerRadius = CornerRadius {
+        horizontal: LengthPercentage::Px(0.0),
+        vertical: LengthPercentage::Px(0.0),
+    };
+}
+
+/// The four computed corner radii (`border-radius`), before overlap scaling (§5.5).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BorderRadius {
+    pub top_left: CornerRadius,
+    pub top_right: CornerRadius,
+    pub bottom_right: CornerRadius,
+    pub bottom_left: CornerRadius,
+}
+
+impl BorderRadius {
+    pub const ZERO: BorderRadius = BorderRadius {
+        top_left: CornerRadius::ZERO,
+        top_right: CornerRadius::ZERO,
+        bottom_right: CornerRadius::ZERO,
+        bottom_left: CornerRadius::ZERO,
+    };
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
@@ -148,7 +182,7 @@ pub enum Display {
     /// context. `inline-flex`, `inline-grid` and `inline-table` are not
     /// supported and still compute to `Inline`.
     InlineBlock,
-    /// Treated as `Block` by layout in milestone 1 (no list markers yet).
+    /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
 }
@@ -198,6 +232,29 @@ pub enum WhiteSpace {
     Normal,
     Pre,
     Nowrap,
+}
+
+/// `list-style-type` (CSS Lists 3 §3.1): the predefined counter styles that are supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// `list-style-position`. Both values are parsed and computed, but layout only
+/// implements `Outside`; `Inside` is laid out as `Outside`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStylePosition {
+    Outside,
+    Inside,
 }
 
 /// The lines of a `text-decoration-line` value (any combination; none set is `none`).
@@ -255,6 +312,8 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub list_style_type: ListStyleType,
+    pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
     pub margin: Edges<LengthPercentageAuto>,
@@ -263,6 +322,7 @@ pub struct ComputedStyle {
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
+    pub border_radius: BorderRadius,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -315,12 +375,15 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
+            border_radius: BorderRadius::ZERO,
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
@@ -349,6 +412,8 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            list_style_type: parent.list_style_type,
+            list_style_position: parent.list_style_position,
             text_decorations: parent.text_decorations.clone(),
             ..ComputedStyle::default()
         }
@@ -391,6 +456,8 @@ impl StyledDocument {
 pub struct Stylesheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
+    /// The `@media` blocks of the sheet; rules refer to them by index.
+    pub(crate) media: Vec<parser::MediaBlock>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -399,6 +466,7 @@ impl Default for Stylesheet {
         Stylesheet {
             origin: Origin::Author,
             rules: Vec::new(),
+            media: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -412,7 +480,21 @@ impl Stylesheet {
     pub fn origin(&self) -> Origin {
         self.origin
     }
-    /// Number of style rules that were kept.
+    /// Whether each `@media` block applies at `viewport` (a block applies when its own query
+    /// list and those of all enclosing blocks match). Parents precede their children, so one
+    /// pass suffices.
+    pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
+        let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
+        for b in &self.media {
+            let parent_ok = b
+                .parent
+                .is_none_or(|p| active.get(p).copied().unwrap_or(false));
+            active.push(parent_ok && b.list.matches(viewport));
+        }
+        active
+    }
+    /// Number of style rules that were kept (including those inside `@media`, whether or not
+    /// their query currently matches).
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }
@@ -439,13 +521,16 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
 ///
-/// At-rules (`@media`, `@import`, `@font-face`, ...) are consumed correctly but skipped.
+/// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
+/// by [`compute_styles_with_viewport`]. Other at-rules (`@import`, `@font-face`, ...) are
+/// consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let rules = parser::parse_rules(source, &mut diagnostics);
+    let (rules, media) = parser::parse_rules(source, &mut diagnostics);
     Stylesheet {
         origin,
         rules,
+        media,
         diagnostics,
     }
 }
@@ -470,13 +555,15 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// inheritance for every element in the tree. `sheets` normally is
 /// `[user_agent_stylesheet(), author sheets...]`.
 ///
-/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) resolve against [`Viewport::default`]; use
-/// [`compute_styles_with_viewport`] to pass the real size (and recompute when it changes).
+/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) and `@media` queries are evaluated against
+/// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
+/// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     cascade::run(doc, sheets, Viewport::default())
 }
 
-/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin` and `vmax` resolve against.
+/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
+/// evaluate against.
 pub fn compute_styles_with_viewport(
     doc: &Document,
     sheets: &[&Stylesheet],
