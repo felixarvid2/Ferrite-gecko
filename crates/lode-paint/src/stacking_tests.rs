@@ -150,6 +150,18 @@ fn z_auto_positioned_descendants_belong_to_the_enclosing_context() {
 }
 
 #[test]
+fn fixed_is_always_a_context_even_with_z_auto() {
+    // CSS Positioned Layout 3 §4: `position: fixed` always creates a stacking context, so its
+    // z -1 child (3) stays inside it, above its background, rather than below the in-flow 4
+    // (compare the relative case in the test above).
+    let mut a = rel(at(2), None);
+    a.style.position = Position::Fixed;
+    let a = with(a, vec![rel(at(3), Some(-1))]);
+    let root = with(at(1), vec![a, at(4)]);
+    assert_eq!(order(&list(root)), "1 4 2 3");
+}
+
+#[test]
 fn opacity_creates_a_context_at_layer_zero() {
     let mut o = at(2);
     o.style.opacity = 0.5;

@@ -221,7 +221,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `transform` also creates a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
 demo = "layout"
 
 [[category.feature]]

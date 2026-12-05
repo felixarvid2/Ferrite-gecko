@@ -314,9 +314,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Appendix E inside each stacking context: own background and border, negative layers (lowest
   first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
   tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
-  an integer `z-index` and any box with `opacity < 1` start a context (an opacity box that is not
+  an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
+  with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
-  positioned box with `z-index: auto` paints in the layer 0 step with its own layered descendants
+  relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
