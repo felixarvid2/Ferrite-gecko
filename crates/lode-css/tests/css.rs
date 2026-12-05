@@ -936,7 +936,11 @@ fn display_values() {
     assert_eq!(one("display: list-item").display, Display::ListItem);
     assert_eq!(one("display: flex").display, Display::Block);
     assert_eq!(one("display: table-cell").display, Display::Block);
-    assert_eq!(one("display: inline-block").display, Display::Inline);
+    assert_eq!(one("display: inline-block").display, Display::InlineBlock);
+    // Not supported yet: these keep computing as `inline`.
+    assert_eq!(one("display: inline-flex").display, Display::Inline);
+    assert_eq!(one("display: inline-table").display, Display::Inline);
+    assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
         one("display: block; display: contents").display,
         Display::Block
@@ -982,6 +986,22 @@ fn ua_defaults() {
         "{:?}",
         user_agent_stylesheet().diagnostics()
     );
+}
+
+#[test]
+fn inline_block_root_is_blockified() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(
+        &mut d,
+        root,
+        "x-root",
+        &[("style", "display: inline-block")],
+    );
+    let child = el(&mut d, html, "span", &[("style", "display: inline-block")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(html).unwrap().display, Display::Block);
+    assert_eq!(st.get(child).unwrap().display, Display::InlineBlock);
 }
 
 #[test]

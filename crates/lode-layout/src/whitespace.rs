@@ -12,6 +12,10 @@
 //!   counted from the start of the line (a character-count approximation of
 //!   `tab-size: 8`, exact for monospace text).
 //!
+//! - An atomic inline (`inline-block`) becomes one U+FFFC OBJECT REPLACEMENT
+//!   CHARACTER in its own run: it is not white space, so spaces on both sides
+//!   of it are kept (each collapsed to one).
+//!
 //! The output is a list of paragraphs (text between forced breaks), each one
 //! string with runs mapping byte ranges back to their inline item.
 
@@ -40,7 +44,12 @@ pub(crate) struct Run {
     pub wrap: bool,
     /// Spaces are collapsible (and so removed at line end).
     pub collapsible: bool,
+    /// The run is the U+FFFC standing for an atomic inline item.
+    pub atomic: bool,
 }
+
+/// The character standing for an atomic inline in a [`Paragraph`].
+pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
 /// Text between forced breaks.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -81,6 +90,7 @@ impl Builder {
                 item,
                 wrap,
                 collapsible,
+                atomic: false,
             }),
         }
         self.column += 1;
@@ -106,6 +116,13 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
     for (index, item) in items.iter().enumerate() {
         match item {
             InlineItem::LineBreak => b.forced_break(),
+            InlineItem::Atomic(a) => {
+                b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
+                if let Some(r) = b.current.runs.last_mut() {
+                    r.atomic = true;
+                }
+                b.prev_space = false;
+            }
             InlineItem::Text { node, style } => {
                 let NodeData::Text(text) = doc.data(*node) else {
                     continue;

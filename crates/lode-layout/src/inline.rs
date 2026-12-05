@@ -18,17 +18,36 @@
 //! - `text-align` shifts each line; overflowing lines are start-aligned.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
+//! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
+//!   out before line breaking: the used width is the specified width or
+//!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
+//!   the line width minus the box's margins, borders and padding), clamped by
+//!   `min-width` / `max-width`; the contents are laid out as a block formatting
+//!   context. Each is one unbreakable piece as wide as its margin box, with a
+//!   soft wrap opportunity before and after it where the surrounding
+//!   `white-space` allows wrapping (CSS Text 3 §5.1). Its baseline is the
+//!   baseline of its last line box, or its bottom margin edge when it has none;
+//!   it is aligned on the line's baseline and the line box grows to contain its
+//!   margin box. Its margins never collapse. Once the line is placed, the box
+//!   is moved into position, so a box nested `d` inline-blocks deep is moved
+//!   `d` times (at most [`crate::MAX_DEPTH`]).
 
 use std::ops::Range;
 
 use lode_css::{ComputedStyle, LineHeight, TextAlign, TextDecoration};
-use lode_dom::Document;
 use lode_text::{FontId, ShapedGlyph};
 
-use crate::box_gen::InlineItem;
+use crate::block::{
+    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
+    horizontal_edges, resolve_margin, size_limits,
+};
+use crate::box_gen::{AtomicItem, InlineItem};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
-use crate::whitespace::{Paragraph, process};
-use crate::{DecorationKind, DecorationLine, LineBox, Point, Rect, TextFragment};
+use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
+use crate::{
+    AtomicInline, DecorationKind, DecorationLine, LayoutBox, LineBox, Point, Rect, TextFragment,
+    translate,
+};
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -40,25 +59,39 @@ const FIT_EPSILON: f32 = 1e-3;
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
     block_style: &ComputedStyle,
-    doc: &Document,
-    text: &T,
+    engine: &BlockLayout<'_, T>,
     x: f32,
     y: f32,
     width: f32,
+    cb_height: Option<f32>,
 ) -> Vec<LineBox> {
-    let paragraphs = process(items, doc);
+    let text = engine.text;
+    let paragraphs = process(items, engine.doc);
     if paragraphs.is_empty() {
         return Vec::new();
     }
+    let width = non_negative(width);
+    let atomics = if items.iter().any(|i| matches!(i, InlineItem::Atomic(_))) {
+        items
+            .iter()
+            .map(|i| match i {
+                InlineItem::Atomic(a) => Some(layout_atomic(engine, a, width, cb_height)),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut cx = InlineContext {
         items,
         text,
+        atomics,
         fonts: vec![None; items.len()],
         strut: vertical_metrics(text, block_style),
         align: block_style.text_align,
         x,
         y,
-        width: non_negative(width),
+        width,
         lines: Vec::new(),
     };
     for p in &paragraphs {
@@ -96,6 +129,65 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
     }
 }
 
+/// An atomic inline laid out with its margin box's top left corner at (0, 0),
+/// waiting to be placed on a line.
+#[derive(Debug)]
+struct PlacedAtomic {
+    layout: LayoutBox,
+    /// Margin box width (its advance on the line).
+    advance: f32,
+    /// Margin box extent above and below its baseline.
+    above: f32,
+    below: f32,
+}
+
+/// Sizes and lays out an `inline-block` in a line of width `cbw`. Out of line
+/// to keep the recursive frames small.
+#[inline(never)]
+fn layout_atomic<T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    a: &AtomicItem,
+    cbw: f32,
+    cb_height: Option<f32>,
+) -> Box<PlacedAtomic> {
+    let style = &a.node.style;
+    let edges = horizontal_edges(style, cbw);
+    let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+    let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+        Some(w) => w,
+        None => {
+            // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.
+            let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
+                + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+            let available = non_negative(cbw - margins - edges);
+            let c = engine.atomic_content(a);
+            c.min.max(available).min(c.max)
+        }
+    };
+    let width = clamp_size(width, limits);
+    let cb = ContainingBlock {
+        x: 0.0,
+        width: cbw,
+        height: cb_height,
+    };
+    let r = engine.layout_block(
+        &a.node,
+        cb,
+        0.0,
+        CollapsedMargin::default(),
+        Flow::Atomic { width },
+    );
+    let m = r.layout.dimensions.margin_box();
+    let height = finite(m.height);
+    let above = r.baseline.map_or(height, |b| finite(b - m.y));
+    Box::new(PlacedAtomic {
+        advance: non_negative(m.width),
+        above,
+        below: finite(height - above),
+        layout: r.layout,
+    })
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
@@ -110,6 +202,9 @@ struct Piece {
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
+    /// Laid-out atomic inlines by item index (empty when there are none);
+    /// taken when placed on a line.
+    atomics: Vec<Option<Box<PlacedAtomic>>>,
     fonts: Vec<Option<ItemFont>>,
     strut: ItemFont,
     align: TextAlign,
@@ -193,23 +288,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     fn layout_paragraph(&mut self, p: &Paragraph) {
-        let len = p.text.len();
-        // Allowed break offsets; `true` marks a mandatory break.
-        let mut cuts: Vec<(usize, bool)> = Vec::new();
-        for bo in self.text.break_opportunities(&p.text) {
-            let o = bo.offset;
-            if o == 0 || o >= len || !p.text.is_char_boundary(o) {
-                continue;
-            }
-            if cuts.last().is_some_and(|&(prev, _)| prev >= o) {
-                continue;
-            }
-            if bo.mandatory || wrap_allowed(p, o) {
-                cuts.push((o, bo.mandatory));
-            }
-        }
-        cuts.push((len, false));
-
+        let cuts = break_cuts(self.text, p);
         let mut line: Vec<Piece> = Vec::new();
         let mut line_width = 0.0f32;
         let mut start = 0;
@@ -261,6 +340,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if lo >= hi {
                     continue;
                 }
+                if run.atomic {
+                    let width = self
+                        .atomics
+                        .get(run.item)
+                        .and_then(|a| a.as_ref())
+                        .map_or(0.0, |a| a.advance);
+                    pieces.push(Piece {
+                        item: run.item,
+                        text: OBJECT_REPLACEMENT.to_string(),
+                        glyphs: Vec::new(),
+                        width,
+                        hang,
+                    });
+                    continue;
+                }
                 let f = self.item_font(run.item);
                 let shaped = self.text.shape(f.font, f.size, &p.text[lo..hi]);
                 pieces.push(Piece {
@@ -284,9 +378,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
         // (item, text, glyphs, width)
         let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32)> = Vec::new();
         for piece in pieces {
-            let f = self.item_font(piece.item);
-            above = above.max(f.above);
-            below = below.max(f.below);
+            let (a, b) = match self.atomics.get(piece.item).and_then(|a| a.as_deref()) {
+                Some(placed) => (placed.above, placed.below),
+                None => {
+                    let f = self.item_font(piece.item);
+                    (f.above, f.below)
+                }
+            };
+            above = above.max(a);
+            below = below.max(b);
             let piece_text = piece.text;
             match runs.last_mut() {
                 Some(last) if last.0 == piece.item => {
@@ -313,8 +413,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let baseline = finite(self.y + above);
         let mut pen = finite(self.x + shift);
         let mut fragments = Vec::with_capacity(runs.len());
+        let mut atomics = Vec::new();
         for (item, text, glyphs, width) in runs {
             let Some(InlineItem::Text { node, style }) = self.items.get(item) else {
+                if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
+                    translate(&mut placed.layout, pen, finite(baseline - placed.above));
+                    atomics.push(AtomicInline {
+                        before_fragment: fragments.len(),
+                        layout: placed.layout,
+                    });
+                }
+                pen = finite(pen + width);
                 continue;
             };
             let f = self.item_font(item);
@@ -349,9 +458,47 @@ impl<T: TextSystem> InlineContext<'_, T> {
             },
             baseline,
             fragments,
+            atomics,
         });
         self.y = finite(self.y + height);
     }
+}
+
+/// The cuts of a paragraph: allowed break offsets in increasing order (`true`
+/// marks a mandatory break), ending with the paragraph end.
+pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
+    let len = p.text.len();
+    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    for bo in text.break_opportunities(&p.text) {
+        let o = bo.offset;
+        if o == 0 || o >= len || !p.text.is_char_boundary(o) {
+            continue;
+        }
+        if bo.mandatory || wrap_allowed(p, o) {
+            cuts.push((o, bo.mandatory));
+        }
+    }
+    // CSS Text 3 §5.1: soft wrap opportunities before and after each atomic
+    // inline. Not before a space that follows it: the opportunity after that
+    // space serves, and a line never starts with a collapsible space.
+    let bytes = p.text.as_bytes();
+    for r in p.runs.iter().filter(|r| r.atomic) {
+        for o in [r.range.start, r.range.end] {
+            if o > 0 && o < len && bytes.get(o) != Some(&b' ') && wrap_allowed(p, o) {
+                cuts.push((o, false));
+            }
+        }
+    }
+    cuts.sort_by_key(|c| c.0);
+    cuts.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 |= later.1;
+        }
+        same
+    });
+    cuts.push((len, false));
+    cuts
 }
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.

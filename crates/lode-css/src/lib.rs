@@ -178,6 +178,10 @@ impl Calc {
 pub enum Display {
     Block,
     Inline,
+    /// An atomic inline-level box whose contents form a block formatting
+    /// context. `inline-flex`, `inline-grid` and `inline-table` are not
+    /// supported and still compute to `Inline`.
+    InlineBlock,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,

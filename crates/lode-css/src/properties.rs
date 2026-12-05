@@ -939,9 +939,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 | "table-column" | "table-column-group" | "table-caption" | "flow-root" => {
                     Display::Block
                 }
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
-                    Display::Inline
-                }
+                "inline" | "inline-flex" | "inline-grid" | "inline-table" => Display::Inline,
+                "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
                 _ => return None,

@@ -730,7 +730,7 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> Style
         };
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
-            if style.display == Display::Inline {
+            if matches!(style.display, Display::Inline | Display::InlineBlock) {
                 style.display = Display::Block;
             }
             rem = style.font_size;

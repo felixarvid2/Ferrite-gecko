@@ -348,13 +348,18 @@ impl ListBuilder {
     }
 }
 
+/// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
     Box(&'a lode_layout::LayoutBox),
+    Text(&'a lode_layout::TextFragment),
     PopLayer,
 }
 
 /// Builds the display list from a layout tree (CSS painting order, simplified:
-/// for each block in tree order: background, border, then its text, then children).
+/// for each block in tree order: background, border, then its lines, then children).
+/// On a line, text fragments and `inline-block` boxes paint in tree order, and each
+/// `inline-block` paints atomically (background, border, then its own contents, inside its
+/// own opacity layer) where it sits.
 /// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
 /// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
 /// Text decorations: underline and overline lines precede the fragment's text, line-through
@@ -370,6 +375,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     while let Some(work) = stack.pop() {
         let b = match work {
             Work::Box(b) => b,
+            Work::Text(f) => {
+                push_fragment(&mut out, f);
+                continue;
+            }
             Work::PopLayer => {
                 out.pop_layer();
                 continue;
@@ -446,12 +455,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
             None => {}
         }
-        for line in &b.lines {
-            for f in &line.fragments {
-                push_fragment(&mut out, f);
-            }
-        }
+        // Pushed in reverse: children last, lines first.
         stack.extend(b.children.iter().rev().map(Work::Box));
+        for line in b.lines.iter().rev() {
+            let mut atomics = line.atomics.iter().rev().peekable();
+            for (i, f) in line.fragments.iter().enumerate().rev() {
+                while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
+                    stack.push(Work::Box(&a.layout));
+                }
+                stack.push(Work::Text(f));
+            }
+            stack.extend(atomics.map(|a| Work::Box(&a.layout)));
+        }
     }
     while !out.open.is_empty() {
         out.pop_layer();
@@ -1234,7 +1249,9 @@ pub fn image_diff(a: &Image, b: &Image, per_channel_tolerance: u8) -> ImageDiff 
 mod tests {
     use super::*;
     use lode_css::ComputedStyle;
-    use lode_layout::{BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment};
+    use lode_layout::{
+        AtomicInline, BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment,
+    };
     use lode_text::{Family, FontContext, FontQuery};
 
     const RED: Color = Color::rgb(255, 0, 0);
@@ -1317,6 +1334,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![fragment("a")],
+            atomics: vec![],
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
@@ -1343,6 +1361,63 @@ mod tests {
             ["rect1", "border", "text", "rect2", "rect3", "rect4"]
         );
         assert_eq!(list.background, Color::WHITE);
+    }
+
+    #[test]
+    fn inline_blocks_paint_in_tree_order_on_their_line() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::rgb(1, 1, 1));
+        let text = |c: u8| TextFragment {
+            color: Color::rgb(c, 0, 0),
+            ..fragment("t")
+        };
+        // An inline-block (with its own text and a block child) between fragments 10 and 11,
+        // and a second one after the last fragment.
+        let mut ib = lbox(rect(10.0, 0.0, 20.0, 20.0), Color::rgb(5, 5, 5));
+        ib.kind = BoxKind::InlineBlock;
+        ib.lines = vec![LineBox {
+            rect: rect(10.0, 0.0, 20.0, 10.0),
+            baseline: 8.0,
+            fragments: vec![text(12)],
+            atomics: vec![],
+        }];
+        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
+        let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
+        last.style.opacity = 0.5;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 15.0,
+            fragments: vec![text(10), text(11)],
+            atomics: vec![
+                AtomicInline {
+                    before_fragment: 1,
+                    layout: ib,
+                },
+                AtomicInline {
+                    before_fragment: 2,
+                    layout: last,
+                },
+            ],
+        }];
+        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
+                DisplayItem::Text { color, .. } => format!("text{}", color.r),
+                DisplayItem::PushLayer { .. } => "push".into(),
+                DisplayItem::PopLayer => "pop".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "rect1", "text10", "rect5", "text12", "rect6", "text11", "push", "rect7", "pop",
+                "rect8"
+            ]
+        );
     }
 
     #[test]
@@ -2046,6 +2121,7 @@ mod tests {
                 dline(DecorationKind::Underline, 22.0, RED),
                 dline(DecorationKind::Overline, 8.0, BLUE),
             ])],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
@@ -2091,6 +2167,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![hidden, transparent, empty_width],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<&str> = list
@@ -2114,6 +2191,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![f],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         match (&list.items[0], &list.items[1]) {
@@ -2597,6 +2675,7 @@ mod tests {
             rect: rect(0.0, 0.0, 100.0, 20.0),
             baseline: 16.0,
             fragments: vec![fragment("x")],
+            atomics: vec![],
         }];
         item.marker = Some(ListMarker::Bullet {
             shape: BulletShape::Disc,

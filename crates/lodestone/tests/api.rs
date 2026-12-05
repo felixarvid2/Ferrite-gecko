@@ -953,3 +953,26 @@ fn deeply_nested_opacity_page_renders() {
     assert_eq!(p[3], 255);
     assert!(p[0] < 255, "{p:?}");
 }
+
+#[test]
+fn inline_blocks_render_side_by_side_in_a_line() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style='margin:0;background:#fff'><p style='margin:0'>\
+         <span style='display:inline-block;width:50px;height:40px;background:#f00'></span>\
+         <span style='display:inline-block;width:50px;height:40px;background:#00f'></span>\
+         </p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    // Both boxes sit on one line; the space between them separates them.
+    assert_eq!(pixel(&f, 25, 20), [255, 0, 0, 255]);
+    let blue_x = (55..120)
+        .find(|&x| pixel(&f, x, 20) == [0, 0, 255, 255])
+        .expect("second inline-block on the same line");
+    assert!(blue_x > 50, "after the first box and the space: {blue_x}");
+    assert_eq!(pixel(&f, blue_x + 25, 5), [0, 0, 255, 255]);
+    // Nothing on a second line.
+    assert_eq!(pixel(&f, 25, 70), [255, 255, 255, 255]);
+}
