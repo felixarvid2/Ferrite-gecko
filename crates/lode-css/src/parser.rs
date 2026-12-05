@@ -2,8 +2,9 @@
 //!
 //! The parser is iterative: blocks are skipped with an explicit closer stack, and rule bodies
 //! are parsed as flat declaration lists (nested style rules are not supported), so arbitrarily
-//! deep `{[(` nesting cannot overflow the call stack. Only `@media` and `@supports` nest rule
-//! lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the two share one depth counter).
+//! deep `{[(` nesting cannot overflow the call stack. Only `@media`, `@supports` and `@layer`
+//! nest rule lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the three share one depth
+//! counter).
 
 use std::sync::Arc;
 
@@ -28,6 +29,40 @@ pub(crate) struct Rule {
     pub declarations: Vec<Declaration>,
     /// Innermost enclosing `@media` block (index into the sheet's media list).
     pub media: Option<usize>,
+    /// Innermost enclosing `@layer` (index into the sheet's layer list); `None` is unlayered.
+    pub layer: Option<usize>,
+}
+
+/// Layers kept per stylesheet (and, merged, per document and origin); further ones are dropped
+/// together with their rules.
+pub(crate) const MAX_LAYERS: usize = 1024;
+/// `@layer` rules (statements and blocks) kept per stylesheet.
+pub(crate) const MAX_LAYER_RULES: usize = 4096;
+/// Longest layer name component, in bytes.
+pub(crate) const MAX_LAYER_NAME_BYTES: usize = 256;
+
+/// A layer of a sheet: its parent (always an earlier entry) and name (`None` is anonymous).
+/// Layers are listed in order of first appearance.
+#[derive(Clone, Debug)]
+pub(crate) struct LayerNode {
+    pub parent: Option<usize>,
+    pub name: Option<Arc<str>>,
+}
+
+/// An occurrence of a layer (in a statement, block name or ancestor chain) inside `media`.
+/// Occurrences in a `@media` block that does not apply do not establish layer order.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayerEvent {
+    pub media: Option<usize>,
+    pub layer: usize,
+}
+
+/// Everything `parse_rules` produces.
+pub(crate) struct ParsedRules {
+    pub rules: Vec<Rule>,
+    pub media: Vec<MediaBlock>,
+    pub layers: Vec<LayerNode>,
+    pub layer_events: Vec<LayerEvent>,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -238,6 +273,12 @@ pub(crate) struct MediaBlock {
 struct RuleParser<'a> {
     rules: Vec<Rule>,
     media: Vec<MediaBlock>,
+    layers: Vec<LayerNode>,
+    layer_events: Vec<LayerEvent>,
+    layer_rules: usize,
+    layer_rules_dropped: usize,
+    /// The `@layer` the list being parsed sits in.
+    layer: Option<usize>,
     selector_count: usize,
     over_budget: usize,
     media_dropped: usize,
@@ -258,6 +299,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
                     i = self.parse_supports(toks, i, depth, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("layer") => {
+                    i = self.parse_layer(toks, i, depth, parent);
                 }
                 Token::AtKeyword(name) => {
                     self.diags
@@ -295,6 +339,7 @@ impl RuleParser<'_> {
                                 selectors,
                                 declarations,
                                 media: parent,
+                                layer: self.layer,
                             });
                         }
                         Err(e) => self
@@ -305,6 +350,138 @@ impl RuleParser<'_> {
                 }
             }
         }
+    }
+
+    /// Finds or creates the layer `name` under `parent`, recording an occurrence in `media`.
+    /// `None` when the per-sheet layer cap is hit.
+    fn touch_layer(
+        &mut self,
+        parent: Option<usize>,
+        name: Option<&Arc<str>>,
+        media: Option<usize>,
+    ) -> Option<usize> {
+        let found = name.and_then(|n| {
+            self.layers
+                .iter()
+                .position(|l| l.parent == parent && l.name.as_ref() == Some(n))
+        });
+        let id = match found {
+            Some(id) => id,
+            None if self.layers.len() >= MAX_LAYERS => return None,
+            None => {
+                self.layers.push(LayerNode {
+                    parent,
+                    name: name.cloned(),
+                });
+                self.layers.len() - 1
+            }
+        };
+        let ev = LayerEvent { media, layer: id };
+        if self
+            .layer_events
+            .last()
+            .is_none_or(|l| (l.media, l.layer) != (ev.media, ev.layer))
+        {
+            self.layer_events.push(ev);
+        }
+        Some(id)
+    }
+
+    /// Touches every component of `path` below the current layer; the innermost layer.
+    fn touch_path(&mut self, path: &[Arc<str>], media: Option<usize>) -> Option<usize> {
+        let mut cur = self.layer;
+        for seg in path {
+            cur = Some(self.touch_layer(cur, Some(seg), media)?);
+        }
+        cur
+    }
+
+    /// Handles the `@layer` at `toks[i]`; returns the index after it. `@layer a, b.c;`
+    /// declares layers in order; `@layer name { .. }` and `@layer { .. }` (anonymous, a new
+    /// layer every time) hold rules. Nested names are qualified by the enclosing layer.
+    fn parse_layer(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        let prelude = &toks[i + 1..j.min(toks.len())];
+        let (end, body, is_block) = match toks.get(j) {
+            None => {
+                self.diags
+                    .push("@layer rule dropped (unexpected end of input)".into());
+                return toks.len();
+            }
+            Some(Token::Semicolon) => (j + 1, &toks[0..0], false),
+            Some(_) => {
+                let (end, closed) = skip_block(toks, j);
+                (end, &toks[j + 1..if closed { end - 1 } else { end }], true)
+            }
+        };
+        if depth >= MAX_MEDIA_DEPTH {
+            self.diags.push(format!(
+                "@layer nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
+            ));
+            return end;
+        }
+        let names = match parse_layer_names(prelude) {
+            Ok(n) => n,
+            Err(e) => {
+                self.diags.push(format!("@layer rule dropped: {e}"));
+                return end;
+            }
+        };
+        if is_block {
+            if names.len() > 1 {
+                self.diags
+                    .push("@layer block with several names dropped".into());
+                return end;
+            }
+        } else if names.is_empty() {
+            self.diags
+                .push("@layer statement without a name dropped".into());
+            return end;
+        }
+        if self.layer_rules >= MAX_LAYER_RULES {
+            self.layer_rules_dropped += 1;
+            return end;
+        }
+        self.layer_rules += 1;
+        if !is_block {
+            for path in &names {
+                if self.touch_path(path, parent).is_none() {
+                    self.diags.push(format!(
+                        "@layer statement beyond {MAX_LAYERS} layers dropped"
+                    ));
+                    break;
+                }
+            }
+            return end;
+        }
+        let id = match names.first() {
+            Some(path) => self.touch_path(path, parent),
+            None => self.touch_layer(self.layer, None, parent),
+        };
+        match id {
+            Some(id) => {
+                let saved = self.layer.replace(id);
+                self.parse_list(body, depth + 1, parent);
+                self.layer = saved;
+            }
+            None => self
+                .diags
+                .push(format!("@layer block beyond {MAX_LAYERS} layers dropped")),
+        }
+        end
     }
 
     /// Handles the `@supports` at `toks[i]`; returns the index after it. The condition is
@@ -405,11 +582,16 @@ impl RuleParser<'_> {
 
 /// Parses a stylesheet body into rules and `@media` blocks, recording diagnostics for
 /// everything dropped.
-pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> (Vec<Rule>, Vec<MediaBlock>) {
+pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules {
     let toks = tokenize(source);
     let mut p = RuleParser {
         rules: Vec::new(),
         media: Vec::new(),
+        layers: Vec::new(),
+        layer_events: Vec::new(),
+        layer_rules: 0,
+        layer_rules_dropped: 0,
+        layer: None,
         selector_count: 0,
         over_budget: 0,
         media_dropped: 0,
@@ -428,5 +610,51 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> (Vec<Rule>, 
             p.media_dropped
         ));
     }
-    (p.rules, p.media)
+    if p.layer_rules_dropped > 0 {
+        p.diags.push(format!(
+            "{} @layer rule(s) dropped: the stylesheet exceeds {MAX_LAYER_RULES} of them",
+            p.layer_rules_dropped
+        ));
+    }
+    ParsedRules {
+        rules: p.rules,
+        media: p.media,
+        layers: p.layers,
+        layer_events: p.layer_events,
+    }
+}
+
+/// Parses the comma-separated `<layer-name>` list of an `@layer` prelude (possibly empty).
+/// A name is `ident ('.' ident)*` with no whitespace around the dots.
+fn parse_layer_names(prelude: &[Token]) -> Result<Vec<Vec<Arc<str>>>, String> {
+    let toks = trim_whitespace(prelude);
+    let mut out = Vec::new();
+    if toks.is_empty() {
+        return Ok(out);
+    }
+    for entry in toks.split(|t| *t == Token::Comma) {
+        let entry = trim_whitespace(entry);
+        let mut path: Vec<Arc<str>> = Vec::new();
+        let mut want_ident = true;
+        for t in entry {
+            match (t, want_ident) {
+                (Token::Ident(n), true) => {
+                    if n.len() > MAX_LAYER_NAME_BYTES {
+                        return Err(format!(
+                            "layer name longer than {MAX_LAYER_NAME_BYTES} bytes"
+                        ));
+                    }
+                    path.push(Arc::from(n.as_str()));
+                    want_ident = false;
+                }
+                (Token::Delim('.'), false) => want_ident = true,
+                _ => return Err("invalid layer name".into()),
+            }
+        }
+        if want_ident {
+            return Err("invalid layer name".into());
+        }
+        out.push(path);
+    }
+    Ok(out)
 }

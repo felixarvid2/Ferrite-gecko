@@ -63,7 +63,7 @@ impl SpecGradient {
 }
 
 /// Splits `toks` at top-level commas.
-fn split_commas(toks: &[Token]) -> Vec<&[Token]> {
+pub(crate) fn split_commas(toks: &[Token]) -> Vec<&[Token]> {
     let mut out = Vec::new();
     let (mut start, mut depth) = (0, 0usize);
     for (i, t) in toks.iter().enumerate() {
@@ -82,7 +82,7 @@ fn split_commas(toks: &[Token]) -> Vec<&[Token]> {
 }
 
 /// `<angle>` in degrees; unitless `0` is allowed in gradients.
-fn parse_angle(tok: &Token) -> Option<f32> {
+pub(crate) fn parse_angle(tok: &Token) -> Option<f32> {
     match tok {
         Token::Number { value, .. } if *value == 0.0 => Some(0.0),
         Token::Dimension { value, unit, .. } => {

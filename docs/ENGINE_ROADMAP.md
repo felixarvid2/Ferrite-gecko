@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 897 passed,
-  0 failed, 0 ignored. Per crate: lode-css 261, lode-dom 8, lode-fuzz 17, lode-html 59,
-  lode-layout 249, lode-paint 145, lode-text 11, lodestone 134, lode-shell 13.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+  0 failed, 0 ignored. Per crate: lode-css 291, lode-dom 8, lode-fuzz 18, lode-html 59,
+  lode-layout 319, lode-paint 189, lode-text 12, lodestone 182, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -115,8 +115,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: flex`, `grid` and `table` compute as `block`; `inline-block` is an atomic inline (see
-    Layout); `inline-flex`, `inline-grid` and `inline-table` compute as `inline`.
+  - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
+    inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
+  - `flex-direction`, `flex-flow` (with `nowrap` only), `flex-grow`, `flex-shrink`, `flex-basis`
+    (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
+    `align-self` are computed (see Layout, Flexbox); `flex-wrap`, `order` and `gap` do not exist
+    yet (invalid).
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -146,7 +150,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
-  `ch` and `ex` are 0.5em (the CSS fallback; style computation has no font metrics).
+  `ch` is the advance of "0" and `ex` the x-height of the bundled
+  face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
+  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
@@ -167,9 +174,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
+- `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
+  layer statements, in `@media` / `@supports` / other layers. Order per Cascade 5: unlayered beats
+  layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
+  reverses it (earlier layers win, layered important beats unlayered important), `style`
+  attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
+  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
+  `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
+  at 1024 layers (see `SECURITY_MODEL.md`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
   weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
   subproperties. System font keywords are not supported.
@@ -235,14 +250,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
-  fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
+  fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+
+- Flexbox, single line (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+  `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
+  shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
+  `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
+  `flex-start`, `flex-end`, `center`, `baseline`, `start`, `end`); auto margins; `min-*` /
+  `max-*` clamping with the freeze loop; the automatic minimum size of items (`min-width: auto`);
+  anonymous items for text; items are blockified. Limits: no `flex-wrap`, `order`, `gap`,
+  `align-content` (all invalid or absent); baseline alignment in rows only (a column falls back
+  to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
+  grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
+  pass (then only the box's content height is set, so descendants with percentage heights do not
+  see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
+  when the free space is negative; `justify-content: left | right | stretch` and
+  `align-items: self-start | self-end | last baseline` are invalid.
+  `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
+  absolute machinery with the start of the container's content box as static position;
+  `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
+  no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
+  create a stacking context (only positioned boxes take part in z-ordering).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - `vertical-align` (CSS 2.1 §10.8.1): **Implemented** for inline elements and `inline-block`:
   `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
   to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
-  parent's font size (no font subscript metrics), `middle` uses an x-height of 0.5em like `ex`,
+  parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
@@ -319,6 +354,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.
+- `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
+  `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
+  and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
+  functions, `perspective()` and the individual `translate`/`rotate`/`scale` properties are invalid.
+  `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
+  and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
+  inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
+  through the matrix (bilinear, exact when pixel-aligned), so layout, hit areas and scrollable overflow
+  are unaffected. A transformed box is a stacking context (like `opacity < 1`; at layer 0 unless it is
+  positioned, then its `z-index`): the whole context, negative and positive z layers included, paints
+  inside one transform group. It is also the containing block of `absolute` and `fixed` descendants. A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
+  box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
+  over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
@@ -359,6 +407,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
   to contain), so `hidden` and `clip` differ only through the computed-value rule;
   `overflow-clip-margin` is not supported.
+- `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
+  block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
+  inherited. A line whose content is wider than the content box loses whole shaping clusters from the
+  end (an atomic inline that does not fit entirely is removed) until the U+2026 of the block's own
+  font fits; it is appended as a text fragment, so painting and hit boxes see only the shortened line.
+  Inline element backgrounds and borders end where the remaining content ends (their end edge goes
+  with the removed content); an element that starts after the cut loses its box. With `white-space`
+  other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
+  ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
+  behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
+  text decoration; only the end edge of a left-to-right line (no bidi, no `direction: rtl`);
+  clusters are the shaper's, so ligature parts may separate.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
@@ -381,7 +441,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keyboard and wheel handling
   not exercised.
-- Pointer and keyboard input, hit testing: **Planned** (phase 6)
+- Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
+  order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
+  misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
+  returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
+- Pointer and keyboard input, event dispatch: **Planned** (phase 6)
 
 ### Later phases
 

@@ -19,8 +19,8 @@
 //!
 //! Implemented: loading HTML strings, `file:` URLs (when allowed) and
 //! `about:blank`; session history (back/forward/reload); resizing; vertical
-//! scrolling; rendering to an RGBA frame. Not yet: networking (`http(s)` loads
-//! fail with [`LoadError::UnsupportedScheme`]), pointer and keyboard input,
+//! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]). Not yet: networking (`http(s)` loads
+//! fail with [`LoadError::UnsupportedScheme`]), event dispatch, pointer and keyboard input,
 //! JavaScript, subresources (images, external stylesheets).
 
 use std::collections::VecDeque;
@@ -362,6 +362,39 @@ struct Page {
     display_list: lode_paint::DisplayList,
     /// Spatial index of `display_list`, rebuilt with it.
     display_index: lode_paint::DisplayIndex,
+    /// Hit targets in paint order, rebuilt with `display_list`.
+    hit_map: lode_paint::HitMap,
+}
+
+/// An opaque handle to a DOM element of the current document, as returned by
+/// [`View::hit_test`]. It is only meaningful for the document it came from: loading another
+/// document invalidates it (compare handles only within one load).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NodeHandle(u32);
+
+impl NodeHandle {
+    /// Position of the element in the document's node arena (document order of creation).
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The element found by [`View::hit_test`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct HitTestResult {
+    /// The topmost element under the point.
+    pub node: NodeHandle,
+    /// Its lower-case tag name, e.g. `"div"`.
+    pub tag: String,
+    /// Its `id` attribute, if any.
+    pub id: Option<String>,
+    /// The point relative to the top-left of the box area that was hit, in CSS px: the border box
+    /// of a block-level box, the fragment of an inline element, or the slice of its line for a
+    /// text hit. Inside a transformed element this is in the element's own untransformed
+    /// coordinates (the point is mapped through the inverse transform). `(0, 0)` for the
+    /// root-element fallback (no box was hit).
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Where a history entry's content comes from.
@@ -487,7 +520,8 @@ impl View {
                 &self.fonts,
                 self.viewport.css_size(),
             );
-            page.display_list = lode_paint::build_display_list(&page.layout);
+            (page.display_list, page.hit_map) =
+                lode_paint::build_display_list_with_hits(&page.layout);
             page.display_index = lode_paint::DisplayIndex::build(&page.display_list);
         }
         self.clamp_scroll();
@@ -513,6 +547,69 @@ impl View {
     /// Current vertical scroll offset in CSS pixels.
     pub fn scroll_y(&self) -> f32 {
         self.scroll_y
+    }
+
+    /// The topmost element under the viewport point `(x, y)` (CSS px, origin at the top-left of
+    /// the viewport, the same unit as [`View::scroll_y`]); `None` when no document is loaded, the
+    /// point is outside the viewport or not finite.
+    ///
+    /// The document point is `(x, y + scroll_y)`. Topmost means last painted, so the display
+    /// list's order decides (z-index, positioned boxes, later siblings, inline-blocks); a point
+    /// outside an `overflow` clip does not hit the clipped content, and a point in a rounded
+    /// corner that `border-radius` cuts off does not hit the box (descendants are still clipped
+    /// to the padding-box rectangle only, as when painting). `visibility: hidden` boxes and text
+    /// are skipped but their visible descendants are hit. Text resolves to its parent element,
+    /// and an inline element is hit through the text and the background or border fragments it
+    /// has on its lines. A point that hits nothing (the canvas, or margins around the root box)
+    /// returns the root element (`<html>`).
+    ///
+    /// Not supported: `pointer-events` (every painted box is a target), hits on box shadows,
+    /// outlines and list markers (not targets), elements with `opacity: 0` and their subtrees
+    /// (not painted, so not hit; browsers still hit them). No event is dispatched.
+    ///
+    /// Transforms: a transformed element and its descendants are hit where they are painted (2D
+    /// transforms, nested ones included; a clip outside the element applies in the outer space,
+    /// a clip inside it in the element's own space). A box whose transform is not invertible
+    /// paints nothing and is not hit.
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
+        let page = self.page.as_ref()?;
+        let size = self.viewport.css_size();
+        if !(x.is_finite() && y.is_finite())
+            || x < 0.0
+            || y < 0.0
+            || x >= size.width
+            || y >= size.height
+        {
+            return None;
+        }
+        let (dx, dy) = (x, y + self.scroll_y);
+        let doc = &page.document;
+        let (mut node, mut local) = match page.hit_map.hit(dx, dy) {
+            Some(r) => (Some(r.node), (r.point.x - r.rect.x, r.point.y - r.rect.y)),
+            None => (None, (0.0, 0.0)),
+        };
+        // A text node hits as its parent element.
+        while let Some(n) = node {
+            if doc.element(n).is_some() {
+                break;
+            }
+            node = doc.node(n).parent();
+        }
+        let node = match node {
+            Some(n) => n,
+            None => {
+                local = (0.0, 0.0);
+                doc.document_element()?
+            }
+        };
+        let el = doc.element(node)?;
+        Some(HitTestResult {
+            node: NodeHandle(node.index() as u32),
+            tag: el.name.clone(),
+            id: el.id().map(str::to_owned),
+            x: local.0,
+            y: local.1,
+        })
     }
 
     /// Height of the laid-out document in CSS pixels (0 with no document).
@@ -680,7 +777,7 @@ impl View {
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
-        let display_list = lode_paint::build_display_list(&layout);
+        let (display_list, hit_map) = lode_paint::build_display_list_with_hits(&layout);
         let display_index = lode_paint::DisplayIndex::build(&display_list);
         let html_errors = parsed.errors.len();
         let page = Page {
@@ -692,6 +789,7 @@ impl View {
             layout,
             display_list,
             display_index,
+            hit_map,
         };
         (page, html_errors, css_errors)
     }

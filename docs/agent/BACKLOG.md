@@ -86,7 +86,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `Open`/`Close` inline items, start/end edges in line breaking and intrinsic widths, one
   `InlineBoxFragment` per line painted before the element's text; `border-radius` ignored.
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
-  memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
+  memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
@@ -254,32 +254,76 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
   4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
   boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
-- [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
-  available bundled face) instead of the 0.5em fallback.
-- [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
-  order of CSS Cascade 5; `!important` reverses layer order.
-- [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
-  `visible` and `white-space: nowrap`.
+- [x] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+  available bundled face) instead of the 0.5em fallback. Done: `lode_css::font_unit_ratios(family,
+  weight)` holds the DejaVu ratios as constants (lode-css still does not depend on lode-text; the
+  `lodestone` test `font_unit_ratios_match_the_bundled_fonts` checks them against
+  `FontContext::zero_advance` / `x_height`, new in lode-text). `Length::Ch/Ex` and `Lin.ch/ex`
+  resolve against the element's own family and weight (`font-size` uses the parent's font; media
+  queries the initial 16px sans face); `vertical-align: middle` uses the real x-height.
+- [x] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+  order of CSS Cascade 5; `!important` reverses layer order. Done: `@layer` statements and blocks
+  (dotted names, anonymous, nested, inside `@media`/`@supports`, sharing their depth cap); each rule
+  carries a layer, layers merge over a document's author sheets by first appearance (occurrences in
+  non-matching `@media` do not count) and rank in post-order, and the cascade key is (importance,
+  element-attached, layer, specificity, order) with layer keys reversed for `!important`. Caps: 1024
+  layers, 4096 `@layer` rules per sheet, 256-byte names. `@import layer()` and `revert-layer` stay
+  unsupported (invalid).
+- [x] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+  `visible` and `white-space: nowrap`. Done: `TextOverflow` / `ComputedStyle::text_overflow` (not
+  inherited; two values and `<string>` are invalid). `lode-layout` `InlineContext::apply_ellipsis`
+  runs on every finished line of a block with `overflow-x` other than `visible` (also the anonymous
+  blocks inside it, whatever `white-space`): content wider than the content box loses whole shaping
+  clusters (atomic inlines that do not fit entirely) from the end until the U+2026 of the block's own
+  font fits, which is appended as a text fragment; inline element boxes are cut at the end of the
+  remaining content (end edge dropped); painting is unchanged. No new cap (linear in the line).
 
 ## Layout, part 3
 
-- [ ] (claimed: claude) Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
+- [x] Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
   `flex-grow`, `flex-shrink`, `flex-basis` (and the `flex` shorthand), `justify-content`,
-  `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping).
-- [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
+  `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping). Done: new `flex` module in
+  lode-layout (flex base size, hypothetical sizes, freeze loop of §9.7, automatic minimum size,
+  auto margins, baseline alignment in rows, anonymous items for text runs, blockified items,
+  `inline-flex` as an atomic inline); `flex-flow` accepts `nowrap` only, `flex-wrap`, `order`,
+  `gap`, `left`/`right`/`stretch` for `justify-content` and `last baseline` are invalid.
+  Capped by `MAX_FLEX_RELAYOUTS` (1024 item re-layouts per pass).
+- [ ] (claimed: claude) Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
   `row-gap`, `column-gap`.
-- [ ] Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
+- [ ] (claimed: claude) Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
   objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
   §17.5.2.2), with `border-spacing`.
 - [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
   resolution), `caption-side`, `vertical-align` in cells.
-- [ ] `position: sticky` (offset within the scrollport and the containing block, painted at the
+- [ ] (claimed: claude) `position: sticky` (offset within the scrollport and the containing block, painted at the
   sticky position for the current scroll offset).
 
 ## Platform, part 3
 
-- [ ] (claimed: claude) Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
+- [x] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
   under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
-  tests. No event dispatch yet.
-- [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
+  tests. No event dispatch yet. Done: as `View::hit_test(x, y) -> Option<HitTestResult>` (the API has no
+  `Document` type) in viewport CSS px (scroll added internally); the result has an opaque `NodeHandle`, the
+  tag, `id` and the point relative to the hit box fragment. Backed by `lode_paint::HitMap`, recorded by
+  `build_display_list_with_hits` in paint order with the same clips and indexed by `DisplayIndex`
+  (border boxes with `border-radius`, inline element fragments, visible text line slices). Text resolves
+  to its parent element; misses return `<html>`. Follows 2D transforms: transform groups are recorded in
+  the hit list (`PushTransform` with the extent of their targets, dropped when the display list drops the
+  group) and `HitMap::hit` maps the point through the inverse matrix per group (non-invertible: not
+  hittable); clips outside a group apply in the outer space, clips inside it in local space; the result's
+  point and `HitRegion.rect` are in the element's untransformed coordinates. Not supported:
+  `pointer-events`, `opacity: 0` subtrees, shadows/outlines/markers as targets, rounded overflow clips.
+- [x] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.
+  Done: `transform` (`matrix()`, `translate[XY]()`, `scale[XY]()`, `rotate()`, `skew[XY]()`; angles in
+  deg/rad/grad/turn, at most 32 functions; 3D functions invalid) and `transform-origin` (one to three
+  values, the z length is parsed and ignored) in `lode-css`; `lode-paint` composes the matrix about the
+  border-box origin and emits `PushTransform`/`PopTransform`. The rasterizer paints the group untransformed
+  into an offscreen surface and composites it through the matrix (bilinear, nearest when pixel-aligned), so
+  text, borders, clips and nested groups need no special cases; outer clips apply to the result via a mask.
+  Items inside a group skip the outer clips when the list is built, `DisplayIndex` uses the transformed
+  vertical extent of the outermost group, a non-invertible or non-finite matrix paints nothing for the box.
+  A transformed box is a stacking context (the whole context incl. z-index layers is one group) and the
+  containing block of `absolute` and `fixed` descendants. Limits: no hit testing exists yet, upscaled
+  groups are resampled (blurry), a group needing more than 2^25 surface pixels paints nothing,
+  scrollable overflow is not extended, inline (non-replaced) boxes ignore `transform`.

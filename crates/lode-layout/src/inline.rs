@@ -18,7 +18,7 @@
 //!   relative to its parent's baseline: `sub` lowers by 0.2em and `super` raises by 0.34em of the
 //!   parent's font size (fixed factors, no font subscript metrics); `middle` puts the vertical
 //!   midpoint of the box (leading included) at the parent's baseline plus half its x-height, with
-//!   the x-height taken as 0.5ex = 0.25em like `ex` in lode-css; `text-top` / `text-bottom` align
+//!   the x-height of the parent's font (the same as its `ex` unit); `text-top` / `text-bottom` align
 //!   the box's content area (font ascent / descent, the margin box of an atomic inline) with the
 //!   parent's; a `<length>` raises and a `<percentage>` raises by that part of the element's own
 //!   used `line-height`. Descendants keep their offsets relative to the element, so nested
@@ -88,16 +88,16 @@ use crate::{
 const FIT_EPSILON: f32 = 1e-3;
 
 /// Lines of an inline formatting context laid out in the content box starting
-/// at (`x`, `y`) with `width` available. Kept out of line so its locals do not
+/// at (`x`, `y`) with `width` available (the `(x, y, width)` tuple), with `text-overflow:
+/// ellipsis` when `ellipsis`. Kept out of line so its locals do not
 /// grow the frames of the recursive block layout.
 #[inline(never)]
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
     block_style: &ComputedStyle,
+    ellipsis: bool,
     engine: &BlockLayout<'_, T>,
-    x: f32,
-    y: f32,
-    width: f32,
+    (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
     let text = engine.text;
@@ -106,17 +106,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         return Vec::new();
     }
     let width = non_negative(width);
-    let atomics = if items.iter().any(|i| matches!(i, InlineItem::Atomic(_))) {
-        items
-            .iter()
-            .map(|i| match i {
-                InlineItem::Atomic(a) => Some(layout_atomic(engine, a, width, cb_height)),
-                _ => None,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let atomics = layout_atomics(engine, items, width, cb_height);
     let mut cx = InlineContext {
         items,
         text,
@@ -125,6 +115,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         shaping_open: Vec::new(),
         open: Vec::new(),
         strut: vertical_metrics(text, block_style),
+        ellipsis: ellipsis.then_some(block_style),
         align: block_style.text_align,
         align_last: block_style.text_align_last,
         x,
@@ -137,6 +128,27 @@ pub(crate) fn layout_inline<T: TextSystem>(
         cx.layout_paragraph(p);
     }
     cx.lines
+}
+
+/// The atomic inlines among `items` laid out by item index (empty when there are none). A plain
+/// loop in its own frame: iterator adapter chains cost several frames per nesting level.
+#[inline(never)]
+fn layout_atomics<T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    items: &[InlineItem],
+    width: f32,
+    cb_height: Option<f32>,
+) -> Vec<Option<Box<PlacedAtomic>>> {
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if let InlineItem::Atomic(a) = item {
+            if out.is_empty() {
+                out.resize_with(items.len(), || None);
+            }
+            out[i] = Some(layout_atomic(engine, a, width, cb_height));
+        }
+    }
+    out
 }
 
 /// `text-indent` in px against the block container's content width `base`; negative values are
@@ -163,6 +175,8 @@ pub(crate) struct ItemFont {
     descent: f32,
     /// Used `line-height` in px (the basis of `vertical-align` percentages).
     line_height: f32,
+    /// The x-height of the font in px (`ex`), for `vertical-align: middle`.
+    x_height: f32,
 }
 
 /// The used `line-height` of `style` in px (`normal`: the font's ascent + descent + line gap).
@@ -189,6 +203,9 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         ascent,
         descent,
         line_height,
+        x_height: finite(
+            size * lode_css::font_unit_ratios(style.font_family, style.font_weight).ex,
+        ),
     }
 }
 
@@ -314,6 +331,8 @@ struct InlineContext<'a, T> {
     /// `Open` items of the elements open at the end of the lines finished so far.
     open: Vec<usize>,
     strut: ItemFont,
+    /// The block's style when `text-overflow: ellipsis` is in effect (see [`Self::apply_ellipsis`]).
+    ellipsis: Option<&'a ComputedStyle>,
     align: TextAlign,
     align_last: TextAlignLast,
     x: f32,
@@ -811,6 +830,118 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
     }
 
+    /// `text-overflow: ellipsis` (CSS Overflow 3 §5.1): when the content of a finished line
+    /// (`line` = left edge, available width and baseline) extends past its right edge, removes
+    /// whole shaping clusters (and atomic inlines that do not fit entirely) from the end until
+    /// the U+2026 of the block's own font fits after what is left, and appends the ellipsis.
+    /// Inline element boxes are cut where the remaining content ends (their end edge is dropped
+    /// with the removed content). If not even the ellipsis fits it is placed at the line start and
+    /// clipped by the block's `overflow`. Deviations: the ellipsis has no text decoration, and
+    /// clusters are the shaper's (a base with its combining marks stays together, but ligature
+    /// pieces may separate). Linear in the line's glyphs.
+    fn apply_ellipsis(
+        &self,
+        style: &ComputedStyle,
+        line: (f32, f32, f32),
+        fragments: &mut Vec<TextFragment>,
+        atomics: &mut Vec<AtomicInline>,
+        boxes: &mut [InlineBoxFragment],
+    ) {
+        let (left, avail, baseline) = line;
+        let limit = finite(left + avail);
+        let right_of = |a: &AtomicInline| {
+            let m = a.layout.dimensions.margin_box();
+            finite(m.x + m.width)
+        };
+        let content_end = fragments
+            .iter()
+            .map(|f| finite(f.origin.x + f.width))
+            .chain(atomics.iter().map(right_of))
+            .fold(f32::MIN, f32::max);
+        if content_end <= limit + FIT_EPSILON {
+            return;
+        }
+        let Some(node) = fragments.last().map(|f| f.node).or_else(|| {
+            self.items.iter().find_map(|i| match i {
+                InlineItem::Text { node, .. } => Some(*node),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let font = self.text.select(&font_query(style));
+        let size = font_size(style);
+        let run = self.text.shape(font, size, "\u{2026}");
+        let budget = finite(limit - non_negative(finite(run.width))).max(left) + FIT_EPSILON;
+        // Fragments: keep those that fit, cut the first that does not at a cluster boundary, and
+        // drop everything after it.
+        let mut kept = Vec::with_capacity(fragments.len());
+        for mut f in std::mem::take(fragments) {
+            if finite(f.origin.x + f.width) > budget {
+                let room = budget - f.origin.x;
+                let (mut width, mut n) = (0.0f32, 0);
+                while let Some(first) = f.glyphs.get(n) {
+                    let cluster = first.cluster;
+                    let group = f.glyphs[n..]
+                        .iter()
+                        .take_while(|g| g.cluster == cluster)
+                        .count();
+                    let advance: f32 = f.glyphs[n..n + group].iter().map(|g| g.x_advance).sum();
+                    if width + advance > room {
+                        let mut cut = (cluster as usize).min(f.text.len());
+                        while !f.text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        f.text.truncate(cut);
+                        f.glyphs.truncate(n);
+                        f.width = finite(width);
+                        break;
+                    }
+                    width += advance;
+                    n += group;
+                }
+                if !f.glyphs.is_empty() {
+                    kept.push(f);
+                }
+                break;
+            }
+            kept.push(f);
+        }
+        *fragments = kept;
+        atomics.retain(|a| right_of(a) <= budget);
+        let end = fragments
+            .iter()
+            .map(|f| finite(f.origin.x + f.width))
+            .chain(atomics.iter().map(right_of))
+            .fold(left, f32::max);
+        for b in boxes.iter_mut() {
+            if b.rect.x + b.rect.width > end {
+                b.rect.width = non_negative(finite(end - b.rect.x));
+                b.border.right = 0.0;
+            }
+            b.before_fragment = b.before_fragment.min(fragments.len());
+        }
+        for a in atomics.iter_mut() {
+            a.before_fragment = a.before_fragment.min(fragments.len());
+        }
+        fragments.push(TextFragment {
+            node,
+            text: "\u{2026}".to_string(),
+            font,
+            font_size: size,
+            color: style.color,
+            origin: Point {
+                x: end,
+                y: baseline,
+            },
+            glyphs: run.glyphs,
+            width: run.width,
+            decorations: Vec::new(),
+            opacity: 1.0,
+            visible: style.visibility == lode_css::Visibility::Visible,
+        });
+    }
+
     /// Lays out the pieces of one line. With `carry`, start edges left at the end of the line (no
     /// content follows them on it) are taken off and returned for the next line.
     fn finish_line(&mut self, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
@@ -965,6 +1096,15 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 b.rect.width = finite(pen - b.rect.x);
             }
         }
+        if let Some(style) = self.ellipsis {
+            self.apply_ellipsis(
+                style,
+                (line_x, avail, baseline),
+                &mut fragments,
+                &mut atomics,
+                &mut boxes,
+            );
+        }
         boxes.retain(|b| b.rect.width > 0.0);
         self.lines.push(LineBox {
             rect: Rect {
@@ -1029,8 +1169,6 @@ enum Place {
 const SUB_SHIFT: f32 = 0.2;
 /// `super` raises the baseline by this part of the parent's font size.
 const SUPER_SHIFT: f32 = 0.34;
-/// The x-height as part of the font size (`ex` is 0.5em in lode-css), for `middle`.
-const X_HEIGHT: f32 = 0.5;
 
 /// Where a box with metrics `own` and `vertical-align: va` goes inside `parent` (its font, frame
 /// and baseline offset in that frame). Offsets are y-down: positive lowers the box.
@@ -1043,7 +1181,7 @@ fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32))
         VerticalAlign::Super => -pf.size * SUPER_SHIFT,
         VerticalAlign::TextTop => own.ascent - pf.ascent,
         VerticalAlign::TextBottom => pf.descent - own.descent,
-        VerticalAlign::Middle => -pf.size * X_HEIGHT / 2.0 - (own.below - own.above) / 2.0,
+        VerticalAlign::Middle => -pf.x_height / 2.0 - (own.below - own.above) / 2.0,
         VerticalAlign::Length(lp) => -match lp {
             LengthPercentage::Px(px) => px,
             LengthPercentage::Percent(p) => p / 100.0 * own.line_height,

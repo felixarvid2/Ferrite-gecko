@@ -1221,11 +1221,11 @@ fn font_properties() {
 fn display_values() {
     assert_eq!(one("display: none").display, Display::None);
     assert_eq!(one("display: list-item").display, Display::ListItem);
-    assert_eq!(one("display: flex").display, Display::Block);
+    assert_eq!(one("display: flex").display, Display::Flex);
     assert_eq!(one("display: table-cell").display, Display::Block);
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
+    assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
     // Not supported yet: these keep computing as `inline`.
-    assert_eq!(one("display: inline-flex").display, Display::Inline);
     assert_eq!(one("display: inline-table").display, Display::Inline);
     assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
@@ -1354,6 +1354,20 @@ fn media_rule_applies_at_one_width_and_not_another() {
     let narrow = compute_styles_with_viewport(&d, &[&s], vp(300.0, 500.0));
     assert_eq!(wide.get(p).unwrap().color, RED);
     assert_eq!(narrow.get(p).unwrap().color, BLUE);
+}
+
+#[test]
+fn media_ch_and_ex_use_the_initial_font() {
+    // The initial font is 16px sans-serif: 1ch = 16 * 1303 / 2048 = 10.18px, 1ex = 8.75px.
+    let ch = "p { color: blue } @media (min-width: 40ch) { p { color: red } }";
+    assert_eq!(p_color(ch, vp(407.0, 600.0)), BLUE);
+    assert_eq!(p_color(ch, vp(408.0, 600.0)), RED);
+    let ex = "p { color: blue } @media (min-width: 40ex) { p { color: red } }";
+    assert_eq!(p_color(ex, vp(349.0, 600.0)), BLUE);
+    assert_eq!(p_color(ex, vp(350.0, 600.0)), RED);
+    // The font of the element being styled has no say.
+    let s = "p { font-size: 40px; color: blue } @media (min-width: 40ch) { p { color: red } }";
+    assert_eq!(p_color(s, vp(407.0, 600.0)), BLUE);
 }
 
 #[test]
@@ -2794,7 +2808,7 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(color: green)"));
     assert!(red("(display: block)"));
     assert!(red("not (display: grid)"));
-    assert!(!red("(display: flex)"));
+    assert!(red("(display: flex)"));
     assert!(!red("(display: grid)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
@@ -3008,6 +3022,256 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
 
+// ---------- transform / transform-origin ----------
+
+use TransformFunction as TF;
+
+fn px_lp(v: f32) -> LengthPercentage {
+    LengthPercentage::Px(v)
+}
+
+fn pct_lp(v: f32) -> LengthPercentage {
+    LengthPercentage::Percent(v)
+}
+
+#[test]
+fn transform_initial_none_and_not_inherited() {
+    assert!(one("color: red").transform.is_empty());
+    assert_eq!(one("color: red").transform_origin, TransformOrigin::CENTER);
+    assert!(one("transform: none").transform.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "transform: scale(2); transform-origin: 0 0")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "transform: inherit; transform-origin: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().transform, vec![TF::Scale(2.0, 2.0)]);
+    assert!(st.get(inner).unwrap().transform.is_empty());
+    assert_eq!(
+        st.get(inner).unwrap().transform_origin,
+        TransformOrigin::CENTER
+    );
+    assert_eq!(st.get(inh).unwrap().transform, vec![TF::Scale(2.0, 2.0)]);
+    assert_eq!(
+        st.get(inh).unwrap().transform_origin,
+        st.get(outer).unwrap().transform_origin
+    );
+}
+
+#[test]
+fn transform_functions_parse() {
+    assert_eq!(
+        one("transform: translate(10px, 20%)").transform,
+        vec![TF::Translate(px_lp(10.0), pct_lp(20.0))]
+    );
+    assert_eq!(
+        one("transform: translate(10px)").transform,
+        vec![TF::Translate(px_lp(10.0), px_lp(0.0))]
+    );
+    assert_eq!(
+        one("transform: translateX(5px) translateY(-6px)").transform,
+        vec![
+            TF::Translate(px_lp(5.0), px_lp(0.0)),
+            TF::Translate(px_lp(0.0), px_lp(-6.0))
+        ]
+    );
+    assert_eq!(
+        one("transform: scale(2)").transform,
+        vec![TF::Scale(2.0, 2.0)]
+    );
+    assert_eq!(
+        one("transform: scale(2, .5)").transform,
+        vec![TF::Scale(2.0, 0.5)]
+    );
+    assert_eq!(
+        one("transform: scaleX(3)").transform,
+        vec![TF::Scale(3.0, 1.0)]
+    );
+    assert_eq!(
+        one("transform: scaleY(-1)").transform,
+        vec![TF::Scale(1.0, -1.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(90deg)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(0.25turn)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(100grad)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(one("transform: rotate(0)").transform, vec![TF::Rotate(0.0)]);
+    let TF::Rotate(r) = one("transform: rotate(3.14159265rad)").transform[0] else {
+        panic!()
+    };
+    assert!((r - 180.0).abs() < 0.01);
+    assert_eq!(
+        one("transform: skew(10deg)").transform,
+        vec![TF::Skew(10.0, 0.0)]
+    );
+    assert_eq!(
+        one("transform: skew(10deg, 20deg)").transform,
+        vec![TF::Skew(10.0, 20.0)]
+    );
+    assert_eq!(
+        one("transform: skewX(5deg)").transform,
+        vec![TF::Skew(5.0, 0.0)]
+    );
+    assert_eq!(
+        one("transform: skewY(5deg)").transform,
+        vec![TF::Skew(0.0, 5.0)]
+    );
+    assert_eq!(
+        one("transform: matrix(1, 2, 3, 4, 5, 6)").transform,
+        vec![TF::Matrix([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]
+    );
+    // Case-insensitive names, em lengths resolve, calc() works.
+    assert_eq!(
+        one("transform: TranslateX(2em)").transform,
+        vec![TF::Translate(px_lp(32.0), px_lp(0.0))]
+    );
+    assert_eq!(
+        one("transform: scale(calc(1 + 1))").transform,
+        vec![TF::Scale(2.0, 2.0)]
+    );
+    assert_eq!(
+        one("transform: translate(10px,20px)rotate(5deg)")
+            .transform
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn transform_invalid_values_are_dropped() {
+    // An invalid declaration leaves the earlier valid one.
+    for bad in [
+        "translate3d(1px, 2px, 3px)",
+        "rotateX(10deg)",
+        "perspective(10px)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
+        "translate()",
+        "translate(1px, 2px, 3px)",
+        "translate(10)",
+        "scale()",
+        "scale(1, 2, 3)",
+        "scale(50%)",
+        "scale(1px)",
+        "rotate(10)",
+        "rotate(10px)",
+        "rotate()",
+        "skew(1deg, 2deg, 3deg)",
+        "matrix(1, 2, 3, 4, 5)",
+        "matrix(1 2 3 4 5 6)",
+        "translate(1px 2px)",
+        "scale(1,)",
+        "none scale(2)",
+        "scale(2) none",
+        "scale(2),scale(3)",
+        "bogus(1)",
+        "10px",
+    ] {
+        let decl = format!("transform: scale(7); transform: {bad}");
+        assert_eq!(one(&decl).transform, vec![TF::Scale(7.0, 7.0)], "{bad}");
+    }
+    // Over the cap.
+    let ok = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS);
+    assert_eq!(
+        one(&format!("transform: {ok}")).transform.len(),
+        MAX_TRANSFORM_FUNCTIONS
+    );
+    let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+    assert!(one(&format!("transform: {too_many}")).transform.is_empty());
+}
+
+#[test]
+fn transform_huge_numbers_stay_finite() {
+    let s = one("transform: scale(1e999) translate(1e999px, -1e999px) rotate(1e999deg)");
+    assert_eq!(s.transform.len(), 3);
+    for f in &s.transform {
+        match f {
+            TF::Scale(x, y) => assert!(x.is_finite() && y.is_finite()),
+            TF::Rotate(a) => assert!(a.is_finite()),
+            TF::Translate(x, y) => {
+                for v in [x, y] {
+                    if let LengthPercentage::Px(p) = v {
+                        assert!(p.is_finite());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn transform_origin_forms() {
+    let o = |v: &str| {
+        let s = one(&format!("transform-origin: {v}"));
+        (s.transform_origin.x, s.transform_origin.y)
+    };
+    assert_eq!(o("left"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("right"), (pct_lp(100.0), pct_lp(50.0)));
+    assert_eq!(o("top"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("bottom"), (pct_lp(50.0), pct_lp(100.0)));
+    assert_eq!(o("center"), (pct_lp(50.0), pct_lp(50.0)));
+    assert_eq!(o("10px"), (px_lp(10.0), pct_lp(50.0)));
+    assert_eq!(o("25%"), (pct_lp(25.0), pct_lp(50.0)));
+    assert_eq!(o("10px 20px"), (px_lp(10.0), px_lp(20.0)));
+    assert_eq!(o("left top"), (pct_lp(0.0), pct_lp(0.0)));
+    assert_eq!(o("top left"), (pct_lp(0.0), pct_lp(0.0)));
+    assert_eq!(o("bottom right"), (pct_lp(100.0), pct_lp(100.0)));
+    assert_eq!(o("center top"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("top center"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("left center"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("center left"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("right 30%"), (pct_lp(100.0), pct_lp(30.0)));
+    assert_eq!(o("5px bottom"), (px_lp(5.0), pct_lp(100.0)));
+    assert_eq!(o("-10px -20%"), (px_lp(-10.0), pct_lp(-20.0)));
+    // The z length is accepted and ignored.
+    assert_eq!(o("10px 20px 30px"), (px_lp(10.0), px_lp(20.0)));
+    assert_eq!(o("left top 0"), (pct_lp(0.0), pct_lp(0.0)));
+}
+
+#[test]
+fn transform_origin_invalid_values_are_dropped() {
+    for bad in [
+        "",
+        "left right",
+        "top bottom",
+        "top 10px",
+        "10px left",
+        "left left",
+        "10px 20px 30%",
+        "10px 20px 30px 40px",
+        "center center center center",
+        "10px 20px 30",
+        "bogus",
+        "10px, 20px",
+        "auto",
+    ] {
+        let decl = format!("transform-origin: 1px 2px; transform-origin: {bad}");
+        let s = one(&decl);
+        assert_eq!(
+            (s.transform_origin.x, s.transform_origin.y),
+            (px_lp(1.0), px_lp(2.0)),
+            "{bad}"
+        );
+    }
+}
+
 // ---------- z-index ----------
 
 fn z_of(decl: &str) -> Option<i32> {
@@ -3104,6 +3368,16 @@ fn vertical_align_invalid_values_are_dropped() {
 }
 
 #[test]
+fn transform_via_var_and_css_wide_keywords() {
+    let s = one("--t: rotate(45deg); transform: var(--t)");
+    assert_eq!(s.transform, vec![TF::Rotate(45.0)]);
+    let s = one("transform: scale(2); transform: initial");
+    assert!(s.transform.is_empty());
+    let s = one("transform: scale(2); transform: unset");
+    assert!(s.transform.is_empty());
+}
+
+#[test]
 fn vertical_align_is_not_inherited() {
     use lode_css::VerticalAlign as VA;
     let (mut d, _, _, body) = skeleton("");
@@ -3126,4 +3400,237 @@ fn vertical_align_is_not_inherited() {
     assert_eq!(styles.get(inner).unwrap().vertical_align, VA::Baseline);
     assert_eq!(styles.get(forced).unwrap().vertical_align, VA::Super);
     assert_eq!(styles.get(reset).unwrap().vertical_align, VA::Baseline);
+}
+
+// ---------- flexbox properties ----------
+
+#[test]
+fn flex_properties_parse_and_compute() {
+    use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
+    let s = one("");
+    assert_eq!(s.flex_direction, FlexDirection::Row);
+    assert_eq!((s.flex_grow, s.flex_shrink), (0.0, 1.0));
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+    assert_eq!(s.justify_content, JustifyContent::FlexStart);
+    assert_eq!(s.align_items, AlignItems::Stretch);
+    assert_eq!(s.align_self, None);
+
+    assert_eq!(
+        one("flex-direction: column-reverse").flex_direction,
+        FlexDirection::ColumnReverse
+    );
+    assert_eq!(
+        one("flex-flow: row-reverse nowrap").flex_direction,
+        FlexDirection::RowReverse
+    );
+    assert_eq!(
+        one("flex-flow: column").flex_direction,
+        FlexDirection::Column
+    );
+    assert_eq!(one("flex-flow: nowrap").flex_direction, FlexDirection::Row);
+
+    let pct0 = FlexBasis::Size(LengthPercentage::Percent(0.0));
+    let f = one("flex: 2");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (2.0, 1.0, pct0));
+    let f = one("flex: none");
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (0.0, 0.0, FlexBasis::Auto)
+    );
+    let f = one("flex: auto");
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (1.0, 1.0, FlexBasis::Auto)
+    );
+    let px10 = FlexBasis::Size(LengthPercentage::Px(10.0));
+    let f = one("flex: 3 4 10px");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (3.0, 4.0, px10));
+    let f = one("flex: 10px");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (1.0, 1.0, px10));
+    let f = one("flex: 10px 2");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (2.0, 1.0, px10));
+    let f = one("flex: 1 1 0");
+    assert_eq!(f.flex_basis, FlexBasis::Size(LengthPercentage::Px(0.0)));
+    let f = one("flex: 0 content");
+    assert_eq!((f.flex_grow, f.flex_basis), (0.0, FlexBasis::Content));
+    assert_eq!(
+        one("flex-basis: 25%").flex_basis,
+        FlexBasis::Size(LengthPercentage::Percent(25.0))
+    );
+
+    assert_eq!(
+        one("justify-content: space-evenly").justify_content,
+        JustifyContent::SpaceEvenly
+    );
+    assert_eq!(
+        one("justify-content: end").justify_content,
+        JustifyContent::End
+    );
+    assert_eq!(
+        one("justify-content: normal").justify_content,
+        JustifyContent::FlexStart
+    );
+    assert_eq!(
+        one("align-items: baseline").align_items,
+        AlignItems::Baseline
+    );
+    assert_eq!(
+        one("align-items: first baseline").align_items,
+        AlignItems::Baseline
+    );
+    assert_eq!(one("align-items: normal").align_items, AlignItems::Stretch);
+    assert_eq!(
+        one("align-self: center").align_self,
+        Some(AlignItems::Center)
+    );
+    assert_eq!(one("align-self: auto").align_self, None);
+}
+
+#[test]
+fn invalid_flex_values_are_dropped() {
+    use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
+    // Each last declaration is invalid, so the earlier valid one stays.
+    let col = |d: &str| one(d).flex_direction == FlexDirection::Column;
+    assert!(col("flex-direction: column; flex-direction: diagonal"));
+    // `flex-wrap` values other than `nowrap` are not supported.
+    assert!(col("flex-direction: column; flex-flow: row wrap"));
+    assert!(col("flex-direction: column; flex-flow: row column"));
+    assert!(col("flex-direction: column; flex-flow: nowrap nowrap"));
+    assert!(col("flex-direction: column; flex-flow: "));
+    assert_eq!(one("flex-grow: 2; flex-grow: -1").flex_grow, 2.0);
+    assert_eq!(one("flex-shrink: 0; flex-shrink: x").flex_shrink, 0.0);
+    assert_eq!(one("flex: 1; flex: 1 2 3 4").flex_grow, 1.0);
+    // The grow and shrink numbers must be adjacent.
+    assert_eq!(one("flex: 1; flex: 1 10px 2").flex_grow, 1.0);
+    assert_eq!(one("flex: 1; flex: -1").flex_grow, 1.0);
+    let five = FlexBasis::Size(LengthPercentage::Px(5.0));
+    assert_eq!(one("flex-basis: 5px; flex-basis: -5px").flex_basis, five);
+    assert_eq!(
+        one("flex-basis: 5px; flex-basis: max-content").flex_basis,
+        five
+    );
+    assert_eq!(
+        one("justify-content: center; justify-content: left").justify_content,
+        JustifyContent::Center
+    );
+    assert_eq!(
+        one("align-items: center; align-items: last baseline").align_items,
+        AlignItems::Center
+    );
+    assert_eq!(
+        one("align-items: center; align-items: auto").align_items,
+        AlignItems::Center
+    );
+}
+
+#[test]
+fn flex_css_wide_keywords_and_inheritance() {
+    use lode_css::{AlignItems, FlexDirection};
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "flex-direction: column; flex-grow: 3; align-items: center",
+        )],
+    );
+    let inherit = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "flex-direction: inherit; flex-grow: inherit; align-items: inherit",
+        )],
+    );
+    let plain = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        inherit,
+        "p",
+        &[("style", "flex: initial; flex-direction: initial")],
+    );
+    let st = styled_only_style(&d);
+    let i = st.get(inherit).unwrap();
+    assert_eq!(i.flex_direction, FlexDirection::Column);
+    assert_eq!(i.flex_grow, 3.0);
+    assert_eq!(i.align_items, AlignItems::Center);
+    // Not inherited by default.
+    let p = st.get(plain).unwrap();
+    assert_eq!(p.flex_direction, FlexDirection::Row);
+    assert_eq!((p.flex_grow, p.align_items), (0.0, AlignItems::Stretch));
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.flex_direction, FlexDirection::Row);
+    assert_eq!((r.flex_grow, r.flex_shrink), (0.0, 1.0));
+}
+
+#[test]
+fn flex_wrap_is_not_supported() {
+    let ss = parse_stylesheet(
+        "a { flex-wrap: wrap } b { flex-wrap: nowrap } c { flex-wrap: wrap-reverse }",
+        Origin::Author,
+    );
+    assert_eq!(ss.diagnostics().len(), 3, "{:?}", ss.diagnostics());
+}
+
+// ---------- text-overflow ----------
+
+#[test]
+fn text_overflow_parses_clip_and_ellipsis_only() {
+    assert_eq!(one("").text_overflow, TextOverflow::Clip);
+    assert_eq!(
+        one("text-overflow: ellipsis").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        one("text-overflow: ELLIPSIS").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(one("text-overflow: clip").text_overflow, TextOverflow::Clip);
+    // Unsupported syntax makes the declaration invalid, so an earlier one stands.
+    for bad in [
+        "clip clip",
+        "ellipsis ellipsis",
+        "clip ellipsis",
+        "'...'",
+        "\"-\"",
+        "fade",
+        "5px",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("text-overflow: ellipsis; text-overflow: {bad}")).text_overflow,
+            TextOverflow::Ellipsis,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn text_overflow_is_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "text-overflow: ellipsis")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(&mut d, outer, "div", &[("style", "text-overflow: inherit")]);
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(outer).unwrap().text_overflow, TextOverflow::Ellipsis);
+    assert_eq!(s.get(inner).unwrap().text_overflow, TextOverflow::Clip);
+    assert_eq!(s.get(forced).unwrap().text_overflow, TextOverflow::Ellipsis);
+}
+
+#[test]
+fn text_overflow_supports_query() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(text-overflow: ellipsis)"));
+    assert!(red("(text-overflow: clip)"));
+    assert!(!red("(text-overflow: \"x\")"));
+    assert!(!red("(text-overflow: clip clip)"));
 }

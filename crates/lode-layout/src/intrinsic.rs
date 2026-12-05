@@ -11,7 +11,8 @@
 //! - An atomic inline contributes its outer min-content width to the
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
-//! - Block content: the widest outer contribution of the child boxes.
+//! - Block content: the widest outer contribution of the child boxes. A flex container in a row
+//!   adds its items' contributions instead (flex factors and `flex-basis` are not considered).
 //! - Outer contributions add padding, border and margins; a definite `width`
 //!   replaces the content measure; `min-width` / `max-width` clamp it;
 //!   `box-sizing` is honoured. The containing block is unknown here (CSS
@@ -35,7 +36,7 @@ use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{Paragraph, process};
-use lode_css::{ComputedStyle, LengthPercentage, OverflowWrap};
+use lode_css::{ComputedStyle, Display, FlexDirection, LengthPercentage, OverflowWrap};
 
 /// Min-content and max-content widths (px, `min <= max`).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -97,8 +98,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Min-/max-content widths of the content box of `b`.
     #[inline(never)]
-    fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+    pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
+            // A single-line flex container in a row is as wide as its items side by side (the
+            // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
+            // `flex-basis` are ignored); in a column it is as wide as its widest item.
+            BoxContent::Blocks(children)
+                if matches!(b.style.display, Display::Flex | Display::InlineFlex)
+                    && matches!(
+                        b.style.flex_direction,
+                        FlexDirection::Row | FlexDirection::RowReverse
+                    ) =>
+            {
+                children.iter().fold(Intrinsic::default(), |acc, c| {
+                    let o = outer(&c.style, || self.content_intrinsic(c));
+                    Intrinsic::new(acc.min + o.min, acc.max + o.max)
+                })
+            }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
                 acc.union(outer(&c.style, || self.content_intrinsic(c)))
             }),

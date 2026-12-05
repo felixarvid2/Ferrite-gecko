@@ -16,6 +16,7 @@ mod properties;
 mod selector;
 mod supports;
 mod tokenizer;
+mod transform;
 mod ua;
 mod values;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod var_tests;
 mod varmap;
 
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
+pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -186,12 +188,69 @@ pub enum Display {
     Block,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
-    /// context. `inline-flex`, `inline-grid` and `inline-table` are not
-    /// supported and still compute to `Inline`.
+    /// context. `inline-grid` and `inline-table` are not supported and still
+    /// compute to `Inline`.
     InlineBlock,
+    /// A block-level flex container (CSS Flexbox 1, single line; see `flex-wrap`).
+    Flex,
+    /// An atomic inline-level flex container (laid out like `inline-block`).
+    InlineFlex,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
+}
+
+/// `flex-direction` (CSS Flexbox 1 §5.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FlexDirection {
+    #[default]
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+/// `justify-content` (the CSS Box Alignment 3 values that apply to flex containers). `normal`
+/// computes to `FlexStart`; `left`, `right`, `stretch` and the `safe` / `unsafe` keywords are
+/// not supported (invalid). `Start` / `End` are the start and end of the main axis in the
+/// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum JustifyContent {
+    #[default]
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Start,
+    End,
+}
+
+/// `align-items` / `align-self` (CSS Flexbox 1 §8.3; `normal` computes to `Stretch`).
+/// `first baseline` is accepted as `baseline`; `last baseline`, `self-start` and `self-end`
+/// are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum AlignItems {
+    #[default]
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Start,
+    End,
+}
+
+/// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
+/// `fit-content` and `stretch` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum FlexBasis {
+    /// Use the item's `width` / `height`, else its content size.
+    #[default]
+    Auto,
+    Content,
+    Size(LengthPercentage),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -214,6 +273,34 @@ pub enum GenericFamily {
     SansSerif,
     Serif,
     Monospace,
+}
+
+/// The font metrics behind the `ch` and `ex` units, as parts of the font size.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FontUnitRatios {
+    /// Advance of "0" (`ch`).
+    pub ch: f32,
+    /// x-height (`ex`).
+    pub ex: f32,
+}
+
+/// `ch` and `ex` of the bundled face that `family` and `weight` select (weight >= 600 is the
+/// bold sans face; serif and monospace have no bold, as in `lode-text`).
+///
+/// This crate must not depend on `lode-text`, so the ratios are constants (font units over the
+/// 2048 units per em of DejaVu): the test `font_unit_ratios_match_the_bundled_fonts` in the
+/// `lodestone` crate asserts that they equal what `lode-text` measures.
+pub fn font_unit_ratios(family: GenericFamily, weight: u16) -> FontUnitRatios {
+    let r = |ch: f32, ex: f32| FontUnitRatios {
+        ch: ch / 2048.0,
+        ex: ex / 2048.0,
+    };
+    match family {
+        GenericFamily::SansSerif if weight >= 600 => r(1425.0, 1120.0),
+        GenericFamily::SansSerif => r(1303.0, 1120.0),
+        GenericFamily::Serif => r(1303.0, 1063.0),
+        GenericFamily::Monospace => r(1233.0, 1120.0),
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -283,6 +370,18 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+}
+
+/// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
+/// `visible` shows where a line overflows its content box at the end. Not inherited. The
+/// two-value syntax and `<string>` values are not supported (the declaration is invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// The line is clipped at the content box edge.
+    #[default]
+    Clip,
+    /// The end of the line is replaced by "\u{2026}" so that it fits.
+    Ellipsis,
 }
 
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
@@ -451,6 +550,37 @@ pub struct TextDecoration {
 /// nested decorated markup. Decorations of equal colour are merged and never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
+/// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
+/// be percentages of the border box, angles are degrees. `translateX()`, `scaleX()`, `skewX()`
+/// and the like compute to the two-axis forms with the other axis neutral.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TransformFunction {
+    /// `matrix(a, b, c, d, e, f)`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+    Matrix([f32; 6]),
+    Translate(LengthPercentage, LengthPercentage),
+    Scale(f32, f32),
+    /// Degrees, clockwise.
+    Rotate(f32),
+    /// Degrees (x, y).
+    Skew(f32, f32),
+}
+
+/// The computed `transform-origin` (x, y) relative to the border box's top-left corner. The z
+/// component is accepted by the parser and dropped (2D only).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TransformOrigin {
+    pub x: LengthPercentage,
+    pub y: LengthPercentage,
+}
+
+impl TransformOrigin {
+    /// The initial value, `50% 50%`.
+    pub const CENTER: TransformOrigin = TransformOrigin {
+        x: LengthPercentage::Percent(50.0),
+        y: LengthPercentage::Percent(50.0),
+    };
+}
+
 /// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BoxShadow {
@@ -600,13 +730,34 @@ pub struct ComputedStyle {
     /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
+    /// `flex-direction` (not inherited; only used by flex containers). There is no `flex-wrap`
+    /// property yet: flex containers are always single-line (`flex-flow` accepts `nowrap` only).
+    pub flex_direction: FlexDirection,
+    /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
+    pub flex_grow: f32,
+    /// `flex-shrink`, a finite number >= 0 (initial 1).
+    pub flex_shrink: f32,
+    pub flex_basis: FlexBasis,
+    /// `justify-content` (flex containers).
+    pub justify_content: JustifyContent,
+    /// `align-items` (flex containers).
+    pub align_items: AlignItems,
+    /// `align-self`; `None` is `auto` (use the container's `align-items`).
+    pub align_self: Option<AlignItems>,
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `transform` as a list of functions applied left to right in the box's local coordinate
+    /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
+    pub transform: Vec<TransformFunction>,
+    /// `transform-origin` (not inherited).
+    pub transform_origin: TransformOrigin,
     /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
     /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
     /// on elements it is computed but has no effect.
     pub content: Option<Arc<str>>,
+    /// `text-overflow` (not inherited).
+    pub text_overflow: TextOverflow,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -675,9 +826,19 @@ impl Default for ComputedStyle {
             position: Position::Static,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
+            flex_direction: FlexDirection::Row,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: FlexBasis::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            transform: Vec::new(),
+            transform_origin: TransformOrigin::CENTER,
             content: None,
+            text_overflow: TextOverflow::Clip,
         }
     }
 }
@@ -767,6 +928,10 @@ pub struct Stylesheet {
     pub(crate) rules: Vec<parser::Rule>,
     /// The `@media` blocks of the sheet; rules refer to them by index.
     pub(crate) media: Vec<parser::MediaBlock>,
+    /// The `@layer`s of the sheet in order of first appearance; rules refer to them by index.
+    pub(crate) layers: Vec<parser::LayerNode>,
+    /// Layer occurrences in source order (they establish the layer order).
+    pub(crate) layer_events: Vec<parser::LayerEvent>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -776,6 +941,8 @@ impl Default for Stylesheet {
             origin: Origin::Author,
             rules: Vec::new(),
             media: Vec::new(),
+            layers: Vec::new(),
+            layer_events: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -836,11 +1003,13 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 /// consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let (rules, media) = parser::parse_rules(source, &mut diagnostics);
+    let parsed = parser::parse_rules(source, &mut diagnostics);
     Stylesheet {
         origin,
-        rules,
-        media,
+        rules: parsed.rules,
+        media: parsed.media,
+        layers: parsed.layers,
+        layer_events: parsed.layer_events,
         diagnostics,
     }
 }

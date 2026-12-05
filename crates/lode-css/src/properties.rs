@@ -7,14 +7,16 @@ use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
 use crate::gradient::{SpecGradient, parse_background_image, parse_gradient_call};
 use crate::tokenizer::Token;
+use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
-    TextDecorationLine, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FontStyle, GenericFamily,
+    JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS, Overflow,
+    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
+    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -99,9 +101,19 @@ pub(crate) enum Prop {
     BackgroundImage,
     VerticalAlign,
     Content,
+    FlexDirection,
+    FlexGrow,
+    FlexShrink,
+    FlexBasis,
+    JustifyContent,
+    AlignItems,
+    AlignSelf,
+    Transform,
+    TransformOrigin,
+    TextOverflow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Content as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -228,6 +240,7 @@ pub(crate) enum Value {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
+    TextOverflow(TextOverflow),
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
     Opacity(f32),
@@ -240,6 +253,15 @@ pub(crate) enum Value {
     BoxShadow(Vec<ShadowSpec>),
     WordBreak(WordBreak),
     OverflowWrap(OverflowWrap),
+    FlexDirection(FlexDirection),
+    /// `flex-grow` / `flex-shrink`: finite and >= 0.
+    Number(f32),
+    /// `flex-basis`: `None` is `content`.
+    FlexBasis(Option<Lpa>),
+    JustifyContent(JustifyContent),
+    AlignItems(AlignItems),
+    /// `align-self`: `None` is `auto`.
+    AlignSelf(Option<AlignItems>),
     /// `background-image` layers, top-most first.
     BackgroundImage(Vec<SpecGradient>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
@@ -247,6 +269,10 @@ pub(crate) enum Value {
     /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
     /// [`MAX_CONTENT_BYTES`]).
     Content(Option<Arc<str>>),
+    /// `transform`: empty for `none`.
+    Transform(Vec<SpecFn>),
+    /// `transform-origin` (x, y).
+    TransformOrigin(Lp, Lp),
 }
 
 /// One specified `box-shadow` layer.
@@ -326,6 +352,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
+        "text-overflow" => vec![Prop::TextOverflow],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -392,6 +419,15 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
+        "flex-direction" => vec![Prop::FlexDirection],
+        "flex-flow" => vec![Prop::FlexDirection],
+        "flex-grow" => vec![Prop::FlexGrow],
+        "flex-shrink" => vec![Prop::FlexShrink],
+        "flex-basis" => vec![Prop::FlexBasis],
+        "flex" => vec![Prop::FlexGrow, Prop::FlexShrink, Prop::FlexBasis],
+        "justify-content" => vec![Prop::JustifyContent],
+        "align-items" => vec![Prop::AlignItems],
+        "align-self" => vec![Prop::AlignSelf],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
         "list-style-type" => vec![Prop::ListStyleType],
@@ -401,6 +437,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "opacity" => vec![Prop::Opacity],
+        "transform" => vec![Prop::Transform],
+        "transform-origin" => vec![Prop::TransformOrigin],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1072,6 +1110,92 @@ fn classify_named(name: &str) -> Option<GenericFamily> {
 
 /// `max-width` / `max-height`: `none` (stored as `Auto`, meaning no limit), a length, a
 /// percentage or a `calc()`; `auto` itself is invalid.
+fn flex_direction_kw(k: &str) -> Option<FlexDirection> {
+    Some(match k {
+        "row" => FlexDirection::Row,
+        "row-reverse" => FlexDirection::RowReverse,
+        "column" => FlexDirection::Column,
+        "column-reverse" => FlexDirection::ColumnReverse,
+        _ => return None,
+    })
+}
+
+/// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
+fn flex_factor(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Number { value, .. } if *value >= 0.0 => Some((*value as f32).min(1e9)),
+        _ => None,
+    }
+}
+
+/// `align-items` / `align-self` keyword (`first baseline` is `baseline`).
+fn align_keyword(toks: &[Token]) -> Option<AlignItems> {
+    let k: Vec<String> = toks.iter().map(kw).collect::<Option<_>>()?;
+    let k: Vec<&str> = k.iter().map(String::as_str).collect();
+    Some(match k.as_slice() {
+        ["normal"] | ["stretch"] => AlignItems::Stretch,
+        ["flex-start"] => AlignItems::FlexStart,
+        ["flex-end"] => AlignItems::FlexEnd,
+        ["center"] => AlignItems::Center,
+        ["baseline"] | ["first", "baseline"] => AlignItems::Baseline,
+        ["start"] => AlignItems::Start,
+        ["end"] => AlignItems::End,
+        _ => return None,
+    })
+}
+
+/// `flex-basis`: `auto`, `content` (`None`), or a non-negative length-percentage.
+fn parse_flex_basis(toks: &[Token]) -> Option<Option<Lpa>> {
+    if let [t] = toks {
+        match kw(t).as_deref() {
+            Some("content") => return Some(None),
+            Some("auto") => return Some(Some(Lpa::Auto)),
+            _ => {}
+        }
+    }
+    Some(Some(parse_lpa(toks, false)?))
+}
+
+/// The `flex` shorthand: `none | [ <grow> <shrink>? || <basis> ]`. An omitted grow or shrink
+/// is 1, an omitted basis `0%`.
+fn parse_flex(toks: &[Token]) -> Option<(f32, f32, Option<Lpa>)> {
+    if let [t] = toks {
+        match kw(t).as_deref() {
+            Some("none") => return Some((0.0, 0.0, Some(Lpa::Auto))),
+            Some("auto") => return Some((1.0, 1.0, Some(Lpa::Auto))),
+            _ => {}
+        }
+    }
+    let parts = components(toks)?;
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let (mut grow, mut shrink, mut basis) = (None, None, None);
+    let mut prev_grow = false;
+    for p in parts {
+        let is_number = matches!(p, [Token::Number { .. }]);
+        if is_number && grow.is_none() {
+            grow = Some(flex_factor(&p[0])?);
+            prev_grow = true;
+            continue;
+        }
+        if is_number && shrink.is_none() && prev_grow {
+            shrink = Some(flex_factor(&p[0])?);
+        } else if basis.is_none() {
+            // A number here can only be a unitless `0` basis (rejected by `parse_lpa` otherwise).
+            basis = Some(parse_flex_basis(p)?);
+        } else {
+            return None;
+        }
+        prev_grow = false;
+    }
+    Some((
+        grow.unwrap_or(1.0),
+        shrink.unwrap_or(1.0),
+        basis.unwrap_or(Some(Lpa::Percent(0.0))),
+    ))
+}
+
 fn parse_max(toks: &[Token]) -> Option<Lpa> {
     if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
@@ -1218,13 +1342,11 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
-/// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
+/// (same as `hidden` outside tables) and `outline-style: auto`.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     (
         "display",
         &[
-            "flex",
-            "inline-flex",
             "grid",
             "inline-grid",
             "table",
@@ -1314,12 +1436,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
-                "block" | "flex" | "grid" | "table" | "table-row" | "table-cell"
-                | "table-row-group" | "table-header-group" | "table-footer-group"
-                | "table-column" | "table-column-group" | "table-caption" | "flow-root" => {
-                    Display::Block
-                }
-                "inline" | "inline-flex" | "inline-grid" | "inline-table" => Display::Inline,
+                "block" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
+                | "table-header-group" | "table-footer-group" | "table-column"
+                | "table-column-group" | "table-caption" | "flow-root" => Display::Block,
+                "flex" => Display::Flex,
+                "inline-flex" => Display::InlineFlex,
+                "inline" | "inline-grid" | "inline-table" => Display::Inline,
                 "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
@@ -1533,6 +1655,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
         }
+        "transform" => spec(
+            out,
+            Prop::Transform,
+            Value::Transform(parse_transform(toks)?),
+        ),
+        "transform-origin" => {
+            let (x, y) = parse_transform_origin(toks)?;
+            spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
+        }
         "box-shadow" => spec(
             out,
             Prop::BoxShadow,
@@ -1664,6 +1795,78 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, p, Value::Overflow(overflow_keyword(t)?));
         }
         "content" => spec(out, Prop::Content, Value::Content(parse_content(toks)?)),
+        "flex-direction" => {
+            let d = flex_direction_kw(kw(one()?)?.as_str())?;
+            spec(out, Prop::FlexDirection, Value::FlexDirection(d));
+        }
+        "flex-flow" => {
+            // `<flex-direction> || <flex-wrap>`; only `nowrap` is supported as a wrap value.
+            let parts = components(toks)?;
+            let (mut dir, mut wrap) = (None, false);
+            for p in &parts {
+                let [t] = p else { return None };
+                let k = kw(t)?;
+                if k == "nowrap" && !wrap {
+                    wrap = true;
+                } else if dir.is_none() {
+                    dir = Some(flex_direction_kw(&k)?);
+                } else {
+                    return None;
+                }
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            let d = dir.unwrap_or(FlexDirection::Row);
+            spec(out, Prop::FlexDirection, Value::FlexDirection(d));
+        }
+        "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),
+        "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(one()?)?)),
+        "flex-basis" => spec(
+            out,
+            Prop::FlexBasis,
+            Value::FlexBasis(parse_flex_basis(toks)?),
+        ),
+        "flex" => {
+            let (grow, shrink, basis) = parse_flex(toks)?;
+            spec(out, Prop::FlexGrow, Value::Number(grow));
+            spec(out, Prop::FlexShrink, Value::Number(shrink));
+            spec(out, Prop::FlexBasis, Value::FlexBasis(basis));
+        }
+        "justify-content" => {
+            let j = match kw(one()?)?.as_str() {
+                "normal" | "flex-start" => JustifyContent::FlexStart,
+                "flex-end" => JustifyContent::FlexEnd,
+                "center" => JustifyContent::Center,
+                "space-between" => JustifyContent::SpaceBetween,
+                "space-around" => JustifyContent::SpaceAround,
+                "space-evenly" => JustifyContent::SpaceEvenly,
+                "start" => JustifyContent::Start,
+                "end" => JustifyContent::End,
+                _ => return None,
+            };
+            spec(out, Prop::JustifyContent, Value::JustifyContent(j));
+        }
+        "align-items" => {
+            let a = align_keyword(toks)?;
+            spec(out, Prop::AlignItems, Value::AlignItems(a));
+        }
+        "align-self" => {
+            let a = match toks {
+                [t] if kw(t).as_deref() == Some("auto") => None,
+                _ => Some(align_keyword(toks)?),
+            };
+            spec(out, Prop::AlignSelf, Value::AlignSelf(a));
+        }
+        "text-overflow" => {
+            // Two values and `<string>` are unsupported, so they are invalid.
+            let v = match kw(one()?)?.as_str() {
+                "clip" => TextOverflow::Clip,
+                "ellipsis" => TextOverflow::Ellipsis,
+                _ => return None,
+            };
+            spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
         _ => return None,
     }
     Some(())

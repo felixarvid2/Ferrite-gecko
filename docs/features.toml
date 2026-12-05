@@ -131,8 +131,9 @@ demo = "variables"
 
 [[category.feature]]
 name = "Units: `ch`, `ex`"
-status = "partial"
-note = "Computed as 0.5em (the CSS fallback)"
+status = "supported"
+note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
+demo = "layout"
 
 [[category.feature]]
 name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
@@ -147,10 +148,16 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, sticky) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, sticky) are false"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@layer`, `@container`"
+name = "`@layer`"
+status = "supported"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+demo = "layout"
+
+[[category.feature]]
+name = "`@font-face`, `@property`, `@container`"
 status = "unsupported"
 
 [[category]]
@@ -203,7 +210,8 @@ demo = "effects"
 [[category.feature]]
 name = "`position: absolute`, `fixed`"
 status = "partial"
-note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow; `fixed` scrolls with the page; no z-index; an inline element is not a containing block"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` scrolls with the page; an inline element is not a containing block"
+demo = "layout"
 
 [[category.feature]]
 name = "`position: sticky`"
@@ -213,13 +221,20 @@ note = "Computes to `static`"
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order. Not supported: z-index on flex/grid items, other stacking-context triggers (transform, filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `transform` also creates a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+demo = "layout"
 
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
 note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); not clipped to rounded corners"
 demo = "effects"
+
+[[category.feature]]
+name = "`text-overflow`: `clip`, `ellipsis`"
+status = "partial"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); no two-value syntax or `<string>`, no ellipsis decoration, left-to-right only"
+demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
@@ -232,8 +247,9 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 
 [[category.feature]]
 name = "Flexbox"
-status = "unsupported"
-note = "`display: flex` computes as `block`"
+status = "partial"
+note = "Single-line `display: flex | inline-flex` with `flex-direction`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, auto margins, min/max clamping and `min-width: auto`; no `flex-wrap`, `order`, `gap` or `align-content`"
+demo = "layout"
 
 [[category.feature]]
 name = "Grid"
@@ -326,6 +342,12 @@ status = "supported"
 demo = "effects"
 
 [[category.feature]]
+name = "2D transforms (`transform`, `transform-origin`)"
+status = "supported"
+note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, upscaled content is resampled"
+demo = "layout"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"
@@ -386,7 +408,12 @@ status = "planned"
 note = "Phase 6"
 
 [[category.feature]]
-name = "Mouse and keyboard input, hit testing, links"
+name = "Hit testing"
+status = "partial"
+note = "View::hit_test: topmost element by paint order, clips, visibility, scroll, border-radius and 2D transforms; no pointer-events or opacity:0 subtrees"
+
+[[category.feature]]
+name = "Mouse and keyboard input, event dispatch, links"
 status = "planned"
 note = "Phase 6"
 

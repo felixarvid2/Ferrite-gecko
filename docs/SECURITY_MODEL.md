@@ -55,6 +55,10 @@ In place or being built:
   (1000), a stack of template insertion modes bounded by the open-element stack, non-recursive CSS
   block parsing, and iterative DOM traversal. **Implemented**
 - Bounded style and layout:
+  - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
+    `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
+    nested flex containers cannot make layout exponential. The freeze loop runs at most once per
+    item, and `flex-grow` / `flex-shrink` are clamped to 1e9.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
@@ -75,12 +79,22 @@ In place or being built:
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
+  - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the
+    sheets of one origin, per document (rules of layers past the cap are dropped with a
+    diagnostic); 4096 `@layer` rules (statements and blocks) per sheet; layer names up to 256 bytes
+    per component. Layer ranking is linear in the number of layers (iterative post-order walk).
   - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
     bounded only by the layout depth cap); a layered box records the `overflow` clips between it
     and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
     integers clamp).
+  - Hit testing: the hit map holds one target per box, inline fragment and text fragment (bounded by
+    the layout tree) plus the clip pairs of the display list; a query is `O(log n + k + c)`.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
     with a 2^27-pixel layer budget.
+  - `transform`: at most 32 functions per value (more makes the declaration invalid); a transform
+    group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
+    against the layer depth and pixel budget; matrices that are not finite, not invertible or have
+    entries beyond 1e7 (translation 1e9) paint nothing for the box.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
@@ -134,6 +148,14 @@ In place or being built:
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
   and results are clamped finite.
+
+- Layout stack use: block layout recurses once per nesting level, so the frames of the recursive
+  path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`) are kept
+  small by moving the large parts into `#[inline(never)]` helpers and plain loops. Measured in a
+  debug build at `MAX_DEPTH` nesting (minimum thread stack): nested inline-blocks about 1.0 MiB
+  (was 1.9), nested flex containers about 1.1 MiB (was 1.8), nested blocks about 0.7 MiB (was
+  1.2). `maximum_nesting_fits_in_a_two_mib_stack` and the other deep-nesting tests lay out on a
+  2 MiB thread; do not grow these frames without re-measuring.
 
 Known limits of these controls:
 

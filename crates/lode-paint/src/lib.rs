@@ -12,14 +12,22 @@
 //! layer applies to that layer's content. Display-list building also drops items wholly
 //! outside the open clips.
 //!
+//! Transforms: a box with a 2D `transform` is wrapped in `PushTransform`/`PopTransform`. The
+//! rasterizer paints the group untransformed into an offscreen surface (so text, clips and
+//! nested groups work unchanged) and composites it with the matrix; clips of ancestors apply
+//! to the composited result. The group counts as a stacking context: it paints as one unit at
+//! the box's place in tree order. See [`transform`] for the matrix maths and its limits.
+//!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
 //! `fixed`) are children of their containing block in the layout tree, so they paint after that
 //! block's own content and in-flow children.
 
 mod gradient;
+pub mod transform;
 
 pub use gradient::ColorStop;
+pub use transform::Matrix;
 
 use std::collections::HashMap;
 
@@ -285,6 +293,23 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushLayer`]. An unmatched pop is ignored and
     /// layers still open at the end of the list are closed there.
     PopLayer,
+    /// Starts a 2D transform group: everything painted until the matching
+    /// [`DisplayItem::PopTransform`] (its items are in the untransformed coordinates of the
+    /// box, in document px) is painted into an offscreen surface and composited through
+    /// `matrix` (`[a, b, c, d, e, f]` as in CSS `matrix()`, document px to document px, the
+    /// `transform-origin` already folded in; always finite and invertible in lists built by
+    /// [`build_display_list`]). `bounds` covers everything the group paints, untransformed.
+    /// Clips opened before the group apply to the transformed result, not to the group's own
+    /// items (which have clips of their own). Groups nest and compose; a group that would
+    /// need more than [`MAX_TRANSFORM_PIXELS`] pixels, or nests deeper than
+    /// [`MAX_LAYER_DEPTH`] with other offscreen groups, paints nothing.
+    PushTransform {
+        bounds: Rect,
+        matrix: [f32; 6],
+    },
+    /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
+    /// stack, and lists built by [`build_display_list`] nest them properly).
+    PopTransform,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -411,9 +436,47 @@ struct ListBuilder {
     /// Open clips: index of the `PushClip` item and the intersection of all open clips so far
     /// (a zero-area extent when nothing can be visible).
     clips: Vec<(usize, Extent)>,
+    /// Hit regions and clips for [`HitMap`], recorded only when `record_hits` is set.
+    record_hits: bool,
+    hits: Vec<DisplayItem>,
+    hit_owners: Vec<Option<lode_dom::NodeId>>,
+    /// The clips of the scope outside each open transform group (innermost last): items inside
+    /// a group are in its own untransformed space, so they are not tested against them.
+    saved_clips: Vec<Vec<(usize, Extent)>>,
+    /// The open transform groups in the hit list (innermost last): the index of the group's
+    /// `PushTransform` there and the extent of its hit targets so far, in its local space.
+    hit_open: Vec<(usize, Option<Extent>)>,
 }
 
 impl ListBuilder {
+    /// Records the area `rect` (rounded by `radii`) of `node` as a hit target at the current
+    /// paint position. Empty and non-finite areas are skipped.
+    fn hit_region(&mut self, rect: Rect, radii: CornerRadii, node: lode_dom::NodeId) {
+        if !self.record_hits
+            || !(rect.width > 0.0 && rect.height > 0.0)
+            || Extent::of_rect(rect).is_none()
+        {
+            return;
+        }
+        let color = Color::TRANSPARENT;
+        if let (Some(e), Some(top)) = (Extent::of_rect(rect), self.hit_open.last_mut()) {
+            top.1 = Some(top.1.map_or(e, |t| t.union(e)));
+        }
+        self.hits.push(if radii.is_zero() {
+            DisplayItem::SolidRect { rect, color }
+        } else {
+            DisplayItem::RoundedRect { rect, color, radii }
+        });
+        self.hit_owners.push(Some(node));
+    }
+
+    fn hit_clip(&mut self, item: DisplayItem) {
+        if self.record_hits {
+            self.hits.push(item);
+            self.hit_owners.push(None);
+        }
+    }
+
     /// Adds an item. Items wholly outside the open clips are dropped, and the extent that
     /// grows the open layers is limited to the clip.
     fn push(&mut self, item: DisplayItem, extent: Option<Extent>) {
@@ -445,6 +508,7 @@ impl ListBuilder {
         };
         self.clips.push((self.items.len(), eff.unwrap_or(empty)));
         self.items.push(DisplayItem::PushClip { rect });
+        self.hit_clip(DisplayItem::PushClip { rect });
     }
 
     /// Closes the innermost clip; one that contains nothing is removed.
@@ -452,6 +516,7 @@ impl ListBuilder {
         let Some((idx, _)) = self.clips.pop() else {
             return;
         };
+        self.hit_clip(DisplayItem::PopClip);
         if self.items.len() == idx + 1 {
             self.items.truncate(idx);
         } else {
@@ -467,20 +532,114 @@ impl ListBuilder {
         });
     }
 
-    /// Closes the innermost layer; a layer that painted nothing is removed.
-    fn pop_layer(&mut self) {
+    fn push_transform(&mut self, matrix: [f32; 6]) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushTransform {
+                bounds: Rect::default(),
+                matrix,
+            });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushTransform {
+            bounds: Rect::default(),
+            matrix,
+        });
+    }
+
+    /// Removes a transform group from the hit list.
+    fn drop_hit_group(&mut self, group: Option<(usize, Option<Extent>)>) {
+        if let Some((start, _)) = group {
+            self.hits.truncate(start);
+            self.hit_owners.truncate(start);
+        }
+    }
+
+    /// Closes a transform group in the hit list: its bounds are the extent of its targets (so
+    /// `DisplayIndex` culls it like the display list's group), and it adds its transformed
+    /// extent to the enclosing hit group. A group without targets, or whose bounds cannot be
+    /// transformed, is removed.
+    fn close_hit_group(&mut self, group: Option<(usize, Option<Extent>)>, matrix: [f32; 6]) {
+        let Some((start, extent)) = group else {
+            return;
+        };
+        let matrix = transform::Matrix::from_f32(matrix);
+        let moved = extent.and_then(|e| {
+            let r = matrix.bounds_rect(e.rect())?;
+            Some((e.rect(), Extent::of_rect(r)?))
+        });
+        let Some((local, moved)) = moved else {
+            self.drop_hit_group(group);
+            return;
+        };
+        if let Some(DisplayItem::PushTransform { bounds, .. }) = self.hits.get_mut(start) {
+            *bounds = local;
+        }
+        self.hits.push(DisplayItem::PopTransform);
+        self.hit_owners.push(None);
+        if let Some(parent) = self.hit_open.last_mut() {
+            parent.1 = Some(parent.1.map_or(moved, |t| t.union(moved)));
+        }
+    }
+
+    /// Closes the innermost layer or transform group; one that painted nothing (or, for a
+    /// transform, whose transformed extent is wholly outside the open clips) is removed.
+    fn pop_group(&mut self) {
         let Some((idx, extent)) = self.open.pop() else {
             return;
         };
+        let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        // The hit group, if any: where it starts and the extent of its targets.
+        let mut hit_group = None;
+        if transform {
+            self.clips = self.saved_clips.pop().unwrap_or_default();
+            if self.record_hits {
+                hit_group = self.hit_open.pop();
+            }
+        }
         let Some(e) = extent else {
             self.items.truncate(idx);
+            self.drop_hit_group(hit_group);
             return;
         };
-        if let Some(DisplayItem::PushLayer { bounds, .. }) = self.items.get_mut(idx) {
-            *bounds = e.rect();
-        }
-        self.items.push(DisplayItem::PopLayer);
-        if let Some(parent) = self.open.last_mut() {
+        // The extent the group adds to the parent scope.
+        let matrix = match self.items.get_mut(idx) {
+            Some(DisplayItem::PushLayer { bounds, .. }) => {
+                *bounds = e.rect();
+                None
+            }
+            Some(DisplayItem::PushTransform { bounds, matrix }) => {
+                *bounds = e.rect();
+                Some(*matrix)
+            }
+            _ => return,
+        };
+        let outer = match matrix {
+            None => {
+                self.items.push(DisplayItem::PopLayer);
+                Some(e)
+            }
+            Some(matrix) => {
+                let moved = transform::Matrix::from_f32(matrix)
+                    .bounds_rect(e.rect())
+                    .and_then(Extent::of_rect);
+                let visible = match (moved, self.clips.last()) {
+                    (Some(m), Some(&(_, clip))) => m.intersect(clip),
+                    (m, _) => m,
+                };
+                if visible.is_some() {
+                    self.items.push(DisplayItem::PopTransform);
+                    self.close_hit_group(hit_group, matrix);
+                } else {
+                    self.items.truncate(idx);
+                    self.drop_hit_group(hit_group);
+                }
+                visible
+            }
+        };
+        if let (Some(e), Some(parent)) = (outer, self.open.last_mut()) {
             parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
         }
     }
@@ -505,20 +664,23 @@ enum Work<'a> {
     Context(&'a lode_layout::LayoutBox),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
-    Text(&'a lode_layout::TextFragment),
+    /// A text fragment and the rectangle of the line it sits on.
+    Text(&'a lode_layout::TextFragment, Rect),
     InlineBox(&'a lode_layout::InlineBoxFragment),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox),
     /// A box's outline, painted after its content (and outside its overflow clip).
     Outline(DisplayItem),
     PopLayer,
+    PopTransform,
     PopClip,
 }
 
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, or any box
-/// with `opacity < 1`.
+/// with `opacity < 1` or a `transform` other than `none` (CSS Transforms 1 §3).
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
+        || !b.style.transform.is_empty()
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
 }
 
@@ -620,12 +782,33 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
 /// Text decorations: underline and overline lines precede the fragment's text, line-through
 /// follows it. Inline opacity (`TextFragment::opacity`) is applied to the fragment's own
 /// colours rather than as a group.
+/// A box whose `transform` is not `none` is wrapped in `PushTransform`/`PopTransform` around
+/// everything it paints (inside its opacity layer); one whose matrix is not invertible, not
+/// finite or absurdly large paints nothing. Items inside a transform group are in the box's
+/// own coordinates and are tested only against clips opened inside the group; the group's
+/// transformed bounds are tested against the outer clips. Inline (non-replaced) elements are
+/// not transformable and ignore `transform`; `inline-block` boxes are.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
+    build_lists(tree, false).0
+}
+
+/// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
+pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true);
+    (list, hits.unwrap_or_default())
+}
+
+fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
         open: Vec::new(),
         clips: Vec::new(),
+        record_hits,
+        hits: Vec::new(),
+        hit_owners: Vec::new(),
+        saved_clips: Vec::new(),
+        hit_open: Vec::new(),
     };
     let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
     while let Some(work) = stack.pop() {
@@ -639,9 +822,25 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 if opacity <= 0.0 {
                     continue;
                 }
+                // A transform that is not invertible (or not finite) paints the box and
+                // everything inside it as nothing; the identity needs no group.
+                let matrix = if b.style.transform.is_empty() {
+                    None
+                } else {
+                    match transform::box_matrix(&b.style, b.dimensions.border_box()) {
+                        Some(m) => (!m.is_identity()).then_some(m),
+                        None => continue,
+                    }
+                };
                 if opacity < 1.0 {
                     out.push_layer(opacity);
                     stack.push(Work::PopLayer);
+                }
+                // The group wraps the whole stacking context: its own items, the negative and
+                // positive z layers and the in-flow content.
+                if let Some(m) = matrix {
+                    out.push_transform(m.to_f32());
+                    stack.push(Work::PopTransform);
                 }
                 paint_head(&mut out, &mut stack, b);
                 let mut entries = collect_entries(b);
@@ -690,7 +889,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                     None => {}
                 }
             }
-            Work::Text(f) => push_fragment(&mut out, f),
+            Work::Text(f, line) => {
+                if f.visible && f.width > 0.0 {
+                    let rect = Rect {
+                        x: f.origin.x,
+                        y: line.y,
+                        width: f.width,
+                        height: line.height,
+                    };
+                    out.hit_region(rect, CornerRadii::ZERO, f.node);
+                }
+                push_fragment(&mut out, f);
+            }
             Work::InlineBox(f) => push_inline_box(&mut out, f),
             Work::Outline(item) => {
                 let extent = match &item {
@@ -699,20 +909,25 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 };
                 out.push(item, extent);
             }
-            Work::PopLayer => out.pop_layer(),
+            Work::PopLayer | Work::PopTransform => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
     }
-    while !out.clips.is_empty() {
-        out.pop_clip();
+    loop {
+        while !out.clips.is_empty() {
+            out.pop_clip();
+        }
+        if out.open.is_empty() {
+            break;
+        }
+        out.pop_group();
     }
-    while !out.open.is_empty() {
-        out.pop_layer();
-    }
-    DisplayList {
+    let list = DisplayList {
         background: tree.canvas_background,
         items: out.items,
-    }
+    };
+    let hits = record_hits.then(|| HitMap::new(out.hits, out.hit_owners));
+    (list, hits)
 }
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
@@ -728,6 +943,9 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     } else {
         CornerRadii::ZERO
     };
+    if has_area && let Some(node) = b.node {
+        out.hit_region(rect, radii, node);
+    }
     if has_area {
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
@@ -851,7 +1069,7 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
                 stack.push(Work::InlineBox(b));
             }
-            stack.push(Work::Text(f));
+            stack.push(Work::Text(f, line.rect));
         }
         stack.extend(atomics.filter_map(flow));
         stack.extend(boxes.map(Work::InlineBox));
@@ -966,6 +1184,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
+    out.hit_region(rect, CornerRadii::ZERO, f.node);
     let background = fade(f.background_color, opacity);
     if !background.is_transparent() {
         out.push(
@@ -1469,6 +1688,13 @@ fn side_pattern(
 /// deeply nested opacity costs time linear in the list, not memory per level.
 pub const MAX_LAYER_DEPTH: usize = 32;
 
+/// Upper bound on the pixels of one offscreen surface of a transform group (about 128 MiB); a
+/// group that needs more (a huge untransformed area that is still visible after the
+/// transform, for example a page-sized box scaled down) paints nothing. The surface only
+/// covers the part of the group that can reach the visible region, so ordinary content stays
+/// far below it.
+pub const MAX_TRANSFORM_PIXELS: u64 = 1 << 25;
+
 /// Upper bound on the pixels of all live offscreen layers (about 512 MiB); a group that would
 /// exceed it is flattened like one nested too deeply.
 const MAX_LAYER_PIXELS: u64 = 1 << 27;
@@ -1648,6 +1874,20 @@ struct Surface {
     ox: i32,
     oy: i32,
     opacity: f32,
+    /// Set for the surface of a transform group.
+    composite: Option<Composite>,
+}
+
+/// How the surface of a transform group is composited onto the one below.
+struct Composite {
+    /// Surface device px (main-frame, untransformed) to main-frame device px.
+    matrix: transform::Matrix,
+    /// Whether the matrix maps pixels onto pixels, so no filtering is needed.
+    aligned: bool,
+    /// The clip that was open outside the group, applied to the composited result.
+    clip: Option<IRect>,
+    /// The visible region (document px) to restore when the group closes.
+    view: [f32; 4],
 }
 
 enum Group {
@@ -1753,11 +1993,131 @@ impl LayerStack {
                 ox: x0,
                 oy: y0,
                 opacity,
+                composite: None,
             });
             self.groups.push(Group::Layer);
         } else {
             self.groups.push(Group::Flat(self.flat));
             self.flat *= opacity;
+        }
+    }
+
+    fn skip(&mut self) -> Option<IRect> {
+        self.skipping += 1;
+        self.groups.push(Group::Skip);
+        None
+    }
+
+    /// Opens a transform group: allocates its untransformed surface (the group's bounds
+    /// limited to what can reach the visible region once transformed) and returns the
+    /// surface's device rectangle, or `None` when the group paints nothing (and opens a
+    /// skipping group). `view` is the visible region to restore on close.
+    #[allow(clippy::too_many_arguments)]
+    fn push_transform(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        matrix: [f32; 6],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+        view: [f32; 4],
+    ) -> Option<IRect> {
+        if self.skipping > 0 {
+            return self.skip();
+        }
+        let k = f64::from(scale);
+        let (sx, sy) = (f64::from(scroll.0), f64::from(scroll.1));
+        // Device px of the surface are `k * (doc - scroll)`, so the device matrix conjugates the
+        // document matrix with that mapping.
+        let device = transform::Matrix::scale(k, k)
+            .compose(transform::Matrix::translate(-sx, -sy))
+            .compose(transform::Matrix::from_f32(matrix))
+            .compose(transform::Matrix::translate(sx, sy))
+            .compose(transform::Matrix::scale(1.0 / k, 1.0 / k));
+        let Some(inverse) = device.invert() else {
+            return self.skip();
+        };
+        // What the group can paint onto: the surface below, inside the clip.
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        if px1 <= px0 || py1 <= py0 {
+            return self.skip();
+        }
+        // The part of the untransformed plane that lands there (a pixel of slack for filtering).
+        let (lx0, ly0, lx1, ly1) = inverse.bounds_of(
+            f64::from(px0),
+            f64::from(py0),
+            f64::from(px1),
+            f64::from(py1),
+        );
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite || ![lx0, ly0, lx1, ly1].iter().all(|v| v.is_finite()) {
+            return self.skip();
+        }
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        let dx = |v: f32| (f64::from(v) - sx) * k;
+        let dy = |v: f32| (f64::from(v) - sy) * k;
+        let rect = IRect {
+            x0: snap(dx(bounds.x).floor()).max(snap(lx0.floor() - 1.0)),
+            y0: snap(dy(bounds.y).floor()).max(snap(ly0.floor() - 1.0)),
+            x1: snap(dx(bounds.x + bounds.width).ceil()).min(snap(lx1.ceil() + 1.0)),
+            y1: snap(dy(bounds.y + bounds.height).ceil()).min(snap(ly1.ceil() + 1.0)),
+        };
+        if rect.is_empty() {
+            return self.skip();
+        }
+        let (w, h) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_TRANSFORM_PIXELS
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            return self.skip();
+        };
+        self.live_pixels += pixels;
+        let near = |v: f64| (v - v.round()).abs() < 1e-3;
+        let aligned = [device.a, device.b, device.c, device.d, device.e, device.f]
+            .iter()
+            .all(|v| near(*v));
+        self.surfaces.push(Surface {
+            pm,
+            ox: rect.x0,
+            oy: rect.y0,
+            opacity: 1.0,
+            composite: Some(Composite {
+                matrix: device,
+                aligned,
+                clip,
+                view,
+            }),
+        });
+        self.groups.push(Group::Layer);
+        Some(rect)
+    }
+
+    /// The visible region to go back to when the innermost group closes, if it is a transform
+    /// group that has a surface.
+    fn view_to_restore(&self) -> Option<[f32; 4]> {
+        match self.groups.last() {
+            Some(Group::Layer) => self
+                .surfaces
+                .last()
+                .and_then(|s| s.composite.as_ref().map(|c| c.view)),
+            _ => None,
         }
     }
 
@@ -1780,6 +2140,10 @@ impl LayerStack {
                         .live_pixels
                         .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
                     let (parent, pox, poy) = self.target(main);
+                    if let Some(c) = &layer.composite {
+                        composite_transformed(parent, (pox, poy), &layer, c);
+                        return true;
+                    }
                     let paint = tiny_skia::PixmapPaint {
                         opacity: layer.opacity,
                         blend_mode: tiny_skia::BlendMode::SourceOver,
@@ -1798,6 +2162,56 @@ impl LayerStack {
             }
         }
     }
+}
+
+/// Draws the surface of a transform group onto `parent` (whose origin is `origin` in main-frame
+/// device px) through the group's matrix, limited to the clip that was open outside the group.
+fn composite_transformed(parent: &mut Pixmap, origin: (i32, i32), layer: &Surface, c: &Composite) {
+    let m = c.matrix;
+    let ts = Transform::from_row(
+        m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32,
+    )
+    .post_translate(-(origin.0 as f32), -(origin.1 as f32));
+    let mask = match c.clip {
+        None => None,
+        Some(clip) => {
+            let Some(r) = tiny_skia::Rect::from_ltrb(
+                (clip.x0 - origin.0) as f32,
+                (clip.y0 - origin.1) as f32,
+                (clip.x1 - origin.0) as f32,
+                (clip.y1 - origin.1) as f32,
+            ) else {
+                return;
+            };
+            let Some(mut mask) = Mask::new(parent.width(), parent.height()) else {
+                return;
+            };
+            mask.fill_path(
+                &PathBuilder::from_rect(r),
+                FillRule::Winding,
+                false,
+                Transform::identity(),
+            );
+            Some(mask)
+        }
+    };
+    let paint = tiny_skia::PixmapPaint {
+        opacity: 1.0,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: if c.aligned {
+            tiny_skia::FilterQuality::Nearest
+        } else {
+            tiny_skia::FilterQuality::Bilinear
+        },
+    };
+    parent.draw_pixmap(
+        layer.ox,
+        layer.oy,
+        layer.pm.as_ref(),
+        &paint,
+        ts,
+        mask.as_ref(),
+    );
 }
 
 /// How to paint an item with device bounds `d` under an optional clip.
@@ -2302,6 +2716,194 @@ fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
     !(a1 < v0 || a0 > v1)
 }
 
+/// The area of the topmost hit target at a point; see [`HitMap::hit`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct HitRegion {
+    /// The element the area belongs to, or the text node of a text fragment (its parent element
+    /// is the target).
+    pub node: lode_dom::NodeId,
+    /// The area: a box's border box, an inline element's fragment, or the line slice of a text
+    /// fragment. In document px, except inside a transformed element, where it is in that
+    /// element's local (untransformed) coordinates: the query point is mapped through the inverse
+    /// of the transforms before it is compared with it, so `point - rect.origin` is the position
+    /// within the box as the element itself sees it.
+    pub rect: Rect,
+    /// The queried point in the same space as `rect` (the document point outside transforms).
+    pub point: Point,
+}
+
+/// Hit targets in paint order, for [`HitMap::hit`].
+///
+/// Built together with the display list by [`build_display_list_with_hits`]: every visible box
+/// contributes its border box (rounded by `border-radius`), every inline element fragment and
+/// every visible text fragment (the fragment's width by its line box's height) contributes its
+/// area, in the order the display list paints them, between the same `PushClip`/`PopClip` pairs.
+/// Box shadows, outlines, list markers and `visibility: hidden` content are not targets; neither
+/// is anything inside an `opacity: 0` subtree (the display list drops it). A query uses a
+/// [`DisplayIndex`] over the targets, so it costs `O(log n + k + c)` for `k` targets on the
+/// point's horizontal line and `c` clips. The map holds one target per box or fragment, so it
+/// is bounded by the layout tree.
+///
+/// Transforms: a `transform` group is recorded as `PushTransform`/`PopTransform` (bounds: the
+/// extent of its targets in local space) and dropped whenever the display list drops it. A query
+/// maps the point through the inverse matrix on entering a group, so its targets and the clips
+/// inside it are tested in local coordinates, while clips opened outside it are tested against the
+/// outer point. A group whose matrix is not invertible is not hittable.
+#[derive(Clone, Debug)]
+pub struct HitMap {
+    list: DisplayList,
+    owners: Vec<Option<lode_dom::NodeId>>,
+    index: DisplayIndex,
+}
+
+impl Default for HitMap {
+    fn default() -> HitMap {
+        HitMap::new(Vec::new(), Vec::new())
+    }
+}
+
+impl HitMap {
+    fn new(items: Vec<DisplayItem>, owners: Vec<Option<lode_dom::NodeId>>) -> HitMap {
+        let list = DisplayList {
+            background: Color::TRANSPARENT,
+            items,
+        };
+        let index = DisplayIndex::build(&list);
+        HitMap {
+            list,
+            owners,
+            index,
+        }
+    }
+
+    /// The topmost target at the document point `(x, y)` (the last one painted that contains it
+    /// and lies inside every clip around it), if any. Edges are half-open: the top and left edge
+    /// belong to a box, the bottom and right edge do not. A rounded corner excludes the points
+    /// outside its ellipse. Clips are rectangular, as when painting.
+    pub fn hit(&self, x: f32, y: f32) -> Option<HitRegion> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let q = self.index.query(y, y);
+        let mut found = None;
+        // Query points, innermost last: the document point, then one per open transform group
+        // (`None` for a group that cannot be hit).
+        let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
+        // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
+        let (mut depth, mut out) = (0usize, 0usize);
+        for &i in &q.items {
+            let i = i as usize;
+            let point = points.last().copied().flatten();
+            match &self.list.items[i] {
+                DisplayItem::PushClip { rect } => {
+                    if out > 0 || !point.is_some_and(|(px, py)| rect_contains(*rect, px, py)) {
+                        out += 1;
+                    } else {
+                        depth += 1;
+                    }
+                }
+                DisplayItem::PopClip => {
+                    if out > 0 {
+                        out -= 1;
+                    } else {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+                DisplayItem::PushTransform { matrix, .. } => {
+                    let local = point.filter(|_| out == 0).and_then(|(px, py)| {
+                        let inv = Matrix::from_f32(*matrix).invert()?;
+                        let (lx, ly) = inv.apply(f64::from(px), f64::from(py));
+                        let (lx, ly) = (lx as f32, ly as f32);
+                        (lx.is_finite() && ly.is_finite()).then_some((lx, ly))
+                    });
+                    points.push(local);
+                }
+                DisplayItem::PopTransform => {
+                    if points.len() > 1 {
+                        points.pop();
+                    }
+                }
+                DisplayItem::SolidRect { rect, .. } => {
+                    if let Some((px, py)) = point.filter(|_| out == 0)
+                        && rect_contains(*rect, px, py)
+                    {
+                        found = self.owners[i].map(|node| HitRegion {
+                            node,
+                            rect: *rect,
+                            point: Point { x: px, y: py },
+                        });
+                    }
+                }
+                DisplayItem::RoundedRect { rect, radii, .. } => {
+                    if let Some((px, py)) = point.filter(|_| out == 0)
+                        && rect_contains(*rect, px, py)
+                        && in_rounded(*rect, radii, px, py)
+                    {
+                        found = self.owners[i].map(|node| HitRegion {
+                            node,
+                            rect: *rect,
+                            point: Point { x: px, y: py },
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+/// Whether `(x, y)` is inside `r` (left and top edges inclusive, right and bottom exclusive).
+fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
+/// Whether a point already inside the rectangle `r` is also inside its rounded corners.
+fn in_rounded(r: Rect, radii: &CornerRadii, x: f32, y: f32) -> bool {
+    let (right, bottom) = (r.x + r.width, r.y + r.height);
+    // Each corner: its radii, the centre of its ellipse, and whether the point lies in the
+    // corner square (the only place a corner can cut away).
+    let corners = [
+        (
+            radii.top_left,
+            r.x + radii.top_left.x,
+            r.y + radii.top_left.y,
+            false,
+            false,
+        ),
+        (
+            radii.top_right,
+            right - radii.top_right.x,
+            r.y + radii.top_right.y,
+            true,
+            false,
+        ),
+        (
+            radii.bottom_right,
+            right - radii.bottom_right.x,
+            bottom - radii.bottom_right.y,
+            true,
+            true,
+        ),
+        (
+            radii.bottom_left,
+            r.x + radii.bottom_left.x,
+            bottom - radii.bottom_left.y,
+            false,
+            true,
+        ),
+    ];
+    corners.iter().all(|&(rad, cx, cy, east, south)| {
+        let in_square =
+            (if east { x > cx } else { x < cx }) && (if south { y > cy } else { y < cy });
+        if !in_square || rad.x <= 0.0 || rad.y <= 0.0 {
+            return true;
+        }
+        let (dx, dy) = ((x - cx) / rad.x, (y - cy) / rad.y);
+        dx * dx + dy * dy <= 1.0
+    })
+}
+
 /// Vertical spatial index over a [`DisplayList`], built once per list with [`DisplayIndex::build`]
 /// and used by [`rasterize_viewport_indexed`] so that a frame only visits the leaf items whose
 /// vertical extent can reach the viewport.
@@ -2343,6 +2945,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
     match item {
         DisplayItem::PushLayer { .. }
         | DisplayItem::PopLayer
+        | DisplayItem::PushTransform { .. }
+        | DisplayItem::PopTransform
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -2369,14 +2973,75 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
     }
 }
 
+/// An outermost transform group of a list: the items `start..=end` and the vertical extent of
+/// the group's bounds after the transform (NaN when unknown, which makes its items always
+/// visited).
+struct TransformGroup {
+    start: usize,
+    end: usize,
+    top: f32,
+    bottom: f32,
+}
+
+fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
+    let mut out = Vec::new();
+    let (mut depth, mut start, mut extent) = (0usize, 0usize, (f32::NAN, f32::NAN));
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            DisplayItem::PushTransform { bounds, matrix } => {
+                if depth == 0 {
+                    start = i;
+                    extent = match Matrix::from_f32(*matrix).bounds_rect(*bounds) {
+                        Some(r) => (r.y, r.y + r.height),
+                        None => (f32::NAN, f32::NAN),
+                    };
+                }
+                depth += 1;
+            }
+            DisplayItem::PopTransform if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(TransformGroup {
+                        start,
+                        end: i,
+                        top: extent.0,
+                        bottom: extent.1,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth > 0 {
+        out.push(TransformGroup {
+            start,
+            end: items.len(),
+            top: f32::NAN,
+            bottom: f32::NAN,
+        });
+    }
+    out
+}
+
 impl DisplayIndex {
     /// Builds the index in `O(n log n)` time and `O(n)` memory.
     pub fn build(list: &DisplayList) -> DisplayIndex {
         let mut always = Vec::new();
         let mut entries: Vec<(f32, f32, u32)> = Vec::new();
+        let groups = transform_groups(&list.items);
+        let mut group = 0;
         for (i, item) in list.items.iter().enumerate() {
+            while groups.get(group).is_some_and(|g| g.end < i) {
+                group += 1;
+            }
+            // Inside a transform group the items are in untransformed coordinates: they are
+            // visited whenever the group's transformed extent reaches the viewport.
+            let extent = match groups.get(group) {
+                Some(g) if g.start <= i => vertical_extent(item).map(|_| (g.top, g.bottom)),
+                _ => vertical_extent(item),
+            };
             let i = i as u32;
-            match vertical_extent(item) {
+            match extent {
                 Some((t, b)) if !t.is_nan() && !b.is_nan() => entries.push((t, b, i)),
                 _ => always.push(i),
             }
@@ -2546,17 +3211,20 @@ fn rasterize_inner(
     let sy = if scroll.y.is_finite() { scroll.y } else { 0.0 };
     let ts = Transform::from_scale(scale, scale).pre_translate(-sx, -sy);
     // Visible region in document CSS px.
-    let (vx0, vy0) = (sx, sy);
-    let (vx1, vy1) = (
+    let (mut vx0, mut vy0) = (sx, sy);
+    let (mut vx1, mut vy1) = (
         sx + pm.width() as f32 / scale,
         sy + pm.height() as f32 / scale,
     );
+    // Visible region of the main frame, used to query the index (inside a transform group the
+    // region is that of the group's own surface).
+    let (qy0, qy1) = (vy0, vy1);
     let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
     let base_ts = ts;
     let mut layers = LayerStack::default();
     let mut clips = ClipStack::default();
 
-    let visible = index.map(|ix| ix.query(vy0, vy1).items);
+    let visible = index.map(|ix| ix.query(qy0, qy1).items);
     let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
         Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
         None => Box::new(list.items.iter()),
@@ -2568,9 +3236,28 @@ fn rasterize_inner(
                 layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
                 continue;
             }
-            DisplayItem::PopLayer => {
+            DisplayItem::PopLayer | DisplayItem::PopTransform => {
+                let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
                 clips.close_to(layers.surfaces.len());
+                if let Some([x0, y0, x1, y1]) = restore {
+                    (vx0, vy0, vx1, vy1) = (x0, y0, x1, y1);
+                }
+                continue;
+            }
+            DisplayItem::PushTransform { bounds, matrix } => {
+                let clip = clips.current(layers.surfaces.len());
+                let view = [vx0, vy0, vx1, vy1];
+                if let Some(r) =
+                    layers.push_transform(&pm, *bounds, *matrix, scale, (sx, sy), clip, view)
+                {
+                    // Inside the group, document px map to the surface unchanged: only what
+                    // lands on the surface can be seen.
+                    vx0 = r.x0 as f32 / scale + sx;
+                    vy0 = r.y0 as f32 / scale + sy;
+                    vx1 = r.x1 as f32 / scale + sx;
+                    vy1 = r.y1 as f32 / scale + sy;
+                }
                 continue;
             }
             DisplayItem::PushClip { rect } => {
@@ -2611,6 +3298,8 @@ fn rasterize_inner(
         match item {
             DisplayItem::PushLayer { .. }
             | DisplayItem::PopLayer
+            | DisplayItem::PushTransform { .. }
+            | DisplayItem::PopTransform
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -3091,6 +3780,8 @@ mod tests {
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
+                DisplayItem::PushTransform { .. } => "pushtransform".into(),
+                DisplayItem::PopTransform => "poptransform".into(),
             })
             .collect();
         assert_eq!(
@@ -5806,3 +6497,272 @@ mod stacking_tests;
 
 #[cfg(test)]
 mod shadow_tests;
+
+#[cfg(test)]
+mod hit_map_tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    /// Builds a map from `(item, owner)` pairs; node ids are taken from a scratch document.
+    fn map(entries: Vec<(DisplayItem, Option<usize>)>) -> (HitMap, Vec<lode_dom::NodeId>) {
+        let mut doc = lode_dom::Document::new();
+        let ids: Vec<_> = (0..4)
+            .map(|_| doc.create_element("div", Vec::new()))
+            .collect();
+        let items = entries.iter().map(|e| e.0.clone()).collect();
+        let owners = entries.iter().map(|e| e.1.map(|i| ids[i])).collect();
+        (HitMap::new(items, owners), ids)
+    }
+
+    fn solid(r: Rect) -> DisplayItem {
+        DisplayItem::SolidRect {
+            rect: r,
+            color: Color::TRANSPARENT,
+        }
+    }
+
+    #[test]
+    fn last_painted_wins_and_edges_are_half_open() {
+        let (m, ids) = map(vec![
+            (solid(rect(0.0, 0.0, 10.0, 10.0)), Some(0)),
+            (solid(rect(5.0, 5.0, 10.0, 10.0)), Some(1)),
+        ]);
+        assert_eq!(m.hit(2.0, 2.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(7.0, 7.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(15.0, 7.0), None);
+        assert_eq!(m.hit(f32::NAN, 7.0), None);
+        assert_eq!(m.hit(10.0, 2.0), None);
+    }
+
+    #[test]
+    fn nested_clips_hide_content_outside_any_of_them() {
+        let clip = |r| DisplayItem::PushClip { rect: r };
+        let (m, ids) = map(vec![
+            (clip(rect(0.0, 0.0, 10.0, 10.0)), None),
+            (clip(rect(5.0, 0.0, 10.0, 10.0)), None),
+            (solid(rect(0.0, 0.0, 100.0, 100.0)), Some(0)),
+            (DisplayItem::PopClip, None),
+            (DisplayItem::PopClip, None),
+            (solid(rect(0.0, 20.0, 100.0, 10.0)), Some(1)),
+        ]);
+        // Inside both clips; inside only the outer one; inside only the inner one.
+        assert_eq!(m.hit(7.0, 5.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(2.0, 5.0), None);
+        assert_eq!(m.hit(12.0, 5.0), None);
+        // Clips are closed again for later items.
+        assert_eq!(m.hit(2.0, 25.0).unwrap().node, ids[1]);
+    }
+
+    #[test]
+    fn rounded_corners_are_cut_away() {
+        let r = Radius { x: 10.0, y: 10.0 };
+        let radii = CornerRadii {
+            top_left: r,
+            top_right: r,
+            bottom_right: r,
+            bottom_left: r,
+        };
+        let (m, ids) = map(vec![(
+            DisplayItem::RoundedRect {
+                rect: rect(0.0, 0.0, 40.0, 40.0),
+                color: Color::TRANSPARENT,
+                radii,
+            },
+            Some(2),
+        )]);
+        assert_eq!(m.hit(20.0, 20.0).unwrap().node, ids[2]);
+        assert_eq!(m.hit(0.5, 0.5), None);
+        assert_eq!(m.hit(39.5, 0.5), None);
+        assert_eq!(m.hit(39.5, 39.5), None);
+        assert_eq!(m.hit(0.5, 39.5), None);
+        assert_eq!(m.hit(5.0, 5.0).unwrap().node, ids[2]);
+        assert_eq!(m.hit(20.0, 0.5).unwrap().node, ids[2]);
+    }
+
+    /// A transform group around `inner`, with bounds computed from `inner`'s extent (as the
+    /// builder does for its targets).
+    fn group(
+        m: Matrix,
+        bounds: Rect,
+        mut inner: Vec<(DisplayItem, Option<usize>)>,
+    ) -> Vec<(DisplayItem, Option<usize>)> {
+        let mut v = vec![(
+            DisplayItem::PushTransform {
+                bounds,
+                matrix: m.to_f32(),
+            },
+            None,
+        )];
+        v.append(&mut inner);
+        v.push((DisplayItem::PopTransform, None));
+        v
+    }
+
+    fn clip(r: Rect) -> (DisplayItem, Option<usize>) {
+        (DisplayItem::PushClip { rect: r }, None)
+    }
+
+    fn pop_clip() -> (DisplayItem, Option<usize>) {
+        (DisplayItem::PopClip, None)
+    }
+
+    #[test]
+    fn translate_moves_the_target() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let (m, ids) = map(group(
+            Matrix::translate(100.0, 50.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        assert_eq!(m.hit(2.0, 2.0), None);
+        let h = m.hit(102.0, 52.0).unwrap();
+        assert_eq!(h.node, ids[0]);
+        // The rectangle is reported in local coordinates.
+        assert_eq!(h.rect, b);
+        assert_eq!(m.hit(110.0, 52.0), None);
+        assert_eq!(m.hit(102.0, 60.0), None);
+    }
+
+    #[test]
+    fn rotate_45_hits_the_rotated_area_only() {
+        let b = rect(0.0, 0.0, 100.0, 100.0);
+        let rot = Matrix::translate(50.0, 50.0)
+            .compose(Matrix::rotate(45.0))
+            .compose(Matrix::translate(-50.0, -50.0));
+        let bounds = rot.bounds_rect(b).unwrap();
+        let (m, ids) = map(group(rot, b, vec![(solid(b), Some(0))]));
+        assert_eq!(bounds.y.round(), -21.0);
+        // The corner of the untransformed box is outside the diamond ...
+        assert_eq!(m.hit(2.0, 2.0), None);
+        assert_eq!(m.hit(98.0, 98.0), None);
+        // ... the centre and the tip, which the untransformed box does not contain, are inside.
+        assert_eq!(m.hit(50.0, 50.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(50.0, -15.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(115.0, 50.0).unwrap().node, ids[0]);
+        // The local rectangle is the untransformed one.
+        assert_eq!(m.hit(50.0, -15.0).unwrap().rect, b);
+    }
+
+    #[test]
+    fn scale_enlarges_the_target() {
+        let b = rect(10.0, 10.0, 10.0, 10.0);
+        let sc = Matrix::scale(3.0, 2.0);
+        let (m, ids) = map(group(sc, b, vec![(solid(b), Some(1))]));
+        // Local (10..20, 10..20) maps to (30..60, 20..40).
+        assert_eq!(m.hit(15.0, 15.0), None);
+        assert_eq!(m.hit(35.0, 25.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(59.0, 39.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(61.0, 39.0), None);
+        assert_eq!(m.hit(59.0, 41.0), None);
+    }
+
+    #[test]
+    fn nested_transforms_compose() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let inner = group(Matrix::scale(2.0, 2.0), b, vec![(solid(b), Some(1))]);
+        // The outer group holds a box of its own and the scaled inner group.
+        let mut items = vec![(solid(b), Some(0))];
+        items.extend(inner);
+        let outer_bounds = rect(0.0, 0.0, 20.0, 20.0);
+        let (m, ids) = map(group(Matrix::translate(100.0, 0.0), outer_bounds, items));
+        assert_eq!(m.hit(105.0, 5.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(115.0, 15.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(121.0, 5.0), None);
+        assert_eq!(m.hit(5.0, 5.0), None);
+    }
+
+    #[test]
+    fn outer_clip_applies_in_outer_space_to_a_transformed_group() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let mut items = vec![clip(rect(100.0, 0.0, 5.0, 10.0))];
+        items.extend(group(
+            Matrix::translate(100.0, 0.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        items.push(pop_clip());
+        items.push((solid(rect(0.0, 50.0, 10.0, 10.0)), Some(1)));
+        let (m, ids) = map(items);
+        assert_eq!(m.hit(102.0, 5.0).unwrap().node, ids[0]);
+        // Inside the box but outside the clip (which is in outer coordinates).
+        assert_eq!(m.hit(107.0, 5.0), None);
+        // Local-space interpretation of the clip would hit here; it must not.
+        assert_eq!(m.hit(2.0, 5.0), None);
+        // The clip closes again after the group.
+        assert_eq!(m.hit(2.0, 55.0).unwrap().node, ids[1]);
+    }
+
+    #[test]
+    fn clip_inside_a_group_is_local() {
+        let b = rect(0.0, 0.0, 20.0, 10.0);
+        let items = group(
+            Matrix::translate(100.0, 0.0),
+            b,
+            vec![
+                clip(rect(0.0, 0.0, 5.0, 10.0)),
+                (solid(b), Some(0)),
+                pop_clip(),
+                (solid(rect(10.0, 0.0, 5.0, 10.0)), Some(1)),
+            ],
+        );
+        let (m, ids) = map(items);
+        assert_eq!(m.hit(102.0, 5.0).unwrap().node, ids[0]);
+        // Past the local clip: the first target is cut, the unclipped later one is hit.
+        assert_eq!(m.hit(108.0, 5.0), None);
+        assert_eq!(m.hit(112.0, 5.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(2.0, 5.0), None);
+    }
+
+    #[test]
+    fn non_invertible_groups_are_not_hittable() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        for mx in [
+            Matrix::scale(0.0, 1.0),
+            Matrix {
+                a: f64::NAN,
+                ..Matrix::IDENTITY
+            },
+            Matrix {
+                a: 1.0,
+                b: 2.0,
+                c: 2.0,
+                d: 4.0,
+                e: 0.0,
+                f: 0.0,
+            },
+        ] {
+            let mut items = vec![clip(rect(0.0, 0.0, 50.0, 50.0))];
+            items.extend(group(mx, b, vec![clip(b), (solid(b), Some(0)), pop_clip()]));
+            items.push(pop_clip());
+            items.push((solid(rect(20.0, 20.0, 5.0, 5.0)), Some(1)));
+            let (m, ids) = map(items);
+            assert_eq!(m.hit(5.0, 5.0), None);
+            assert_eq!(m.hit(0.0, 0.0), None);
+            // Balanced: the following sibling is still hit.
+            assert_eq!(m.hit(21.0, 21.0).unwrap().node, ids[1]);
+        }
+    }
+
+    #[test]
+    fn group_is_culled_by_its_transformed_extent() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let (m, _) = map(group(
+            Matrix::translate(0.0, 1000.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        assert_eq!(m.hit(5.0, 5.0), None);
+        assert!(m.hit(5.0, 1005.0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod transform_tests;
