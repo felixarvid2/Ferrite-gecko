@@ -7,8 +7,10 @@ GitHub Actions.
 ## How a run works
 
 `.github/workflows/deepseek-agent.yml` starts at minutes 11 and 41 of every hour, or by hand
-(Actions → DeepSeek agent → Run workflow). Only one run is active at a time; the next scheduled run
-waits for it.
+(Actions → DeepSeek agent → Run workflow). Only one run is active at a time; the next run waits
+for it. Because GitHub's cron can start late or skip runs, each run whose agent produced a change
+also starts the next run itself (the `next` job), so the agent works continuously. A run that
+produced nothing does not chain, and the schedule takes over.
 
 1. **agent** job (read-only repository access):
    - The agent reads `.github/deepseek/PROMPT.md` and takes the first unchecked task in

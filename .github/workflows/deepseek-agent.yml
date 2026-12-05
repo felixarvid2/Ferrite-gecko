@@ -124,3 +124,27 @@ jobs:
         run: |
           cp .github/deepseek/guard.sh .github/deepseek/publish.sh "$RUNNER_TEMP/"
           GUARD="$RUNNER_TEMP/guard.sh" bash "$RUNNER_TEMP/publish.sh"
+
+  next:
+    # Keeps the agent busy around the clock without depending on GitHub's cron, which can start
+    # late or not at all for hours: a run whose agent produced a change starts the next run,
+    # whether that change was merged or rejected (recent-failures.md steers the next run away from
+    # a failing task). A run that produced nothing, for example during an outage of the model API,
+    # does not chain (the cron schedule takes over), so it cannot turn into a tight loop. The
+    # concurrency group queues the new run until this one has finished. Pausing
+    # (DEEPSEEK_AGENT_PAUSED=true) also stops the chain.
+    needs: [agent, publish]
+    if: >-
+      always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
+      vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next agent run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run deepseek-agent.yml --ref main
