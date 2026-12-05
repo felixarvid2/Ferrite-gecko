@@ -3888,3 +3888,58 @@ fn text_overflow_supports_query() {
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
 }
+
+#[test]
+fn font_style_oblique_angle_and_skew() {
+    let style = |decls: &str| font_of(decls).font_style;
+    assert_eq!(style("font-style: oblique 10deg"), FontStyle::Oblique(10.0));
+    assert_eq!(
+        style("font-style: oblique -20deg"),
+        FontStyle::Oblique(-20.0)
+    );
+    assert_eq!(
+        style("font-style: oblique 0.25turn"),
+        FontStyle::Oblique(90.0)
+    );
+    assert_eq!(
+        style("font-style: oblique -90deg"),
+        FontStyle::Oblique(-90.0)
+    );
+    // Angles outside -90..=90 are invalid, also in the shorthand.
+    for bad in ["oblique 200deg", "oblique -1turn", "oblique 90.5deg"] {
+        assert_eq!(style(&format!("font-style: {bad}")), FontStyle::Normal);
+        let s = font_of(&format!("font: italic 20px serif; font: {bad} 12px serif"));
+        assert_eq!(s.font_style, FontStyle::Italic, "{bad}");
+        assert_eq!(s.font_size, 20.0, "{bad}");
+    }
+    // Invalid forms leave the initial value.
+    for bad in [
+        "font-style: oblique 10",
+        "font-style: oblique 10px",
+        "font-style: oblique 10deg 20deg",
+        "font-style: italic 10deg",
+        "font-style: normal 10deg",
+    ] {
+        assert_eq!(style(bad), FontStyle::Normal, "{bad}");
+    }
+    // In the shorthand the angle follows `oblique`.
+    let s = font_of("font: oblique 8deg bold 12px serif");
+    assert_eq!(s.font_style, FontStyle::Oblique(8.0));
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(
+        font_of("font: oblique bold 12px serif").font_style,
+        FontStyle::Italic
+    );
+
+    // Skew: 0 for normal, tan(14deg) for italic / bare oblique, clamped for synthesis.
+    assert_eq!(FontStyle::Normal.skew(), 0.0);
+    let t14 = 14.0f32.to_radians().tan();
+    assert!((FontStyle::Italic.skew() - t14).abs() < 1e-6);
+    assert!((FontStyle::Oblique(10.0).skew() - 10.0f32.to_radians().tan()).abs() < 1e-6);
+    assert!(FontStyle::Oblique(-10.0).skew() < 0.0);
+    let t30 = 30.0f32.to_radians().tan();
+    assert!((FontStyle::Oblique(90.0).skew() - t30).abs() < 1e-6);
+    assert!((FontStyle::Oblique(-90.0).skew() + t30).abs() < 1e-6);
+    assert_eq!(FontStyle::Oblique(f32::NAN).skew(), 0.0);
+    assert!(FontStyle::Oblique(f32::INFINITY).skew().is_finite());
+}

@@ -967,6 +967,17 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
     }
 }
 
+/// The angle of `oblique <angle>` in degrees. It must carry a unit (a unitless `0` is not
+/// accepted) and lie within -90..=90 (CSS Fonts 4 §2.3); anything else is invalid.
+fn oblique_angle(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Dimension { .. } => {
+            crate::gradient::parse_angle(tok).filter(|a| (-90.0..=90.0).contains(a))
+        }
+        _ => None,
+    }
+}
+
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
 /// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
 /// most once; `normal` stands for any of them. `font-variant` (`small-caps`) and
@@ -980,14 +991,22 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     let mut normals = 0;
     let mut i = 0;
     while let Some(t) = toks.get(i) {
-        if i == 4 {
+        if i >= 4 {
             break;
         }
         if let Some(k) = kw(t) {
             match k.as_str() {
                 "normal" => normals += 1,
-                "italic" | "oblique" if style.is_none() => {
-                    style = Some(FontStyle::Italic);
+                "italic" if style.is_none() => style = Some(FontStyle::Italic),
+                "oblique" if style.is_none() => {
+                    // An angle directly after `oblique` belongs to it.
+                    style = Some(match toks.get(i + 1).and_then(oblique_angle) {
+                        Some(a) => {
+                            i += 1;
+                            FontStyle::Oblique(a)
+                        }
+                        None => FontStyle::Italic,
+                    });
                 }
                 "small-caps" if !variant => variant = true,
                 "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
@@ -1654,9 +1673,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::FontWeight(parse_font_weight(one()?)?),
         ),
         "font-style" => {
-            let s = match kw(one()?)?.as_str() {
-                "normal" => FontStyle::Normal,
-                "italic" | "oblique" => FontStyle::Italic,
+            let s = match (kw(toks.first()?)?.as_str(), toks.len()) {
+                ("normal", 1) => FontStyle::Normal,
+                ("italic" | "oblique", 1) => FontStyle::Italic,
+                ("oblique", 2) => FontStyle::Oblique(oblique_angle(&toks[1])?),
                 _ => return None,
             };
             spec(out, Prop::FontStyle, Value::FontStyle(s));

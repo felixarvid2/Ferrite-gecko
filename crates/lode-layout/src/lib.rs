@@ -185,6 +185,10 @@ pub struct TextFragment {
     pub opacity: f32,
     /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
     pub visible: bool,
+    /// Horizontal shear of a synthetic oblique (`font-style: italic | oblique`, see
+    /// `FontStyle::skew`); 0 for upright text. Advances and `width` are those of the upright
+    /// glyphs; painting skews the outlines about the baseline.
+    pub skew: f32,
 }
 
 /// One line box of an inline formatting context.

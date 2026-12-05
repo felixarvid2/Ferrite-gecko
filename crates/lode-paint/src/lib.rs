@@ -81,12 +81,15 @@ pub fn text_shadow_bounds(
     lines: &[Rect],
     offset: Point,
     blur: f32,
+    skew: f32,
 ) -> Rect {
     let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+    // A synthetic oblique leans the ink sideways by up to `skew_reach` (see `glyph_path`).
+    let lean = skew_reach(skew, font_size);
     let mut e = Extent {
-        x0: origin.x - 0.5 * font_size,
+        x0: origin.x - 0.5 * font_size - lean,
         y0: origin.y - 2.0 * font_size,
-        x1: origin.x + advance + 0.5 * font_size,
+        x1: origin.x + advance + 0.5 * font_size + lean,
         y1: origin.y + font_size,
     };
     for l in lines {
@@ -299,13 +302,16 @@ pub enum DisplayItem {
         rect: Rect,
         color: Color,
     },
-    /// A shaped run; glyph positions accumulate from `origin` (baseline).
+    /// A shaped run; glyph positions accumulate from `origin` (baseline). `skew` is the
+    /// horizontal shear of a synthetic oblique (0 = upright): outlines are sheared about the
+    /// baseline while positions and advances stay those of the upright glyphs.
     Text {
         origin: Point,
         font: FontId,
         font_size: f32,
         color: Color,
         glyphs: Vec<ShapedGlyph>,
+        skew: f32,
     },
     /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
     /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
@@ -322,6 +328,9 @@ pub enum DisplayItem {
         color: Color,
         offset: Point,
         blur: f32,
+        /// The synthetic oblique of the text (see [`DisplayItem::Text`]), so the shadow leans
+        /// with its glyphs.
+        skew: f32,
     },
     /// One text decoration line (a solid rectangle spanning a text fragment). Underlines and
     /// overlines are emitted before the fragment's text, line-throughs after it.
@@ -1317,7 +1326,15 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
                 y: finite(sh.offset_y),
             };
             let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
-            let b = text_shadow_bounds(f.origin, f.font_size, &f.glyphs, &lines, offset, blur);
+            let b = text_shadow_bounds(
+                f.origin,
+                f.font_size,
+                &f.glyphs,
+                &lines,
+                offset,
+                blur,
+                f.skew,
+            );
             out.push(
                 DisplayItem::TextShadow {
                     origin: f.origin,
@@ -1328,6 +1345,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
                     color,
                     offset,
                     blur,
+                    skew: f.skew,
                 },
                 Extent::of_rect(b),
             );
@@ -1343,10 +1361,11 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
     let size = f.font_size;
     // Generous: glyphs overshoot their advance box a little and rise up to about an em.
+    let lean = skew_reach(f.skew, size);
     let extent = Extent::of(
-        f.origin.x - 0.5 * size,
+        f.origin.x - 0.5 * size - lean,
         f.origin.y - 1.5 * size,
-        f.origin.x + advance + 0.5 * size,
+        f.origin.x + advance + 0.5 * size + lean,
         f.origin.y + 0.75 * size,
     );
     out.push(
@@ -1356,6 +1375,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
             font_size: f.font_size,
             color: fade(f.color, opacity),
             glyphs: f.glyphs.clone(),
+            skew: f.skew,
         },
         extent,
     );
@@ -1450,8 +1470,27 @@ fn rounded_rect_path(rect: Rect, r: &CornerRadii) -> Option<Path> {
     pb.finish()
 }
 
-fn glyph_path(fonts: &lode_text::FontContext, font: FontId, glyph: u16, size: f32) -> Option<Path> {
-    let outline = fonts.glyph_outline(font, glyph, size)?;
+/// How far (px) a sheared glyph's ink can move sideways: glyphs rise up to the 1.5 em the
+/// extents allow above the baseline. 0 for upright text and for a non-finite `skew`.
+fn skew_reach(skew: f32, size: f32) -> f32 {
+    if skew.is_finite() {
+        (skew.abs() * 1.5 * size).min(1e9)
+    } else {
+        0.0
+    }
+}
+
+fn glyph_path(
+    fonts: &lode_text::FontContext,
+    font: FontId,
+    glyph: u16,
+    size: f32,
+    skew: f32,
+) -> Option<Path> {
+    let mut outline = fonts.glyph_outline(font, glyph, size)?;
+    if skew != 0.0 {
+        outline = outline.skewed(skew);
+    }
     let mut pb = PathBuilder::new();
     for cmd in &outline.commands {
         match *cmd {
@@ -2637,7 +2676,7 @@ fn draw_text_shadow(
     scale: f32,
     sh: &TextShadowDraw<'_>,
     color: Color,
-    cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+    cache: &mut GlyphCache,
     fonts: &lode_text::FontContext,
 ) {
     let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
@@ -2672,10 +2711,10 @@ fn draw_text_shadow(
     let run = sh.run;
     let mut pen = 0.0f32;
     for g in run.glyphs {
-        let key = (run.font, g.glyph_id, run.size.to_bits());
+        let key = (run.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
         let path = cache
             .entry(key)
-            .or_insert_with(|| glyph_path(fonts, run.font, g.glyph_id, run.size));
+            .or_insert_with(|| glyph_path(fonts, run.font, g.glyph_id, run.size, run.skew));
         if let Some(path) = path {
             let x = run.origin.x + pen + g.x_offset;
             let y = run.origin.y - g.y_offset;
@@ -2829,12 +2868,16 @@ impl GradientDraw<'_> {
     }
 }
 
+/// Glyph paths by (font, glyph, size bits, skew bits): a sheared glyph is a different path.
+type GlyphCache = HashMap<(FontId, u16, u32, u32), Option<Path>>;
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
     font: FontId,
     size: f32,
     glyphs: &'a [ShapedGlyph],
+    skew: f32,
 }
 
 impl GlyphRun<'_> {
@@ -2843,15 +2886,20 @@ impl GlyphRun<'_> {
         target: &mut Pixmap,
         ts: Transform,
         paint: &Paint<'_>,
-        cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+        cache: &mut GlyphCache,
         fonts: &lode_text::FontContext,
     ) {
         let mut pen = 0.0f32;
         for g in self.glyphs {
-            let key = (self.font, g.glyph_id, self.size.to_bits());
+            let key = (
+                self.font,
+                g.glyph_id,
+                self.size.to_bits(),
+                self.skew.to_bits(),
+            );
             let path = cache
                 .entry(key)
-                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size));
+                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size, self.skew));
             if let Some(path) = path {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
@@ -3174,9 +3222,10 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
             lines,
             offset,
             blur,
+            skew,
             ..
         } => {
-            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
             Some((b.y, b.y + b.height))
         }
     }
@@ -3428,7 +3477,7 @@ fn rasterize_inner(
     // Visible region of the main frame, used to query the index (inside a transform group the
     // region is that of the group's own surface).
     let (qy0, qy1) = (vy0, vy1);
-    let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
+    let mut cache = GlyphCache::new();
     let base_ts = ts;
     let mut layers = LayerStack::default();
     let mut clips = ClipStack::default();
@@ -3596,9 +3645,11 @@ fn rasterize_inner(
                 color,
                 offset,
                 blur,
+                skew,
             } => {
                 let color = fade(*color, flat);
-                let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+                let b =
+                    text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
                 if color.is_transparent()
                     || !overlaps(b.x, b.x + b.width, vx0, vx1)
                     || !overlaps(b.y, b.y + b.height, vy0, vy1)
@@ -3624,6 +3675,7 @@ fn rasterize_inner(
                     font: *font,
                     size: *font_size,
                     glyphs,
+                    skew: *skew,
                 };
                 let shadow = TextShadowDraw {
                     run: &run,
@@ -3782,13 +3834,15 @@ fn rasterize_inner(
                 font_size,
                 color,
                 glyphs,
+                skew,
             } => {
                 let color = fade(*color, flat);
                 if color.is_transparent() {
                     continue;
                 }
                 let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
-                if !overlaps(origin.x, origin.x + advance, vx0, vx1)
+                let lean = skew_reach(*skew, *font_size);
+                if !overlaps(origin.x - lean, origin.x + advance + lean, vx0, vx1)
                     || !overlaps(origin.y - 2.0 * font_size, origin.y + font_size, vy0, vy1)
                 {
                     continue;
@@ -3799,12 +3853,13 @@ fn rasterize_inner(
                     font: *font,
                     size: *font_size,
                     glyphs,
+                    skew: *skew,
                 };
                 // The same generous extent the display list uses.
                 let d = to_dev(
-                    origin.x - 0.5 * font_size,
+                    origin.x - 0.5 * font_size - lean,
                     origin.y - 1.5 * font_size,
-                    origin.x + advance + 0.5 * font_size,
+                    origin.x + advance + 0.5 * font_size + lean,
                     origin.y + 0.75 * font_size,
                 );
                 match place(clip, d, surface) {
@@ -4003,6 +4058,7 @@ mod tests {
             decorations: vec![],
             opacity: 1.0,
             visible: true,
+            skew: 0.0,
         }
     }
 
@@ -4418,6 +4474,7 @@ mod tests {
             font_size: 32.0,
             color: Color::BLACK,
             glyphs: run.glyphs,
+            skew: 0.0,
         }]);
         let img = rasterize(&l, &f, 200, 100, 1.0);
         let mut inside = 0;
@@ -5973,6 +6030,7 @@ mod tests {
             font_size: 40.0,
             color: Color::BLACK,
             glyphs: run.glyphs,
+            skew: 0.0,
         };
         let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
         let clipped = rasterize(
@@ -6600,6 +6658,7 @@ mod index_tests {
             font_size: size,
             color: Color::BLACK,
             glyphs: f.shape(font, size, s).glyphs,
+            skew: 0.0,
         }
     }
 
@@ -7033,3 +7092,6 @@ mod hit_map_tests {
 
 #[cfg(test)]
 mod transform_tests;
+
+#[cfg(test)]
+mod oblique_tests;

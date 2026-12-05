@@ -623,6 +623,7 @@ mod text_shadow {
                 y: offset.1,
             },
             blur,
+            skew: 0.0,
         }
     }
 
@@ -634,6 +635,7 @@ mod text_shadow {
             font_size: SIZE,
             color: Color::BLACK,
             glyphs: run.glyphs,
+            skew: 0.0,
         }
     }
 
@@ -679,6 +681,47 @@ mod text_shadow {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shadow_leans_with_oblique_text() {
+        // The shadow of synthetic oblique text is the skewed text moved by the offset, not the
+        // upright glyphs.
+        let f = fonts();
+        let skew = 0.25;
+        let mut shadow = shadow_only(&f, "Hl", Color::BLACK, (7.0, 5.0), 0.0, vec![]);
+        if let DisplayItem::TextShadow { skew: s, .. } = &mut shadow {
+            *s = skew;
+        }
+        let shadow = render_items(vec![shadow], 120, 100);
+        let moved_to = Point {
+            x: ORIGIN.x + 7.0,
+            y: ORIGIN.y + 5.0,
+        };
+        let mut text = text_at(&f, "Hl", moved_to);
+        if let DisplayItem::Text { skew: s, .. } = &mut text {
+            *s = skew;
+        }
+        let skewed = render_items(vec![text], 120, 100);
+        let upright = render_items(vec![text_at(&f, "Hl", moved_to)], 120, 100);
+        let diff = |a: &Image, b: &Image| {
+            let mut n = 0u64;
+            for y in 0..100 {
+                for x in 0..120 {
+                    n += u64::from(dark(a, x, y).abs_diff(dark(b, x, y)));
+                }
+            }
+            n
+        };
+        assert!(total_dark(&shadow) > 1000, "the shadow is painted");
+        assert!(
+            diff(&shadow, &skewed) * 20 < diff(&shadow, &upright),
+            "the shadow leans"
+        );
+        assert!(
+            diff(&skewed, &upright) > 1000,
+            "the skew is visible at this size"
+        );
     }
 
     #[test]
@@ -739,6 +782,7 @@ mod text_shadow {
                 width: run.width,
                 decorations: lines,
                 shadows,
+                skew: 0.0,
                 opacity: 1.0,
                 visible: true,
             }],
@@ -885,6 +929,7 @@ mod text_shadow {
             lines,
             offset,
             blur,
+            skew,
             ..
         }) = list
             .items
@@ -893,7 +938,7 @@ mod text_shadow {
         else {
             panic!("{:?}", list.items);
         };
-        let s = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur);
+        let s = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
         assert!(bounds.x <= s.x && bounds.y <= s.y);
         assert!(bounds.x + bounds.width >= s.x + s.width);
         assert!(bounds.y + bounds.height >= s.y + s.height);
