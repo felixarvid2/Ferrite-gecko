@@ -1173,7 +1173,33 @@ fn font_properties() {
     assert_eq!(one("text-align: center").text_align, TextAlign::Center);
     assert_eq!(one("text-align: end").text_align, TextAlign::Right);
     assert_eq!(one("text-align: start").text_align, TextAlign::Left);
-    assert_eq!(one("text-align: justify").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: justify").text_align, TextAlign::Justify);
+    assert_eq!(one("text-align: justify-all").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: match-parent").text_align, TextAlign::Left);
+    assert_eq!(
+        one("text-align-last: auto").text_align_last,
+        TextAlignLast::Auto
+    );
+    assert_eq!(
+        one("text-align-last: justify").text_align_last,
+        TextAlignLast::Justify
+    );
+    assert_eq!(
+        one("text-align-last: end").text_align_last,
+        TextAlignLast::Right
+    );
+    assert_eq!(
+        one("text-align-last: start").text_align_last,
+        TextAlignLast::Left
+    );
+    assert_eq!(
+        one("text-align-last: center").text_align_last,
+        TextAlignLast::Center
+    );
+    assert_eq!(
+        one("text-align-last: bogus").text_align_last,
+        TextAlignLast::Auto
+    );
     assert_eq!(
         one("white-space: pre-wrap").white_space,
         WhiteSpace::PreWrap

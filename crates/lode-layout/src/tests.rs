@@ -6,7 +6,7 @@
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
-    TextTransform, WhiteSpace,
+    TextAlignLast, TextTransform, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -4772,5 +4772,254 @@ mod word_breaking {
         // keep-all removes them between ideographs: the whole run is one unit.
         assert_eq!(ib_content(n, WordBreak::Normal, 4.0, "一二三四").0, 8.0);
         assert_eq!(ib_content(n, WordBreak::KeepAll, 4.0, "一二三四").0, 32.0);
+    }
+}
+
+// ---------------------------------------------------------------- text-align: justify
+// (fake metrics at 16px: 8px per character)
+
+mod justify {
+    use super::*;
+
+    fn jblock(width: f32, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+        text_block(width, |s| {
+            s.text_align = TextAlign::Justify;
+            f(s);
+        })
+    }
+
+    /// x of the start of each glyph of a fragment, absolute.
+    fn glyph_xs(f: &crate::TextFragment) -> Vec<f32> {
+        let mut x = f.origin.x;
+        f.glyphs
+            .iter()
+            .map(|g| {
+                let at = x;
+                x += g.x_advance;
+                at
+            })
+            .collect()
+    }
+
+    /// Right edge of the last glyph of the line, absolute.
+    fn right_edge(l: &crate::LineBox) -> f32 {
+        let f = l.fragments.last().unwrap();
+        f.origin.x + f.glyphs.iter().map(|g| g.x_advance).sum::<f32>()
+    }
+
+    #[test]
+    fn spaces_stretch_and_last_line_stays_at_start() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa bb cc", "dd"]);
+        let l0 = &pb.lines[0];
+        // "aa bb cc" is 64px: 16px of free space over two spaces, 8px each.
+        let f = &l0.fragments[0];
+        assert_eq!(f.width, 80.0);
+        let xs = glyph_xs(f);
+        assert_eq!(xs[3], 24.0 + 8.0, "bb starts after 'aa ' (24) + 8");
+        assert_eq!(xs[6], 48.0 + 16.0, "cc starts after 'aa bb ' (48) + 16");
+        assert_eq!(right_edge(l0), 80.0);
+        // Last line: untouched.
+        let f1 = &pb.lines[1].fragments[0];
+        assert_eq!(f1.width, 16.0);
+        assert!(f1.glyphs.iter().all(|g| g.x_advance == 8.0));
+    }
+
+    #[test]
+    fn forced_break_line_is_not_justified() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa bb");
+        d.el(p, "br", inline());
+        d.text(p, "cc dd ee ff");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["aa bb", "cc dd ee", "ff"]);
+        assert_eq!(pb.lines[0].fragments[0].width, 40.0, "before <br>");
+        assert!(
+            pb.lines[0].fragments[0]
+                .glyphs
+                .iter()
+                .all(|g| g.x_advance == 8.0)
+        );
+        // "cc dd ee" is 64px and wraps softly: justified to 80px.
+        assert_eq!(pb.lines[1].fragments[0].width, 80.0);
+        assert_eq!(pb.lines[2].fragments[0].width, 16.0);
+    }
+
+    #[test]
+    fn single_word_and_overflowing_lines_are_start_aligned() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(40.0, |_| {}));
+        d.text(p, "abcd efghijklmn op");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["abcd", "efghijklmn", "op"]);
+        // "abcd" is 32px in a 40px line and has no space inside; the long word overflows.
+        assert_eq!(pb.lines[0].fragments[0].width, 32.0);
+        assert_eq!(pb.lines[1].fragments[0].width, 80.0);
+        assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+    }
+
+    #[test]
+    fn text_align_last_values() {
+        let last_line = |last| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", jblock(80.0, |s| s.text_align_last = last));
+            d.text(p, "aa bb cc dd");
+            let t = d.layout();
+            let pb = get(&t, p);
+            assert_eq!(pb.lines.len(), 2);
+            let f = &pb.lines[1].fragments[0];
+            (f.origin.x, f.width)
+        };
+        assert_eq!(last_line(TextAlignLast::Auto), (0.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Left), (0.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Right), (64.0, 16.0));
+        assert_eq!(last_line(TextAlignLast::Center), (32.0, 16.0));
+        // A one-word last line has nothing to stretch.
+        assert_eq!(last_line(TextAlignLast::Justify), (0.0, 16.0));
+    }
+
+    #[test]
+    fn text_align_last_justify_stretches_the_last_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| s.text_align_last = TextAlignLast::Justify),
+        );
+        d.text(p, "aa bb");
+        let t = d.layout();
+        assert_eq!(get(&t, p).lines[0].fragments[0].width, 80.0);
+    }
+
+    #[test]
+    fn text_align_last_applies_when_text_align_is_not_justify() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            text_block(80.0, |s| s.text_align_last = TextAlignLast::Right),
+        );
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // The first line is start-aligned (text-align: left), the last is right-aligned.
+        assert_eq!(pb.lines[0].fragments[0].origin.x, 0.0);
+        assert_eq!(pb.lines[1].fragments[0].origin.x, 64.0);
+    }
+
+    #[test]
+    fn inline_elements_follow_the_stretched_spaces() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |_| {}));
+        d.text(p, "aa ");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                background_color: Color::rgb(255, 0, 0),
+                ..inline()
+            },
+        );
+        d.text(span, "bb cc");
+        d.text(p, " dd ee");
+        let t = d.layout();
+        let pb = get(&t, p);
+        let l0 = &pb.lines[0];
+        // "aa bb cc" is 64px; 16px over its two spaces (the one after the span is the third
+        // candidate only if "dd" fit, which it does not).
+        assert_eq!(line_texts(pb)[0], "aa bb cc");
+        assert_eq!(right_edge(l0), 80.0);
+        let b = &l0.inline_boxes[0];
+        // The span starts after "aa " (24px + 8 extra) and its own inner space is stretched too.
+        assert_eq!(b.rect.x, 32.0);
+        assert_eq!(b.rect.x + b.rect.width, 80.0);
+        let span_frag = &l0.fragments[1];
+        assert_eq!(span_frag.origin.x, b.rect.x);
+        assert_eq!(span_frag.width, 48.0);
+    }
+
+    #[test]
+    fn letter_spacing_is_kept_and_only_spaces_grow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(60.0, |s| s.letter_spacing = 2.0));
+        d.text(p, "ab cd ef");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // Each character is 10px: "ab cd" = 50px, "ab cd ef" = 80px > 60.
+        assert_eq!(line_texts(pb), ["ab cd", "ef"]);
+        let f = &pb.lines[0].fragments[0];
+        assert_eq!(f.width, 60.0);
+        let advances: Vec<f32> = f.glyphs.iter().map(|g| g.x_advance).collect();
+        assert_eq!(advances, [10.0, 10.0, 20.0, 10.0, 10.0]);
+        let sum: f32 = advances.iter().sum();
+        assert_eq!(sum, f.width, "painted advances agree with the width");
+    }
+
+    #[test]
+    fn pre_wrap_inner_spaces_stretch_and_hanging_ones_do_not() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            jblock(80.0, |s| s.white_space = WhiteSpace::PreWrap),
+        );
+        d.text(p, "a  b cc ddd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(pb.lines[0].fragments[0].text, "a  b cc ");
+        // "a  b cc" is 56px (the trailing space hangs): 24px over 3 separators.
+        let adv: Vec<f32> = pb.lines[0].fragments[0]
+            .glyphs
+            .iter()
+            .map(|g| g.x_advance)
+            .collect();
+        assert_eq!(adv[1], 16.0);
+        assert_eq!(adv[2], 16.0);
+        assert_eq!(adv[4], 16.0);
+        assert_eq!(adv[7], 8.0, "hanging space");
+        assert_eq!(adv[..7].iter().sum::<f32>(), 80.0);
+    }
+
+    #[test]
+    fn pre_does_not_wrap_and_so_never_justifies_inner_lines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |s| s.white_space = WhiteSpace::Pre));
+        d.text(p, "a b\nc d");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // Lines end in forced breaks: text-align-last (auto) applies, i.e. start.
+        assert_eq!(line_texts(pb), ["a b", "c d"]);
+        assert_eq!(pb.lines[0].fragments[0].width, 24.0);
+    }
+
+    #[test]
+    fn text_indent_first_line_is_justified_to_its_own_width() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(80.0, |s| s.text_indent = LP::Px(24.0)));
+        d.text(p, "aa bb cc dd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // The first line has 64px: "aa bb" (40px), the next word does not fit.
+        assert_eq!(line_texts(pb)[0], "aa bb");
+        assert_eq!(pb.lines[0].fragments[0].origin.x, 24.0);
+        assert_eq!(right_edge(&pb.lines[0]), 80.0);
     }
 }

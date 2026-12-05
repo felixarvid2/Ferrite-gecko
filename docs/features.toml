@@ -264,7 +264,7 @@ note = "No italic face is bundled; no system font discovery"
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center; `justify` computes as left"
+note = "left, right, center, justify (word spaces only) and text-align-last; no justify-all or match-parent"
 demo = "text"
 
 [[category.feature]]

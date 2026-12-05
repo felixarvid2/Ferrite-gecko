@@ -444,6 +444,12 @@ fn compute_element(
         Act::Value(Value::TextAlign(v)) => *v,
         Act::Value(_) => parent.text_align,
     };
+    s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
+        Act::Inherit => parent.text_align_last,
+        Act::Initial => ComputedStyle::default().text_align_last,
+        Act::Value(Value::TextAlignLast(v)) => *v,
+        Act::Value(_) => parent.text_align_last,
+    };
     s.visibility = match act(cascaded, Prop::Visibility) {
         Act::Inherit => parent.visibility,
         Act::Initial => Visibility::Visible,

@@ -112,7 +112,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
     unconditional (spec: conditional), tab stops are counted in characters, and `tab-size` is not
-    supported. `justify` computes as `left`.
+    supported.
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
     `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
     `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
@@ -126,6 +126,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
     counted when choosing breaks, hyphens are not inserted, and nothing breaks when `white-space`
     is `nowrap` or `pre`.
+  - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
+    excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
+    `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
@@ -151,7 +154,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: absolute | fixed | sticky`, `text-align: justify`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),

@@ -15,7 +15,13 @@
 //!   font's ascent and descent plus half the leading of its `line-height`, and so
 //!   does the block's strut. All fragments share one baseline (`vertical-align:
 //!   baseline` only).
-//! - `text-align` shifts each line; overflowing lines are start-aligned.
+//! - `text-align` shifts each line; overflowing lines are start-aligned. `justify` (CSS Text 3
+//!   §6.4) adds the line's free space equally to its word separators (U+0020 and U+00A0, including
+//!   preserved spaces of `pre-wrap`) by widening their glyph advances, so painting and inline
+//!   element backgrounds follow without extra work. It applies to lines that end in a soft wrap
+//!   only: the last line of a block and lines before a forced break use `text-align-last`
+//!   (`auto`: `justify` becomes start). Lines without separators or without free space, and
+//!   hanging trailing spaces, are left alone. There is no inter-character justification.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
 //! - Inline elements with their own box (background, border, horizontal padding or margin; see
@@ -48,7 +54,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, LengthPercentage, LineHeight, OverflowWrap, TextAlign, TextDecoration, WordBreak,
+    ComputedStyle, LengthPercentage, LineHeight, OverflowWrap, TextAlign, TextAlignLast,
+    TextDecoration, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -106,6 +113,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         open: Vec::new(),
         strut: vertical_metrics(text, block_style),
         align: block_style.text_align,
+        align_last: block_style.text_align_last,
         x,
         y,
         width,
@@ -254,6 +262,9 @@ struct Piece {
     /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
     /// alignment; otherwise a collapsible space, removed at the end of a line.
     keep: bool,
+    /// A preserved space hanging at the end of the line (set when the line is finished): it is
+    /// not part of alignment and gets no justification.
+    hung: bool,
 }
 
 struct InlineContext<'a, T> {
@@ -269,6 +280,7 @@ struct InlineContext<'a, T> {
     open: Vec<usize>,
     strut: ItemFont,
     align: TextAlign,
+    align_last: TextAlignLast,
     x: f32,
     y: f32,
     width: f32,
@@ -529,6 +541,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         width,
                         hang,
                         keep: false,
+                        hung: false,
                     });
                     continue;
                 }
@@ -543,6 +556,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     width: non_negative(shaped.width),
                     hang,
                     keep: !run.collapsible,
+                    hung: false,
                 });
             }
         }
@@ -572,6 +586,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             width,
             hang: false,
             keep: false,
+            hung: false,
         }
     }
 
@@ -650,18 +665,37 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
         let mut index = 0;
         let mut hanging = 0.0f32;
-        pieces.retain(|p| {
+        pieces.retain_mut(|p| {
             index += 1;
             let trailing = !last_content.is_some_and(|k| index <= k + 1);
             if p.hang && trailing && p.keep {
                 // Preserved trailing spaces stay but take no part in alignment.
                 hanging += p.width;
+                p.hung = true;
             }
             !p.hang || !trailing || p.keep
         });
         let mut carried = Vec::new();
         if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
             carried = pieces.split_off(k + 1);
+        }
+        let (line_x, avail) = (self.line_x(), self.line_width());
+        // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
+        // forced break (the calls without `carry`) follow `text-align-last`.
+        let align = if carry {
+            self.align
+        } else {
+            match self.align_last {
+                TextAlignLast::Auto if self.align == TextAlign::Justify => TextAlign::Left,
+                TextAlignLast::Auto => self.align,
+                TextAlignLast::Left => TextAlign::Left,
+                TextAlignLast::Right => TextAlign::Right,
+                TextAlignLast::Center => TextAlign::Center,
+                TextAlignLast::Justify => TextAlign::Justify,
+            }
+        };
+        if align == TextAlign::Justify {
+            justify(&mut pieces, avail);
         }
         let mut above = self.strut.above;
         let mut below = self.strut.below;
@@ -692,10 +726,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
-        let (line_x, avail) = (self.line_x(), self.line_width());
         let slack = non_negative(avail - content_width);
-        let shift = match self.align {
-            TextAlign::Left => 0.0,
+        let shift = match align {
+            // A justified line is already full; one that could not be stretches from the start.
+            TextAlign::Left | TextAlign::Justify => 0.0,
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
         };
@@ -879,6 +913,54 @@ fn emergency_allowed(p: &Paragraph, offset: usize) -> bool {
         (Some(a), Some(b)) if a.item == b.item => breaks(a),
         (Some(a), Some(b)) => breaks(a) || breaks(b),
         _ => false,
+    }
+}
+
+/// Whether `c` is a word separator that justification may stretch (CSS Text 3 §6.4.1; of the
+/// word-separator characters only U+0020 and U+00A0 are handled).
+fn is_word_separator(c: char) -> bool {
+    c == ' ' || c == '\u{a0}'
+}
+
+/// Distributes the free space of a line `avail` px wide equally over its justification
+/// opportunities by widening the glyph advance of each separator cluster (the last glyph of the
+/// cluster). Does nothing when the line overflows, is full or has no opportunity, and skips
+/// hanging spaces.
+fn justify(pieces: &mut [Piece], avail: f32) {
+    let used: f32 = pieces.iter().filter(|p| !p.hung).map(|p| p.width).sum();
+    let free = finite(avail - used);
+    // The glyph that takes the extra space of each separator cluster.
+    let slots = |p: &Piece| -> Vec<usize> {
+        if p.hung {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, g) in p.glyphs.iter().enumerate() {
+            let ends_cluster = p.glyphs.get(i + 1).is_none_or(|n| n.cluster != g.cluster);
+            let sep = usize::try_from(g.cluster)
+                .ok()
+                .and_then(|c| p.text.get(c..))
+                .and_then(|t| t.chars().next())
+                .is_some_and(is_word_separator);
+            if ends_cluster && sep {
+                out.push(i);
+            }
+        }
+        out
+    };
+    let count: usize = pieces.iter().map(|p| slots(p).len()).sum();
+    if free <= FIT_EPSILON || count == 0 {
+        return;
+    }
+    let extra = finite(free / count as f32);
+    for p in pieces.iter_mut() {
+        let slots = slots(p);
+        for &i in &slots {
+            if let Some(g) = p.glyphs.get_mut(i) {
+                g.x_advance = finite(g.x_advance + extra);
+            }
+        }
+        p.width = finite(p.width + extra * slots.len() as f32);
     }
 }
 

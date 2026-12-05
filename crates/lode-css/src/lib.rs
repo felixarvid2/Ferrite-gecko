@@ -234,6 +234,19 @@ pub enum TextAlign {
     Left,
     Right,
     Center,
+    /// Stretches the word spaces of every line but the last and those before a forced break.
+    Justify,
+}
+
+/// `text-align-last`: the alignment of the last line of a block and of lines before a forced
+/// break. `Auto` follows `text-align` (`justify` then aligns to the start).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextAlignLast {
+    Auto,
+    Left,
+    Right,
+    Center,
+    Justify,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -471,6 +484,8 @@ pub struct ComputedStyle {
     pub font_style: FontStyle,
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// Inherited.
+    pub text_align_last: TextAlignLast,
     pub white_space: WhiteSpace,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
@@ -567,6 +582,7 @@ impl Default for ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
+            text_align_last: TextAlignLast::Auto,
             white_space: WhiteSpace::Normal,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
@@ -619,6 +635,7 @@ impl ComputedStyle {
             font_style: parent.font_style,
             line_height: parent.line_height,
             text_align: parent.text_align,
+            text_align_last: parent.text_align_last,
             white_space: parent.white_space,
             visibility: parent.visibility,
             text_transform: parent.text_transform,
