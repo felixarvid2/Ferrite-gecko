@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 562 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 564 passed,
   0 failed, 0 ignored. Per crate: lode-css 196, lode-dom 7,
-  lode-fuzz 17, lode-html 43, lode-layout 150, lode-paint 81,
+  lode-fuzz 17, lode-html 45, lode-layout 150, lode-paint 81,
   lode-text 10, lodestone 50, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -37,7 +37,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
 | M1.2 | DOM (`lode-dom`) | **Implemented** (7 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
-| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1325 passed, 0 failed, 546 skipped; see ENGINE_TESTING) |
+| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1337 passed, 0 failed, 538 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.6 | Cascade and computed style (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.7 | Text (`lode-text`) | **Implemented** (`lode-text`, bundled fonts only) |
@@ -61,14 +61,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Adoption agency algorithm (misnested formatting elements): **Implemented** (bounded)
 - Tables and foster parenting: **Implemented**
 - Select (current spec, `selectedcontent`), frameset, in-head-noscript and ruby: **Implemented**
+- Scripting flag (`ParserOptions::scripting`, off by default): **Implemented** (it switches
+  `noscript` to raw text; `#script-on` html5lib cases run)
 - Template and fragment parsing: **Planned**, not in M1
 - Scripting, SVG, MathML: not planned for M1
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
-  web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 42 hand-written
-  cases in `crates/lode-html/tests/conformance/`. Result: 1325 passed, 0 failed, 546 skipped. **Done**.
-- Not done: script-on cases, fragment parsing, `template`, foreign content (SVG, MathML).
+  web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 46 hand-written
+  cases in `crates/lode-html/tests/conformance/`. Result: 1337 passed, 0 failed, 538 skipped. **Done**.
+- Not done: fragment parsing, `template`, foreign content (SVG, MathML).
 
 ### CSS
 

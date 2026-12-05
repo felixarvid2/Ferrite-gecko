@@ -18,7 +18,7 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 562 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 564 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -26,7 +26,7 @@ Last updated: 2026-12-05
 | Crate | Purpose | Status |
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (7 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (43 tests: 24 unit, 18 robustness, 1 html5lib conformance harness) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (45 tests: 24 unit, 20 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 196 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 10 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative` | **Implemented** (minimal scope; 150 tests) |
@@ -80,13 +80,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No networking. Only `about:blank`, `file:` URLs (off by default in the engine, enabled by the
   shell) and HTML strings passed in by the embedder are loaded. `http`, `https`, `data` and other
   schemes fail with `UnsupportedScheme`.
-- No JavaScript. There is no scripting engine.
+- No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
+  (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. There is no pointer or keyboard input and no hit testing; only wheel
   scrolling is handled.
 - No subresources: images and external stylesheets are not loaded.
-- HTML: no template, foreign content (SVG, MathML) or fragment parsing; the `#script-on` html5lib
-  cases are skipped. No encoding sniffing (input is UTF-8, invalid bytes become U+FFFD).
+- HTML: no template, foreign content (SVG, MathML) or fragment parsing. No encoding sniffing (input is UTF-8, invalid bytes become U+FFFD).
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements. `@import`,
@@ -102,8 +102,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   padding box, rectangular) are implemented; gradients and images are not supported. `overflow-x`/`-y`
   are not supported, and `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
-  html5lib tree-construction tests (vendored from web-platform-tests, plus 42 hand-written cases
-  in the same format: 1325 passed, 0 failed, 546 skipped; see the testing document). No other
+  html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases
+  in the same format: 1337 passed, 0 failed, 538 skipped; see the testing document). No other
   WPT tests are run yet.
 
 ## Security

@@ -17,9 +17,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   FAILURES.md. Done: new `PiOpen`/`PiTarget`/`AfterPiTarget`/`PiData`/`PiQuestionable` tokenizer
   states, `Token::ProcessingInstruction`, `NodeData::ProcessingInstruction` and dump support;
   `BASELINE` is now 1325 (the 4 cases plus 2 new hand-written ones), 0 failures.
-- [ ] Scripting flag: add a parser option for the scripting flag (`noscript` parsed as raw text
+- [x] Scripting flag: add a parser option for the scripting flag (`noscript` parsed as raw text
   when on). Run the `#script-on` html5lib cases with it on instead of skipping them, and raise
-  `BASELINE`.
+  `BASELINE`. Done: `ParserOptions { scripting }`, `parse_document_with_options` and
+  `parse_with_options`; `noscript` is raw text in head and in body when set, "in head noscript"
+  only when not set; the 8 `#script-on` cases and 4 new hand-written cases pass, `BASELINE` is
+  1337, plus 2 robustness tests for the new path.
 - [ ] `template`: template contents as a separate document fragment, the "in template" insertion
   mode and the template stack. Run the html5lib cases with `<template>` and raise `BASELINE`.
 - [ ] Fragment parsing algorithm (`parse_fragment(context, html)`): run the

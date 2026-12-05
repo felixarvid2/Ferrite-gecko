@@ -7,7 +7,10 @@
 //! after frameset; the list of active formatting elements (markers, Noah's Ark
 //! clause, reconstruction), the adoption agency algorithm and foster
 //! parenting. `select` follows the current spec, which parses it in "in body"
-//! (there are no "in select" modes any more).
+//! (there are no "in select" modes any more). The scripting flag from
+//! [`crate::ParserOptions`] is off unless the caller sets it; when it is on, a
+//! `noscript` element's contents are raw text and "in head noscript" is never
+//! entered.
 //!
 //! Known simplifications (see the crate docs for the full list):
 //! * No foreign content: `svg` and `math` are ordinary HTML elements.
@@ -24,7 +27,7 @@
 //!   create.
 
 use crate::tokenizer::{MAX_ATTRS, TextState, Token, Tokenizer};
-use crate::{ParseError, ParseOutput};
+use crate::{ParseError, ParseOutput, ParserOptions};
 use lode_dom::{Attribute, Document, NodeData, NodeId};
 
 /// Cap on the stack of open elements.
@@ -367,11 +370,13 @@ pub(crate) struct TreeBuilder {
     text_element_pushed: bool,
     /// Whether a `selectedcontent` element was inserted (it is filled after parsing).
     saw_selectedcontent: bool,
+    /// The scripting flag: when set, `noscript` contents are raw text.
+    scripting: bool,
     errors: Vec<ParseError>,
 }
 
 impl TreeBuilder {
-    pub(crate) fn new(input: &str) -> Self {
+    pub(crate) fn new(input: &str, options: ParserOptions) -> Self {
         TreeBuilder {
             tok: Tokenizer::new(input),
             doc: Document::new(),
@@ -392,6 +397,7 @@ impl TreeBuilder {
             quirks: QuirksMode::NoQuirks,
             text_element_pushed: true,
             saw_selectedcontent: false,
+            scripting: options.scripting,
             errors: Vec::new(),
         }
     }
@@ -1265,9 +1271,14 @@ impl TreeBuilder {
                     None
                 }
                 "noscript" => {
-                    // Scripting is disabled: parse the contents as markup.
-                    self.insert_element(&name, attrs);
-                    self.mode = Mode::InHeadNoscript;
+                    if self.scripting {
+                        // Scripting is enabled: the contents are raw text.
+                        self.start_text_element(&name, attrs, TextState::Rawtext);
+                    } else {
+                        // Scripting is disabled: parse the contents as markup.
+                        self.insert_element(&name, attrs);
+                        self.mode = Mode::InHeadNoscript;
+                    }
                     None
                 }
                 "noframes" | "style" => {
@@ -1727,6 +1738,9 @@ impl TreeBuilder {
                 self.start_text_element(&name, attrs, TextState::Rawtext);
             }
             "noembed" => self.start_text_element(&name, attrs, TextState::Rawtext),
+            "noscript" if self.scripting => {
+                self.start_text_element(&name, attrs, TextState::Rawtext);
+            }
             "select" => {
                 if self.in_scope(&["select"], Scope::Default) {
                     self.err("nested-select");
@@ -1770,8 +1784,8 @@ impl TreeBuilder {
             "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th"
             | "thead" | "tr" => self.err("unexpected-start-tag"),
             _ => {
-                // Includes `noscript` (scripting is disabled), `svg` and `math`
-                // (no foreign content).
+                // Includes `noscript` when scripting is disabled, and `svg` and
+                // `math` (no foreign content).
                 self.reconstruct_formatting();
                 let (_, pushed) = self.insert_element(&name, attrs);
                 if pushed && self_closing && matches!(name.as_str(), "svg" | "math") {

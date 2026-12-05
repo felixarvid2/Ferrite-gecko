@@ -4,19 +4,22 @@
 //! (`html/syntax/parsing/resources/*.dat`) and are vendored in `tests/html5lib/` (see its
 //! README); `tests/conformance/*.dat` holds hand-written cases in the same format. Any
 //! upstream `.dat` file dropped into `tests/conformance/` or
-//! `tests/html5lib/` is picked up automatically (cases with `#script-on`,
-//! `#document-fragment`, templates and SVG/MathML are skipped).
+//! `tests/html5lib/` is picked up automatically (cases with
+//! `#document-fragment`, templates and SVG/MathML are skipped; `#script-on`
+//! cases are parsed with the scripting flag set).
 
-use lode_html::{parse, serialize_html5lib};
+use lode_html::{ParserOptions, parse_with_options, serialize_html5lib};
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1325;
+const BASELINE: usize = 1337;
 
 struct Case {
     data: String,
     expected: String,
     skip: bool,
+    /// Whether to parse the case with the scripting flag set (`#script-on`).
+    scripting: bool,
 }
 
 fn parse_dat(text: &str) -> Vec<Case> {
@@ -25,33 +28,39 @@ fn parse_dat(text: &str) -> Vec<Case> {
     let mut data: Vec<&str> = Vec::new();
     let mut doc: Vec<&str> = Vec::new();
     let mut skip = false;
+    let mut scripting = false;
     let mut have = false;
-    let mut flush =
-        |data: &mut Vec<&str>, doc: &mut Vec<&str>, skip: &mut bool, have: &mut bool| {
-            if *have {
-                while doc.last() == Some(&"") {
-                    doc.pop();
-                }
-                let expected = doc.join("\n");
-                let skip_case = *skip
-                    || expected.contains("<template>")
-                    || expected.contains("<svg ")
-                    || expected.contains("<math ");
-                cases.push(Case {
-                    data: data.join("\n"),
-                    expected,
-                    skip: skip_case,
-                });
+    let mut flush = |data: &mut Vec<&str>,
+                     doc: &mut Vec<&str>,
+                     skip: &mut bool,
+                     scripting: &mut bool,
+                     have: &mut bool| {
+        if *have {
+            while doc.last() == Some(&"") {
+                doc.pop();
             }
-            data.clear();
-            doc.clear();
-            *skip = false;
-            *have = false;
-        };
+            let expected = doc.join("\n");
+            let skip_case = *skip
+                || expected.contains("<template>")
+                || expected.contains("<svg ")
+                || expected.contains("<math ");
+            cases.push(Case {
+                data: data.join("\n"),
+                expected,
+                skip: skip_case,
+                scripting: *scripting,
+            });
+        }
+        data.clear();
+        doc.clear();
+        *skip = false;
+        *scripting = false;
+        *have = false;
+    };
     for line in text.split('\n') {
         match line {
             "#data" => {
-                flush(&mut data, &mut doc, &mut skip, &mut have);
+                flush(&mut data, &mut doc, &mut skip, &mut scripting, &mut have);
                 have = true;
                 section = "data";
             }
@@ -61,7 +70,7 @@ fn parse_dat(text: &str) -> Vec<Case> {
                 section = "fragment";
             }
             "#script-on" => {
-                skip = true;
+                scripting = true;
                 section = "script";
             }
             "#script-off" => section = "script",
@@ -75,7 +84,7 @@ fn parse_dat(text: &str) -> Vec<Case> {
             },
         }
     }
-    flush(&mut data, &mut doc, &mut skip, &mut have);
+    flush(&mut data, &mut doc, &mut skip, &mut scripting, &mut have);
     cases
 }
 
@@ -104,7 +113,12 @@ fn tree_construction_conformance() {
                     skipped += 1;
                     continue;
                 }
-                let got = serialize_html5lib(&parse(&case.data));
+                let got = serialize_html5lib(&parse_with_options(
+                    &case.data,
+                    ParserOptions {
+                        scripting: case.scripting,
+                    },
+                ));
                 if got == case.expected {
                     passed += 1;
                 } else {

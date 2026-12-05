@@ -22,7 +22,7 @@ note = "All states, including script-data escapes and processing instructions; 2
 [[category.feature]]
 name = "WHATWG tree construction"
 status = "supported"
-note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; html5lib: 1325 passed, 0 failed"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; scripting flag; html5lib: 1337 passed, 0 failed"
 
 [[category.feature]]
 name = "`<template>`"
