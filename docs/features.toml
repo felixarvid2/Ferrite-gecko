@@ -150,7 +150,12 @@ status = "supported"
 note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, sticky) are false"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@layer`, `@container`"
+name = "`@layer`"
+status = "supported"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+
+[[category.feature]]
+name = "`@font-face`, `@property`, `@container`"
 status = "unsupported"
 
 [[category]]

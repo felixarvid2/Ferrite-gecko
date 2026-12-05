@@ -767,6 +767,10 @@ pub struct Stylesheet {
     pub(crate) rules: Vec<parser::Rule>,
     /// The `@media` blocks of the sheet; rules refer to them by index.
     pub(crate) media: Vec<parser::MediaBlock>,
+    /// The `@layer`s of the sheet in order of first appearance; rules refer to them by index.
+    pub(crate) layers: Vec<parser::LayerNode>,
+    /// Layer occurrences in source order (they establish the layer order).
+    pub(crate) layer_events: Vec<parser::LayerEvent>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -776,6 +780,8 @@ impl Default for Stylesheet {
             origin: Origin::Author,
             rules: Vec::new(),
             media: Vec::new(),
+            layers: Vec::new(),
+            layer_events: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -836,11 +842,13 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 /// consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let (rules, media) = parser::parse_rules(source, &mut diagnostics);
+    let parsed = parser::parse_rules(source, &mut diagnostics);
     Stylesheet {
         origin,
-        rules,
-        media,
+        rules: parsed.rules,
+        media: parsed.media,
+        layers: parsed.layers,
+        layer_events: parsed.layer_events,
         diagnostics,
     }
 }

@@ -256,8 +256,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
 - [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
   available bundled face) instead of the 0.5em fallback.
-- [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
-  order of CSS Cascade 5; `!important` reverses layer order.
+- [x] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+  order of CSS Cascade 5; `!important` reverses layer order. Done: `@layer` statements and blocks
+  (dotted names, anonymous, nested, inside `@media`/`@supports`, sharing their depth cap); each rule
+  carries a layer, layers merge over a document's author sheets by first appearance (occurrences in
+  non-matching `@media` do not count) and rank in post-order, and the cascade key is (importance,
+  element-attached, layer, specificity, order) with layer keys reversed for `!important`. Caps: 1024
+  layers, 4096 `@layer` rules per sheet, 256-byte names. `@import layer()` and `revert-layer` stay
+  unsupported (invalid).
 - [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
   `visible` and `white-space: nowrap`.
 
