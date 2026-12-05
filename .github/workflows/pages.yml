@@ -13,12 +13,9 @@ on:
     - cron: "23 * * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-  actions: read
-  pull-requests: read
+# Least privilege per job: the build job runs the workspace tests (code the agent may have
+# merged), so it gets no deploy rights; only the deploy job can write Pages or mint an OIDC token.
+permissions: {}
 
 concurrency:
   group: pages
@@ -30,6 +27,11 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,6 +65,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
