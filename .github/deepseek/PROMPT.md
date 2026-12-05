@@ -11,8 +11,10 @@ and `docs/ENGINE_TESTING.md` before you change anything.
 ## Your task this run
 
 1. Open `docs/agent/BACKLOG.md` and take the **first unchecked task** (`- [ ]`). Skip a task only if
-   the file `$AGENT_CONTEXT/recent-failures.md` shows that it failed in the last runs. In that
-   case, either take the next task, or split the failed task into smaller tasks and do the first.
+   the file `$AGENT_CONTEXT/recent-failures.md` shows that it failed at least twice in the last
+   runs (a task that failed twice is normally escalated to Claude). In that case, either take the
+   next task, or split the failed task into smaller tasks and do the first. If it failed once, try
+   it again and avoid what went wrong.
 2. If the task is too large for one run (more than about 1500 changed lines), split it into smaller
    tasks in `BACKLOG.md`, mark the original task as split, and do the first new task.
 3. If no unchecked task is left, add 5 to 10 new concrete tasks taken from the **Planned** items in
@@ -21,8 +23,12 @@ and `docs/ENGINE_TESTING.md` before you change anything.
 5. Tick the task off in `BACKLOG.md` (`- [x]`) and add one line about what was done.
 6. Update the status in `README.md`, `docs/ENGINE_ROADMAP.md` and `docs/ENGINE_TESTING.md` where
    the change makes them inaccurate. Test counts must be numbers you saw printed.
+   Update the matching entry in `docs/features.toml` (the browser-feature table on the progress
+   page): set `status` to what the change really delivers and keep `note` short and accurate.
+   Add an entry if the feature is not listed. It must stay valid TOML.
 7. Run the checks below. Fix every failure.
-8. Write a one-line PR title to `$AGENT_OUT/PR_TITLE.txt`. Write a PR body to
+8. Write the first line of the backlog task you worked on (as it appears after `- [ ] `) to
+   `$AGENT_OUT/TASK.txt`. Write a one-line PR title to `$AGENT_OUT/PR_TITLE.txt`. Write a PR body to
    `$AGENT_OUT/PR_BODY.md` covering what changed, why, how it was tested and the actual check
    results.
 

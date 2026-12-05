@@ -5,9 +5,10 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 235 passed,
-  0 failed, 0 ignored. Per crate: lode-css 55, lode-dom 8, lode-fuzz 3, lode-html 50, lode-layout 50,
-  lode-paint 15, lode-text 8, lodestone 38, lode-shell 8.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
+  0 failed, 0 ignored. Per crate: lode-css 217, lode-dom 8,
+  lode-fuzz 17, lode-html 50, lode-layout 165, lode-paint 96,
+  lode-text 10, lodestone 74, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -34,7 +35,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | Task | Content | Status |
 |---|---|---|
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
-| M1.2 | DOM (`lode-dom`) | **Implemented** (7 unit tests) |
+| M1.2 | DOM (`lode-dom`) | **Implemented** (8 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
 | M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1457 passed, 0 failed, 418 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
@@ -53,8 +54,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
   bogus comments). `<![CDATA[` is always a bogus comment (no foreign content).
 - Tree builder: WHATWG tree construction. **Implemented** (no foreign content or fragment
-  parsing). A template contents fragment is an arena node, and the stack of template insertion
-  modes is bounded by the open elements cap. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
+  parsing). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
   system identifier lists.
@@ -66,7 +66,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Fragment parsing: **Planned**, not in M1
 - Scripting, SVG, MathML: not planned for M1
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
-- Named character references: about 190 of the 2231 defined by the standard
+- Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 46 hand-written
   cases in `crates/lode-html/tests/conformance/`. Result: 1457 passed, 0 failed, 418 skipped. **Done**.
@@ -75,9 +75,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### CSS
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
-- Selectors: type, universal, id, class, `[attr]`, `[attr=v]`, `[attr~=v]`, `:root`, `:first-child`,
-  with descendant and child combinators. **Implemented** (minimal scope). Other pseudo-classes,
-  pseudo-elements, `+` and `~` are not supported.
+- Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
+  `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
+  names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
+  `+` and `~` combinators. **Implemented**.
+  - Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
+    `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
+    `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with compound-selector
+    arguments (Selectors 4 specificity). **Implemented**.
+  - Caps: nesting 8; 512 compounds per selector; 512 sibling steps per match. Consequence: `a ~ b`
+    does not match when the nearest `a` is more than 512 siblings back (documented deviation).
+  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of compound selectors (as
+    in `:is()`); a complex selector in S invalidates the rule. Specificity: the pseudo-class plus
+    the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
+    as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
+    **Implemented** (partial: no `of S` on `*-of-type`).
+  - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
+    pseudo-classes and pseudo-elements.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -85,14 +99,59 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: flex`, `grid` and `table` compute as `block`; `inline-block` and `inline-flex` as
-    `inline`.
-  - `pre-wrap` computes as `pre`; `pre-line` as `normal`. `justify` computes as `left`.
+  - `display: flex`, `grid` and `table` compute as `block`; `inline-block` is an atomic inline (see
+    Layout); `inline-flex`, `inline-grid` and `inline-table` compute as `inline`.
+  - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
+    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
+    feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
+    cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
+    forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
+    line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
+    wrap opportunity after every preserved space. Deviations: hanging before a forced break is
+    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size`,
+    `overflow-wrap` and `word-break` are not supported. `justify` computes as `left`.
   - Border styles other than `none` and `hidden` are drawn solid.
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
-- Not supported: `calc()` and math functions, `vw`, `vh`, `ch`, `ex`, custom properties, `revert`,
-  the `font` shorthand, background images, `@media`, `@import`, `@font-face`, and
+- Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
+  `ch` and `ex` are 0.5em (the CSS fallback; style computation has no font metrics).
+  **Implemented**.
+- `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
+  min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
+  **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
+  two min/max results, nested bounded functions as arguments, constants (`pi`, `infinity`), and
+  calc in non-length properties.
+- Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
+  (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
+  `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
+  act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
+- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
+  Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
+  `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
+  `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
+  unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
+  resize. Not supported: color and resolution features, `<link media>`, and `@media` inside style
+  rules.
+- `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
+  weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
+  subproperties. System font keywords are not supported.
+- `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
+  applied after white-space processing and before shaping with Rust's full Unicode case mappings
+  (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit
+  of each word (a word starts at the paragraph start, after white space or after an atomic inline,
+  also across inline element boundaries; leading punctuation is skipped). Deviations: no titlecase
+  mapping (`ǆ` becomes `Ǆ`), no final-sigma rule, no language-specific rules. `full-width` and
+  `full-size-kana` are invalid.
+- `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
+  without percentages; computed as an absolute px length; negative values are allowed. The spacing
+  is added after every cluster (including the last one of a run) in layout widths, intrinsic
+  widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
+- `text-indent`: **Implemented** (inherited). A length or percentage (of the block container's
+  content width), also in `calc()`; negative values are allowed. It indents the first line of each
+  block container's inline formatting context only (not lines after a forced break), and is
+  included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
+  `hanging` and `each-line` are invalid.
+- Not supported: `@property`, `env()`, `attr()`, background images, `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 
@@ -113,24 +172,94 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the block. Boxes deeper than 256 levels are dropped.
 - CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
-  (minimal scope). Inline elements' own background, border, padding and margin are not painted.
+  (minimal scope).
+- Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
+  inline element with a background, border, horizontal padding or horizontal margin is bracketed by
+  `Open` / `Close` markers in the inline items. Its start and end edges (padding + border + margin)
+  take width in the line, count when fitting and in min-/max-content widths, and never separate
+  from their text at a line break; when the element is split over lines the start edge exists on
+  the first fragment only and the end edge on the last. Each line gets one fragment per element
+  that paints a background or border (`LineBox::inline_boxes`), covering the element's own font
+  ascent above to descent below the baseline plus vertical padding and border, painted outer
+  first, before the element's text (background, then solid borders with per-side colours; the
+  inline's `opacity` fades both like its text). Vertical padding, border and margin never change the
+  line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
+  styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
+  the line when it has no text, a block inside an inline element ends the element's box (it is not
+  re-opened after the block), and there is no `vertical-align`.
   Tabs in `pre` advance to multiples of 8 characters.
-- Not supported: floats, positioning, `min-width`/`max-width`/`min-height`/`max-height`,
-  `box-sizing` other than `content-box`, `vertical-align` other than `baseline`, overflow
-  clipping, list markers.
+- Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
+  and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
+- List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
+  decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
+  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
+  laid out as outside). `list-style-image` is not supported.
+- `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
+  min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
+  fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
+- `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
+- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
+  than `baseline`.
 - Floats: **Planned**
-- Positioning: **Planned**
-- inline-block: **Planned**
+- `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
+  `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
+  layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
+  (**Planned**); no `z-index` or stacking contexts; only block-level boxes are offset (a relatively
+  positioned inline element or `inline-block` is not offset itself; it moves with a relatively
+  positioned block ancestor).
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). Solid
-  borders only; no rounded corners, gradients, images, opacity, clipping, z-index or text
-  decoration. Text is rendered without hinting and with grayscale anti-aliasing.
-- Render culls and translates the display list per frame. The cost is still linear in the number
-  of display items; a spatial index is a follow-up.
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No gradients, images or z-index. Text is rendered without
+  hinting and with grayscale anti-aliasing.
+- Border styles: `dashed`, `dotted` and `double` are painted on straight edges
+  (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
+  ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
+  double = two lines of a third of the width, solid below 3px). Sides with different styles or
+  colours are cut on the corner diagonal. **Deviations:** on rounded corners (`border-radius` > 0)
+  every style is painted solid; `groove`, `ridge`, `inset` and `outset` are parsed but painted
+  solid (no shading); at most 10 000 dashes or dots per side, beyond that the side is solid.
+- `outline` (`outline-width`, `outline-style` incl. `auto` as solid, `outline-color` defaulting to
+  `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
+  painted outside the border box, inflated by the offset, and never affects layout. Paint order:
+  after the box's own background, border, content and descendants (and outside its `overflow`
+  clip, inside its opacity layer), so it covers them. **Deviations:** always rectangular, also with
+  `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
+  it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
+  clipped by ancestors beyond their own `overflow` clips.
+- `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
+  `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
+  most 8 decorations; metrics come from the font. Decoration styles other than solid are painted
+  solid. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
+  `del`.
+- `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
+  deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
+  opacity on inline elements is applied per text fragment.
+- `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
+  `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
+  items: background, border, outline, list marker, text, decorations and inline box fragments. Its
+  opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
+  (faded and clipped as usual).
+- Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
+  `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
+  colour, which clears the whole frame at any scroll position (white when neither has one); the
+  element that supplied it does not paint it again. Only the colour propagates (no images yet).
+- `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
+  Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
+  clipped to the rounded shape.
+- `overflow: hidden` clipping: **Implemented**. Descendants are clipped to the padding box with a clip
+  stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+  most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
+  Deviations: `overflow-x`/`overflow-y` are not supported; `scroll` and `auto` clip like `hidden`
+  (no scrolling or scrollbars).
+- Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
+  interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
+  leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
+  visited (they are cheap and keep nesting identical), as are items with NaN extents, so the
+  remaining per-frame cost is linear only in the number of push/pop items. Output is
+  pixel-identical to the unindexed `rasterize_viewport`.
 - CPU rasterization with tiny-skia to RGBA. **Implemented**. Frame size is clamped to 1..=16384 px
   per side.
 - PNG encode and decode, image diff for reftests. **Implemented**

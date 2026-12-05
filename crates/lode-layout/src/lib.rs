@@ -6,36 +6,60 @@
 //! Pipeline: [`box_gen`] builds block boxes with inline item lists from the
 //! styled DOM, [`whitespace`] processes white space per inline formatting
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
-//! in normal flow with margin collapsing. Each module documents its rules and
-//! simplifications.
+//! in normal flow with margin collapsing. `display: inline-block` boxes are
+//! atomic inline items: [`intrinsic`] computes their min-/max-content widths
+//! for shrink-to-fit, [`block`] lays out their contents as a block formatting
+//! context and [`inline`] places them on lines. Each module documents its
+//! rules and simplifications.
 //!
 //! Conventions: all coordinates are absolute document px (y down);
-//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%).
+//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%);
+//! `Calc` resolves against the same basis as a percentage would.
 //! The root's containing block is the viewport (initial containing block).
 //!
-//! Not supported in milestone 1: floats, positioning, `inline-block`, tables,
-//! list markers, overflow and clipping, replaced elements (`<img>`), painting of
+//! Positioning: `position: relative` with `top`/`right`/`bottom`/`left` (CSS 2.1 §9.4.3) offsets
+//! a box and its whole subtree (line boxes, text, decorations, `inline-block` boxes and list
+//! markers) after layout; siblings and the parent's height are computed from the unshifted
+//! position. Only block-level boxes are offset (a relatively positioned inline element's text
+//! is not; a relatively positioned `inline-block` is not offset either). `absolute`, `fixed`
+//! and `sticky` compute to `static` (a deliberate deviation: the box stays in normal flow).
+//! There is no z-index: relatively positioned boxes paint in normal tree order (CSS 2.1
+//! Appendix E would paint them above in-flow non-positioned content).
+//!
+//! Overflow: `overflow` is carried in the computed style and painted as a clip to the padding
+//! box (see lode-paint); layout itself is unaffected, the root's and (for an HTML root) the
+//! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
+//! scrollbars: `scroll` and `auto` behave like `hidden`.
+//!
+//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-flex` /
+//! `inline-grid` / `inline-table` (they compute to `inline`), tables,
+//! `list-style-position: inside`, list images, scrollable overflow, replaced
+//! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored), `vertical-align` other than baseline, `min-*`/`max-*`
-//! sizes, `box-sizing` other than `content-box`, bidi and vertical writing modes.
+//! elements are ignored; `inline-block` boxes are painted), `vertical-align`
+//! other than baseline, bidi and vertical writing modes. `min-*` / `max-*`
+//! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod block;
 mod box_gen;
 mod inline;
+mod intrinsic;
+mod list;
 mod text_system;
 mod whitespace;
 
 #[cfg(test)]
 mod tests;
 
-use lode_css::{Color, ComputedStyle};
+use lode_css::{Color, ComputedStyle, Overflow};
 use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
+pub use list::{BulletShape, ListMarker};
 
-use block::{BlockLayout, CollapsedMargin, ContainingBlock};
-use text_system::{TextSystem, non_negative};
+use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
+use text_system::{TextSystem, finite, non_negative};
 
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Point {
@@ -97,6 +121,25 @@ impl Dimensions {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DecorationKind {
+    Underline,
+    Overline,
+    LineThrough,
+}
+
+/// One text decoration line of a fragment. It spans the fragment horizontally
+/// (`origin.x ..= origin.x + width`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DecorationLine {
+    pub kind: DecorationKind,
+    pub color: Color,
+    /// Absolute y of the line's top edge, whole px.
+    pub y: f32,
+    /// At least 1 px, whole px.
+    pub thickness: f32,
+}
+
 /// A run of shaped text placed on a line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
@@ -112,6 +155,17 @@ pub struct TextFragment {
     /// Glyphs; positions are relative to `origin` by accumulating `x_advance`.
     pub glyphs: Vec<ShapedGlyph>,
     pub width: f32,
+    /// Text decoration lines in effect for this fragment (propagated from ancestors per CSS
+    /// Text Decoration 3), positioned from the fragment's own font. Position and thickness
+    /// come from the font's `post`/`OS/2` metrics (em-based fallback), rounded to whole px with
+    /// a 1 px minimum. Simplification: a decoration set on an ancestor uses each fragment's
+    /// own font and size rather than the decorating box's.
+    pub decorations: Vec<DecorationLine>,
+    /// Product of the `opacity` of the inline elements around this text (1 outside any); the
+    /// opacity of block-level boxes is applied by the painter as a group.
+    pub opacity: f32,
+    /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
+    pub visible: bool,
 }
 
 /// One line box of an inline formatting context.
@@ -121,6 +175,47 @@ pub struct LineBox {
     /// Absolute y of the baseline.
     pub baseline: f32,
     pub fragments: Vec<TextFragment>,
+    /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
+    /// order.
+    pub atomics: Vec<AtomicInline>,
+    /// The line's share of every inline element that paints a background or border, outer
+    /// elements first (tree order); see [`InlineBoxFragment`].
+    pub inline_boxes: Vec<InlineBoxFragment>,
+}
+
+/// The part of an inline element's box on one line (CSS 2.1 §10.8; `box-decoration-break:
+/// slice`): its start edge (left padding, border) exists only on the element's first fragment and
+/// its end edge only on the last. Only elements that paint a background or border get one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineBoxFragment {
+    /// The element.
+    pub node: NodeId,
+    /// Tree order relative to the line's text: paint after the first `before_fragment` text
+    /// fragments and before the rest (before any atomic inline at the same position).
+    pub before_fragment: usize,
+    /// Border box of this fragment, absolute px: from the font's ascent above to its descent
+    /// below the baseline (the content area), grown by the padding and border.
+    pub rect: Rect,
+    /// Border widths on this fragment (left / right are 0 on a fragment without that edge).
+    pub border: EdgeSizes,
+    pub background_color: Color,
+    pub border_color: lode_css::Edges<Color>,
+    pub border_style: lode_css::Edges<lode_css::BorderStyle>,
+    /// Product of the `opacity` of the element and the inline elements around it, applied to the
+    /// background and border like [`TextFragment::opacity`].
+    pub opacity: f32,
+    /// The element's `visibility` is `visible`.
+    pub visible: bool,
+}
+
+/// An atomic inline-level box placed on a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtomicInline {
+    /// Tree order relative to the line's text: the box comes after the first
+    /// `before_fragment` fragments and before the rest (paint in that order).
+    pub before_fragment: usize,
+    /// The box (kind [`BoxKind::InlineBlock`]), positioned in absolute px.
+    pub layout: LayoutBox,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -129,6 +224,8 @@ pub enum BoxKind {
     Block,
     /// A block wrapping inline content that sits beside block siblings.
     AnonymousBlock,
+    /// An `inline-block` box: atomic on its line, a block container inside.
+    InlineBlock,
 }
 
 /// A block-level box. Inline content is flattened into `lines`; a box has
@@ -138,10 +235,14 @@ pub struct LayoutBox {
     pub kind: BoxKind,
     /// The generating element (`None` for anonymous boxes).
     pub node: Option<NodeId>,
-    pub style: ComputedStyle,
+    /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
+    pub style: Box<ComputedStyle>,
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
     pub lines: Vec<LineBox>,
+    /// The outside list marker of a `display: list-item` box (`None` for
+    /// `list-style-type: none` and for other boxes).
+    pub marker: Option<ListMarker>,
 }
 
 /// The result of laying out a document.
@@ -190,12 +291,17 @@ pub(crate) fn layout_with<T: TextSystem>(
             height: Some(viewport.height),
         };
         let engine = BlockLayout { doc, text };
-        engine
-            .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), true)
-            .layout
+        let mut laid_out = engine
+            .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root)
+            .layout;
+        block::apply_relative(&mut laid_out, cb);
+        laid_out
     });
     let canvas_background = match root.as_mut() {
-        Some(r) => propagate_background(doc, styles, r),
+        Some(r) => {
+            propagate_overflow(doc, styles, r);
+            propagate_background(doc, styles, r)
+        }
         None => Color::WHITE,
     };
     let content_bottom = root.as_ref().map_or(0.0, |r| {
@@ -208,6 +314,78 @@ pub(crate) fn layout_with<T: TextSystem>(
         viewport,
         document_height,
         canvas_background,
+    }
+}
+
+/// CSS Overflow 3 §3.3: the root's `overflow` (else, for an HTML root, the `<body>`'s) belongs
+/// to the viewport, which is the only thing that scrolls here, so the box that supplied it
+/// computes to `visible` in this tree and does not clip.
+fn propagate_overflow(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    root_box: &mut LayoutBox,
+) {
+    if root_box.style.overflow != Overflow::Visible {
+        root_box.style.overflow = Overflow::Visible;
+        return;
+    }
+    if let Some(root) = doc.document_element()
+        && doc.is_element(root, "html")
+        && let Some(body) = doc.body()
+        && styles
+            .get(body)
+            .is_some_and(|s| s.overflow != Overflow::Visible)
+        && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
+    {
+        b.style.overflow = Overflow::Visible;
+    }
+}
+
+/// Moves a laid-out box and everything in it (children, lines, fragments, decorations, atomic
+/// inlines and list markers) by (`dx`, `dy`). Iterative, so depth costs no stack.
+pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
+    let (dx, dy) = (finite(dx), finite(dy));
+    let mut stack: Vec<&mut LayoutBox> = vec![b];
+    while let Some(b) = stack.pop() {
+        let LayoutBox {
+            dimensions,
+            children,
+            lines,
+            marker,
+            ..
+        } = b;
+        dimensions.content.x = finite(dimensions.content.x + dx);
+        dimensions.content.y = finite(dimensions.content.y + dy);
+        match marker {
+            Some(ListMarker::Bullet { rect, .. }) => {
+                rect.x = finite(rect.x + dx);
+                rect.y = finite(rect.y + dy);
+            }
+            Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
+            None => {}
+        }
+        for line in lines.iter_mut() {
+            line.rect.x = finite(line.rect.x + dx);
+            line.rect.y = finite(line.rect.y + dy);
+            line.baseline = finite(line.baseline + dy);
+            for f in &mut line.fragments {
+                shift_fragment(f, dx, dy);
+            }
+            for ib in &mut line.inline_boxes {
+                ib.rect.x = finite(ib.rect.x + dx);
+                ib.rect.y = finite(ib.rect.y + dy);
+            }
+            stack.extend(line.atomics.iter_mut().map(|a| &mut a.layout));
+        }
+        stack.extend(children.iter_mut());
+    }
+}
+
+fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
+    f.origin.x = finite(f.origin.x + dx);
+    f.origin.y = finite(f.origin.y + dy);
+    for d in &mut f.decorations {
+        d.y = finite(d.y + dy);
     }
 }
 

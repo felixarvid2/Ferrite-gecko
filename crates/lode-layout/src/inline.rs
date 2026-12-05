@@ -18,17 +18,49 @@
 //! - `text-align` shifts each line; overflowing lines are start-aligned.
 //! - Adjacent pieces from the same inline item on one line are merged into one
 //!   fragment.
+//! - Inline elements with their own box (background, border, horizontal padding or margin; see
+//!   [`crate::box_gen`]) are bracketed by `Open` / `Close` items. Their start and end edges (the
+//!   sum of padding, border and margin on that side) are zero-text pieces in the line: they take
+//!   width, count when fitting, and stick to the text next to them (a start edge to the following
+//!   text, an end edge to the preceding one), so a break never separates an edge from its content.
+//!   When the element is split over lines, the start edge exists on the first fragment only and the
+//!   end edge on the last (`box-decoration-break: slice`). Every line gets one
+//!   [`InlineBoxFragment`] per element with a background or border that is open on it (outer
+//!   first), spanning from the start edge (or the line start) to the end edge (or the line end).
+//!   Vertically it covers the element's own font ascent and descent around the baseline plus
+//!   vertical padding and border; none of that changes the line height (CSS 2.1 §10.6.1), and an
+//!   element's own font or `line-height` does not enlarge the line either. Deviations:
+//!   `border-radius` is ignored on inline fragments (they stay rectangular).
+//! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
+//!   out before line breaking: the used width is the specified width or
+//!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
+//!   the line width minus the box's margins, borders and padding), clamped by
+//!   `min-width` / `max-width`; the contents are laid out as a block formatting
+//!   context. Each is one unbreakable piece as wide as its margin box, with a
+//!   soft wrap opportunity before and after it where the surrounding
+//!   `white-space` allows wrapping (CSS Text 3 §5.1). Its baseline is the
+//!   baseline of its last line box, or its bottom margin edge when it has none;
+//!   it is aligned on the line's baseline and the line box grows to contain its
+//!   margin box. Its margins never collapse. Once the line is placed, the box
+//!   is moved into position, so a box nested `d` inline-blocks deep is moved
+//!   `d` times (at most [`crate::MAX_DEPTH`]).
 
 use std::ops::Range;
 
-use lode_css::{ComputedStyle, LineHeight, TextAlign};
-use lode_dom::Document;
+use lode_css::{ComputedStyle, LengthPercentage, LineHeight, TextAlign, TextDecoration};
 use lode_text::{FontId, ShapedGlyph};
 
-use crate::box_gen::InlineItem;
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
-use crate::whitespace::{Paragraph, process};
-use crate::{LineBox, Point, Rect, TextFragment};
+use crate::block::{
+    BlockLayout, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
+    horizontal_edges, resolve_lp, resolve_margin, size_limits,
+};
+use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
+use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
+use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
+use crate::{
+    AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
+    Point, Rect, TextFragment, translate,
+};
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -40,25 +72,42 @@ const FIT_EPSILON: f32 = 1e-3;
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
     block_style: &ComputedStyle,
-    doc: &Document,
-    text: &T,
+    engine: &BlockLayout<'_, T>,
     x: f32,
     y: f32,
     width: f32,
+    cb_height: Option<f32>,
 ) -> Vec<LineBox> {
-    let paragraphs = process(items, doc);
+    let text = engine.text;
+    let paragraphs = process(items, engine.doc);
     if paragraphs.is_empty() {
         return Vec::new();
     }
+    let width = non_negative(width);
+    let atomics = if items.iter().any(|i| matches!(i, InlineItem::Atomic(_))) {
+        items
+            .iter()
+            .map(|i| match i {
+                InlineItem::Atomic(a) => Some(layout_atomic(engine, a, width, cb_height)),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut cx = InlineContext {
         items,
         text,
+        atomics,
         fonts: vec![None; items.len()],
+        shaping_open: Vec::new(),
+        open: Vec::new(),
         strut: vertical_metrics(text, block_style),
         align: block_style.text_align,
         x,
         y,
-        width: non_negative(width),
+        width,
+        indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
     };
     for p in &paragraphs {
@@ -67,17 +116,27 @@ pub(crate) fn layout_inline<T: TextSystem>(
     cx.lines
 }
 
+/// `text-indent` in px against the block container's content width `base`; negative values are
+/// kept (unlike [`crate::block::resolve_lp`]).
+pub(crate) fn resolve_indent(v: LengthPercentage, base: f32) -> f32 {
+    finite(match v {
+        LengthPercentage::Px(px) => px,
+        LengthPercentage::Percent(p) => p / 100.0 * base,
+        LengthPercentage::Calc(c) => c.resolve(base),
+    })
+}
+
 /// Font and vertical extent (above / below the baseline, half-leading included)
 /// of one style.
 #[derive(Copy, Clone, Debug)]
-struct ItemFont {
+pub(crate) struct ItemFont {
     font: FontId,
     size: f32,
-    above: f32,
+    pub(crate) above: f32,
     below: f32,
 }
 
-fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
+pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
     let size = font_size(style);
     let font = text.select(&font_query(style));
     let m = text.metrics(font, size);
@@ -96,30 +155,146 @@ fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont 
     }
 }
 
+/// Widths of the start and end edges (padding + border + margin on that side) of an inline element
+/// whose containing block is `cbw` wide. Auto margins are 0; a negative margin may make an edge
+/// negative.
+pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32) -> (f32, f32) {
+    let margin = |m| resolve_margin(m, cbw).unwrap_or(0.0);
+    let start = resolve_lp(style.padding.left, cbw)
+        + non_negative(style.border_width.left)
+        + margin(style.margin.left);
+    let end = resolve_lp(style.padding.right, cbw)
+        + non_negative(style.border_width.right)
+        + margin(style.margin.right);
+    (finite(start), finite(end))
+}
+
+/// An atomic inline laid out with its margin box's top left corner at (0, 0),
+/// waiting to be placed on a line.
+#[derive(Debug)]
+struct PlacedAtomic {
+    layout: LayoutBox,
+    /// Margin box width (its advance on the line).
+    advance: f32,
+    /// Margin box extent above and below its baseline.
+    above: f32,
+    below: f32,
+}
+
+/// Sizes and lays out an `inline-block` in a line of width `cbw`. Out of line
+/// to keep the recursive frames small.
+#[inline(never)]
+fn layout_atomic<T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    a: &AtomicItem,
+    cbw: f32,
+    cb_height: Option<f32>,
+) -> Box<PlacedAtomic> {
+    let style = &a.node.style;
+    let edges = horizontal_edges(style, cbw);
+    let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+    let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+        Some(w) => w,
+        None => {
+            // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.
+            let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
+                + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+            let available = non_negative(cbw - margins - edges);
+            let c = engine.atomic_content(a);
+            c.min.max(available).min(c.max)
+        }
+    };
+    let width = clamp_size(width, limits);
+    let cb = ContainingBlock {
+        x: 0.0,
+        width: cbw,
+        height: cb_height,
+    };
+    let r = engine.layout_block(
+        &a.node,
+        cb,
+        0.0,
+        CollapsedMargin::default(),
+        Flow::Atomic { width },
+    );
+    let m = r.layout.dimensions.margin_box();
+    let height = finite(m.height);
+    let above = r.baseline.map_or(height, |b| finite(b - m.y));
+    Box::new(PlacedAtomic {
+        advance: non_negative(m.width),
+        above,
+        below: finite(height - above),
+        layout: r.layout,
+    })
+}
+
+/// What a [`Piece`] is besides text.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Edge {
+    /// Text or an atomic inline.
+    None,
+    /// The start edge of an inline element (item: its `Open`).
+    Open,
+    /// The end edge of an inline element (item: its `Close`).
+    Close,
+}
+
 /// A shaped slice of a paragraph belonging to one inline item.
 #[derive(Debug)]
 struct Piece {
+    edge: Edge,
     item: usize,
     text: String,
     glyphs: Vec<ShapedGlyph>,
     width: f32,
-    /// A collapsible space at the end of a segment: removed at the end of a line.
+    /// A space at the end of a segment that does not count towards fitting at the end of a line.
     hang: bool,
+    /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
+    /// alignment; otherwise a collapsible space, removed at the end of a line.
+    keep: bool,
 }
 
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
+    /// Laid-out atomic inlines by item index (empty when there are none);
+    /// taken when placed on a line.
+    atomics: Vec<Option<Box<PlacedAtomic>>>,
     fonts: Vec<Option<ItemFont>>,
+    /// `Open` items whose `Close` has not been shaped yet (to size the end edge).
+    shaping_open: Vec<usize>,
+    /// `Open` items of the elements open at the end of the lines finished so far.
+    open: Vec<usize>,
     strut: ItemFont,
     align: TextAlign,
     x: f32,
     y: f32,
     width: f32,
+    /// `text-indent`: applies to the first line of the context only (px, may be negative).
+    indent: f32,
     lines: Vec<LineBox>,
 }
 
 impl<T: TextSystem> InlineContext<'_, T> {
+    /// The indent of the line being built: `text-indent` on the first line, else 0.
+    fn line_indent(&self) -> f32 {
+        if self.lines.is_empty() {
+            self.indent
+        } else {
+            0.0
+        }
+    }
+
+    /// Available width of the line being built (the indent is taken off the first line).
+    fn line_width(&self) -> f32 {
+        non_negative(self.width - self.line_indent())
+    }
+
+    /// Left edge of the line being built.
+    fn line_x(&self) -> f32 {
+        finite(self.x + self.line_indent())
+    }
+
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
         match self.items.get(item) {
             Some(InlineItem::Text { style, .. }) => Some(style),
@@ -141,24 +316,67 @@ impl<T: TextSystem> InlineContext<'_, T> {
         f
     }
 
-    fn layout_paragraph(&mut self, p: &Paragraph) {
-        let len = p.text.len();
-        // Allowed break offsets; `true` marks a mandatory break.
-        let mut cuts: Vec<(usize, bool)> = Vec::new();
-        for bo in self.text.break_opportunities(&p.text) {
-            let o = bo.offset;
-            if o == 0 || o >= len || !p.text.is_char_boundary(o) {
-                continue;
+    /// The decoration lines of one fragment with font `f` on `baseline`, whole px.
+    fn decoration_lines(
+        &self,
+        decorations: &[TextDecoration],
+        f: ItemFont,
+        baseline: f32,
+    ) -> Vec<DecorationLine> {
+        if decorations.is_empty() {
+            return Vec::new();
+        }
+        let dm = self.text.decoration_metrics(f.font, f.size);
+        let ascent = finite(self.text.metrics(f.font, f.size).ascent);
+        let line = |kind, color, top: f32, thickness: f32| DecorationLine {
+            kind,
+            color,
+            y: finite(top.round()),
+            thickness: finite(thickness.round()).max(1.0),
+        };
+        let mut out = Vec::new();
+        for d in decorations {
+            if d.line.underline {
+                let top = baseline + finite(dm.underline_offset);
+                out.push(line(
+                    DecorationKind::Underline,
+                    d.color,
+                    top,
+                    dm.underline_thickness,
+                ));
             }
-            if cuts.last().is_some_and(|&(prev, _)| prev >= o) {
-                continue;
+            if d.line.overline {
+                let top = baseline - ascent;
+                out.push(line(
+                    DecorationKind::Overline,
+                    d.color,
+                    top,
+                    dm.underline_thickness,
+                ));
             }
-            if bo.mandatory || wrap_allowed(p, o) {
-                cuts.push((o, bo.mandatory));
+            if d.line.line_through {
+                let top = baseline + finite(dm.strikeout_offset);
+                out.push(line(
+                    DecorationKind::LineThrough,
+                    d.color,
+                    top,
+                    dm.strikeout_thickness,
+                ));
             }
         }
-        cuts.push((len, false));
+        out
+    }
 
+    fn layout_paragraph(&mut self, p: &Paragraph) {
+        if p.text.is_empty() && !p.forced_end && !p.marks.iter().any(|m| m.open) {
+            // Only end edges of elements opened earlier: nothing to show, no line.
+            for _ in &p.marks {
+                self.open.pop();
+                self.shaping_open.pop();
+            }
+            return;
+        }
+        let cuts = break_cuts(self.text, p);
         let mut line: Vec<Piece> = Vec::new();
         let mut line_width = 0.0f32;
         let mut start = 0;
@@ -167,34 +385,34 @@ impl<T: TextSystem> InlineContext<'_, T> {
             start = end;
             let body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
             let full: f32 = segment.iter().map(|s| s.width).sum();
-            if !line.is_empty() && line_width + body > self.width + FIT_EPSILON {
-                self.finish_line(std::mem::take(&mut line));
-                line_width = 0.0;
+            if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
+                // Start edges left dangling at the end of the line move to the next one.
+                line = self.finish_line(std::mem::take(&mut line), true);
+                line_width = line.iter().map(|p| p.width).sum();
             }
             line.extend(segment);
             line_width += full;
             if mandatory {
-                self.finish_line(std::mem::take(&mut line));
+                self.finish_line(std::mem::take(&mut line), false);
                 line_width = 0.0;
             }
         }
         if !line.is_empty() || p.forced_end {
-            self.finish_line(line);
+            self.finish_line(line, false);
         }
     }
 
     /// Shapes `range` of the paragraph, one piece per run, splitting off
     /// trailing collapsible spaces as hanging pieces.
     fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>) -> Vec<Piece> {
-        let bytes = p.text.as_bytes();
-        let mut body_end = range.end;
-        while body_end > range.start
-            && bytes[body_end - 1] == b' '
-            && p.run_at(body_end - 1).is_some_and(|r| r.collapsible)
-        {
-            body_end -= 1;
-        }
+        let body_end = p.hang_start(range.start, range.end);
         let mut pieces = Vec::new();
+        // Element edges, emitted in front of the first run starting at or after their offset.
+        let marks: Vec<(usize, usize, bool)> = p
+            .segment_marks(range.start, range.end)
+            .map(|m| (m.offset, m.item, m.open))
+            .collect();
+        let mut next_mark = 0;
         for (part, hang) in [(range.start..body_end, false), (body_end..range.end, true)] {
             if part.is_empty() {
                 continue;
@@ -210,32 +428,174 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 if lo >= hi {
                     continue;
                 }
+                while let Some(&(offset, item, open)) = marks.get(next_mark)
+                    && offset <= lo
+                {
+                    pieces.push(self.edge_piece(item, open));
+                    next_mark += 1;
+                }
+                if run.atomic {
+                    let width = self
+                        .atomics
+                        .get(run.item)
+                        .and_then(|a| a.as_ref())
+                        .map_or(0.0, |a| a.advance);
+                    pieces.push(Piece {
+                        edge: Edge::None,
+                        item: run.item,
+                        text: OBJECT_REPLACEMENT.to_string(),
+                        glyphs: Vec::new(),
+                        width,
+                        hang,
+                        keep: false,
+                    });
+                    continue;
+                }
                 let f = self.item_font(run.item);
-                let shaped = self.text.shape(f.font, f.size, &p.text[lo..hi]);
+                let spacing = self.item_style(run.item).map_or(0.0, |s| s.letter_spacing);
+                let shaped = shape_spaced(self.text, f.font, f.size, &p.text[lo..hi], spacing);
                 pieces.push(Piece {
+                    edge: Edge::None,
                     item: run.item,
                     text: p.text[lo..hi].to_string(),
                     glyphs: shaped.glyphs,
                     width: non_negative(shaped.width),
                     hang,
+                    keep: !run.collapsible,
                 });
             }
+        }
+        for &(_, item, open) in &marks[next_mark..] {
+            pieces.push(self.edge_piece(item, open));
         }
         pieces
     }
 
-    fn finish_line(&mut self, mut pieces: Vec<Piece>) {
-        while pieces.last().is_some_and(|p| p.hang) {
-            pieces.pop();
+    /// The zero-text piece for the start (`open`) or end edge of an inline element.
+    fn edge_piece(&mut self, item: usize, open: bool) -> Piece {
+        let width = if open {
+            self.shaping_open.push(item);
+            self.open_item(item)
+                .map_or(0.0, |o| edge_widths(&o.style, self.width).0)
+        } else {
+            self.shaping_open
+                .pop()
+                .and_then(|i| self.open_item(i))
+                .map_or(0.0, |o| edge_widths(&o.style, self.width).1)
+        };
+        Piece {
+            edge: if open { Edge::Open } else { Edge::Close },
+            item,
+            text: String::new(),
+            glyphs: Vec::new(),
+            width,
+            hang: false,
+            keep: false,
+        }
+    }
+
+    fn open_item(&self, item: usize) -> Option<&OpenItem> {
+        match self.items.get(item) {
+            Some(InlineItem::Open(o)) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The fragment of the element opened by item `open` on the line being finished, if it
+    /// paints. `x` is the left of its margin box when `first` (it starts on this line) and the
+    /// line's pen start otherwise.
+    fn start_box(
+        &self,
+        open: usize,
+        x: f32,
+        baseline: f32,
+        before_fragment: usize,
+        first: bool,
+    ) -> Option<InlineBoxFragment> {
+        let o = self.open_item(open)?;
+        let s = &o.style;
+        let bw = s.border_width;
+        let has_border = [bw.top, bw.right, bw.bottom, bw.left]
+            .iter()
+            .any(|w| *w > 0.0);
+        if s.background_color.is_transparent() && !has_border {
+            return None;
+        }
+        let f = vertical_metrics(self.text, s);
+        let m = self.text.metrics(f.font, f.size);
+        let (ascent, descent) = (finite(m.ascent), finite(m.descent));
+        let padding = EdgeSizes {
+            top: resolve_lp(s.padding.top, self.width),
+            right: resolve_lp(s.padding.right, self.width),
+            bottom: resolve_lp(s.padding.bottom, self.width),
+            left: resolve_lp(s.padding.left, self.width),
+        };
+        let border = EdgeSizes {
+            top: non_negative(bw.top),
+            right: 0.0,
+            bottom: non_negative(bw.bottom),
+            left: if first { non_negative(bw.left) } else { 0.0 },
+        };
+        let margin_left = if first {
+            resolve_margin(s.margin.left, self.width).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let top = baseline - ascent - padding.top - border.top;
+        Some(InlineBoxFragment {
+            node: o.node,
+            before_fragment,
+            rect: Rect {
+                x: finite(x + margin_left),
+                y: finite(top),
+                width: 0.0,
+                height: finite(
+                    ascent + descent + padding.top + padding.bottom + border.top + border.bottom,
+                ),
+            },
+            border,
+            background_color: s.background_color,
+            border_color: s.border_color,
+            border_style: s.border_style,
+            opacity: o.alpha.clamp(0.0, 1.0),
+            visible: s.visibility == lode_css::Visibility::Visible,
+        })
+    }
+
+    /// Lays out the pieces of one line. With `carry`, start edges left at the end of the line (no
+    /// content follows them on it) are taken off and returned for the next line.
+    fn finish_line(&mut self, mut pieces: Vec<Piece>, carry: bool) -> Vec<Piece> {
+        // Hanging spaces after the last content go; end edges after them stay.
+        let last_content = pieces.iter().rposition(|p| !p.hang && p.edge == Edge::None);
+        let mut index = 0;
+        let mut hanging = 0.0f32;
+        pieces.retain(|p| {
+            index += 1;
+            let trailing = !last_content.is_some_and(|k| index <= k + 1);
+            if p.hang && trailing && p.keep {
+                // Preserved trailing spaces stay but take no part in alignment.
+                hanging += p.width;
+            }
+            !p.hang || !trailing || p.keep
+        });
+        let mut carried = Vec::new();
+        if carry && let Some(k) = pieces.iter().rposition(|p| p.edge != Edge::Open) {
+            carried = pieces.split_off(k + 1);
         }
         let mut above = self.strut.above;
         let mut below = self.strut.below;
         // (item, text, glyphs, width)
         let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32)> = Vec::new();
         for piece in pieces {
-            let f = self.item_font(piece.item);
-            above = above.max(f.above);
-            below = below.max(f.below);
+            let (a, b) = match self.atomics.get(piece.item).and_then(|a| a.as_deref()) {
+                Some(placed) => (placed.above, placed.below),
+                None => {
+                    let f = self.item_font(piece.item);
+                    (f.above, f.below)
+                }
+            };
+            above = above.max(a);
+            below = below.max(b);
             let piece_text = piece.text;
             match runs.last_mut() {
                 Some(last) if last.0 == piece.item => {
@@ -250,8 +610,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 _ => runs.push((piece.item, piece_text, piece.glyphs, piece.width)),
             }
         }
-        let content_width = finite(runs.iter().map(|r| r.3).sum());
-        let slack = non_negative(self.width - content_width);
+        let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
+        let (line_x, avail) = (self.line_x(), self.line_width());
+        let slack = non_negative(avail - content_width);
         let shift = match self.align {
             TextAlign::Left => 0.0,
             TextAlign::Right => slack,
@@ -260,13 +621,69 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let (above, below) = (finite(above), finite(below));
         let height = finite(above + below);
         let baseline = finite(self.y + above);
-        let mut pen = finite(self.x + shift);
+        let mut pen = finite(line_x + shift);
         let mut fragments = Vec::with_capacity(runs.len());
+        let mut atomics = Vec::new();
+        // Inline element fragments of this line (tree order), and for the elements open on it,
+        // innermost last: the index in `boxes` of the fragment, when the element paints one.
+        let mut boxes: Vec<InlineBoxFragment> = Vec::new();
+        let mut active: Vec<Option<usize>> = Vec::new();
+        for i in 0..self.open.len() {
+            let open = self.open[i];
+            active.push(self.start_box(open, pen, baseline, 0, false).map(|b| {
+                boxes.push(b);
+                boxes.len() - 1
+            }));
+        }
         for (item, text, glyphs, width) in runs {
+            match self.items.get(item) {
+                Some(InlineItem::Open(_)) => {
+                    self.open.push(item);
+                    active.push(
+                        self.start_box(item, pen, baseline, fragments.len(), true)
+                            .map(|b| {
+                                boxes.push(b);
+                                boxes.len() - 1
+                            }),
+                    );
+                    pen = finite(pen + width);
+                    continue;
+                }
+                Some(InlineItem::Close) => {
+                    if let (Some(open), Some(slot)) = (self.open.pop(), active.pop())
+                        && let Some(b) = slot.and_then(|i| boxes.get_mut(i))
+                        && let Some(o) = self.items.get(open).and_then(|i| match i {
+                            InlineItem::Open(o) => Some(o),
+                            _ => None,
+                        })
+                    {
+                        let right = non_negative(o.style.border_width.right);
+                        let pad = resolve_lp(o.style.padding.right, self.width);
+                        b.border.right = right;
+                        b.rect.width = finite(pen + pad + right - b.rect.x);
+                    }
+                    pen = finite(pen + width);
+                    continue;
+                }
+                _ => {}
+            }
             let Some(InlineItem::Text { node, style }) = self.items.get(item) else {
+                if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
+                    translate(&mut placed.layout, pen, finite(baseline - placed.above));
+                    atomics.push(AtomicInline {
+                        before_fragment: fragments.len(),
+                        layout: placed.layout,
+                    });
+                }
+                pen = finite(pen + width);
                 continue;
             };
             let f = self.item_font(item);
+            let decorations = if width > 0.0 {
+                self.decoration_lines(&style.text_decorations, f, baseline)
+            } else {
+                Vec::new()
+            };
             fragments.push(TextFragment {
                 node: *node,
                 text,
@@ -279,21 +696,80 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 },
                 glyphs,
                 width,
+                decorations,
+                opacity: style.opacity.clamp(0.0, 1.0),
+                visible: style.visibility == lode_css::Visibility::Visible,
             });
             pen = finite(pen + width);
         }
+        // Elements still open continue on the next line: their fragment ends here, without an
+        // end edge.
+        for slot in active.into_iter().flatten() {
+            if let Some(b) = boxes.get_mut(slot) {
+                b.rect.width = finite(pen - b.rect.x);
+            }
+        }
+        boxes.retain(|b| b.rect.width > 0.0);
         self.lines.push(LineBox {
             rect: Rect {
-                x: self.x,
+                x: line_x,
                 y: self.y,
-                width: self.width,
+                width: avail,
                 height,
             },
             baseline,
             fragments,
+            atomics,
+            inline_boxes: boxes,
         });
         self.y = finite(self.y + height);
+        carried
     }
+}
+
+/// The cuts of a paragraph: allowed break offsets in increasing order (`true`
+/// marks a mandatory break), ending with the paragraph end.
+pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
+    let len = p.text.len();
+    let mut cuts: Vec<(usize, bool)> = Vec::new();
+    for bo in text.break_opportunities(&p.text) {
+        let o = bo.offset;
+        if o == 0 || o >= len || !p.text.is_char_boundary(o) {
+            continue;
+        }
+        if bo.mandatory || wrap_allowed(p, o) {
+            cuts.push((o, bo.mandatory));
+        }
+    }
+    // CSS Text 3 §5.1: soft wrap opportunities before and after each atomic
+    // inline. Not before a space that follows it: the opportunity after that
+    // space serves, and a line never starts with a collapsible space.
+    let bytes = p.text.as_bytes();
+    for r in p.runs.iter().filter(|r| r.atomic) {
+        for o in [r.range.start, r.range.end] {
+            if o > 0 && o < len && bytes.get(o) != Some(&b' ') && wrap_allowed(p, o) {
+                cuts.push((o, false));
+            }
+        }
+    }
+    // `break-spaces`: a soft wrap opportunity after every preserved space.
+    for r in p.runs.iter().filter(|r| r.break_spaces) {
+        for o in r.range.clone() {
+            if bytes.get(o) == Some(&b' ') && o + 1 < len && wrap_allowed(p, o + 1) {
+                cuts.push((o + 1, false));
+            }
+        }
+    }
+    cuts.sort_by_key(|c| c.0);
+    cuts.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 |= later.1;
+        }
+        same
+    });
+    cuts.push((len, false));
+    cuts
 }
 
 /// Whether a soft wrap at byte `offset` (strictly inside the paragraph) is allowed.

@@ -8,6 +8,8 @@ from or copy the architecture of other browser engines.
 The engine is at an early stage. It is not a general-purpose browser engine and must not be used
 for general web browsing.
 
+Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent activity; updated automatically).
+
 ## Status
 
 Last updated: 2026-12-05
@@ -16,7 +18,7 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 235 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -25,11 +27,11 @@ Last updated: 2026-12-05
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (50 tests: 24 unit, 25 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 55 tests) |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 8 tests) |
-| `lode-layout` | Box generation and CSS 2.1 block and inline layout | **Implemented** (minimal scope; 50 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 15 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 38 tests) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 217 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 10 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative` | **Implemented** (minimal scope; 165 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 96 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 74 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 8 tests) |
 
 ## Pipeline
@@ -87,15 +89,21 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - HTML: no SVG or MathML (foreign content), no fragment parsing, no encoding sniffing (input is
   UTF-8, invalid bytes become U+FFFD). A `template` element's contents are an arena node in the
   document tree, not a fragment with its own owner document.
-- CSS: limited selector set (no pseudo-classes except `:root` and `:first-child`, no
-  pseudo-elements, no `+` or `~`), no `calc()`, custom properties, `@media`, `@import`,
-  `@font-face`, or background images. See the roadmap for the full list.
-- Layout: no floats, positioning, inline-block, tables, replaced elements (images), overflow
-  clipping or list markers.
+- CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
+  `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
+  inside those functions, `:has`, other pseudo-classes and pseudo-elements. `@import`,
+  `@font-face`, `@property`, background images, `env()` and `attr()` are not supported. `@media`
+  has no color or resolution features and no `<link media>`. See the roadmap for the full list.
+- Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
+  `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no
+  tables and no replaced elements (images). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.
-- Rendering: CPU only. GPU rendering (wgpu) is **Planned**. Borders are solid only; no rounded
-  corners, gradients, images, opacity or clipping.
+- Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
+  and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
+  they are painted solid). Rounded corners, opacity, text decorations and `overflow: hidden` clipping (to the
+  padding box, rectangular) are implemented; gradients and images are not supported. `overflow-x`/`-y`
+  are not supported, and `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases
   in the same format: 1457 passed, 0 failed, 418 skipped; see the testing document). No other

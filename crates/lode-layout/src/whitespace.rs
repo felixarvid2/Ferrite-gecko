@@ -11,13 +11,33 @@
 //!   return is dropped, and a tab advances to the next multiple of 8 characters
 //!   counted from the start of the line (a character-count approximation of
 //!   `tab-size: 8`, exact for monospace text).
+//! - `pre-wrap`: as `pre`, but soft wrapping is allowed after preserved spaces, and preserved
+//!   spaces at the end of a line hang (they take no part in fitting or alignment; CSS Text 3
+//!   §4.1.3). Hanging is unconditional here, also before a forced break.
+//! - `break-spaces`: as `pre-wrap`, but the spaces do not hang, and a line may break after every
+//!   preserved space (so a run of spaces can wrap in the middle).
+//! - `pre-line`: spaces and tabs collapse like `normal`; a line feed forces a line break, and the
+//!   collapsible spaces before it and after it are removed (§4.1.2).
+//!
+//! - An atomic inline (`inline-block`) becomes one U+FFFC OBJECT REPLACEMENT
+//!   CHARACTER in its own run: it is not white space, so spaces on both sides
+//!   of it are kept (each collapsed to one).
+//!
+//! `text-transform` is applied here, after white-space collapsing and before shaping, with the
+//! full Unicode case mappings of `char::to_uppercase` / `to_lowercase` (so the text may change
+//! length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit-bearing
+//! character of each word, where a word starts at the paragraph start, after a white space
+//! character or after an atomic inline, also across inline element boundaries; characters before
+//! it that are neither letters nor digits (opening quotes, brackets) are skipped and left as is.
+//! Deviations: the uppercase mapping is used where Unicode has a distinct titlecase (`ǆ` becomes
+//! `Ǆ`, not `ǅ`), and a capital sigma is lowercased to `σ` even at the end of a word.
 //!
 //! The output is a list of paragraphs (text between forced breaks), each one
 //! string with runs mapping byte ranges back to their inline item.
 
 use std::ops::Range;
 
-use lode_css::WhiteSpace;
+use lode_css::{TextTransform, WhiteSpace};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -40,7 +60,30 @@ pub(crate) struct Run {
     pub wrap: bool,
     /// Spaces are collapsible (and so removed at line end).
     pub collapsible: bool,
+    /// Preserved spaces at the end of a line hang (`pre-wrap`).
+    pub hang: bool,
+    /// A line may break after every preserved space (`break-spaces`).
+    pub break_spaces: bool,
+    /// The run is the U+FFFC standing for an atomic inline item.
+    pub atomic: bool,
 }
+
+/// An inline element boundary ([`InlineItem::Open`] / [`InlineItem::Close`]) at a byte offset of
+/// [`Paragraph::text`]. Marks take no text; inline layout turns them into edge pieces.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Mark {
+    pub offset: usize,
+    /// Index of the `Open` / `Close` item.
+    pub item: usize,
+    pub open: bool,
+    /// Where a line break at `offset` puts the mark: `true` on the line before (the end edge of
+    /// an element with content), `false` on the line after (a start edge, and both edges of an
+    /// element without content).
+    pub left: bool,
+}
+
+/// The character standing for an atomic inline in a [`Paragraph`].
+pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
 /// Text between forced breaks.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -49,9 +92,38 @@ pub(crate) struct Paragraph {
     pub runs: Vec<Run>,
     /// The paragraph ends with a forced break (so it produces a line even if empty).
     pub forced_end: bool,
+    /// Inline element boundaries in tree order (offsets non-decreasing).
+    pub marks: Vec<Mark>,
 }
 
 impl Paragraph {
+    /// The marks belonging to the segment `start..end` (a segment between two cuts): those inside
+    /// it, start edges at its start and end edges (`left`) at its end; everything at offset 0 goes
+    /// with the first segment and everything at the paragraph end with the last.
+    pub fn segment_marks(&self, start: usize, end: usize) -> impl Iterator<Item = &Mark> {
+        let len = self.text.len();
+        self.marks.iter().filter(move |m| {
+            (m.offset > start && m.offset < end)
+                || (m.offset == start && (start == 0 || !m.left))
+                || (m.offset == end && (end == len || m.left))
+        })
+    }
+
+    /// Where the trailing spaces of the segment `start..end` begin: the spaces that hang at the
+    /// end of a line (collapsible ones, removed there, and preserved ones of `pre-wrap`, kept
+    /// but excluded from fitting and alignment). `end` when there are none.
+    pub fn hang_start(&self, start: usize, end: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        let mut at = end;
+        while at > start
+            && bytes.get(at - 1) == Some(&b' ')
+            && self.run_at(at - 1).is_some_and(|r| r.collapsible || r.hang)
+        {
+            at -= 1;
+        }
+        at
+    }
+
     /// The run containing byte `offset`, if any.
     pub fn run_at(&self, offset: usize) -> Option<&Run> {
         let i = self.runs.partition_point(|r| r.range.end <= offset);
@@ -66,9 +138,49 @@ struct Builder {
     prev_space: bool,
     /// Characters since the paragraph start (for tab stops).
     column: usize,
+    /// The next non-white-space character starts a word (for `text-transform: capitalize`).
+    word_start: bool,
+    /// Indices into `current.marks` of the `Open` marks without a `Close` yet in this paragraph.
+    open_marks: Vec<usize>,
+    /// The `Run::hang` / `Run::break_spaces` of the characters being pushed.
+    hang: bool,
+    break_spaces: bool,
 }
 
 impl Builder {
+    /// Pushes `c` after applying `transform`; may push several characters.
+    fn push_text(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, t: TextTransform) {
+        if c.is_whitespace() {
+            self.word_start = true;
+            return self.push_char(c, item, wrap, collapsible);
+        }
+        match t {
+            TextTransform::None => self.push_char(c, item, wrap, collapsible),
+            TextTransform::Uppercase => {
+                for u in c.to_uppercase() {
+                    self.push_char(u, item, wrap, collapsible);
+                }
+            }
+            TextTransform::Lowercase => {
+                for l in c.to_lowercase() {
+                    self.push_char(l, item, wrap, collapsible);
+                }
+            }
+            TextTransform::Capitalize => {
+                if self.word_start && c.is_alphanumeric() {
+                    for u in c.to_uppercase() {
+                        self.push_char(u, item, wrap, collapsible);
+                    }
+                } else {
+                    self.push_char(c, item, wrap, collapsible);
+                }
+            }
+        }
+        if c.is_alphanumeric() {
+            self.word_start = false;
+        }
+    }
+
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
         let p = &mut self.current;
         let start = p.text.len();
@@ -81,17 +193,79 @@ impl Builder {
                 item,
                 wrap,
                 collapsible,
+                hang: self.hang,
+                break_spaces: self.break_spaces,
+                atomic: false,
             }),
         }
         self.column += 1;
+    }
+
+    fn mark(&mut self, item: usize, open: bool) {
+        let offset = self.current.text.len();
+        let mark = |left: bool| Mark {
+            offset,
+            item,
+            open,
+            left,
+        };
+        if open {
+            self.open_marks.push(self.current.marks.len());
+            self.current.marks.push(mark(false));
+            return;
+        }
+        match self.open_marks.pop() {
+            // An element without content: both edges stay together.
+            Some(i) if self.current.marks[i].offset == offset => {
+                self.current.marks.push(mark(false));
+            }
+            Some(_) => self.current.marks.push(mark(true)),
+            None => {
+                // The element opened in an earlier paragraph: it ends where that one ended, not
+                // on the line after the forced break.
+                let at_start = self.current.text.is_empty() && self.current.marks.is_empty();
+                match self.paragraphs.last_mut() {
+                    Some(prev) if at_start => {
+                        let m = Mark {
+                            offset: prev.text.len(),
+                            ..mark(true)
+                        };
+                        prev.marks.push(m);
+                    }
+                    _ => self.current.marks.push(mark(true)),
+                }
+            }
+        }
+    }
+
+    /// Removes the collapsible space at the end of the paragraph, if any (`pre-line`: spaces
+    /// before a preserved line feed), keeping runs and marks consistent.
+    fn trim_collapsible_space(&mut self) {
+        let p = &mut self.current;
+        let Some(run) = p.runs.last_mut() else { return };
+        if !run.collapsible || run.atomic || !p.text.ends_with(' ') {
+            return;
+        }
+        let new_len = p.text.len() - 1;
+        p.text.truncate(new_len);
+        run.range.end = new_len;
+        if run.range.is_empty() {
+            p.runs.pop();
+        }
+        for m in &mut p.marks {
+            m.offset = m.offset.min(new_len);
+        }
+        self.column = self.column.saturating_sub(1);
     }
 
     fn forced_break(&mut self) {
         let mut p = std::mem::take(&mut self.current);
         p.forced_end = true;
         self.paragraphs.push(p);
+        self.open_marks.clear();
         self.prev_space = true;
         self.column = 0;
+        self.word_start = true;
     }
 }
 
@@ -102,30 +276,54 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         current: Paragraph::default(),
         prev_space: true,
         column: 0,
+        word_start: true,
+        open_marks: Vec::new(),
+        hang: false,
+        break_spaces: false,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
             InlineItem::LineBreak => b.forced_break(),
+            InlineItem::Open(_) => b.mark(index, true),
+            InlineItem::Close => b.mark(index, false),
+            InlineItem::Atomic(a) => {
+                b.hang = false;
+                b.break_spaces = false;
+                b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
+                if let Some(r) = b.current.runs.last_mut() {
+                    r.atomic = true;
+                }
+                b.prev_space = false;
+                b.word_start = true;
+            }
             InlineItem::Text { node, style } => {
                 let NodeData::Text(text) = doc.data(*node) else {
                     continue;
                 };
-                match style.white_space {
-                    WhiteSpace::Normal | WhiteSpace::Nowrap => {
-                        let wrap = style.white_space == WhiteSpace::Normal;
+                let t = style.text_transform;
+                let ws = style.white_space;
+                b.hang = ws == WhiteSpace::PreWrap;
+                b.break_spaces = ws == WhiteSpace::BreakSpaces;
+                match ws {
+                    WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
+                        let wrap = ws.wraps();
                         for c in text.chars() {
-                            if is_collapsible_ws(c) {
+                            if c == '\n' && ws == WhiteSpace::PreLine {
+                                b.trim_collapsible_space();
+                                b.forced_break();
+                            } else if is_collapsible_ws(c) {
                                 if !b.prev_space {
-                                    b.push_char(' ', index, wrap, true);
+                                    b.push_text(' ', index, wrap, true, t);
                                     b.prev_space = true;
                                 }
                             } else {
-                                b.push_char(c, index, wrap, true);
+                                b.push_text(c, index, wrap, true, t);
                                 b.prev_space = false;
                             }
                         }
                     }
-                    WhiteSpace::Pre => {
+                    WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+                        let wrap = ws.wraps();
                         for c in text.chars() {
                             match c {
                                 '\n' => b.forced_break(),
@@ -133,12 +331,12 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                                 '\t' => {
                                     let n = TAB_SIZE - b.column % TAB_SIZE;
                                     for _ in 0..n {
-                                        b.push_char(' ', index, false, false);
+                                        b.push_text(' ', index, wrap, false, t);
                                     }
                                     b.prev_space = false;
                                 }
                                 c => {
-                                    b.push_char(c, index, false, false);
+                                    b.push_text(c, index, wrap, false, t);
                                     b.prev_space = false;
                                 }
                             }
@@ -149,7 +347,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         }
     }
     let last = std::mem::take(&mut b.current);
-    if !last.text.is_empty() {
+    if !last.text.is_empty() || !last.marks.is_empty() {
         b.paragraphs.push(last);
     }
     b.paragraphs
@@ -172,7 +370,10 @@ mod tests {
                         white_space: *ws,
                         ..ComputedStyle::default()
                     };
-                    InlineItem::Text { node, style }
+                    InlineItem::Text {
+                        node,
+                        style: Box::new(style),
+                    }
                 }
             })
             .collect()

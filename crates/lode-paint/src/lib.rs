@@ -3,13 +3,159 @@
 //! CONTRACT (shared with lodestone): the public types and the signatures of
 //! `build_display_list`, `rasterize`, `rasterize_viewport` and `encode_png` must not change without
 //! the architect's agreement.
+//!
+//! Clipping: `PushClip`/`PopClip` clip rects, borders, text, decorations and composited opacity
+//! layers to a rectangle (nested clips intersect, at most [`MAX_CLIP_DEPTH`] stack entries per
+//! layer). Clip edges snap to device pixels. Rects and borders are clipped geometrically; text
+//! crossing a clip edge goes through a scratch pixmap the size of its visible extent. A layer
+//! opened inside a clip is allocated and composited only within it; a clip opened inside a
+//! layer applies to that layer's content. Display-list building also drops items wholly
+//! outside the open clips.
+//!
+//! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
+//! no z-index stacking (a deviation from CSS 2.1 Appendix E).
 
 use std::collections::HashMap;
 
-use lode_css::{BorderStyle, Color, Edges};
-use lode_layout::{EdgeSizes, Point, Rect};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
+use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+/// The two radii of one elliptical corner, in px (both non-negative and finite).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Radius {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Resolved corner radii of a border box, in px, after the overlap scaling of
+/// CSS Backgrounds 3 §5.5.
+///
+/// Rounded shapes only affect the box's own background and border. Descendants are NOT clipped
+/// to the rounded shape: that belongs to overflow clipping, which is separate work.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct CornerRadii {
+    pub top_left: Radius,
+    pub top_right: Radius,
+    pub bottom_right: Radius,
+    pub bottom_left: Radius,
+}
+
+/// Radii are capped here so that sums of them stay finite for any input.
+const MAX_RADIUS: f32 = 1e7;
+
+impl CornerRadii {
+    pub const ZERO: CornerRadii = CornerRadii {
+        top_left: Radius { x: 0.0, y: 0.0 },
+        top_right: Radius { x: 0.0, y: 0.0 },
+        bottom_right: Radius { x: 0.0, y: 0.0 },
+        bottom_left: Radius { x: 0.0, y: 0.0 },
+    };
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+
+    /// Resolves computed radii against a `width` x `height` border box (percentages are of the
+    /// width for the horizontal radius and of the height for the vertical one) and scales them
+    /// down uniformly when adjacent radii exceed a side (§5.5). A box without positive finite
+    /// size has no rounding. Never fails on any input.
+    pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Self::ZERO;
+        }
+        let one = |v: LengthPercentage, basis: f32| {
+            let px = match v {
+                LengthPercentage::Px(p) => p,
+                LengthPercentage::Percent(p) => p / 100.0 * basis,
+                LengthPercentage::Calc(c) => c.resolve(basis),
+            };
+            if px.is_nan() {
+                0.0
+            } else {
+                px.clamp(0.0, MAX_RADIUS)
+            }
+        };
+        let corner = |c: lode_css::CornerRadius| Radius {
+            x: one(c.horizontal, width),
+            y: one(c.vertical, height),
+        };
+        CornerRadii {
+            top_left: corner(style.top_left),
+            top_right: corner(style.top_right),
+            bottom_right: corner(style.bottom_right),
+            bottom_left: corner(style.bottom_left),
+        }
+        .scaled_to_fit(width, height)
+    }
+
+    /// §5.5: when the radii on any side sum to more than that side, every radius is multiplied
+    /// by the smallest `side / sum` factor.
+    pub fn scaled_to_fit(self, width: f32, height: f32) -> CornerRadii {
+        // Hand-built radii may be NaN, infinite or negative: treat those as 0 and cap the rest.
+        let clean = |r: Radius| {
+            let c = |v: f32| {
+                if v.is_finite() && v > 0.0 {
+                    v.min(MAX_RADIUS)
+                } else {
+                    0.0
+                }
+            };
+            Radius {
+                x: c(r.x),
+                y: c(r.y),
+            }
+        };
+        let this = CornerRadii {
+            top_left: clean(self.top_left),
+            top_right: clean(self.top_right),
+            bottom_right: clean(self.bottom_right),
+            bottom_left: clean(self.bottom_left),
+        };
+        let mut f = 1.0f32;
+        let mut limit = |side: f32, sum: f32| {
+            if sum > side {
+                f = f.min(side / sum);
+            }
+        };
+        limit(width, this.top_left.x + this.top_right.x);
+        limit(width, this.bottom_left.x + this.bottom_right.x);
+        limit(height, this.top_left.y + this.bottom_left.y);
+        limit(height, this.top_right.y + this.bottom_right.y);
+        if !(f.is_finite() && f >= 0.0) {
+            return Self::ZERO;
+        }
+        if f >= 1.0 {
+            return this;
+        }
+        let s = |r: Radius| Radius {
+            x: r.x * f,
+            y: r.y * f,
+        };
+        CornerRadii {
+            top_left: s(this.top_left),
+            top_right: s(this.top_right),
+            bottom_right: s(this.bottom_right),
+            bottom_left: s(this.bottom_left),
+        }
+    }
+
+    /// The radii of the inner (padding) edge: each outer radius minus the adjacent border
+    /// widths, floored at 0.
+    fn inset(self, w: EdgeSizes) -> CornerRadii {
+        let r = |r: Radius, dx: f32, dy: f32| Radius {
+            x: (r.x - dx).max(0.0),
+            y: (r.y - dy).max(0.0),
+        };
+        CornerRadii {
+            top_left: r(self.top_left, w.left, w.top),
+            top_right: r(self.top_right, w.right, w.top),
+            bottom_right: r(self.bottom_right, w.right, w.bottom),
+            bottom_left: r(self.bottom_left, w.left, w.bottom),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
@@ -24,6 +170,29 @@ pub enum DisplayItem {
         colors: Edges<Color>,
         styles: Edges<BorderStyle>,
     },
+    /// A [`DisplayItem::SolidRect`] with rounded corners (`radii` is never all zero in lists
+    /// built by [`build_display_list`]).
+    RoundedRect {
+        rect: Rect,
+        color: Color,
+        radii: CornerRadii,
+    },
+    /// A [`DisplayItem::Border`] whose outer edge has rounded corners; the inner edge uses the
+    /// outer radii minus the border widths.
+    RoundedBorder {
+        rect: Rect,
+        widths: EdgeSizes,
+        colors: Edges<Color>,
+        styles: Edges<BorderStyle>,
+        radii: CornerRadii,
+    },
+    /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
+    /// inside `rect`) or a filled square.
+    Bullet {
+        shape: BulletShape,
+        rect: Rect,
+        color: Color,
+    },
     /// A shaped run; glyph positions accumulate from `origin` (baseline).
     Text {
         origin: Point,
@@ -32,6 +201,34 @@ pub enum DisplayItem {
         color: Color,
         glyphs: Vec<ShapedGlyph>,
     },
+    /// One text decoration line (a solid rectangle spanning a text fragment). Underlines and
+    /// overlines are emitted before the fragment's text, line-throughs after it.
+    Decoration {
+        kind: DecorationKind,
+        rect: Rect,
+        color: Color,
+    },
+    /// Starts a group painted into an offscreen layer and composited with `opacity`
+    /// (`0.0..1.0`) at the matching [`DisplayItem::PopLayer`]. `bounds` covers everything the
+    /// group paints; the rasterizer allocates no more than `bounds` intersected with the
+    /// visible region. Groups nest. See [`MAX_LAYER_DEPTH`] for the nesting bound.
+    PushLayer {
+        bounds: Rect,
+        opacity: f32,
+    },
+    /// Ends the innermost open [`DisplayItem::PushLayer`]. An unmatched pop is ignored and
+    /// layers still open at the end of the list are closed there.
+    PopLayer,
+    /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
+    /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
+    /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
+    /// everything inside. See [`MAX_CLIP_DEPTH`] for the nesting bound.
+    PushClip {
+        rect: Rect,
+    },
+    /// Ends the innermost open [`DisplayItem::PushClip`] of the same layer; an unmatched pop is
+    /// ignored. A clip must be closed inside the layer it was opened in.
+    PopClip,
 }
 
 /// Paint commands in painting order, in document coordinates (px).
@@ -67,56 +264,474 @@ impl Image {
     }
 }
 
+/// Bounding box accumulator for the items of one open layer.
+#[derive(Copy, Clone)]
+struct Extent {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl Extent {
+    fn of(x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Extent> {
+        [x0, y0, x1, y1]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(Extent { x0, y0, x1, y1 })
+    }
+    fn of_rect(r: Rect) -> Option<Extent> {
+        Extent::of(r.x, r.y, r.x + r.width, r.y + r.height)
+    }
+    /// The overlap, or `None` when it has no area.
+    fn intersect(self, o: Extent) -> Option<Extent> {
+        let r = Extent {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        };
+        (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
+    fn union(self, o: Extent) -> Extent {
+        Extent {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+    fn rect(self) -> Rect {
+        Rect {
+            x: self.x0,
+            y: self.y0,
+            width: self.x1 - self.x0,
+            height: self.y1 - self.y0,
+        }
+    }
+}
+
+/// An opacity made safe for painting: NaN is 1, the rest is clamped to `0..=1`.
+fn sane_opacity(o: f32) -> f32 {
+    if o.is_nan() { 1.0 } else { o.clamp(0.0, 1.0) }
+}
+
+/// `c` with its alpha multiplied by `f` (`0..=1`).
+fn fade_edges(c: Edges<Color>, f: f32) -> Edges<Color> {
+    Edges {
+        top: fade(c.top, f),
+        right: fade(c.right, f),
+        bottom: fade(c.bottom, f),
+        left: fade(c.left, f),
+    }
+}
+
+fn fade(c: Color, f: f32) -> Color {
+    if f >= 1.0 {
+        return c;
+    }
+    Color {
+        a: (f32::from(c.a) * f.max(0.0)).round().clamp(0.0, 255.0) as u8,
+        ..c
+    }
+}
+
+/// Collects display items and tracks the extent of every open layer, so layer bounds cost
+/// O(1) per item however deeply layers nest.
+struct ListBuilder {
+    items: Vec<DisplayItem>,
+    /// Open layers: index of the `PushLayer` item and the extent of what it contains so far.
+    open: Vec<(usize, Option<Extent>)>,
+    /// Open clips: index of the `PushClip` item and the intersection of all open clips so far
+    /// (a zero-area extent when nothing can be visible).
+    clips: Vec<(usize, Extent)>,
+}
+
+impl ListBuilder {
+    /// Adds an item. Items wholly outside the open clips are dropped, and the extent that
+    /// grows the open layers is limited to the clip.
+    fn push(&mut self, item: DisplayItem, extent: Option<Extent>) {
+        let extent = match (extent, self.clips.last()) {
+            (Some(e), Some(&(_, clip))) => match e.intersect(clip) {
+                Some(visible) => Some(visible),
+                None => return,
+            },
+            (e, _) => e,
+        };
+        if let (Some(e), Some(top)) = (extent, self.open.last_mut()) {
+            top.1 = Some(top.1.map_or(e, |t| t.union(e)));
+        }
+        self.items.push(item);
+    }
+
+    fn push_clip(&mut self, rect: Rect) {
+        // An empty (or non-finite) clip is stored as a zero-area extent, which culls everything.
+        let empty = Extent {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 0.0,
+            y1: 0.0,
+        };
+        let eff = match (Extent::of_rect(rect), self.clips.last()) {
+            (Some(own), Some(&(_, outer))) => outer.intersect(own),
+            (Some(own), None) => Some(own),
+            (None, _) => None,
+        };
+        self.clips.push((self.items.len(), eff.unwrap_or(empty)));
+        self.items.push(DisplayItem::PushClip { rect });
+    }
+
+    /// Closes the innermost clip; one that contains nothing is removed.
+    fn pop_clip(&mut self) {
+        let Some((idx, _)) = self.clips.pop() else {
+            return;
+        };
+        if self.items.len() == idx + 1 {
+            self.items.truncate(idx);
+        } else {
+            self.items.push(DisplayItem::PopClip);
+        }
+    }
+
+    fn push_layer(&mut self, opacity: f32) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushLayer {
+            bounds: Rect::default(),
+            opacity,
+        });
+    }
+
+    /// Closes the innermost layer; a layer that painted nothing is removed.
+    fn pop_layer(&mut self) {
+        let Some((idx, extent)) = self.open.pop() else {
+            return;
+        };
+        let Some(e) = extent else {
+            self.items.truncate(idx);
+            return;
+        };
+        if let Some(DisplayItem::PushLayer { bounds, .. }) = self.items.get_mut(idx) {
+            *bounds = e.rect();
+        }
+        self.items.push(DisplayItem::PopLayer);
+        if let Some(parent) = self.open.last_mut() {
+            parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
+        }
+    }
+}
+
+/// Painting work still to do, in reverse order on a stack.
+enum Work<'a> {
+    Box(&'a lode_layout::LayoutBox),
+    Text(&'a lode_layout::TextFragment),
+    InlineBox(&'a lode_layout::InlineBoxFragment),
+    /// A box's outline, painted after its content (and outside its overflow clip).
+    Outline(DisplayItem),
+    PopLayer,
+    PopClip,
+}
+
 /// Builds the display list from a layout tree (CSS painting order, simplified:
-/// for each block in tree order: background, border, then its text, then children).
+/// for each block in tree order: background, border, then its lines, then children).
+/// On a line, text fragments and `inline-block` boxes paint in tree order, and each
+/// `inline-block` paints atomically (background, border, then its own contents, inside its
+/// own opacity layer) where it sits.
+/// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
+/// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
+/// `visibility: hidden` (or `collapse`) omits a box's own items (background, border, outline,
+/// list marker, text and inline fragments) while its layers, clips and visible descendants
+/// are unchanged.
+/// A box with `overflow` other than `visible` clips everything its descendants paint (their
+/// text, backgrounds, borders, decorations and layers) to its padding box with
+/// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
+/// outside the open clips are not emitted, and layer bounds are limited to the clip.
+/// An inline element's fragment on a line (background, then border, rectangular: `border-radius`
+/// is ignored there) paints before the text of the element and after that of its parent; where
+/// it ties with an `inline-block`, it paints first. Its colours are faded by the element's
+/// accumulated opacity like text.
+/// Text decorations: underline and overline lines precede the fragment's text, line-through
+/// follows it. Inline opacity (`TextFragment::opacity`) is applied to the fragment's own
+/// colours rather than as a group.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    let mut items = Vec::new();
-    let mut stack: Vec<&lode_layout::LayoutBox> = tree.root.iter().collect();
-    while let Some(b) = stack.pop() {
+    let mut out = ListBuilder {
+        items: Vec::new(),
+        open: Vec::new(),
+        clips: Vec::new(),
+    };
+    let mut stack: Vec<Work> = tree.root.iter().map(Work::Box).collect();
+    while let Some(work) = stack.pop() {
+        let b = match work {
+            Work::Box(b) => b,
+            Work::Text(f) => {
+                push_fragment(&mut out, f);
+                continue;
+            }
+            Work::InlineBox(f) => {
+                push_inline_box(&mut out, f);
+                continue;
+            }
+            Work::Outline(item) => {
+                let extent = match &item {
+                    DisplayItem::Border { rect, .. } => Extent::of_rect(*rect),
+                    _ => None,
+                };
+                out.push(item, extent);
+                continue;
+            }
+            Work::PopLayer => {
+                out.pop_layer();
+                continue;
+            }
+            Work::PopClip => {
+                out.pop_clip();
+                continue;
+            }
+        };
+        let opacity = sane_opacity(b.style.opacity);
+        if opacity <= 0.0 {
+            continue;
+        }
+        if opacity < 1.0 {
+            out.push_layer(opacity);
+            stack.push(Work::PopLayer);
+        }
         let rect = b.dimensions.border_box();
-        let has_area = rect.width > 0.0 && rect.height > 0.0;
+        // `visibility: hidden` skips the box's own items (background, border, outline, marker)
+        // but keeps its layers and clips, so visible descendants still paint inside them.
+        let visible = b.style.visibility == lode_css::Visibility::Visible;
+        let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
+        let radii = if has_area {
+            CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+        } else {
+            CornerRadii::ZERO
+        };
         if has_area && !b.style.background_color.is_transparent() {
-            items.push(DisplayItem::SolidRect {
-                rect,
-                color: b.style.background_color,
-            });
+            let color = b.style.background_color;
+            out.push(
+                if radii.is_zero() {
+                    DisplayItem::SolidRect { rect, color }
+                } else {
+                    DisplayItem::RoundedRect { rect, color, radii }
+                },
+                Extent::of_rect(rect),
+            );
         }
         let w = b.style.border_width;
         let styles = b.style.border_style;
-        let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st == BorderStyle::Solid;
+        let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
         if has_area
             && (solid(w.top, styles.top)
                 || solid(w.right, styles.right)
                 || solid(w.bottom, styles.bottom)
                 || solid(w.left, styles.left))
         {
-            items.push(DisplayItem::Border {
-                rect,
-                widths: b.dimensions.border,
-                colors: b.style.border_color,
-                styles,
-            });
+            let widths = b.dimensions.border;
+            let colors = b.style.border_color;
+            out.push(
+                if radii.is_zero() {
+                    DisplayItem::Border {
+                        rect,
+                        widths,
+                        colors,
+                        styles,
+                    }
+                } else {
+                    DisplayItem::RoundedBorder {
+                        rect,
+                        widths,
+                        colors,
+                        styles,
+                        radii,
+                    }
+                },
+                Extent::of_rect(rect),
+            );
         }
-        for line in &b.lines {
-            for f in &line.fragments {
-                if f.glyphs.is_empty() {
-                    continue;
-                }
-                items.push(DisplayItem::Text {
-                    origin: f.origin,
-                    font: f.font,
-                    font_size: f.font_size,
-                    color: f.color,
-                    glyphs: f.glyphs.clone(),
-                });
+        // The outline paints after everything else of the box (own content and descendants),
+        // outside its overflow clip; it is rectangular whatever `border-radius` says.
+        if has_area && let Some(item) = outline_item(&b.style, rect) {
+            stack.push(Work::Outline(item));
+        }
+        if b.style.overflow != Overflow::Visible {
+            out.push_clip(b.dimensions.padding_box());
+            stack.push(Work::PopClip);
+        }
+        match b.marker.as_ref().filter(|_| visible) {
+            Some(ListMarker::Bullet { shape, rect, color }) => {
+                out.push(
+                    DisplayItem::Bullet {
+                        shape: *shape,
+                        rect: *rect,
+                        color: *color,
+                    },
+                    Extent::of_rect(*rect),
+                );
             }
+            Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
+            None => {}
         }
-        stack.extend(b.children.iter().rev());
+        // Pushed in reverse: children last, lines first.
+        stack.extend(b.children.iter().rev().map(Work::Box));
+        for line in b.lines.iter().rev() {
+            let mut atomics = line.atomics.iter().rev().peekable();
+            let mut boxes = line.inline_boxes.iter().rev().peekable();
+            for (i, f) in line.fragments.iter().enumerate().rev() {
+                while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
+                    stack.push(Work::Box(&a.layout));
+                }
+                while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
+                    stack.push(Work::InlineBox(b));
+                }
+                stack.push(Work::Text(f));
+            }
+            stack.extend(atomics.map(|a| Work::Box(&a.layout)));
+            stack.extend(boxes.map(Work::InlineBox));
+        }
+    }
+    while !out.clips.is_empty() {
+        out.pop_clip();
+    }
+    while !out.open.is_empty() {
+        out.pop_layer();
     }
     DisplayList {
         background: tree.canvas_background,
-        items,
+        items: out.items,
+    }
+}
+
+/// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
+/// inflated by `outline-offset + outline-width`, so `outline-offset` is the gap between the
+/// border edge and the outline's inner edge (negative values draw inside the border box).
+/// `None` when nothing is visible.
+fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayItem> {
+    let (w, off) = (style.outline_width, style.outline_offset);
+    if style.outline_style == BorderStyle::None
+        || w.is_nan()
+        || w <= 0.0
+        || !w.is_finite()
+        || !off.is_finite()
+        || style.outline_color.is_transparent()
+    {
+        return None;
+    }
+    let grow = off + w;
+    let outer = Rect {
+        x: rect.x - grow,
+        y: rect.y - grow,
+        width: rect.width + 2.0 * grow,
+        height: rect.height + 2.0 * grow,
+    };
+    if !(outer.width > 0.0 && outer.height > 0.0) {
+        return None;
+    }
+    Some(DisplayItem::Border {
+        rect: outer,
+        widths: EdgeSizes {
+            top: w,
+            right: w,
+            bottom: w,
+            left: w,
+        },
+        colors: Edges::all(style.outline_color),
+        styles: Edges::all(style.outline_style),
+    })
+}
+
+fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
+    let opacity = sane_opacity(f.opacity);
+    let rect = f.rect;
+    if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
+        return;
+    }
+    let background = fade(f.background_color, opacity);
+    if !background.is_transparent() {
+        out.push(
+            DisplayItem::SolidRect {
+                rect,
+                color: background,
+            },
+            Extent::of_rect(rect),
+        );
+    }
+    let w = f.border;
+    let styles = f.border_style;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    if solid(w.top, styles.top)
+        || solid(w.right, styles.right)
+        || solid(w.bottom, styles.bottom)
+        || solid(w.left, styles.left)
+    {
+        let c = f.border_color;
+        out.push(
+            DisplayItem::Border {
+                rect,
+                widths: w,
+                colors: fade_edges(c, opacity),
+                styles,
+            },
+            Extent::of_rect(rect),
+        );
+    }
+}
+
+fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
+    let opacity = sane_opacity(f.opacity);
+    if !f.visible || f.glyphs.is_empty() || opacity <= 0.0 {
+        return;
+    }
+    let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
+        let color = fade(d.color, opacity);
+        let rect = Rect {
+            x: f.origin.x,
+            y: d.y,
+            width: f.width,
+            height: d.thickness,
+        };
+        if !color.is_transparent() && rect.width > 0.0 && rect.height > 0.0 {
+            out.push(
+                DisplayItem::Decoration {
+                    kind: d.kind,
+                    rect,
+                    color,
+                },
+                Extent::of_rect(rect),
+            );
+        }
+    };
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind != DecorationKind::LineThrough)
+    {
+        decoration(out, d);
+    }
+    let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+    let size = f.font_size;
+    // Generous: glyphs overshoot their advance box a little and rise up to about an em.
+    let extent = Extent::of(
+        f.origin.x - 0.5 * size,
+        f.origin.y - 1.5 * size,
+        f.origin.x + advance + 0.5 * size,
+        f.origin.y + 0.75 * size,
+    );
+    out.push(
+        DisplayItem::Text {
+            origin: f.origin,
+            font: f.font,
+            font_size: f.font_size,
+            color: fade(f.color, opacity),
+            glyphs: f.glyphs.clone(),
+        },
+        extent,
+    );
+    for d in f
+        .decorations
+        .iter()
+        .filter(|d| d.kind == DecorationKind::LineThrough)
+    {
+        decoration(out, d);
     }
 }
 
@@ -131,12 +746,74 @@ fn paint_for(c: Color) -> Paint<'static> {
 }
 
 fn polygon(pts: &[(f32, f32)]) -> Option<Path> {
+    if pts.len() < 3 {
+        return None;
+    }
     let mut pb = PathBuilder::new();
     pb.move_to(pts[0].0, pts[0].1);
     for p in &pts[1..] {
         pb.line_to(p.0, p.1);
     }
     pb.close();
+    pb.finish()
+}
+
+/// Quarter-ellipse control point distance (4/3 * (sqrt(2) - 1)).
+const KAPPA: f32 = 0.552_284_8;
+
+/// Appends a closed rounded-rectangle subpath. Radii must already fit the rectangle.
+fn push_rounded_rect(pb: &mut PathBuilder, x0: f32, y0: f32, x1: f32, y1: f32, r: &CornerRadii) {
+    let k = 1.0 - KAPPA;
+    pb.move_to(x0 + r.top_left.x, y0);
+    pb.line_to(x1 - r.top_right.x, y0);
+    pb.cubic_to(
+        x1 - r.top_right.x * k,
+        y0,
+        x1,
+        y0 + r.top_right.y * k,
+        x1,
+        y0 + r.top_right.y,
+    );
+    pb.line_to(x1, y1 - r.bottom_right.y);
+    pb.cubic_to(
+        x1,
+        y1 - r.bottom_right.y * k,
+        x1 - r.bottom_right.x * k,
+        y1,
+        x1 - r.bottom_right.x,
+        y1,
+    );
+    pb.line_to(x0 + r.bottom_left.x, y1);
+    pb.cubic_to(
+        x0 + r.bottom_left.x * k,
+        y1,
+        x0,
+        y1 - r.bottom_left.y * k,
+        x0,
+        y1 - r.bottom_left.y,
+    );
+    pb.line_to(x0, y0 + r.top_left.y);
+    pb.cubic_to(
+        x0,
+        y0 + r.top_left.y * k,
+        x0 + r.top_left.x * k,
+        y0,
+        x0 + r.top_left.x,
+        y0,
+    );
+    pb.close();
+}
+
+fn rounded_rect_path(rect: Rect, r: &CornerRadii) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    push_rounded_rect(
+        &mut pb,
+        rect.x,
+        rect.y,
+        rect.x + rect.width,
+        rect.y + rect.height,
+        &r.scaled_to_fit(rect.width, rect.height),
+    );
     pb.finish()
 }
 
@@ -155,6 +832,41 @@ fn glyph_path(fonts: &lode_text::FontContext, font: FontId, glyph: u16, size: f3
     pb.finish()
 }
 
+/// Sutherland-Hodgman clipping of a polygon to the rectangle `[x0, y0, x1, y1]`.
+fn clip_polygon(pts: &[(f32, f32)], c: [f32; 4]) -> Vec<(f32, f32)> {
+    // One pass per side; the distance is >= 0 on the inside of that side.
+    type Dist = fn(&(f32, f32), &[f32; 4]) -> f32;
+    let sides: [Dist; 4] = [
+        |p, c| p.0 - c[0],
+        |p, c| c[2] - p.0,
+        |p, c| p.1 - c[1],
+        |p, c| c[3] - p.1,
+    ];
+    let mut cur = pts.to_vec();
+    for dist in sides {
+        let input = std::mem::take(&mut cur);
+        for (i, a) in input.iter().enumerate() {
+            let b = &input[(i + 1) % input.len()];
+            let (da, db) = (dist(a, &c), dist(b, &c));
+            if da >= 0.0 {
+                cur.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                cur.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+            }
+        }
+        if cur.is_empty() {
+            break;
+        }
+    }
+    cur
+}
+
+/// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
+/// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
+/// scratch pixmap).
+#[allow(clippy::too_many_arguments)]
 fn draw_border(
     pm: &mut Pixmap,
     ts: Transform,
@@ -162,7 +874,16 @@ fn draw_border(
     w: EdgeSizes,
     colors: Edges<Color>,
     styles: Edges<BorderStyle>,
+    radii: &CornerRadii,
+    clip: Option<[f32; 4]>,
 ) {
+    // NaN or infinite geometry would reach tiny-skia's scan converter, which can panic on it.
+    if ![rect.x, rect.y, rect.width, rect.height]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return;
+    }
     let (ox0, oy0, ox1, oy1) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
     // Inner (padding) box; clamped so over-wide borders never invert it.
     let ix0 = (ox0 + w.left).min(ox1);
@@ -195,13 +916,697 @@ fn draw_border(
             [(ox0, oy1), (ox0, oy0), (ix0, iy0), (ix0, iy1)],
         ),
     ];
-    for (width, color, style, pts) in sides {
-        if width > 0.0
-            && style == BorderStyle::Solid
-            && !color.is_transparent()
-            && let Some(path) = polygon(&pts)
+    let drawn = |width: f32, color: Color, style: BorderStyle| {
+        width > 0.0 && style != BorderStyle::None && !color.is_transparent()
+    };
+    // The ring between the outer rounded edge and the inner one (outer radii minus the border
+    // widths), filled even-odd.
+    let ring = (!radii.is_zero())
+        .then(|| {
+            let outer = radii.scaled_to_fit(ox1 - ox0, oy1 - oy0);
+            let inner = outer.inset(w).scaled_to_fit(ix1 - ix0, iy1 - iy0);
+            let mut pb = PathBuilder::new();
+            push_rounded_rect(&mut pb, ox0, oy0, ox1, oy1, &outer);
+            push_rounded_rect(&mut pb, ix0, iy0, ix1, iy1, &inner);
+            pb.finish()
+        })
+        .flatten();
+    if let Some(ring) = ring {
+        let first = sides
+            .iter()
+            .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
+            .map(|s| s.1);
+        let Some(first) = first else { return };
+        let uniform = sides
+            .iter()
+            .all(|(wd, c, st, _)| !drawn(*wd, *c, *st) || *c == first);
+        if uniform {
+            pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
+            return;
+        }
+        // Mixed colours: each side's mitred trapezoid, clipped to the ring through a mask.
+        if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
+            mask.fill_path(&ring, FillRule::EvenOdd, true, ts);
+            for (width, color, style, pts) in sides {
+                if drawn(width, color, style)
+                    && let Some(path) = polygon(&pts)
+                {
+                    pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, Some(&mask));
+                }
+            }
+            return;
+        }
+        // Allocation failure: fall through to the straight-sided drawing.
+    }
+    let sides_info: Vec<(f32, Color, BorderStyle)> =
+        sides.iter().map(|s| (s.0, s.1, s.2)).collect();
+    for (idx, (width, color, style, pts)) in sides.into_iter().enumerate() {
+        if drawn(width, color, style) {
+            // Where both neighbours have the same style, colour and width, the patterns of the
+            // adjoining sides line up on their own and are painted without a cut (a mitre cut
+            // would leave an antialiasing seam through a corner dot). Otherwise the pattern is
+            // cut to the side's mitred trapezoid so differing sides meet on the diagonal. The
+            // device clip, if any, always applies through the mask.
+            let same = |j: usize| {
+                let (wj, cj, sj) = &sides_info[j];
+                *wj == width && *cj == color && *sj == style
+            };
+            let mitre = !(same((idx + 1) % 4) && same((idx + 3) % 4));
+            let pattern = match style {
+                BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double => {
+                    side_pattern(idx, style, width, (ox0, oy0, ox1, oy1), !mitre)
+                }
+                _ => None,
+            };
+            if let Some(shapes) = pattern {
+                let cut = if mitre {
+                    side_trapezoid(&pts, ts, clip)
+                } else {
+                    match clip {
+                        None => {
+                            pm.fill_path(&shapes, &paint_for(color), FillRule::Winding, ts, None);
+                            continue;
+                        }
+                        Some(c) => (
+                            polygon(&[(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]),
+                            Transform::identity(),
+                        ),
+                    }
+                };
+                if let (Some(path), Some(mut mask)) = (cut.0, Mask::new(pm.width(), pm.height())) {
+                    mask.fill_path(&path, FillRule::Winding, true, cut.1);
+                    pm.fill_path(
+                        &shapes,
+                        &paint_for(color),
+                        FillRule::Winding,
+                        ts,
+                        Some(&mask),
+                    );
+                }
+                continue;
+            }
+            let (path, fill_ts) = match clip {
+                None => (polygon(&pts), ts),
+                Some(c) => {
+                    let dev: Vec<(f32, f32)> = pts
+                        .iter()
+                        .map(|p| (p.0 * ts.sx + ts.tx, p.1 * ts.sy + ts.ty))
+                        .collect();
+                    (polygon(&clip_polygon(&dev, c)), Transform::identity())
+                }
+            };
+            if let Some(path) = path {
+                pm.fill_path(&path, &paint_for(color), FillRule::Winding, fill_ts, None);
+            }
+        }
+    }
+}
+
+/// At most this many dashes or dots are painted along one border side (a side that would need
+/// more is painted solid), bounding the path size for huge boxes.
+pub const MAX_BORDER_SEGMENTS: usize = 10_000;
+
+/// The side's mitred trapezoid, in device px when `clip` cuts it (then with the identity
+/// transform), else in document px with `ts`.
+fn side_trapezoid(
+    pts: &[(f32, f32); 4],
+    ts: Transform,
+    clip: Option<[f32; 4]>,
+) -> (Option<Path>, Transform) {
+    match clip {
+        None => (polygon(pts), ts),
+        Some(c) => {
+            let dev: Vec<(f32, f32)> = pts
+                .iter()
+                .map(|p| (p.0 * ts.sx + ts.tx, p.1 * ts.sy + ts.ty))
+                .collect();
+            (polygon(&clip_polygon(&dev, c)), Transform::identity())
+        }
+    }
+}
+
+/// The dashes, dots or double lines of one border side as a path in document px, covering the
+/// side's full outer length (corner overlap is cut by the caller). `side` is 0 top, 1 right,
+/// 2 bottom, 3 left; `outer` is the border box `(x0, y0, x1, y1)`. `None` paints the side solid
+/// (double under 3px wide, more than [`MAX_BORDER_SEGMENTS`] segments, degenerate geometry).
+/// `trim_ends` is for a side painted without a mitre cut (see `draw_border`): the inner line of
+/// a double border is shortened so it joins the neighbours' inner lines in a square corner.
+///
+/// Dotted: round dots of diameter = width, centres spread evenly with the first and last dot
+/// whole at the ends, pitch about twice the width. Dashed: dashes 3x the width with equal gaps,
+/// stretched so the side starts and ends with a dash. Double: two lines of a third of the
+/// width each around a gap of a third.
+fn side_pattern(
+    side: usize,
+    style: BorderStyle,
+    width: f32,
+    outer: (f32, f32, f32, f32),
+    trim_ends: bool,
+) -> Option<Path> {
+    let (x0, y0, x1, y1) = outer;
+    let horizontal = side == 0 || side == 2;
+    let len = if horizontal { x1 - x0 } else { y1 - y0 };
+    if !(len > 0.0 && len.is_finite() && width > 0.0 && width.is_finite()) {
+        return None;
+    }
+    // (u along the side, v inward from the outer edge) to document px.
+    let map = |u: f32, v: f32| match side {
+        0 => (x0 + u, y0 + v),
+        1 => (x1 - v, y0 + u),
+        2 => (x0 + u, y1 - v),
+        _ => (x0 + v, y0 + u),
+    };
+    let mut pb = PathBuilder::new();
+    let rect = |pb: &mut PathBuilder, u0: f32, u1: f32, v0: f32, v1: f32| {
+        let (ax, ay) = map(u0, v0);
+        let (bx, by) = map(u1, v1);
+        if let Some(r) = tiny_skia::Rect::from_ltrb(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
         {
-            pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, None);
+            pb.push_rect(r);
+        }
+    };
+    match style {
+        BorderStyle::Double => {
+            if width < 3.0 {
+                return None;
+            }
+            let t = width / 3.0;
+            rect(&mut pb, 0.0, len, 0.0, t);
+            // Uncut, the inner line stops where the neighbour's inner line begins.
+            let end = if trim_ends { 2.0 * t } else { 0.0 };
+            if len > 2.0 * end {
+                rect(&mut pb, end, len - end, width - t, width);
+            }
+        }
+        BorderStyle::Dotted => {
+            let n = if len <= width {
+                1
+            } else {
+                ((len - width) / (2.0 * width)).round() as usize + 1
+            };
+            if n > MAX_BORDER_SEGMENTS {
+                return None;
+            }
+            let step = if n > 1 {
+                (len - width) / (n - 1) as f32
+            } else {
+                0.0
+            };
+            for i in 0..n {
+                let u = if n > 1 {
+                    width / 2.0 + step * i as f32
+                } else {
+                    len / 2.0
+                };
+                let (cx, cy) = map(u, width / 2.0);
+                pb.push_circle(cx, cy, width / 2.0);
+            }
+        }
+        _ => {
+            let dash = 3.0 * width;
+            let n = ((len + dash) / (2.0 * dash)).round().max(1.0);
+            if n > MAX_BORDER_SEGMENTS as f32 {
+                return None;
+            }
+            let n = n as usize;
+            // n dashes and n - 1 equal gaps fill the side exactly.
+            let seg = len / (2 * n - 1) as f32;
+            for i in 0..n {
+                let u = 2.0 * seg * i as f32;
+                rect(&mut pb, u, u + seg, 0.0, width);
+            }
+        }
+    }
+    pb.finish()
+}
+
+/// Offscreen layers nested deeper than this are flattened: the group is painted straight onto
+/// the layer below with every colour's alpha multiplied by the group's opacity. That equals
+/// group compositing wherever the group's own content does not overlap itself; overlapping
+/// content (for example a child over its parent's background) shows through, which is the
+/// documented deviation. Only the nesting depth of real offscreen surfaces is bounded, so
+/// deeply nested opacity costs time linear in the list, not memory per level.
+pub const MAX_LAYER_DEPTH: usize = 32;
+
+/// Upper bound on the pixels of all live offscreen layers (about 512 MiB); a group that would
+/// exceed it is flattened like one nested too deeply.
+const MAX_LAYER_PIXELS: u64 = 1 << 27;
+
+/// Clips nested deeper than this (per offscreen layer) get no stack entry of their own: they
+/// narrow the innermost entry and stay narrowed until that entry is popped (so a very deep
+/// pile of clips can hide slightly more than it should, never more memory).
+pub const MAX_CLIP_DEPTH: usize = 256;
+
+/// An integer device-pixel rectangle in main-frame coordinates; empty when `x1 <= x0` or
+/// `y1 <= y0`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct IRect {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl IRect {
+    const EMPTY: IRect = IRect {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    /// `rect` (document px) snapped to the nearest device pixels; empty if not finite.
+    fn from_doc(rect: Rect, scale: f32, scroll: (f32, f32)) -> IRect {
+        if ![rect.x, rect.y, rect.width, rect.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return IRect::EMPTY;
+        }
+        let snap = |v: f32, s: f32| ((v - s) * scale).round().clamp(-1e9, 1e9) as i32;
+        IRect {
+            x0: snap(rect.x, scroll.0),
+            y0: snap(rect.y, scroll.1),
+            x1: snap(rect.x + rect.width, scroll.0),
+            y1: snap(rect.y + rect.height, scroll.1),
+        }
+    }
+
+    fn intersect(self, o: IRect) -> IRect {
+        IRect {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+}
+
+/// A float rectangle in main-frame device px.
+#[derive(Copy, Clone)]
+struct DRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl DRect {
+    /// `[x0, x1] x [y0, y1]` document px to device px; coordinates are clamped finite.
+    fn from_doc(x0: f32, y0: f32, x1: f32, y1: f32, scale: f32, scroll: (f32, f32)) -> DRect {
+        let f = |v: f32, s: f32| {
+            let d = (v - s) * scale;
+            if d.is_nan() { 0.0 } else { d.clamp(-1e9, 1e9) }
+        };
+        DRect {
+            x0: f(x0, scroll.0),
+            y0: f(y0, scroll.1),
+            x1: f(x1, scroll.0),
+            y1: f(y1, scroll.1),
+        }
+    }
+
+    fn within(self, c: IRect) -> bool {
+        self.x0 >= c.x0 as f32
+            && self.y0 >= c.y0 as f32
+            && self.x1 <= c.x1 as f32
+            && self.y1 <= c.y1 as f32
+    }
+
+    /// The part inside `c`, if it has any area.
+    fn clipped(self, c: IRect) -> Option<DRect> {
+        let r = DRect {
+            x0: self.x0.max(c.x0 as f32),
+            y0: self.y0.max(c.y0 as f32),
+            x1: self.x1.min(c.x1 as f32),
+            y1: self.y1.min(c.y1 as f32),
+        };
+        (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
+}
+
+struct ClipEntry {
+    /// Intersection of this clip and the open clips below it in the same layer.
+    rect: IRect,
+    /// Number of offscreen surfaces open when it was pushed.
+    depth: usize,
+    /// Entries of the same depth up to and including this one.
+    level: usize,
+    /// Deeper clips folded into this entry (see [`MAX_CLIP_DEPTH`]).
+    extra: usize,
+}
+
+/// The open clips. A clip applies to what is painted into the surface that was current when
+/// it was pushed; a layer is clipped as a whole when composited (it is only allocated inside
+/// the clip), so clips of outer surfaces are not applied again to a layer's own content.
+#[derive(Default)]
+struct ClipStack {
+    entries: Vec<ClipEntry>,
+}
+
+impl ClipStack {
+    fn push(&mut self, rect: IRect, depth: usize) {
+        match self.entries.last_mut() {
+            Some(top) if top.depth == depth && top.level >= MAX_CLIP_DEPTH => {
+                top.rect = top.rect.intersect(rect);
+                top.extra += 1;
+            }
+            Some(top) if top.depth == depth => {
+                let entry = ClipEntry {
+                    rect: top.rect.intersect(rect),
+                    depth,
+                    level: top.level + 1,
+                    extra: 0,
+                };
+                self.entries.push(entry);
+            }
+            _ => self.entries.push(ClipEntry {
+                rect,
+                depth,
+                level: 1,
+                extra: 0,
+            }),
+        }
+    }
+
+    fn pop(&mut self, depth: usize) {
+        if let Some(top) = self.entries.last_mut()
+            && top.depth == depth
+        {
+            if top.extra > 0 {
+                top.extra -= 1;
+            } else {
+                self.entries.pop();
+            }
+        }
+    }
+
+    /// The clip for painting into the surface at `depth`.
+    fn current(&self, depth: usize) -> Option<IRect> {
+        self.entries
+            .last()
+            .filter(|e| e.depth == depth)
+            .map(|e| e.rect)
+    }
+
+    /// Drops clips left open inside layers deeper than `depth`.
+    fn close_to(&mut self, depth: usize) {
+        while self.entries.last().is_some_and(|e| e.depth > depth) {
+            self.entries.pop();
+        }
+    }
+}
+
+/// An offscreen layer: `ox`, `oy` are its top-left in main-frame device px.
+struct Surface {
+    pm: Pixmap,
+    ox: i32,
+    oy: i32,
+    opacity: f32,
+}
+
+enum Group {
+    Layer,
+    /// Painted straight into the layer below; restores `flat` on exit.
+    Flat(f32),
+    /// Paints nothing (opacity 0 or an empty clip).
+    Skip,
+}
+
+struct LayerStack {
+    surfaces: Vec<Surface>,
+    groups: Vec<Group>,
+    /// Product of the opacities of the flattened groups currently open.
+    flat: f32,
+    skipping: usize,
+    live_pixels: u64,
+}
+
+impl Default for LayerStack {
+    fn default() -> Self {
+        LayerStack {
+            surfaces: Vec::new(),
+            groups: Vec::new(),
+            flat: 1.0,
+            skipping: 0,
+            live_pixels: 0,
+        }
+    }
+}
+
+impl LayerStack {
+    /// The surface to draw on and its origin in main-frame device px.
+    fn target<'a>(&'a mut self, main: &'a mut Pixmap) -> (&'a mut Pixmap, i32, i32) {
+        match self.surfaces.last_mut() {
+            Some(s) => (&mut s.pm, s.ox, s.oy),
+            None => (main, 0, 0),
+        }
+    }
+
+    fn push(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        opacity: f32,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        let opacity = sane_opacity(opacity);
+        if self.skipping > 0 || opacity <= 0.0 {
+            self.skipping += 1;
+            self.groups.push(Group::Skip);
+            return;
+        }
+        if opacity >= 1.0 {
+            self.groups.push(Group::Flat(self.flat));
+            return;
+        }
+        // Device rectangle of the layer, inside the surface it will be composited onto.
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        // A layer inside a clip is only allocated (and later composited) within it.
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        let (x0, y0, x1, y1) = if finite {
+            let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+            let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+            (
+                (dx(bounds.x).floor() as i32).max(px0),
+                (dy(bounds.y).floor() as i32).max(py0),
+                (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+                (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+            )
+        } else {
+            (px0, py0, px1, py1)
+        };
+        if x1 <= x0 || y1 <= y0 {
+            self.skipping += 1;
+            self.groups.push(Group::Skip);
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        if let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() {
+            self.live_pixels += pixels;
+            self.surfaces.push(Surface {
+                pm,
+                ox: x0,
+                oy: y0,
+                opacity,
+            });
+            self.groups.push(Group::Layer);
+        } else {
+            self.groups.push(Group::Flat(self.flat));
+            self.flat *= opacity;
+        }
+    }
+
+    /// Closes the innermost group, compositing it if it was an offscreen layer. Returns
+    /// whether there was one.
+    fn pop(&mut self, main: &mut Pixmap) -> bool {
+        match self.groups.pop() {
+            None => false,
+            Some(Group::Skip) => {
+                self.skipping = self.skipping.saturating_sub(1);
+                true
+            }
+            Some(Group::Flat(prev)) => {
+                self.flat = prev;
+                true
+            }
+            Some(Group::Layer) => {
+                if let Some(layer) = self.surfaces.pop() {
+                    self.live_pixels = self
+                        .live_pixels
+                        .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
+                    let (parent, pox, poy) = self.target(main);
+                    let paint = tiny_skia::PixmapPaint {
+                        opacity: layer.opacity,
+                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        quality: tiny_skia::FilterQuality::Nearest,
+                    };
+                    parent.draw_pixmap(
+                        layer.ox - pox,
+                        layer.oy - poy,
+                        layer.pm.as_ref(),
+                        &paint,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                true
+            }
+        }
+    }
+}
+
+/// How to paint an item with device bounds `d` under an optional clip.
+enum Place {
+    /// Wholly outside the clip (or the surface): nothing to paint.
+    Skip,
+    /// Wholly inside: paint straight onto the target.
+    Direct,
+    /// Straddles a clip edge: paint onto a scratch pixmap covering this device region (inside
+    /// the clip and the surface) and composite it.
+    Scratch(IRect),
+}
+
+fn place(clip: Option<IRect>, d: DRect, surface: IRect) -> Place {
+    let Some(c) = clip else {
+        return Place::Direct;
+    };
+    if d.within(c) {
+        return Place::Direct;
+    }
+    let Some(v) = d.clipped(c) else {
+        return Place::Skip;
+    };
+    let region = IRect {
+        x0: v.x0.floor() as i32,
+        y0: v.y0.floor() as i32,
+        x1: v.x1.ceil() as i32,
+        y1: v.y1.ceil() as i32,
+    }
+    .intersect(c)
+    .intersect(surface);
+    if region.is_empty() {
+        Place::Skip
+    } else {
+        Place::Scratch(region)
+    }
+}
+
+/// Paints with `draw` (given the document-to-scratch transform) onto a scratch pixmap covering
+/// `region` (main-frame device px) and composites it onto `target`, whose origin is (`ox`,
+/// `oy`). Skipped if the scratch cannot be allocated.
+fn scratch(
+    target: &mut Pixmap,
+    ox: i32,
+    oy: i32,
+    region: IRect,
+    base_ts: Transform,
+    draw: impl FnOnce(&mut Pixmap, Transform),
+) {
+    let Some(mut pm) = Pixmap::new(
+        (region.x1 - region.x0) as u32,
+        (region.y1 - region.y0) as u32,
+    ) else {
+        return;
+    };
+    draw(
+        &mut pm,
+        base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32)),
+    );
+    target.draw_pixmap(
+        region.x0 - ox,
+        region.y0 - oy,
+        pm.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+/// A shaped run to draw.
+struct GlyphRun<'a> {
+    origin: Point,
+    font: FontId,
+    size: f32,
+    glyphs: &'a [ShapedGlyph],
+}
+
+impl GlyphRun<'_> {
+    fn draw(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        paint: &Paint<'_>,
+        cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+        fonts: &lode_text::FontContext,
+    ) {
+        let mut pen = 0.0f32;
+        for g in self.glyphs {
+            let key = (self.font, g.glyph_id, self.size.to_bits());
+            let path = cache
+                .entry(key)
+                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size));
+            if let Some(path) = path {
+                let x = self.origin.x + pen + g.x_offset;
+                let y = self.origin.y - g.y_offset;
+                target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+            }
+            pen += g.x_advance;
+        }
+    }
+}
+
+fn draw_bullet(pm: &mut Pixmap, ts: Transform, shape: BulletShape, rect: Rect, color: Color) {
+    if !(rect.width > 0.0 && rect.height > 0.0) {
+        return;
+    }
+    let paint = paint_for(color);
+    let (cx, cy) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let r = rect.width.min(rect.height) / 2.0;
+    match shape {
+        BulletShape::Disc => {
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+                pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        BulletShape::Circle => {
+            // A ring inside the bounds: stroke centred half a line width inwards.
+            let line = (r / 4.0).max(0.5).min(r);
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r - line / 2.0) {
+                let stroke = Stroke {
+                    width: line,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&p, &paint, &stroke, ts, None);
+            }
+        }
+        BulletShape::Square => {
+            if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height) {
+                pm.fill_rect(r, &paint, ts, None);
+            }
         }
     }
 }
@@ -225,13 +1630,164 @@ fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
     !(a1 < v0 || a0 > v1)
 }
 
+/// Vertical spatial index over a [`DisplayList`], built once per list with [`DisplayIndex::build`]
+/// and used by [`rasterize_viewport_indexed`] so that a frame only visits the leaf items whose
+/// vertical extent can reach the viewport.
+///
+/// Leaf items (everything except the layer and clip push/pop items) are stored in an implicit,
+/// balanced interval tree over an array sorted by top edge, each node carrying the largest bottom
+/// edge of its subtree. A query costs `O(log n + k)` for `k` hits and the index takes `O(n)`
+/// memory (four words per bounded item, no per-pixel or per-bucket structures), whatever the
+/// coordinates are. Items whose extent is NaN are kept in an always-visible list, and so are all
+/// push/pop items (they are cheap and keep every subset of the list balanced and identically
+/// nested). The vertical extents are exactly the ones the rasterizer culls against, so the
+/// painted output is identical to the unindexed path.
+#[derive(Clone, Debug, Default)]
+pub struct DisplayIndex {
+    item_count: usize,
+    /// Push/pop items and unbounded leaves (always returned), ascending.
+    always: Vec<u32>,
+    /// Tree entries sorted by `top`.
+    top: Vec<f32>,
+    bottom: Vec<f32>,
+    item: Vec<u32>,
+    /// For the node at `i`, the largest `bottom` in its subtree.
+    max_bottom: Vec<f32>,
+}
+
+/// Result of [`DisplayIndex::query`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexQuery {
+    /// Indices into `DisplayList::items`, ascending (paint order): every push/pop item, every
+    /// unbounded leaf and every leaf whose vertical extent can reach the queried span.
+    pub items: Vec<u32>,
+    /// Index nodes inspected by the query (a measure of its cost).
+    pub visited: usize,
+}
+
+/// The vertical extent `[top, bottom]` the rasterizer culls `item` against; `None` for push/pop
+/// items. A NaN bound means "unbounded".
+fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
+    match item {
+        DisplayItem::PushLayer { .. }
+        | DisplayItem::PopLayer
+        | DisplayItem::PushClip { .. }
+        | DisplayItem::PopClip => None,
+        DisplayItem::SolidRect { rect, .. }
+        | DisplayItem::Decoration { rect, .. }
+        | DisplayItem::Border { rect, .. }
+        | DisplayItem::RoundedRect { rect, .. }
+        | DisplayItem::RoundedBorder { rect, .. }
+        | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        DisplayItem::Text {
+            origin, font_size, ..
+        } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+    }
+}
+
+impl DisplayIndex {
+    /// Builds the index in `O(n log n)` time and `O(n)` memory.
+    pub fn build(list: &DisplayList) -> DisplayIndex {
+        let mut always = Vec::new();
+        let mut entries: Vec<(f32, f32, u32)> = Vec::new();
+        for (i, item) in list.items.iter().enumerate() {
+            let i = i as u32;
+            match vertical_extent(item) {
+                Some((t, b)) if !t.is_nan() && !b.is_nan() => entries.push((t, b, i)),
+                _ => always.push(i),
+            }
+        }
+        entries.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+        let n = entries.len();
+        let mut index = DisplayIndex {
+            item_count: list.items.len(),
+            always,
+            top: entries.iter().map(|e| e.0).collect(),
+            bottom: entries.iter().map(|e| e.1).collect(),
+            item: entries.iter().map(|e| e.2).collect(),
+            max_bottom: vec![f32::NEG_INFINITY; n],
+        };
+        index.fill_max(0, n);
+        index
+    }
+
+    fn fill_max(&mut self, lo: usize, hi: usize) -> f32 {
+        if lo >= hi {
+            return f32::NEG_INFINITY;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let m = self.bottom[mid]
+            .max(self.fill_max(lo, mid))
+            .max(self.fill_max(mid + 1, hi));
+        self.max_bottom[mid] = m;
+        m
+    }
+
+    /// Number of display items the index was built for.
+    pub fn item_count(&self) -> usize {
+        self.item_count
+    }
+
+    /// The items to visit for a viewport spanning `[y0, y1]` in document px, in paint order.
+    /// A NaN bound selects everything.
+    pub fn query(&self, y0: f32, y1: f32) -> IndexQuery {
+        let mut hits = Vec::new();
+        let mut visited = 0;
+        if y0.is_nan() || y1.is_nan() {
+            hits.extend(self.item.iter().copied());
+        } else {
+            self.walk(0, self.top.len(), y0, y1, &mut hits, &mut visited);
+        }
+        hits.sort_unstable();
+        let mut items = Vec::with_capacity(hits.len() + self.always.len());
+        let (mut a, mut b) = (0, 0);
+        while a < hits.len() || b < self.always.len() {
+            if b >= self.always.len() || (a < hits.len() && hits[a] < self.always[b]) {
+                items.push(hits[a]);
+                a += 1;
+            } else {
+                items.push(self.always[b]);
+                b += 1;
+            }
+        }
+        IndexQuery { items, visited }
+    }
+
+    fn walk(
+        &self,
+        lo: usize,
+        hi: usize,
+        y0: f32,
+        y1: f32,
+        out: &mut Vec<u32>,
+        visited: &mut usize,
+    ) {
+        if lo >= hi {
+            return;
+        }
+        let mid = lo + (hi - lo) / 2;
+        *visited += 1;
+        if self.max_bottom[mid] < y0 {
+            return;
+        }
+        self.walk(lo, mid, y0, y1, out, visited);
+        if self.top[mid] > y1 {
+            return;
+        }
+        if self.bottom[mid] >= y0 {
+            out.push(self.item[mid]);
+        }
+        self.walk(mid + 1, hi, y0, y1, out, visited);
+    }
+}
+
 /// Rasterizes the document region whose top-left is `scroll` (CSS px) into a
 /// `width` x `height` device-pixel image; `scale` = device pixels per CSS px.
 ///
 /// The scroll is applied as a translation in the transform, so the display
 /// list is never copied, and items that cannot intersect the visible region
-/// are skipped (still O(items) per call; a spatial index is a follow-up for
-/// very long documents).
+/// are skipped. This call visits every item (O(items)); for repeated frames of a long
+/// document use [`rasterize_viewport_indexed`] with a [`DisplayIndex`].
 ///
 /// The frame is always fully opaque: the canvas starts opaque white and
 /// `list.background` is composited over it (source-over).
@@ -241,6 +1797,34 @@ fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
 /// Output is deterministic (CPU only, no threading).
 pub fn rasterize_viewport(
     list: &DisplayList,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> Image {
+    rasterize_inner(list, None, fonts, width, height, scale, scroll)
+}
+
+/// [`rasterize_viewport`] using a prebuilt [`DisplayIndex`] of `list`, so the cost scales with the
+/// visible items. The image is byte-identical to the unindexed call. An index built for a list
+/// with a different item count is ignored (the whole list is visited).
+pub fn rasterize_viewport_indexed(
+    list: &DisplayList,
+    index: &DisplayIndex,
+    fonts: &lode_text::FontContext,
+    width: u32,
+    height: u32,
+    scale: f32,
+    scroll: Point,
+) -> Image {
+    let index = (index.item_count() == list.items.len()).then_some(index);
+    rasterize_inner(list, index, fonts, width, height, scale, scroll)
+}
+
+fn rasterize_inner(
+    list: &DisplayList,
+    index: Option<&DisplayIndex>,
     fonts: &lode_text::FontContext,
     width: u32,
     height: u32,
@@ -284,19 +1868,115 @@ pub fn rasterize_viewport(
         sy + pm.height() as f32 / scale,
     );
     let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
+    let base_ts = ts;
+    let mut layers = LayerStack::default();
+    let mut clips = ClipStack::default();
 
-    for item in &list.items {
+    let visible = index.map(|ix| ix.query(vy0, vy1).items);
+    let items: Box<dyn Iterator<Item = &DisplayItem>> = match &visible {
+        Some(v) => Box::new(v.iter().map(|&i| &list.items[i as usize])),
+        None => Box::new(list.items.iter()),
+    };
+    for item in items {
         match item {
-            DisplayItem::SolidRect { rect, color } => {
+            DisplayItem::PushLayer { bounds, opacity } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
+                continue;
+            }
+            DisplayItem::PopLayer => {
+                layers.pop(&mut pm);
+                clips.close_to(layers.surfaces.len());
+                continue;
+            }
+            DisplayItem::PushClip { rect } => {
+                if layers.skipping == 0 {
+                    clips.push(
+                        IRect::from_doc(*rect, scale, (sx, sy)),
+                        layers.surfaces.len(),
+                    );
+                }
+                continue;
+            }
+            DisplayItem::PopClip => {
+                if layers.skipping == 0 {
+                    clips.pop(layers.surfaces.len());
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if layers.skipping > 0 {
+            continue;
+        }
+        let flat = layers.flat;
+        let clip = clips.current(layers.surfaces.len());
+        if clip.is_some_and(IRect::is_empty) {
+            continue;
+        }
+        let (target, ox, oy) = layers.target(&mut pm);
+        let ts = base_ts.post_translate(-(ox as f32), -(oy as f32));
+        let surface = IRect {
+            x0: ox,
+            y0: oy,
+            x1: ox.saturating_add(target.width() as i32),
+            y1: oy.saturating_add(target.height() as i32),
+        };
+        let to_dev =
+            |x0: f32, y0: f32, x1: f32, y1: f32| DRect::from_doc(x0, y0, x1, y1, scale, (sx, sy));
+        match item {
+            DisplayItem::PushLayer { .. }
+            | DisplayItem::PopLayer
+            | DisplayItem::PushClip { .. }
+            | DisplayItem::PopClip => {}
+            DisplayItem::SolidRect { rect, color }
+            | DisplayItem::Decoration { rect, color, .. } => {
+                let color = fade(*color, flat);
                 if color.is_transparent()
                     || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
                     continue;
                 }
-                if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+                match clip {
+                    None => {
+                        if let Some(r) =
+                            tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+                        {
+                            target.fill_rect(r, &paint_for(color), ts, None);
+                        }
+                    }
+                    Some(c) => {
+                        // Rectangles are clipped exactly by intersecting them with the clip.
+                        let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                        if let Some(d) = d.clipped(c)
+                            && let Some(r) = tiny_skia::Rect::from_ltrb(
+                                d.x0 - ox as f32,
+                                d.y0 - oy as f32,
+                                d.x1 - ox as f32,
+                                d.y1 - oy as f32,
+                            )
+                        {
+                            target.fill_rect(r, &paint_for(color), Transform::identity(), None);
+                        }
+                    }
+                }
+            }
+            DisplayItem::Bullet { shape, rect, color } => {
+                let color = fade(*color, flat);
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
-                    pm.fill_rect(r, &paint_for(*color), ts, None);
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => draw_bullet(target, ts, *shape, *rect, color),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_bullet(pm, ts, *shape, *rect, color);
+                    }),
                 }
             }
             DisplayItem::Border {
@@ -310,7 +1990,79 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                draw_border(&mut pm, ts, *rect, *widths, *colors, *styles);
+                let faded = fade_edges(*colors, flat);
+                let mut local_clip = None;
+                if let Some(c) = clip {
+                    let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                    if d.clipped(c).is_none() {
+                        continue;
+                    }
+                    if !d.within(c) {
+                        local_clip = Some([
+                            (c.x0 - ox) as f32,
+                            (c.y0 - oy) as f32,
+                            (c.x1 - ox) as f32,
+                            (c.y1 - oy) as f32,
+                        ]);
+                    }
+                }
+                draw_border(
+                    target,
+                    ts,
+                    *rect,
+                    *widths,
+                    faded,
+                    *styles,
+                    &CornerRadii::ZERO,
+                    local_clip,
+                );
+            }
+            DisplayItem::RoundedRect { rect, color, radii } => {
+                let color = fade(*color, flat);
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let Some(path) = rounded_rect_path(*rect, radii) else {
+                    continue;
+                };
+                let paint = paint_for(color);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        target.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        pm.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }),
+                }
+            }
+            DisplayItem::RoundedBorder {
+                rect,
+                widths,
+                colors,
+                styles,
+                radii,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let faded = fade_edges(*colors, flat);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        draw_border(target, ts, *rect, *widths, faded, *styles, radii, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_border(pm, ts, *rect, *widths, faded, *styles, radii, None);
+                    }),
+                }
             }
             DisplayItem::Text {
                 origin,
@@ -319,6 +2071,7 @@ pub fn rasterize_viewport(
                 color,
                 glyphs,
             } => {
+                let color = fade(*color, flat);
                 if color.is_transparent() {
                     continue;
                 }
@@ -328,29 +2081,31 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                let paint = paint_for(*color);
-                let mut pen = 0.0f32;
-                for g in glyphs {
-                    let key = (*font, g.glyph_id, font_size.to_bits());
-                    let path = cache
-                        .entry(key)
-                        .or_insert_with(|| glyph_path(fonts, *font, g.glyph_id, *font_size));
-                    if let Some(path) = path {
-                        let x = origin.x + pen + g.x_offset;
-                        let y = origin.y - g.y_offset;
-                        pm.fill_path(
-                            path,
-                            &paint,
-                            FillRule::Winding,
-                            ts.pre_translate(x, y),
-                            None,
-                        );
-                    }
-                    pen += g.x_advance;
+                let paint = paint_for(color);
+                let run = GlyphRun {
+                    origin: *origin,
+                    font: *font,
+                    size: *font_size,
+                    glyphs,
+                };
+                // The same generous extent the display list uses.
+                let d = to_dev(
+                    origin.x - 0.5 * font_size,
+                    origin.y - 1.5 * font_size,
+                    origin.x + advance + 0.5 * font_size,
+                    origin.y + 0.75 * font_size,
+                );
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => run.draw(target, ts, &paint, &mut cache, fonts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        run.draw(pm, ts, &paint, &mut cache, fonts);
+                    }),
                 }
             }
         }
     }
+    while layers.pop(&mut pm) {}
 
     let mut rgba = Vec::with_capacity(pm.pixels().len() * 4);
     for p in pm.pixels() {
@@ -466,8 +2221,10 @@ pub fn image_diff(a: &Image, b: &Image, per_channel_tolerance: u8) -> ImageDiff 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lode_css::ComputedStyle;
-    use lode_layout::{BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment};
+    use lode_css::{ComputedStyle, Overflow};
+    use lode_layout::{
+        AtomicInline, BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment,
+    };
     use lode_text::{Family, FontContext, FontQuery};
 
     const RED: Color = Color::rgb(255, 0, 0);
@@ -482,13 +2239,14 @@ mod tests {
         LayoutBox {
             kind: BoxKind::Block,
             node: None,
-            style,
+            style: Box::new(style),
             dimensions: Dimensions {
                 content: rect,
                 ..Default::default()
             },
             children: vec![],
             lines: vec![],
+            marker: None,
         }
     }
 
@@ -529,6 +2287,9 @@ mod tests {
                 y_offset: 0.0,
             }],
             width: 8.0,
+            decorations: vec![],
+            opacity: 1.0,
+            visible: true,
         }
     }
 
@@ -547,6 +2308,8 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![fragment("a")],
+            atomics: vec![],
+            inline_boxes: vec![],
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
@@ -560,6 +2323,14 @@ mod tests {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
                 DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::RoundedRect { .. } => "rrect".into(),
+                DisplayItem::RoundedBorder { .. } => "rborder".into(),
+                DisplayItem::Decoration { .. } => "decoration".into(),
+                DisplayItem::PushLayer { .. } => "push".into(),
+                DisplayItem::PopLayer => "pop".into(),
+                DisplayItem::PushClip { .. } => "pushclip".into(),
+                DisplayItem::PopClip => "popclip".into(),
+                DisplayItem::Bullet { .. } => "bullet".into(),
             })
             .collect();
         assert_eq!(
@@ -567,6 +2338,65 @@ mod tests {
             ["rect1", "border", "text", "rect2", "rect3", "rect4"]
         );
         assert_eq!(list.background, Color::WHITE);
+    }
+
+    #[test]
+    fn inline_blocks_paint_in_tree_order_on_their_line() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::rgb(1, 1, 1));
+        let text = |c: u8| TextFragment {
+            color: Color::rgb(c, 0, 0),
+            ..fragment("t")
+        };
+        // An inline-block (with its own text and a block child) between fragments 10 and 11,
+        // and a second one after the last fragment.
+        let mut ib = lbox(rect(10.0, 0.0, 20.0, 20.0), Color::rgb(5, 5, 5));
+        ib.kind = BoxKind::InlineBlock;
+        ib.lines = vec![LineBox {
+            rect: rect(10.0, 0.0, 20.0, 10.0),
+            baseline: 8.0,
+            fragments: vec![text(12)],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
+        let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
+        last.style.opacity = 0.5;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 15.0,
+            fragments: vec![text(10), text(11)],
+            atomics: vec![
+                AtomicInline {
+                    before_fragment: 1,
+                    layout: ib,
+                },
+                AtomicInline {
+                    before_fragment: 2,
+                    layout: last,
+                },
+            ],
+            inline_boxes: vec![],
+        }];
+        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
+                DisplayItem::Text { color, .. } => format!("text{}", color.r),
+                DisplayItem::PushLayer { .. } => "push".into(),
+                DisplayItem::PopLayer => "pop".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "rect1", "text10", "rect5", "text12", "rect6", "text11", "push", "rect7", "pop",
+                "rect8"
+            ]
+        );
     }
 
     #[test]
@@ -888,4 +2718,2163 @@ mod tests {
         }
         assert_eq!(img, rasterize(&l, &f, 200, 100, 1.0));
     }
+
+    // ---------- border-radius ----------
+
+    use lode_css::{BorderRadius, CornerRadius, LengthPercentage};
+
+    fn px_radius(h: f32, v: f32) -> CornerRadius {
+        CornerRadius {
+            horizontal: LengthPercentage::Px(h),
+            vertical: LengthPercentage::Px(v),
+        }
+    }
+
+    fn uniform_radius(r: f32) -> BorderRadius {
+        BorderRadius {
+            top_left: px_radius(r, r),
+            top_right: px_radius(r, r),
+            bottom_right: px_radius(r, r),
+            bottom_left: px_radius(r, r),
+        }
+    }
+
+    fn radii(r: f32) -> CornerRadii {
+        let c = Radius { x: r, y: r };
+        CornerRadii {
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
+        }
+    }
+
+    const WHITE_PX: [u8; 4] = [255, 255, 255, 255];
+    const RED_PX: [u8; 4] = [255, 0, 0, 255];
+
+    #[test]
+    fn radii_resolve_percentages_of_each_axis() {
+        let style = BorderRadius {
+            top_left: CornerRadius {
+                horizontal: LengthPercentage::Percent(10.0),
+                vertical: LengthPercentage::Percent(50.0),
+            },
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 200.0, 40.0);
+        assert_eq!(r.top_left, Radius { x: 20.0, y: 20.0 });
+        assert_eq!(r.top_right, Radius::default());
+    }
+
+    #[test]
+    fn radii_overlap_scales_by_minimum_factor() {
+        // Top side: 80 + 80 = 160 over a width of 100 gives 0.625; the left side
+        // (30 + 10 over 200) does not constrain. All four radii scale together.
+        let style = BorderRadius {
+            top_left: px_radius(80.0, 30.0),
+            top_right: px_radius(80.0, 30.0),
+            bottom_right: px_radius(16.0, 16.0),
+            bottom_left: px_radius(16.0, 16.0),
+        };
+        let r = CornerRadii::resolve(&style, 100.0, 200.0);
+        assert_eq!(r.top_left, Radius { x: 50.0, y: 18.75 });
+        assert_eq!(r.top_right, Radius { x: 50.0, y: 18.75 });
+        assert_eq!(r.bottom_left, Radius { x: 10.0, y: 10.0 });
+        // The most constraining side wins: left side 100 + 100 over height 100 gives 0.5.
+        let style = BorderRadius {
+            top_left: px_radius(10.0, 100.0),
+            bottom_left: px_radius(10.0, 100.0),
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 1000.0, 100.0);
+        assert_eq!(r.top_left, Radius { x: 5.0, y: 50.0 });
+        // Radii that fit are unchanged.
+        let r = CornerRadii::resolve(&uniform_radius(10.0), 20.0, 20.0);
+        assert_eq!(r, radii(10.0));
+    }
+
+    #[test]
+    fn display_list_emits_rounded_items_only_when_rounded() {
+        let mut plain = lbox(rect(0.0, 0.0, 40.0, 40.0), RED);
+        plain.style.border_width = Edges::all(2.0);
+        plain.style.border_style = Edges::all(BorderStyle::Solid);
+        plain.dimensions.border = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        let mut round = plain.clone();
+        round.style.border_radius = uniform_radius(8.0);
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.children = vec![plain, round];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 4);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { .. }));
+        assert!(matches!(list.items[1], DisplayItem::Border { .. }));
+        match &list.items[2] {
+            DisplayItem::RoundedRect { radii: r, .. } => assert_eq!(*r, radii(8.0)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(list.items[3], DisplayItem::RoundedBorder { .. }));
+        // A zero-size box never gets a rounded item.
+        let mut empty = lbox(rect(0.0, 0.0, 0.0, 0.0), RED);
+        empty.style.border_radius = uniform_radius(8.0);
+        assert!(build_display_list(&tree(empty)).items.is_empty());
+    }
+
+    fn rounded_rect_list(r: f32) -> DisplayList {
+        list(vec![DisplayItem::RoundedRect {
+            rect: rect(10.0, 10.0, 60.0, 60.0),
+            color: RED,
+            radii: radii(r),
+        }])
+    }
+
+    #[test]
+    fn rounded_background_clips_the_corner() {
+        let img = rasterize(&rounded_rect_list(20.0), &fonts(), 80, 80, 1.0);
+        // Outside the curve (the corner pixels) is the parent's white; inside is red.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_eq!(img.pixel(11, 11), WHITE_PX);
+        assert_eq!(img.pixel(69, 10), WHITE_PX);
+        assert_eq!(img.pixel(10, 69), WHITE_PX);
+        assert_eq!(img.pixel(69, 69), WHITE_PX);
+        assert_eq!(img.pixel(40, 40), RED_PX);
+        assert_eq!(img.pixel(40, 10), RED_PX);
+        assert_eq!(img.pixel(10, 40), RED_PX);
+        // The arc centre is (30, 30) with radius 20: (17, 17) is at distance ~18.4 (inside),
+        // (14, 14) at ~22.6 (outside).
+        assert_eq!(img.pixel(17, 17), RED_PX);
+        assert_eq!(img.pixel(14, 14), WHITE_PX);
+        // Anti-aliased: some edge pixel is a blend.
+        let blended = (10..30).any(|y| {
+            (10..30).any(|x| {
+                let p = img.pixel(x, y);
+                p != WHITE_PX && p != RED_PX
+            })
+        });
+        assert!(blended, "expected anti-aliased edge pixels");
+    }
+
+    #[test]
+    fn rounded_with_scale_and_scroll() {
+        let img = rasterize_viewport(
+            &rounded_rect_list(20.0),
+            &fonts(),
+            80,
+            80,
+            1.0,
+            Point { x: 5.0, y: 5.0 },
+        );
+        // The corner moved to (5, 5).
+        assert_eq!(img.pixel(5, 5), WHITE_PX);
+        assert_eq!(img.pixel(35, 35), RED_PX);
+        let img = rasterize(&rounded_rect_list(20.0), &fonts(), 160, 160, 2.0);
+        assert_eq!(img.pixel(20, 20), WHITE_PX);
+        assert_eq!(img.pixel(80, 80), RED_PX);
+    }
+
+    fn border_item(colors: Edges<Color>, r: f32) -> DisplayList {
+        list(vec![DisplayItem::RoundedBorder {
+            rect: rect(10.0, 10.0, 60.0, 60.0),
+            widths: EdgeSizes {
+                top: 6.0,
+                right: 6.0,
+                bottom: 6.0,
+                left: 6.0,
+            },
+            colors,
+            styles: Edges::all(BorderStyle::Solid),
+            radii: radii(r),
+        }])
+    }
+
+    #[test]
+    fn rounded_border_ring_has_inner_corner() {
+        let img = rasterize(&border_item(Edges::all(RED), 20.0), &fonts(), 80, 80, 1.0);
+        // Outer corner is cut away.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        // Straight parts of the ring.
+        assert_eq!(img.pixel(40, 12), RED_PX);
+        assert_eq!(img.pixel(12, 40), RED_PX);
+        // The interior is untouched.
+        assert_eq!(img.pixel(40, 40), WHITE_PX);
+        // The inner edge has radius 14 around (30, 30): (24, 24) is inside it (white), while
+        // the square inner corner (16, 16) lies outside the curve, so it is ring-coloured.
+        assert_eq!(img.pixel(24, 24), WHITE_PX);
+        assert_eq!(img.pixel(16, 16), RED_PX);
+        assert_eq!(img.pixel(18, 18), RED_PX);
+    }
+
+    #[test]
+    fn rounded_border_floors_inner_radius_at_zero() {
+        // Radius 4 with 6px borders: the inner corner is square.
+        let img = rasterize(&border_item(Edges::all(RED), 4.0), &fonts(), 80, 80, 1.0);
+        assert_eq!(img.pixel(16, 16), WHITE_PX);
+        assert_eq!(img.pixel(15, 16), RED_PX);
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+    }
+
+    #[test]
+    fn rounded_border_mixed_colours_clipped_to_ring() {
+        let colors = Edges {
+            top: RED,
+            right: GREEN,
+            bottom: BLUE,
+            left: Color::BLACK,
+        };
+        let img = rasterize(&border_item(colors, 20.0), &fonts(), 80, 80, 1.0);
+        assert_eq!(img.pixel(40, 12), RED_PX);
+        assert_eq!(img.pixel(67, 40), [0, 255, 0, 255]);
+        assert_eq!(img.pixel(40, 67), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(12, 40), [0, 0, 0, 255]);
+        // The outer corner and the interior stay clear although the side trapezoids reach
+        // into them.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_eq!(img.pixel(11, 11), WHITE_PX);
+        assert_eq!(img.pixel(24, 24), WHITE_PX);
+        assert_eq!(img.pixel(40, 40), WHITE_PX);
+        // In the top-left curve the mitre still splits black (left) from red (top).
+        assert_eq!(img.pixel(14, 20), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(20, 14), RED_PX);
+    }
+
+    #[test]
+    fn rounded_items_are_culled() {
+        let l = list(vec![DisplayItem::RoundedRect {
+            rect: rect(1000.0, 1000.0, 50.0, 50.0),
+            color: RED,
+            radii: radii(10.0),
+        }]);
+        let img = rasterize(&l, &fonts(), 20, 20, 1.0);
+        assert!(img.rgba.chunks_exact(4).all(|p| p == WHITE_PX));
+    }
+
+    #[test]
+    fn huge_zero_and_non_finite_radii_do_not_panic() {
+        let weird = [
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -5.0,
+            0.0,
+            1e30,
+            1e-30,
+        ];
+        let sizes = [
+            (0.0, 0.0),
+            (0.0, 10.0),
+            (10.0, 0.0),
+            (-4.0, 4.0),
+            (f32::NAN, 10.0),
+            (f32::INFINITY, 10.0),
+            (1e30, 1e30),
+            (30.0, 30.0),
+        ];
+        for &r in &weird {
+            for lp in [LengthPercentage::Percent(r), LengthPercentage::Px(r)] {
+                let c = CornerRadius {
+                    horizontal: lp,
+                    vertical: lp,
+                };
+                let style = BorderRadius {
+                    top_left: c,
+                    top_right: c,
+                    bottom_right: c,
+                    bottom_left: c,
+                };
+                for &(w, h) in &sizes {
+                    let radii = CornerRadii::resolve(&style, w, h);
+                    for r in [
+                        radii.top_left,
+                        radii.top_right,
+                        radii.bottom_right,
+                        radii.bottom_left,
+                    ] {
+                        assert!(r.x.is_finite() && r.x >= 0.0, "{r:?}");
+                        assert!(r.y.is_finite() && r.y >= 0.0, "{r:?}");
+                    }
+                    let rc = rect(5.0, 5.0, w, h);
+                    let l = list(vec![
+                        DisplayItem::RoundedRect {
+                            rect: rc,
+                            color: RED,
+                            radii,
+                        },
+                        DisplayItem::RoundedBorder {
+                            rect: rc,
+                            widths: EdgeSizes {
+                                top: 3.0,
+                                right: f32::NAN,
+                                bottom: 1e30,
+                                left: -2.0,
+                            },
+                            colors: Edges {
+                                top: RED,
+                                right: GREEN,
+                                bottom: BLUE,
+                                left: RED,
+                            },
+                            styles: Edges::all(BorderStyle::Solid),
+                            radii,
+                        },
+                    ]);
+                    let img = rasterize(&l, &fonts(), 40, 40, 1.0);
+                    assert_eq!((img.width, img.height), (40, 40));
+                }
+            }
+        }
+        // Radii handed straight to the rasterizer (not through `resolve`) are tolerated too.
+        let wild = CornerRadii {
+            top_left: Radius {
+                x: f32::NAN,
+                y: f32::INFINITY,
+            },
+            top_right: Radius { x: 1e30, y: -1.0 },
+            bottom_right: Radius {
+                x: f32::MAX,
+                y: f32::MAX,
+            },
+            bottom_left: Radius {
+                x: 0.0,
+                y: f32::NEG_INFINITY,
+            },
+        };
+        let l = list(vec![
+            DisplayItem::RoundedRect {
+                rect: rect(0.0, 0.0, 30.0, 30.0),
+                color: RED,
+                radii: wild,
+            },
+            DisplayItem::RoundedBorder {
+                rect: rect(0.0, 0.0, 30.0, 30.0),
+                widths: EdgeSizes {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                },
+                colors: Edges::all(GREEN),
+                styles: Edges::all(BorderStyle::Solid),
+                radii: wild,
+            },
+        ]);
+        let _ = rasterize(&l, &fonts(), 40, 40, 1.0);
+    }
+
+    // ---------------------------------------- text decoration and opacity
+
+    use lode_layout::DecorationLine;
+
+    fn decorated_fragment(lines: Vec<DecorationLine>) -> TextFragment {
+        TextFragment {
+            decorations: lines,
+            ..fragment("a")
+        }
+    }
+
+    fn dline(kind: DecorationKind, y: f32, color: Color) -> DecorationLine {
+        DecorationLine {
+            kind,
+            color,
+            y,
+            thickness: 2.0,
+        }
+    }
+
+    fn with_opacity(mut b: LayoutBox, o: f32) -> LayoutBox {
+        b.style.opacity = o;
+        b
+    }
+
+    #[test]
+    fn decorations_surround_text_in_paint_order() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![decorated_fragment(vec![
+                dline(DecorationKind::LineThrough, 15.0, GREEN),
+                dline(DecorationKind::Underline, 22.0, RED),
+                dline(DecorationKind::Overline, 8.0, BLUE),
+            ])],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::Decoration { kind, rect, color } => {
+                    format!(
+                        "{kind:?}@{},{},{}x{}/{}",
+                        rect.x, rect.y, rect.width, rect.height, color.r
+                    )
+                }
+                DisplayItem::Text { .. } => "text".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // One line per decoration, spanning the fragment (x 5, width 8); underline and overline
+        // under the text, line-through over it.
+        assert_eq!(
+            kinds,
+            [
+                "Underline@5,22,8x2/255",
+                "Overline@5,8,8x2/0",
+                "text",
+                "LineThrough@5,15,8x2/0",
+            ]
+        );
+    }
+
+    #[test]
+    fn invisible_decorations_and_fragments_are_not_emitted() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut hidden = decorated_fragment(vec![dline(DecorationKind::Underline, 22.0, RED)]);
+        hidden.opacity = 0.0;
+        let transparent = decorated_fragment(vec![dline(
+            DecorationKind::Underline,
+            22.0,
+            Color::TRANSPARENT,
+        )]);
+        let mut empty_width = decorated_fragment(vec![dline(DecorationKind::Underline, 1.0, RED)]);
+        empty_width.width = 0.0;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![hidden, transparent, empty_width],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<&str> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::Decoration { .. } => "decoration",
+                DisplayItem::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["text", "text"]);
+    }
+
+    #[test]
+    fn inline_opacity_fades_text_and_decoration_colours() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut f = decorated_fragment(vec![dline(DecorationKind::Underline, 22.0, RED)]);
+        f.opacity = 0.5;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![f],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        let list = build_display_list(&tree(root));
+        match (&list.items[0], &list.items[1]) {
+            (DisplayItem::Decoration { color: d, .. }, DisplayItem::Text { color: t, .. }) => {
+                assert_eq!(d.a, 128);
+                assert_eq!(t.a, 128);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn opacity_wraps_a_box_and_its_subtree_in_a_layer() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut group = with_opacity(lbox(rect(10.0, 10.0, 30.0, 20.0), RED), 0.5);
+        group.children = vec![lbox(rect(20.0, 15.0, 40.0, 40.0), BLUE)];
+        let after = lbox(rect(70.0, 70.0, 5.0, 5.0), GREEN);
+        root.children = vec![group, after];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 5, "{:?}", list.items);
+        // Bounds are the union of everything painted inside the group (not the siblings).
+        assert_eq!(
+            list.items[0],
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 50.0, 45.0),
+                opacity: 0.5
+            }
+        );
+        assert!(matches!(list.items[1], DisplayItem::SolidRect { color, .. } if color == RED));
+        assert!(matches!(list.items[2], DisplayItem::SolidRect { color, .. } if color == BLUE));
+        assert_eq!(list.items[3], DisplayItem::PopLayer);
+        assert!(matches!(list.items[4], DisplayItem::SolidRect { color, .. } if color == GREEN));
+    }
+
+    #[test]
+    fn opacity_zero_paints_nothing_and_full_opacity_makes_no_layer() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut hidden = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.0);
+        hidden.children = vec![lbox(rect(0.0, 0.0, 5.0, 5.0), BLUE)];
+        let opaque = with_opacity(lbox(rect(20.0, 0.0, 10.0, 10.0), GREEN), 1.0);
+        root.children = vec![hidden, opaque];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 1);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == GREEN));
+        // NaN opacity is treated as 1.
+        let mut nan = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
+        nan.style.opacity = f32::NAN;
+        assert_eq!(build_display_list(&tree(nan)).items.len(), 1);
+    }
+
+    #[test]
+    fn empty_layers_are_dropped_and_nested_bounds_propagate() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let empty = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
+        let mut outer = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), Color::TRANSPARENT), 0.5);
+        outer.children = vec![with_opacity(lbox(rect(30.0, 40.0, 10.0, 10.0), RED), 0.5)];
+        root.children = vec![empty, outer];
+        let list = build_display_list(&tree(root));
+        let pushes: Vec<Rect> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::PushLayer { bounds, .. } => Some(*bounds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pushes,
+            [rect(30.0, 40.0, 10.0, 10.0), rect(30.0, 40.0, 10.0, 10.0)]
+        );
+        let pops = list
+            .items
+            .iter()
+            .filter(|i| **i == DisplayItem::PopLayer)
+            .count();
+        assert_eq!(pops, 2);
+    }
+
+    fn pixel_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+        a.iter()
+            .zip(&b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn underline_renders_as_a_crisp_line() {
+        let l = list(vec![DisplayItem::Decoration {
+            kind: DecorationKind::Underline,
+            rect: rect(10.0, 20.0, 30.0, 2.0),
+            color: Color::rgb(0, 0, 200),
+        }]);
+        let img = rasterize(&l, &fonts(), 60, 40, 1.0);
+        for x in [10, 25, 39] {
+            assert_eq!(img.pixel(x, 20), [0, 0, 200, 255], "x={x}");
+            assert_eq!(img.pixel(x, 21), [0, 0, 200, 255], "x={x}");
+            assert_eq!(img.pixel(x, 19), [255, 255, 255, 255], "above, x={x}");
+            assert_eq!(img.pixel(x, 22), [255, 255, 255, 255], "below, x={x}");
+        }
+        assert_eq!(img.pixel(9, 20), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(40, 20), [255, 255, 255, 255]);
+    }
+
+    fn red_group(opacity: f32) -> Vec<DisplayItem> {
+        vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ]
+    }
+
+    #[test]
+    fn layer_blends_with_the_backdrop() {
+        let img = rasterize(&list(red_group(0.5)), &fonts(), 40, 40, 1.0);
+        let p = img.pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert_eq!(img.pixel(5, 5), [255, 255, 255, 255]);
+        let p = rasterize(&list(red_group(0.25)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [255, 191, 191, 255]) <= 2, "{p:?}");
+        // Over a coloured backdrop.
+        let mut items = vec![DisplayItem::SolidRect {
+            rect: rect(0.0, 0.0, 40.0, 40.0),
+            color: BLUE,
+        }];
+        items.extend(red_group(0.5));
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [128, 0, 128, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn opacity_one_and_zero_layers() {
+        let p = rasterize(&list(red_group(1.0)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 0, 0, 255]);
+        let p = rasterize(&list(red_group(0.0)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 255, 255, 255]);
+        let p = rasterize(&list(red_group(f32::NAN)), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert_eq!(p, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn group_opacity_composites_the_group_once() {
+        // Blue square fully covered by a red one inside a 50% group: the blue must not show
+        // through (that would be per-item opacity).
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: BLUE,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ];
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn nested_layers_multiply() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 40.0, 40.0),
+                opacity: 0.5,
+            },
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 20.0, 20.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(10.0, 10.0, 20.0, 20.0),
+                color: Color::BLACK,
+            },
+            DisplayItem::PopLayer,
+            DisplayItem::PopLayer,
+        ];
+        let p = rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20);
+        assert!(pixel_diff(p, [191, 191, 191, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn layers_respect_scale_scroll_and_clip_to_bounds() {
+        // Scroll moves the layer; a rect larger than the bounds is clipped to them.
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 110.0, 10.0, 10.0),
+                opacity: 0.5,
+            },
+            DisplayItem::SolidRect {
+                rect: rect(0.0, 100.0, 100.0, 100.0),
+                color: RED,
+            },
+            DisplayItem::PopLayer,
+        ];
+        let img = rasterize_viewport(
+            &list(items),
+            &fonts(),
+            40,
+            40,
+            2.0,
+            Point { x: 0.0, y: 100.0 },
+        );
+        // Bounds at device (20..40, 20..40).
+        assert!(pixel_diff(img.pixel(30, 30), [255, 128, 128, 255]) <= 2);
+        assert_eq!(img.pixel(10, 10), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(10, 30), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(30, 10), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn layers_outside_the_viewport_and_odd_bounds_are_harmless() {
+        let mut items = Vec::new();
+        for bounds in [
+            rect(1e6, 1e6, 10.0, 10.0),
+            rect(-1e9, -1e9, 2e9, 2e9),
+            rect(f32::NAN, 0.0, 10.0, 10.0),
+            rect(0.0, 0.0, f32::INFINITY, 10.0),
+            rect(5.0, 5.0, -10.0, -10.0),
+        ] {
+            items.push(DisplayItem::PushLayer {
+                bounds,
+                opacity: 0.5,
+            });
+            items.push(DisplayItem::SolidRect {
+                rect: rect(0.0, 0.0, 5.0, 5.0),
+                color: RED,
+            });
+            items.push(DisplayItem::PopLayer);
+        }
+        // Unmatched pop and unclosed push.
+        items.insert(0, DisplayItem::PopLayer);
+        items.push(DisplayItem::PushLayer {
+            bounds: rect(0.0, 0.0, 10.0, 10.0),
+            opacity: 0.5,
+        });
+        items.push(DisplayItem::SolidRect {
+            rect: rect(30.0, 30.0, 5.0, 5.0),
+            color: BLUE,
+        });
+        let img = rasterize(&list(items), &fonts(), 40, 40, 1.0);
+        assert_eq!((img.width, img.height), (40, 40));
+        // The unclosed layer was clipped to its bounds, so the blue square (outside) is gone.
+        assert_eq!(img.pixel(32, 32), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn deeply_nested_layers_are_flattened_without_blowup() {
+        // 100k nested 99% groups around one black rect: far beyond MAX_LAYER_DEPTH.
+        let n = 100_000;
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 200.0, 200.0),
+                opacity: 0.99,
+            });
+        }
+        items.push(DisplayItem::SolidRect {
+            rect: rect(10.0, 10.0, 20.0, 20.0),
+            color: Color::BLACK,
+        });
+        items.extend(std::iter::repeat_n(DisplayItem::PopLayer, n));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        // 0.99^100000 is 0: the flattened levels fade the rect out completely, leaving the
+        // white backdrop (no panic, no stack or memory blow-up).
+        let p = img.pixel(20, 20);
+        assert_eq!(p[3], 255);
+        assert!(p[0] >= 200, "{p:?}");
+        // Around the bound, real layers and flattened ones agree to within rounding.
+        let mk = |depth: usize| {
+            let mut items = Vec::new();
+            for _ in 0..depth {
+                items.push(DisplayItem::PushLayer {
+                    bounds: rect(0.0, 0.0, 40.0, 40.0),
+                    opacity: 0.9,
+                });
+            }
+            items.push(DisplayItem::SolidRect {
+                rect: rect(0.0, 0.0, 40.0, 40.0),
+                color: Color::BLACK,
+            });
+            items.extend(std::iter::repeat_n(DisplayItem::PopLayer, depth));
+            rasterize(&list(items), &fonts(), 40, 40, 1.0).pixel(20, 20)
+        };
+        let expected = |depth: i32| (255.0 * (1.0 - 0.9f32.powi(depth))).round() as i32;
+        for depth in [1usize, 5, 32, 33, 40, 100] {
+            let got = i32::from(mk(depth)[0]);
+            // A stack of real layers rounds to 8 bits at every level; allow a few levels.
+            assert!(
+                (got - expected(depth as i32)).abs() <= depth.min(32) as i32 + 1,
+                "depth {depth}: {got} vs {}",
+                expected(depth as i32)
+            );
+        }
+    }
+
+    #[test]
+    fn deeply_nested_opacity_boxes_build_and_render() {
+        let mut b = lbox(rect(0.0, 0.0, 10.0, 10.0), RED);
+        for _ in 0..30_000 {
+            let mut p = with_opacity(lbox(rect(0.0, 0.0, 10.0, 10.0), RED), 0.999);
+            p.children = vec![b];
+            b = p;
+        }
+        let t = tree(b);
+        let l = build_display_list(&t);
+        assert_eq!(l.items.len(), 30_001 + 2 * 30_000);
+        let img = rasterize(&l, &fonts(), 20, 20, 1.0);
+        assert_eq!(img.pixel(5, 5)[3], 255);
+        std::mem::forget(t);
+    }
+
+    #[test]
+    fn huge_page_with_an_opacity_group_only_paints_the_viewport() {
+        let mut root = lbox(rect(0.0, 0.0, 1000.0, 5_000_000.0), Color::TRANSPARENT);
+        let mut group = with_opacity(lbox(rect(0.0, 0.0, 1000.0, 5_000_000.0), RED), 0.5);
+        group.children = (0..20_000)
+            .map(|i| lbox(rect(0.0, i as f32 * 250.0, 1000.0, 100.0), BLUE))
+            .collect();
+        root.children = vec![group];
+        let l = build_display_list(&tree(root));
+        // The layer is 5e6 px tall, but the rasterizer only allocates the visible part.
+        let img = rasterize_viewport(
+            &l,
+            &fonts(),
+            300,
+            300,
+            1.0,
+            Point {
+                x: 0.0,
+                y: 2_500_000.0,
+            },
+        );
+        assert_eq!((img.width, img.height), (300, 300));
+        let p = img.pixel(10, 50);
+        assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        let p = img.pixel(10, 150);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+    }
+
+    #[test]
+    fn calc_radii_resolve_against_the_border_box() {
+        let calc = lode_css::Calc {
+            value: lode_css::Linear {
+                px: 10.0,
+                percent: 50.0,
+            },
+            ..Default::default()
+        };
+        let c = CornerRadius {
+            horizontal: LengthPercentage::Calc(calc),
+            vertical: LengthPercentage::Calc(lode_css::Calc {
+                value: lode_css::Linear {
+                    px: -500.0,
+                    percent: 0.0,
+                },
+                ..Default::default()
+            }),
+        };
+        let style = BorderRadius {
+            top_left: c,
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 40.0, 100.0);
+        // 10px + 50% of 40 = 30, scaled by nothing (single corner fits); negative floors to 0.
+        assert_eq!(r.top_left, Radius { x: 30.0, y: 0.0 });
+    }
+
+    #[test]
+    fn rounded_items_inside_opacity_layers() {
+        let mut group = lbox(rect(10.0, 10.0, 60.0, 60.0), RED);
+        group.style.opacity = 0.5;
+        group.style.border_radius = uniform_radius(20.0);
+        group.style.border_width = Edges::all(4.0);
+        group.style.border_style = Edges::all(BorderStyle::Solid);
+        group.style.border_color = Edges::all(BLUE);
+        group.dimensions.border = EdgeSizes {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        };
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.children = vec![group];
+        let l = build_display_list(&tree(root));
+        let kinds: Vec<&str> = l
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::PushLayer { .. } => "push",
+                DisplayItem::RoundedRect { .. } => "rrect",
+                DisplayItem::RoundedBorder { .. } => "rborder",
+                DisplayItem::PopLayer => "pop",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["push", "rrect", "rborder", "pop"]);
+        for scroll in [Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 2.0 }] {
+            let img = rasterize_viewport(&l, &fonts(), 100, 100, 1.0, scroll);
+            let at = |x: f32, y: f32| img.pixel((x - scroll.x) as u32, (y - scroll.y) as u32);
+            // The cut-away corner shows the white backdrop, not the fill.
+            assert_eq!(at(8.0, 8.0), WHITE_PX);
+            assert_eq!(at(6.0, 6.0), WHITE_PX);
+            // Interior: red at half opacity over white; ring: blue at half opacity.
+            let p = at(40.0, 40.0);
+            assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+            let p = at(40.0, 8.0);
+            assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        }
+        // Scaled output too.
+        let img = rasterize(&l, &fonts(), 200, 200, 2.0);
+        assert_eq!(img.pixel(16, 16), WHITE_PX);
+        let p = img.pixel(80, 80);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+    }
+
+    fn bullet_list(shape: BulletShape) -> DisplayList {
+        list(vec![DisplayItem::Bullet {
+            shape,
+            rect: rect(10.0, 10.0, 12.0, 12.0),
+            color: BLUE,
+        }])
+    }
+
+    #[test]
+    fn bullets_rasterize_by_shape() {
+        let f = fonts();
+        let disc = rasterize(&bullet_list(BulletShape::Disc), &f, 40, 40, 1.0);
+        assert_eq!(disc.pixel(16, 16), [0, 0, 255, 255]);
+        // Corners of the bounding box stay empty: it is round.
+        assert_eq!(disc.pixel(10, 10), [255, 255, 255, 255]);
+        assert_eq!(disc.pixel(30, 30), [255, 255, 255, 255]);
+
+        let square = rasterize(&bullet_list(BulletShape::Square), &f, 40, 40, 1.0);
+        assert_eq!(square.pixel(10, 10), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(21, 21), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(22, 22), [255, 255, 255, 255]);
+
+        let circle = rasterize(&bullet_list(BulletShape::Circle), &f, 40, 40, 1.0);
+        // Hollow: the centre is untouched, the ring (left edge) is painted.
+        assert_eq!(circle.pixel(16, 16), [255, 255, 255, 255]);
+        assert!(circle.pixel(10, 16)[0] < 100, "{:?}", circle.pixel(10, 16));
+        assert_eq!(circle.pixel(10, 10), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn bullets_degenerate_input_does_not_panic() {
+        let f = fonts();
+        for r in [
+            rect(0.0, 0.0, 0.0, 0.0),
+            rect(f32::NAN, 0.0, 5.0, 5.0),
+            rect(0.0, 0.0, f32::INFINITY, f32::INFINITY),
+            rect(5.0, 5.0, -3.0, 4.0),
+            rect(5.0, 5.0, 1e30, 1e30),
+        ] {
+            for shape in [BulletShape::Disc, BulletShape::Circle, BulletShape::Square] {
+                let l = list(vec![DisplayItem::Bullet {
+                    shape,
+                    rect: r,
+                    color: RED,
+                }]);
+                let _ = rasterize(&l, &f, 20, 20, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn markers_become_display_items_before_the_text() {
+        let mut item = lbox(rect(0.0, 0.0, 100.0, 20.0), Color::TRANSPARENT);
+        item.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 16.0,
+            fragments: vec![fragment("x")],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        item.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Disc,
+            rect: rect(-10.0, 6.0, 5.0, 5.0),
+            color: GREEN,
+        });
+        let l = build_display_list(&tree(item.clone()));
+        assert_eq!(
+            l.items[0],
+            DisplayItem::Bullet {
+                shape: BulletShape::Disc,
+                rect: rect(-10.0, 6.0, 5.0, 5.0),
+                color: GREEN,
+            }
+        );
+        assert!(matches!(l.items[1], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+
+        item.marker = Some(ListMarker::Text(fragment("1. ")));
+        let l = build_display_list(&tree(item));
+        assert!(matches!(l.items[0], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+    }
+
+    fn page(html_list: &str) -> (lode_dom::Document, lode_css::StyledDocument) {
+        let mut d = lode_dom::Document::new();
+        let root = d.root();
+        let mk = |d: &mut lode_dom::Document, p, name: &str| {
+            let n = d.create_element(name, vec![]);
+            d.append_child(p, n).unwrap();
+            n
+        };
+        let html = mk(&mut d, root, "html");
+        let body = mk(&mut d, html, "body");
+        let ul = mk(&mut d, body, html_list);
+        for t in ["one", "two"] {
+            let li = mk(&mut d, ul, "li");
+            d.append_text(li, t);
+        }
+        let st = lode_css::compute_styles(&d, &[lode_css::user_agent_stylesheet()]);
+        (d, st)
+    }
+
+    #[test]
+    fn unordered_list_paints_a_dark_bullet_left_of_its_text() {
+        let f = fonts();
+        let (d, st) = page("ul");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        let bullets: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Bullet { shape, rect, color } => Some((*shape, *rect, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bullets.len(), 2);
+        let (shape, r, color) = bullets[0];
+        assert_eq!((shape, color), (BulletShape::Disc, Color::BLACK));
+        // Left of the list text (body margin 8 + ul padding 40).
+        assert!(r.x + r.width < 48.0 && r.x > 8.0);
+        assert!(r.y > 0.0 && r.height > 3.0);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let (cx, cy) = (
+            (r.x + r.width / 2.0).round() as u32,
+            (r.y + r.height / 2.0).round() as u32,
+        );
+        let p = img.pixel(cx, cy);
+        assert!(p[0] < 60 && p[1] < 60 && p[2] < 60, "bullet pixel {p:?}");
+        // Nothing painted further left of the bullet in that row.
+        assert_eq!(img.pixel(cx - 12, cy), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn ordered_list_paints_numbers_as_text() {
+        let f = fonts();
+        let (d, st) = page("ol");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        assert!(
+            !dl.items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::Bullet { .. }))
+        );
+        // Per item: marker text, then the line's text.
+        let texts = dl
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::Text { .. }))
+            .count();
+        assert_eq!(texts, 4);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let marker_ink = (8..48)
+            .flat_map(|x| (0..60).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y) != [255, 255, 255, 255])
+            .count();
+        assert!(marker_ink > 10, "marker ink {marker_ink}");
+    }
+
+    // ---------------------------------------------------------------- letter-spacing
+
+    fn spaced_page(style: &str) -> (lode_dom::Document, lode_css::StyledDocument) {
+        let mut d = lode_dom::Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![]);
+        d.append_child(root, html).unwrap();
+        let body = d.create_element("body", vec![]);
+        d.append_child(html, body).unwrap();
+        let p = d.create_element("p", vec![lode_dom::Attribute::new("style", style)]);
+        d.append_child(body, p).unwrap();
+        d.append_text(p, "iiiiii");
+        let st = lode_css::compute_styles(&d, &[lode_css::user_agent_stylesheet()]);
+        (d, st)
+    }
+
+    /// (display list advance sum, layout fragment width, ink left, ink right) of the one text run.
+    fn spaced_measure(style: &str) -> (f32, f32, u32, u32) {
+        let f = fonts();
+        let (d, st) = spaced_page(style);
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 100.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        let advance: f32 = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Text { glyphs, .. } => {
+                    Some(glyphs.iter().map(|g| g.x_advance).sum::<f32>())
+                }
+                _ => None,
+            })
+            .sum();
+        let mut fragment_width = 0.0;
+        fn walk(b: &LayoutBox, w: &mut f32) {
+            for l in &b.lines {
+                for fr in &l.fragments {
+                    *w += fr.width;
+                }
+            }
+            for c in &b.children {
+                walk(c, w);
+            }
+        }
+        walk(tree.root.as_ref().unwrap(), &mut fragment_width);
+        let img = rasterize(&dl, &f, 300, 100, 1.0);
+        let inked: Vec<u32> = (0..300)
+            .filter(|&x| (0..100).any(|y| img.pixel(x, y) != [255, 255, 255, 255]))
+            .collect();
+        (
+            advance,
+            fragment_width,
+            *inked.first().expect("ink"),
+            *inked.last().expect("ink"),
+        )
+    }
+
+    #[test]
+    fn letter_spacing_painted_text_matches_layout() {
+        let (adv0, w0, left0, right0) = spaced_measure("margin: 0");
+        let (adv1, w1, left1, right1) = spaced_measure("margin: 0; letter-spacing: 10px");
+        // Layout and the painted glyph advances agree, with and without spacing.
+        assert!((adv0 - w0).abs() < 1e-3, "{adv0} vs {w0}");
+        assert!((adv1 - w1).abs() < 1e-3, "{adv1} vs {w1}");
+        // Six characters, 10px after each.
+        assert!((w1 - w0 - 60.0).abs() < 1e-3, "{w0} -> {w1}");
+        // The first glyph does not move; the last one moves by the five gaps before it.
+        assert_eq!(left0, left1);
+        let moved = (right1 - right0) as f32;
+        assert!((moved - 50.0).abs() <= 1.0, "last glyph moved {moved}px");
+        // Negative spacing pulls the glyphs together by the same rule.
+        let (adv2, w2, _, right2) = spaced_measure("margin: 0; letter-spacing: -1px");
+        assert!((adv2 - w2).abs() < 1e-3);
+        assert!((w0 - w2 - 6.0).abs() < 1e-3);
+        assert!((right0 as f32 - right2 as f32 - 5.0).abs() <= 1.0);
+    }
+
+    // ---------------------------------------------------------------- clipping
+
+    fn clipping(mut b: LayoutBox) -> LayoutBox {
+        b.style.overflow = Overflow::Hidden;
+        b
+    }
+
+    fn push_clip(r: Rect) -> DisplayItem {
+        DisplayItem::PushClip { rect: r }
+    }
+
+    fn solid(r: Rect, c: Color) -> DisplayItem {
+        DisplayItem::SolidRect { rect: r, color: c }
+    }
+
+    fn white_at(img: &Image, x: u32, y: u32) -> bool {
+        img.pixel(x, y) == [255, 255, 255, 255]
+    }
+
+    #[test]
+    fn overflow_hidden_emits_a_padding_box_clip_around_descendants() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(20.0, 20.0, 40.0, 40.0), Color::rgb(1, 1, 1)));
+        b.dimensions.padding = EdgeSizes {
+            top: 3.0,
+            right: 3.0,
+            bottom: 3.0,
+            left: 3.0,
+        };
+        b.dimensions.border = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        b.style.border_width = Edges::all(2.0);
+        b.style.border_style = Edges::all(BorderStyle::Solid);
+        b.lines = vec![LineBox {
+            rect: rect(20.0, 20.0, 10.0, 10.0),
+            baseline: 30.0,
+            fragments: vec![{
+                let mut f = fragment("a");
+                f.origin = Point { x: 22.0, y: 30.0 };
+                f
+            }],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        let padding_box = rect(17.0, 17.0, 46.0, 46.0);
+        assert_eq!(l.items.len(), 6, "{:?}", l.items);
+        // Own background and border sit outside the clip; text and the child inside it.
+        assert!(matches!(l.items[0], DisplayItem::SolidRect { .. }));
+        assert!(matches!(l.items[1], DisplayItem::Border { .. }));
+        assert_eq!(l.items[2], push_clip(padding_box));
+        assert!(matches!(l.items[3], DisplayItem::Text { .. }));
+        assert!(matches!(l.items[4], DisplayItem::SolidRect { .. }));
+        assert_eq!(l.items[5], DisplayItem::PopClip);
+    }
+
+    #[test]
+    fn visible_overflow_and_clip_keyword_emit_the_right_items() {
+        let build = |o: Overflow| {
+            let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+            let mut b = lbox(rect(0.0, 0.0, 50.0, 50.0), RED);
+            b.style.overflow = o;
+            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)];
+            root.children = vec![b];
+            build_display_list(&tree(root)).items
+        };
+        assert_eq!(build(Overflow::Visible).len(), 2);
+        assert_eq!(build(Overflow::Hidden).len(), 4);
+        assert_eq!(build(Overflow::Clip), build(Overflow::Hidden));
+    }
+
+    #[test]
+    fn items_outside_clips_are_culled_and_empty_clips_removed() {
+        let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        b.children = vec![
+            lbox(rect(100.0, 100.0, 10.0, 10.0), RED), // wholly outside
+            lbox(rect(40.0, 40.0, 30.0, 30.0), GREEN), // straddles
+        ];
+        // A clip with only invisible content disappears entirely.
+        let mut empty = clipping(lbox(rect(100.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        empty.children = vec![lbox(rect(0.0, 0.0, 10.0, 10.0), BLUE)];
+        // A zero-height clip hides its content.
+        let mut zero = clipping(lbox(rect(0.0, 100.0, 50.0, 0.0), Color::TRANSPARENT));
+        zero.children = vec![lbox(rect(0.0, 100.0, 50.0, 50.0), BLUE)];
+        root.children = vec![b, empty, zero];
+        let l = build_display_list(&tree(root));
+        assert_eq!(
+            l.items,
+            vec![
+                push_clip(rect(0.0, 0.0, 50.0, 50.0)),
+                solid(rect(40.0, 40.0, 30.0, 30.0), GREEN),
+                DisplayItem::PopClip,
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_clips_cull_against_their_intersection() {
+        let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+        let mut outer = clipping(lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT));
+        let mut inner = clipping(lbox(rect(50.0, 50.0, 100.0, 100.0), Color::TRANSPARENT));
+        inner.children = vec![
+            lbox(rect(10.0, 10.0, 10.0, 10.0), RED), // inside inner only
+            lbox(rect(120.0, 120.0, 10.0, 10.0), BLUE), // inside inner only, outside outer
+            lbox(rect(60.0, 60.0, 10.0, 10.0), GREEN), // inside both
+        ];
+        outer.children = vec![inner];
+        root.children = vec![outer];
+        let l = build_display_list(&tree(root));
+        assert_eq!(
+            l.items,
+            vec![
+                push_clip(rect(0.0, 0.0, 100.0, 100.0)),
+                push_clip(rect(50.0, 50.0, 100.0, 100.0)),
+                solid(rect(60.0, 60.0, 10.0, 10.0), GREEN),
+                DisplayItem::PopClip,
+                DisplayItem::PopClip,
+            ]
+        );
+    }
+
+    #[test]
+    fn layer_bounds_are_limited_to_the_clip() {
+        let mut root = lbox(rect(0.0, 0.0, 400.0, 400.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)];
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        match &l.items[1] {
+            DisplayItem::PushLayer { bounds, .. } => {
+                assert_eq!(*bounds, rect(10.0, 10.0, 40.0, 40.0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn clipped_content_is_cut_at_the_padding_edge() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(10.0, 10.0, 30.0, 30.0), Color::rgb(255, 255, 0)));
+        b.dimensions.padding = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        b.dimensions.border = EdgeSizes {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        };
+        b.style.border_width = Edges::all(4.0);
+        b.style.border_style = Edges::all(BorderStyle::Solid);
+        b.style.border_color = Edges::all(Color::BLACK);
+        // Border box: 4..=46 (x and y); padding box: 8..=42.
+        b.children = vec![lbox(rect(20.0, 20.0, 100.0, 10.0), GREEN)];
+        root.children = vec![b];
+        let img = rasterize(&build_display_list(&tree(root)), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(41, 25), [0, 255, 0, 255]);
+        // The border (outside the padding box) is not painted over by the child.
+        assert_eq!(img.pixel(42, 25), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(45, 25), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(30, 35), [255, 255, 0, 255]);
+        assert!(white_at(&img, 60, 25));
+        assert!(white_at(&img, 90, 25));
+    }
+
+    #[test]
+    fn nested_clips_intersect_when_rasterized() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 60.0, 60.0)),
+            push_clip(rect(30.0, 30.0, 60.0, 60.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            solid(rect(0.0, 0.0, 10.0, 10.0), BLUE),
+            DisplayItem::PopClip,
+            solid(rect(90.0, 90.0, 5.0, 5.0), GREEN),
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(45, 45), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(59, 59), [255, 0, 0, 255]);
+        assert!(white_at(&img, 60, 59));
+        assert!(white_at(&img, 59, 60));
+        assert!(white_at(&img, 29, 29));
+        assert!(white_at(&img, 70, 70));
+        // After the inner pop the outer clip is still active, after both none is.
+        assert_eq!(img.pixel(5, 5), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(92, 92), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn clip_respects_scale_and_scroll() {
+        let items = vec![
+            push_clip(rect(10.0, 110.0, 10.0, 10.0)),
+            solid(rect(0.0, 100.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize_viewport(
+            &list(items),
+            &fonts(),
+            50,
+            50,
+            2.0,
+            Point { x: 5.0, y: 100.0 },
+        );
+        // Clip in device px: x 10..30, y 20..40.
+        assert_eq!(img.pixel(10, 20), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(29, 39), [255, 0, 0, 255]);
+        assert!(white_at(&img, 9, 30));
+        assert!(white_at(&img, 30, 30));
+        assert!(white_at(&img, 20, 19));
+        assert!(white_at(&img, 20, 40));
+    }
+
+    #[test]
+    fn text_is_cut_at_the_clip_edge() {
+        let f = fonts();
+        let font = f.select(&FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        });
+        let run = f.shape(font, 40.0, "HHHH");
+        let text = DisplayItem::Text {
+            origin: Point { x: 5.0, y: 50.0 },
+            font,
+            font_size: 40.0,
+            color: Color::BLACK,
+            glyphs: run.glyphs,
+        };
+        let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
+        let clipped = rasterize(
+            &list(vec![
+                push_clip(rect(0.0, 0.0, 40.0, 80.0)),
+                text,
+                DisplayItem::PopClip,
+            ]),
+            &f,
+            120,
+            80,
+            1.0,
+        );
+        let mut ink_inside = 0;
+        for y in 0..80 {
+            for x in 0..120 {
+                if x < 40 {
+                    assert!(
+                        pixel_diff(clipped.pixel(x, y), plain.pixel(x, y)) <= 1,
+                        "inside at {x},{y}"
+                    );
+                    ink_inside += u32::from(!white_at(&clipped, x, y));
+                } else {
+                    assert!(white_at(&clipped, x, y), "outside at {x},{y}");
+                }
+            }
+        }
+        assert!(ink_inside > 50);
+        // The unclipped run really extends past the clip.
+        assert!((40..120).any(|x| (0..80).any(|y| !white_at(&plain, x, y))));
+    }
+
+    #[test]
+    fn borders_and_decorations_are_cut_at_the_clip_edge() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 30.0, 100.0)),
+            DisplayItem::Border {
+                rect: rect(10.0, 10.0, 60.0, 40.0),
+                widths: EdgeSizes {
+                    top: 5.0,
+                    right: 5.0,
+                    bottom: 5.0,
+                    left: 5.0,
+                },
+                colors: Edges::all(RED),
+                styles: Edges::all(BorderStyle::Solid),
+            },
+            DisplayItem::Decoration {
+                kind: DecorationKind::Underline,
+                rect: rect(0.0, 70.0, 100.0, 3.0),
+                color: BLUE,
+            },
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(12, 30), [255, 0, 0, 255]); // left edge
+        assert_eq!(img.pixel(25, 12), [255, 0, 0, 255]); // top edge, inside clip
+        assert_eq!(img.pixel(25, 47), [255, 0, 0, 255]); // bottom edge, inside clip
+        assert!(white_at(&img, 30, 12));
+        assert!(white_at(&img, 40, 47));
+        assert!(white_at(&img, 67, 30)); // right edge is outside the clip
+        assert_eq!(img.pixel(29, 71), [0, 0, 255, 255]);
+        assert!(white_at(&img, 30, 71));
+    }
+
+    #[test]
+    fn a_layer_inside_a_clip_is_cut_when_composited() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 30.0, 30.0)),
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 60.0, 60.0),
+                opacity: 0.5,
+            },
+            solid(rect(10.0, 10.0, 60.0, 60.0), RED),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        let p = img.pixel(29, 29);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 30, 20));
+        assert!(white_at(&img, 20, 30));
+        assert!(white_at(&img, 50, 50));
+    }
+
+    #[test]
+    fn a_clip_inside_a_layer_applies_within_the_layer() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            solid(rect(0.0, 0.0, 100.0, 10.0), BLUE),
+            push_clip(rect(20.0, 20.0, 30.0, 30.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+            solid(rect(80.0, 80.0, 10.0, 10.0), GREEN),
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(30, 30);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 60, 30));
+        assert!(white_at(&img, 10, 30));
+        let p = img.pixel(60, 5);
+        assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        // The clip ended with the layer: later content is not clipped.
+        assert_eq!(img.pixel(85, 85), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn clip_layer_clip_nesting_intersects_across_layers_correctly() {
+        // Outer clip, a layer, an inner clip in the layer, then opacity group content.
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 50.0, 100.0)),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            push_clip(rect(0.0, 40.0, 100.0, 20.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(25, 50);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 25, 30));
+        assert!(white_at(&img, 25, 61));
+        assert!(white_at(&img, 60, 50));
+    }
+
+    #[test]
+    fn an_empty_clip_hides_everything_including_layers() {
+        let items = vec![
+            push_clip(rect(10.0, 10.0, 0.0, 50.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert!(img.rgba.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn clips_inside_skipped_groups_do_not_leak() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 10.0, 10.0),
+                opacity: 0.0,
+            },
+            push_clip(rect(0.0, 0.0, 1.0, 1.0)),
+            DisplayItem::PopLayer,
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+        ];
+        let img = rasterize(&list(items), &fonts(), 30, 30, 1.0);
+        assert_eq!(img.pixel(15, 15), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn unbalanced_and_non_finite_clips_do_not_panic() {
+        let items = vec![
+            DisplayItem::PopClip,
+            push_clip(rect(f32::NAN, 0.0, 10.0, 10.0)),
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+            DisplayItem::PopClip,
+            push_clip(rect(f32::NEG_INFINITY, f32::INFINITY, f32::MAX, f32::MAX)),
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+            push_clip(rect(-1e30, -1e30, 2e30, 2e30)),
+            solid(rect(0.0, 0.0, 5.0, 5.0), BLUE),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 10.0, 10.0),
+                opacity: 0.5,
+            },
+            push_clip(rect(0.0, 0.0, 4.0, 4.0)),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 30, 30, 1.0);
+        assert_eq!((img.width, img.height), (30, 30));
+    }
+
+    #[test]
+    fn clip_nesting_is_bounded_but_still_clips() {
+        // 10_000 nested clips, each covering the same area.
+        let n = 10_000;
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(push_clip(rect(10.0, 10.0, 30.0, 30.0)));
+        }
+        items.push(solid(rect(0.0, 0.0, 100.0, 100.0), RED));
+        items.extend(std::iter::repeat_n(DisplayItem::PopClip, n));
+        items.push(solid(rect(60.0, 60.0, 10.0, 10.0), BLUE));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(20, 20), [255, 0, 0, 255]);
+        assert!(white_at(&img, 9, 20));
+        assert!(white_at(&img, 40, 20));
+        // Every pop was matched, so the clip is gone afterwards.
+        assert_eq!(img.pixel(65, 65), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn deeper_clips_than_the_bound_narrow_the_last_entry() {
+        let mut items = Vec::new();
+        for _ in 0..MAX_CLIP_DEPTH {
+            items.push(push_clip(rect(0.0, 0.0, 100.0, 100.0)));
+        }
+        // Beyond the bound: still intersected.
+        items.push(push_clip(rect(0.0, 0.0, 20.0, 20.0)));
+        items.push(solid(rect(0.0, 0.0, 100.0, 100.0), RED));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(10, 10), [255, 0, 0, 255]);
+        assert!(white_at(&img, 30, 30));
+    }
+
+    #[test]
+    fn deeply_nested_overflow_boxes_build_and_rasterize() {
+        let mut b = lbox(rect(0.0, 0.0, 100.0, 100.0), RED);
+        b.style.overflow = Overflow::Hidden;
+        for _ in 0..20_000 {
+            let mut p = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+            p.style.overflow = Overflow::Hidden;
+            p.children = vec![b];
+            b = p;
+        }
+        let t = tree(b);
+        let l = build_display_list(&t);
+        let img = rasterize(&l, &fonts(), 50, 50, 1.0);
+        assert_eq!(img.pixel(10, 10), [255, 0, 0, 255]);
+        std::mem::forget(t);
+    }
+
+    #[test]
+    fn huge_clipped_content_stays_cheap_and_finite() {
+        let mut root = lbox(rect(0.0, 0.0, 1000.0, 1e9), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT));
+        b.children = (0..5_000)
+            .map(|i| lbox(rect(0.0, i as f32 * 1e5, 1e9, 50.0), BLUE))
+            .collect();
+        b.children
+            .push(lbox(rect(-1e9, -1e9, 2e9, 2e9), Color::rgb(0, 128, 0)));
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        // Only the items that intersect the clip were kept.
+        assert!(l.items.len() < 10, "{}", l.items.len());
+        let img = rasterize(&l, &fonts(), 120, 120, 1.0);
+        assert_eq!(img.pixel(50, 50), [0, 128, 0, 255]);
+        assert!(white_at(&img, 110, 110));
+    }
+
+    #[test]
+    fn clips_apply_to_rounded_items_and_bullets() {
+        let radii = CornerRadii {
+            top_left: Radius { x: 10.0, y: 10.0 },
+            top_right: Radius { x: 10.0, y: 10.0 },
+            bottom_right: Radius { x: 10.0, y: 10.0 },
+            bottom_left: Radius { x: 10.0, y: 10.0 },
+        };
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 50.0, 100.0)),
+            DisplayItem::RoundedRect {
+                rect: rect(20.0, 10.0, 60.0, 30.0),
+                color: RED,
+                radii,
+            },
+            DisplayItem::RoundedBorder {
+                rect: rect(20.0, 50.0, 60.0, 30.0),
+                widths: EdgeSizes {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                },
+                colors: Edges::all(BLUE),
+                styles: Edges::all(BorderStyle::Solid),
+                radii,
+            },
+            DisplayItem::Bullet {
+                shape: BulletShape::Square,
+                rect: rect(46.0, 90.0, 10.0, 8.0),
+                color: GREEN,
+            },
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 25), [255, 0, 0, 255]);
+        assert!(white_at(&img, 50, 25));
+        assert!(white_at(&img, 70, 25));
+        assert_eq!(img.pixel(30, 52), [0, 0, 255, 255]);
+        assert!(white_at(&img, 50, 52));
+        assert!(white_at(&img, 70, 52));
+        assert_eq!(img.pixel(48, 94), [0, 255, 0, 255]);
+        assert!(white_at(&img, 50, 94));
+    }
+
+    #[test]
+    fn box_clip_covers_list_markers() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut li = clipping(lbox(rect(40.0, 10.0, 50.0, 30.0), Color::TRANSPARENT));
+        li.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Square,
+            rect: rect(30.0, 20.0, 6.0, 6.0),
+            color: BLUE,
+        });
+        root.children = vec![li];
+        // The marker sits outside the item's padding box, so the clip hides it.
+        let l = build_display_list(&tree(root));
+        assert!(l.items.is_empty(), "{:?}", l.items);
+    }
+
+    // ---- inline element boxes ----
+
+    fn inline_box(
+        before_fragment: usize,
+        r: Rect,
+        bg: Color,
+        border: lode_layout::EdgeSizes,
+    ) -> lode_layout::InlineBoxFragment {
+        lode_layout::InlineBoxFragment {
+            node: lode_dom::Document::new().root(),
+            before_fragment,
+            rect: r,
+            border,
+            background_color: bg,
+            border_color: Edges::all(BLUE),
+            border_style: Edges::all(BorderStyle::Solid),
+            opacity: 1.0,
+            visible: true,
+        }
+    }
+
+    fn widths(top: f32, right: f32, bottom: f32, left: f32) -> lode_layout::EdgeSizes {
+        lode_layout::EdgeSizes {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    fn one_line(
+        fragments: Vec<TextFragment>,
+        inline_boxes: Vec<lode_layout::InlineBoxFragment>,
+    ) -> LayoutBox {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 15.0,
+            fragments,
+            atomics: vec![],
+            inline_boxes,
+        }];
+        root
+    }
+
+    #[test]
+    fn inline_boxes_paint_background_border_then_text_outer_first() {
+        let t = |c: u8| TextFragment {
+            color: Color::rgb(c, 0, 0),
+            ..fragment("t")
+        };
+        let outer = inline_box(
+            0,
+            rect(0.0, 0.0, 60.0, 20.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        let inner = inline_box(
+            1,
+            rect(20.0, 2.0, 20.0, 16.0),
+            GREEN,
+            widths(0.0, 0.0, 0.0, 0.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![t(1), t(2)], vec![outer, inner])));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r + color.g),
+                DisplayItem::Border { widths, .. } => format!("border{}", widths.left),
+                DisplayItem::Text { color, .. } => format!("text{}", color.r),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // Outer background and border, its first text, the inner background, the second text.
+        assert_eq!(kinds, ["rect255", "border1", "text1", "rect255", "text2"]);
+    }
+
+    #[test]
+    fn inline_box_without_border_widths_emits_only_the_background() {
+        let b = inline_box(
+            0,
+            rect(0.0, 0.0, 10.0, 10.0),
+            RED,
+            widths(0.0, 0.0, 0.0, 0.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![], vec![b])));
+        assert!(matches!(
+            list.items.as_slice(),
+            [DisplayItem::SolidRect { .. }]
+        ));
+    }
+
+    #[test]
+    fn inline_box_edges_per_fragment_and_opacity() {
+        let first = inline_box(
+            0,
+            rect(0.0, 0.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 0.0, 1.0, 2.0),
+        );
+        let mut faded = inline_box(
+            0,
+            rect(0.0, 20.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 3.0, 1.0, 0.0),
+        );
+        faded.opacity = 0.5;
+        let mut root = one_line(vec![], vec![first]);
+        let mut second = one_line(vec![], vec![faded]);
+        root.lines.append(&mut second.lines);
+        let list = build_display_list(&tree(root));
+        let borders: Vec<_> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Border { widths, colors, .. } => {
+                    Some((widths.left, widths.right, colors.top.a))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(borders.len(), 2);
+        assert_eq!((borders[0].0, borders[0].1), (2.0, 0.0), "start edge only");
+        assert_eq!((borders[1].0, borders[1].1), (0.0, 3.0), "end edge only");
+        assert_eq!(borders[0].2, 255);
+        assert!(
+            (i32::from(borders[1].2) - 128).abs() <= 1,
+            "alpha follows opacity"
+        );
+        let rects: Vec<u8> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => Some(color.a),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 2);
+        assert!((i32::from(rects[1]) - 128).abs() <= 1);
+
+        let mut gone = inline_box(
+            0,
+            rect(0.0, 0.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        gone.opacity = 0.0;
+        assert!(
+            build_display_list(&tree(one_line(vec![], vec![gone])))
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn inline_box_pixels_background_and_first_fragment_border() {
+        // 2 px blue left border only (a first fragment), red background, 20 x 10 px.
+        let b = inline_box(
+            0,
+            rect(10.0, 10.0, 20.0, 10.0),
+            RED,
+            widths(0.0, 0.0, 0.0, 2.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![], vec![b])));
+        let img = rasterize(&list, &fonts(), 40, 40, 1.0);
+        assert_eq!(img.pixel(10, 15), [0, 0, 255, 255], "left border");
+        assert_eq!(img.pixel(11, 15), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(12, 15), RED_PX, "background");
+        assert_eq!(
+            img.pixel(29, 15),
+            RED_PX,
+            "no end edge: red up to the right side"
+        );
+        assert_eq!(img.pixel(30, 15), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(20, 9), [255, 255, 255, 255]);
+    }
+
+    // ---- visibility ----
+
+    fn hide(b: &mut LayoutBox) {
+        b.style.visibility = lode_css::Visibility::Hidden;
+    }
+
+    #[test]
+    fn hidden_box_paints_no_own_items_but_visible_child_paints() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut parent = lbox(rect(10.0, 10.0, 40.0, 40.0), RED);
+        parent.style.border_width = Edges::all(2.0);
+        parent.style.border_style = Edges::all(BorderStyle::Solid);
+        parent.style.outline_style = BorderStyle::Solid;
+        parent.style.outline_width = 2.0;
+        // Layout marks the text of a hidden element as not visible.
+        let mut hidden_text = fragment("a");
+        hidden_text.visible = false;
+        parent.lines = vec![LineBox {
+            rect: rect(10.0, 10.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![hidden_text],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        hide(&mut parent);
+        let mut child = lbox(rect(60.0, 60.0, 10.0, 10.0), BLUE);
+        child.style.visibility = lode_css::Visibility::Visible;
+        let mut hidden_child = lbox(rect(80.0, 10.0, 10.0, 10.0), GREEN);
+        hide(&mut hidden_child);
+        parent.children = vec![child, hidden_child];
+        root.children = vec![parent];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 1, "{:?}", list.items);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == BLUE));
+        let img = rasterize(&list, &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 30), [255, 255, 255, 255], "hidden background");
+        assert_eq!(img.pixel(10, 30), [255, 255, 255, 255], "hidden border");
+        assert_eq!(img.pixel(65, 65), [0, 0, 255, 255], "visible child");
+    }
+
+    #[test]
+    fn hidden_text_and_inline_box_fragments_paint_nothing() {
+        let mut f = fragment("a");
+        f.visible = false;
+        let mut b = inline_box(
+            0,
+            rect(10.0, 10.0, 20.0, 10.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        b.visible = false;
+        let list = build_display_list(&tree(one_line(vec![f], vec![b])));
+        assert!(list.items.is_empty(), "{:?}", list.items);
+    }
+
+    #[test]
+    fn hidden_box_keeps_its_opacity_layer_and_clip_for_visible_children() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut parent = with_opacity(lbox(rect(0.0, 0.0, 50.0, 50.0), RED), 0.5);
+        parent.style.overflow = Overflow::Hidden;
+        hide(&mut parent);
+        let mut child = lbox(rect(10.0, 10.0, 100.0, 10.0), BLUE);
+        child.style.visibility = lode_css::Visibility::Visible;
+        parent.children = vec![child];
+        root.children = vec![parent];
+        let list = build_display_list(&tree(root));
+        assert!(
+            matches!(list.items[0], DisplayItem::PushLayer { opacity, .. } if opacity == 0.5),
+            "{:?}",
+            list.items
+        );
+        assert!(
+            list.items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::PushClip { .. }))
+        );
+        let img = rasterize(&list, &fonts(), 100, 100, 1.0);
+        // Faded blue over white inside the clip; nothing past the parent's padding box.
+        let p = img.pixel(20, 15);
+        assert!(p[0] > 100 && p[0] < 150 && p[2] == 255, "{p:?}");
+        assert_eq!(img.pixel(70, 15), [255, 255, 255, 255], "clipped");
+        assert_eq!(img.pixel(5, 40), [255, 255, 255, 255], "no background");
+    }
 }
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use lode_text::{Family, FontContext, FontQuery};
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    fn solid(x: f32, y: f32, w: f32, h: f32, c: Color) -> DisplayItem {
+        DisplayItem::SolidRect {
+            rect: rect(x, y, w, h),
+            color: c,
+        }
+    }
+
+    fn list(items: Vec<DisplayItem>) -> DisplayList {
+        DisplayList {
+            background: Color::WHITE,
+            items,
+        }
+    }
+
+    fn text(f: &FontContext, x: f32, y: f32, size: f32, s: &str) -> DisplayItem {
+        let font = f.select(&FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        });
+        DisplayItem::Text {
+            origin: Point { x, y },
+            font,
+            font_size: size,
+            color: Color::BLACK,
+            glyphs: f.shape(font, size, s).glyphs,
+        }
+    }
+
+    /// Renders with and without the index and requires identical images.
+    fn assert_same(l: &DisplayList, f: &FontContext, w: u32, h: u32, scale: f32, y: f32) {
+        let ix = DisplayIndex::build(l);
+        let at = Point { x: 0.0, y };
+        let a = rasterize_viewport(l, f, w, h, scale, at);
+        let b = rasterize_viewport_indexed(l, &ix, f, w, h, scale, at);
+        assert!(a == b, "indexed output differs at scroll {y} scale {scale}");
+    }
+
+    fn mixed_list(f: &FontContext) -> DisplayList {
+        let mut items = Vec::new();
+        for i in 0..60 {
+            let y = i as f32 * 25.0;
+            items.push(solid(
+                (i % 7) as f32 * 9.0,
+                y,
+                40.0,
+                18.0,
+                Color::rgb(i as u8 * 4, 90, 200),
+            ));
+            items.push(text(f, 4.0, y + 14.0, 14.0 + (i % 3) as f32 * 10.0, "Hxg"));
+        }
+        // A clip and a layer that start above many viewports and end inside/below them.
+        items.insert(
+            10,
+            DisplayItem::PushClip {
+                rect: rect(10.0, 100.0, 80.0, 900.0),
+            },
+        );
+        items.insert(
+            11,
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 90.0, 200.0, 700.0),
+                opacity: 0.5,
+            },
+        );
+        items.insert(
+            12,
+            DisplayItem::PushClip {
+                rect: rect(20.0, 200.0, 50.0, 300.0),
+            },
+        );
+        items.insert(30, DisplayItem::PopClip);
+        items.insert(40, DisplayItem::PopLayer);
+        items.insert(50, DisplayItem::PopClip);
+        // Items with unbounded extents.
+        items.push(solid(0.0, f32::NAN, 10.0, 10.0, Color::rgb(255, 0, 0)));
+        items.push(solid(0.0, 5.0, 10.0, f32::INFINITY, Color::rgb(0, 255, 0)));
+        items.push(solid(0.0, 1.0e30, 10.0, 10.0, Color::rgb(0, 0, 255)));
+        list(items)
+    }
+
+    #[test]
+    fn indexed_output_is_pixel_identical_to_linear() {
+        let f = FontContext::with_bundled_fonts();
+        let l = mixed_list(&f);
+        // Scrolls include item edges (25-px grid), negative and huge offsets, and fractions.
+        for y in [
+            -50.0, 0.0, 0.5, 17.0, 24.5, 25.0, 99.0, 100.0, 101.0, 333.3, 640.0, 1000.0, 1499.0,
+            1600.0, 5000.0, 1.0e9,
+        ] {
+            assert_same(&l, &f, 120, 160, 1.0, y);
+            assert_same(&l, &f, 90, 100, 2.0, y);
+        }
+        assert_same(&l, &f, 50, 50, f32::NAN, 120.0);
+        let ix = DisplayIndex::build(&l);
+        let _ = ix.query(f32::NAN, 1.0);
+    }
+
+    #[test]
+    fn glyph_overflow_beyond_the_box_is_kept() {
+        let f = FontContext::with_bundled_fonts();
+        // Large glyphs whose ink extends well beyond the baseline-based extent's centre.
+        let l = list(vec![
+            text(&f, 2.0, 120.0, 90.0, "Hg"),
+            text(&f, 2.0, 300.0, 90.0, "Hg"),
+        ]);
+        for y in (0..320).step_by(7) {
+            assert_same(&l, &f, 200, 60, 1.0, y as f32);
+        }
+    }
+
+    #[test]
+    fn query_keeps_stack_items_and_order() {
+        let l = list(vec![
+            DisplayItem::PushClip {
+                rect: rect(0.0, 0.0, 10.0, 10_000.0),
+            },
+            solid(0.0, 0.0, 5.0, 5.0, Color::BLACK),
+            solid(0.0, 5000.0, 5.0, 5.0, Color::BLACK),
+            DisplayItem::PopClip,
+            solid(0.0, f32::NAN, 5.0, 5.0, Color::BLACK),
+            solid(0.0, 4990.0, 5.0, 30.0, Color::BLACK),
+        ]);
+        let ix = DisplayIndex::build(&l);
+        assert_eq!(ix.query(4995.0, 5100.0).items, vec![0, 2, 3, 4, 5]);
+        assert_eq!(ix.query(-10.0, 1.0).items, vec![0, 1, 3, 4]);
+        assert_eq!(ix.query(f32::NAN, 0.0).items, vec![0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn mismatched_index_is_ignored() {
+        let f = FontContext::with_bundled_fonts();
+        let a = list(vec![solid(0.0, 0.0, 10.0, 10.0, Color::BLACK)]);
+        let b = list(vec![
+            solid(0.0, 0.0, 10.0, 10.0, Color::BLACK),
+            solid(0.0, 20.0, 10.0, 10.0, Color::BLACK),
+        ]);
+        let ix = DisplayIndex::build(&a);
+        let p = Point { x: 0.0, y: 0.0 };
+        assert!(
+            rasterize_viewport_indexed(&b, &ix, &f, 30, 40, 1.0, p)
+                == rasterize_viewport(&b, &f, 30, 40, 1.0, p)
+        );
+    }
+
+    #[test]
+    fn viewport_query_visits_far_fewer_items_than_the_list_holds() {
+        const N: usize = 200_000;
+        let mut items = Vec::with_capacity(N);
+        // A page-tall background is an outlier that always intersects.
+        items.push(solid(0.0, 0.0, 800.0, N as f32 * 10.0, Color::WHITE));
+        for i in 0..N - 1 {
+            items.push(solid(0.0, i as f32 * 10.0, 100.0, 8.0, Color::BLACK));
+        }
+        let l = list(items);
+        let ix = DisplayIndex::build(&l);
+        assert_eq!(ix.item_count(), N);
+        // Middle of a 2 000 000 px page; a 600 px viewport shows about 60 rows.
+        let q = ix.query(1_000_000.0, 1_000_600.0);
+        assert!(q.items.len() < 100, "{} hits", q.items.len());
+        assert!(q.visited < 200, "{} nodes visited of {N}", q.visited);
+        assert!(q.items.windows(2).all(|w| w[0] < w[1]));
+        // Extreme coordinates neither panic nor grow the index.
+        for (a, b) in [
+            (f32::INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-1.0e38, 1.0e38),
+        ] {
+            let _ = ix.query(a, b);
+        }
+        let f = FontContext::with_bundled_fonts();
+        let at = Point {
+            x: 0.0,
+            y: 1_000_000.0,
+        };
+        assert!(
+            rasterize_viewport_indexed(&l, &ix, &f, 200, 600, 1.0, at)
+                == rasterize_viewport(&l, &f, 200, 600, 1.0, at)
+        );
+    }
+}
+
+#[cfg(test)]
+mod border_tests;

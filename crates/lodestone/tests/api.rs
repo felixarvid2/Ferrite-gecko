@@ -766,3 +766,299 @@ fn diagnostics_come_after_url_changed() {
     let frame = pos(&|e| matches!(e, ViewEvent::FrameInvalidated));
     assert!(url < diag && diag < frame, "{ev:?}");
 }
+
+#[test]
+fn resize_re_evaluates_media_queries() {
+    let e = engine();
+    let mut v = view_with(&e, 400, 300, 1.0);
+    v.load_html(
+        "<style>body{margin:0;background:#00f} \
+         @media (min-width: 600px) { body{background:#f00} } \
+         @media (orientation: portrait) { div{height:100px;background:#0f0} }</style><div></div>",
+        u("https://example.test/"),
+    );
+    // 400x300: narrow and landscape
+    assert_eq!(pixel(&v.render(), 350, 250), [0, 0, 255, 255]);
+    v.resize(ViewConfig {
+        width: 700,
+        height: 300,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 650, 250), [255, 0, 0, 255]);
+    // portrait: the div rule applies too
+    v.resize(ViewConfig {
+        width: 700,
+        height: 800,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 10, 50), [0, 255, 0, 255]);
+    // back to narrow
+    v.resize(ViewConfig {
+        width: 400,
+        height: 300,
+        scale_factor: 1.0,
+    });
+    assert_eq!(pixel(&v.render(), 350, 250), [0, 0, 255, 255]);
+    // the scale factor changes the CSS width: 700 device px at scale 2 is 350 CSS px
+    v.resize(ViewConfig {
+        width: 700,
+        height: 300,
+        scale_factor: 2.0,
+    });
+    assert_eq!(pixel(&v.render(), 650, 250), [0, 0, 255, 255]);
+}
+
+#[test]
+fn resize_recomputes_viewport_units() {
+    let e = engine();
+    let mut v = view_with(&e, 800, 600, 1.0);
+    v.load_html(
+        "<style>body { margin: 0 } div { height: 150vh }</style><div></div>",
+        u("https://example.test/"),
+    );
+    assert_eq!(v.document_height(), 900.0);
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 1.0,
+    });
+    assert_eq!(v.document_height(), 600.0);
+    // Device pixels / scale factor give the CSS viewport.
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 2.0,
+    });
+    assert_eq!(v.document_height(), 300.0);
+}
+
+// ---- text decoration and opacity ----
+
+fn render_html(html: &str) -> lodestone::Frame {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(html, u("https://example.test/"));
+    v.render()
+}
+
+/// Rows in which at least 90% of the pixels of `x0..x1` are not white.
+fn solid_rows(f: &lodestone::Frame, x0: u32, x1: u32) -> Vec<u32> {
+    (0..f.height)
+        .filter(|&y| {
+            let dark = (x0..x1)
+                .filter(|&x| pixel(f, x, y) != [255, 255, 255, 255])
+                .count() as u32;
+            dark * 10 >= (x1 - x0) * 9
+        })
+        .collect()
+}
+
+const P40: &str = "<body style=\"margin:0\"><p style=\"margin:0;font-size:40px\">";
+
+#[test]
+fn underline_is_painted_below_the_text() {
+    let plain = render_html(&format!("{P40}HHHH</p>"));
+    assert!(solid_rows(&plain, 2, 100).is_empty());
+    let under = render_html(
+        "<body style=\"margin:0\"><p style=\"margin:0;font-size:40px;\
+         text-decoration:underline red\">HHHH</p>",
+    );
+    let rows = solid_rows(&under, 2, 100);
+    assert!((1..=4).contains(&rows.len()), "{rows:?}");
+    // Contiguous, red, and below the glyphs' baseline (text is ~30 px tall at 40px).
+    assert!(rows.windows(2).all(|w| w[1] == w[0] + 1), "{rows:?}");
+    assert_eq!(pixel(&under, 50, rows[0]), [255, 0, 0, 255]);
+    assert!(rows[0] >= 30, "{rows:?}");
+    // The line spans the text width and stops at its end.
+    assert_eq!(pixel(&under, 3, rows[0]), [255, 0, 0, 255]);
+    assert_eq!(pixel(&under, 300, rows[0]), [255, 255, 255, 255]);
+}
+
+#[test]
+fn line_through_is_above_the_underline_and_links_underline_by_default() {
+    let del = render_html(&format!("{P40}<del>HHHH</del>"));
+    let ins = render_html(&format!("{P40}<ins>HHHH</ins>"));
+    let strike = solid_rows(&del, 2, 100);
+    let under = solid_rows(&ins, 2, 100);
+    assert!(!strike.is_empty() && !under.is_empty());
+    assert!(strike[0] < under[0], "{strike:?} {under:?}");
+    let link = render_html(&format!("{P40}<a href=\"/x\">HHHH</a>"));
+    let rows = solid_rows(&link, 2, 100);
+    assert_eq!(rows.first(), under.first());
+    assert_eq!(pixel(&link, 50, rows[0]), [0, 0, 238, 255]);
+    let plain_a = render_html(&format!("{P40}<a>HHHH</a>"));
+    assert!(solid_rows(&plain_a, 2, 100).is_empty());
+}
+
+#[test]
+fn a_descendants_none_does_not_remove_an_ancestors_underline() {
+    let f = render_html(
+        "<body style=\"margin:0\"><div style=\"font-size:40px;text-decoration:underline\">\
+         <span style=\"text-decoration:none\">HHHH</span></div>",
+    );
+    assert!(!solid_rows(&f, 2, 100).is_empty());
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 2)
+}
+
+#[test]
+fn opacity_blends_a_box_and_zero_hides_it_but_keeps_layout() {
+    let page = |style: &str| {
+        render_html(&format!(
+            "<body style=\"margin:0\"><div style=\"width:100px;height:100px;\
+             background:#ff0000;{style}\"></div>\
+             <div style=\"height:50px;background:#0000ff\"></div>"
+        ))
+    };
+    assert_eq!(pixel(&page(""), 50, 50), [255, 0, 0, 255]);
+    let half = pixel(&page("opacity:0.5"), 50, 50);
+    assert!(near(half, [255, 128, 128, 255]), "{half:?}");
+    let pct = pixel(&page("opacity:25%"), 50, 50);
+    assert!(near(pct, [255, 191, 191, 255]), "{pct:?}");
+    assert_eq!(pixel(&page("opacity:7"), 50, 50), [255, 0, 0, 255]);
+    let zero = page("opacity:0");
+    assert_eq!(pixel(&zero, 50, 50), [255, 255, 255, 255]);
+    // Layout is kept: the blue box still starts at y = 100.
+    assert_eq!(pixel(&zero, 50, 99), [255, 255, 255, 255]);
+    assert_eq!(pixel(&zero, 50, 110), [0, 0, 255, 255]);
+}
+
+#[test]
+fn nested_opacity_groups_composite_once() {
+    let f = render_html(
+        "<body style=\"margin:0\"><div style=\"opacity:0.5;width:100px;height:100px;\
+         background:#000000\"><div style=\"opacity:0.5;width:50px;height:50px;\
+         background:#000000\"></div></div>",
+    );
+    // Outer only: 50% black over white. The inner black box over the outer's black stays black
+    // inside the outer group, so the overlap is the same 50% grey (not 75%).
+    let outer = pixel(&f, 80, 80);
+    assert!(near(outer, [128, 128, 128, 255]), "{outer:?}");
+    let inner = pixel(&f, 20, 20);
+    assert!(near(inner, [128, 128, 128, 255]), "{inner:?}");
+    assert_eq!(pixel(&f, 150, 150), [255, 255, 255, 255]);
+}
+
+#[test]
+fn deeply_nested_opacity_page_renders() {
+    let mut html = String::from("<body style=\"margin:0\">");
+    for _ in 0..200 {
+        html.push_str("<div style=\"opacity:0.99\">");
+    }
+    html.push_str("<div style=\"height:50px;background:#000\"></div>");
+    let f = render_html(&html);
+    let p = pixel(&f, 10, 10);
+    assert_eq!(p[3], 255);
+    assert!(p[0] < 255, "{p:?}");
+}
+
+#[test]
+fn inline_blocks_render_side_by_side_in_a_line() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style='margin:0;background:#fff'><p style='margin:0'>\
+         <span style='display:inline-block;width:50px;height:40px;background:#f00'></span>\
+         <span style='display:inline-block;width:50px;height:40px;background:#00f'></span>\
+         </p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    // Both boxes sit on one line; the space between them separates them.
+    assert_eq!(pixel(&f, 25, 20), [255, 0, 0, 255]);
+    let blue_x = (55..120)
+        .find(|&x| pixel(&f, x, 20) == [0, 0, 255, 255])
+        .expect("second inline-block on the same line");
+    assert!(blue_x > 50, "after the first box and the space: {blue_x}");
+    assert_eq!(pixel(&f, blue_x + 25, 5), [0, 0, 255, 255]);
+    // Nothing on a second line.
+    assert_eq!(pixel(&f, 25, 70), [255, 255, 255, 255]);
+}
+
+// ---- inline element boxes ----
+
+/// The (min x, max x, min y, max y) of the pixels of `rgb` in `f`, if any.
+fn bounds_of(f: &lodestone::Frame, rgb: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
+    let mut out: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..f.height {
+        for x in 0..f.width {
+            if pixel(f, x, y)[..3] == rgb {
+                let (x0, x1, y0, y1) = out.unwrap_or((x, x, y, y));
+                out = Some((x0.min(x), x1.max(x), y0.min(y), y1.max(y)));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn inline_element_paints_padding_border_and_background() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style='margin:0'><p style='margin:0'><span style='padding:6px 30px;\
+         background:#f00;border:4px solid #00f'></span></p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    // An empty inline element still takes 2 * (30 + 4) px: blue edges, red between.
+    let (bx0, bx1, ..) = bounds_of(&f, [0, 0, 255]).expect("border");
+    let (rx0, rx1, ..) = bounds_of(&f, [255, 0, 0]).expect("background");
+    assert_eq!((bx0, bx1), (0, 67));
+    assert_eq!((rx0, rx1), (4, 63));
+}
+
+#[test]
+fn inline_element_borders_are_sliced_across_lines() {
+    let e = engine();
+    let mut v = view(&e);
+    // The span wraps over several lines in a narrow box: the left (blue) edge belongs to the
+    // first fragment, the right (green) edge to the last one.
+    v.load_html(
+        "<body style='margin:0'><p style='margin:0;width:80px;font:20px sans-serif'>\
+         <span style='border-left:5px solid #00f;border-right:5px solid #0f0'>\
+         aaaa bbbb cccc dddd eeee</span></p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    let (.., blue_top, blue_bottom) = bounds_of(&f, [0, 0, 255]).expect("start edge");
+    let (.., green_top, _) = bounds_of(&f, [0, 255, 0]).expect("end edge");
+    assert!(blue_bottom < green_top, "start edge above the end edge");
+    assert!(green_top > blue_top + 20, "on a later line");
+}
+
+#[test]
+fn unbalanced_inline_boxes_around_blocks_and_breaks_render() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body><span style='padding:0 5px;background:#ff0'>a<div>b</div>c<br><br></span>\
+         <b style='border:1px solid red'><i style='margin:0 4px'><br></i></b>\
+         <span style='padding:3px'></span>",
+        u("https://example.test/"),
+    );
+    let _ = v.render();
+}
+
+#[test]
+fn white_space_pre_line_and_pre_wrap_keep_line_breaks() {
+    let e = engine();
+    let height = |ws: &str| {
+        let mut v = view(&e);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='white-space:{ws};line-height:200px'>a\n\nb  \n   c</div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    let normal = height("normal");
+    let pre_line = height("pre-line");
+    let pre_wrap = height("pre-wrap");
+    assert!(pre_line >= normal + 400.0, "{pre_line} vs {normal}");
+    assert_eq!(pre_line, pre_wrap, "same four lines");
+    assert_eq!(height("break-spaces"), pre_wrap);
+}

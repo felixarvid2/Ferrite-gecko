@@ -5,7 +5,13 @@
 #
 # Expects: BASE_SHA, AGENT_OUT, AGENT_CONTEXT, AGENT_TOOLS (copies of PROMPT.md and checks.sh made
 # before the agent ran, so edits by the agent cannot change them mid-run).
+# Optional: AGENT_TIME_LIMIT (default 80m), AGENT_MAX_TURNS (400), AGENT_REPAIR_ROUNDS (2), and
+# FORCED_TASK (an escalated task the agent must do instead of picking one).
 set -uo pipefail
+
+time_limit="${AGENT_TIME_LIMIT:-80m}"
+max_turns="${AGENT_MAX_TURNS:-400}"
+repair_rounds="${AGENT_REPAIR_ROUNDS:-2}"
 
 log="$AGENT_OUT/agent.jsonl"
 mkdir -p "$AGENT_OUT"
@@ -15,7 +21,7 @@ run_agent() {
   shift
   timeout "$limit" claude "$@" \
     --permission-mode bypassPermissions \
-    --max-turns 400 \
+    --max-turns "$max_turns" \
     --output-format stream-json --verbose >>"$log" 2>&1
   echo "agent exit $?: $*" | head -c 200 >>"$AGENT_OUT/agent-exits.txt"
   echo >>"$AGENT_OUT/agent-exits.txt"
@@ -27,18 +33,30 @@ prompt="$(cat "$AGENT_TOOLS/PROMPT.md")
 
 - AGENT_OUT=$AGENT_OUT (write PR_TITLE.txt and PR_BODY.md here)
 - AGENT_CONTEXT=$AGENT_CONTEXT (recent-failures.md lists recently failed agent PRs)
-- Started $(date -u +%Y-%m-%dT%H:%MZ). You have about 75 minutes; finish one task well rather than
-  several badly."
+- Started $(date -u +%Y-%m-%dT%H:%MZ). You have about ${time_limit} in total; finish one task well
+  rather than several badly."
 
-run_agent 80m -p "$prompt"
+if [ -n "${FORCED_TASK:-}" ]; then
+  prompt="$prompt
+
+## Assigned task
+
+This task was escalated to you because earlier agent runs failed it (see recent-failures.md for
+what went wrong). Do this task, not another one, and write its first line to TASK.txt:
+
+$FORCED_TASK"
+fi
+
+run_agent "$time_limit" -p "$prompt"
 
 status=failed
-for round in 1 2 3; do
+last=$((repair_rounds + 1))
+for round in $(seq 1 "$last"); do
   if bash "$AGENT_TOOLS/checks.sh" >"$AGENT_OUT/checks.md"; then
     status=passed
     break
   fi
-  [ "$round" -eq 3 ] && break
+  [ "$round" -eq "$last" ] && break
   repair="The checks failed after your change. Fix the code. The rules in .github/deepseek/PROMPT.md
 still apply: never weaken, skip or delete a test. Update PR_BODY.md with the real results.
 

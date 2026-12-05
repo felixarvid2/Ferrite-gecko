@@ -2,11 +2,15 @@
 //! use deterministic fake metrics. Production code uses [`FontContext`].
 
 use lode_css::{ComputedStyle, FontStyle, GenericFamily};
-use lode_text::{BreakOpportunity, Family, FontContext, FontId, FontMetrics, FontQuery, ShapedRun};
+use lode_text::{
+    BreakOpportunity, DecorationMetrics, Family, FontContext, FontId, FontMetrics, FontQuery,
+    ShapedRun,
+};
 
 pub(crate) trait TextSystem {
     fn select(&self, query: &FontQuery) -> FontId;
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
+    fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
 }
@@ -17,6 +21,9 @@ impl TextSystem for FontContext {
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
+    }
+    fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
+        FontContext::decoration_metrics(self, font, size_px)
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)
@@ -64,4 +71,35 @@ pub(crate) fn finite(v: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Shapes `s` and adds `spacing` px (`letter-spacing`) after every cluster, i.e. to the advance of
+/// the last glyph of each run of glyphs sharing a cluster, and to the run's width. Painted glyph
+/// positions accumulate those advances, so measured and painted text agree. Spacing is added
+/// after the last character of a run too, as browsers do.
+pub(crate) fn shape_spaced<T: TextSystem>(
+    text: &T,
+    font: FontId,
+    size_px: f32,
+    s: &str,
+    spacing: f32,
+) -> ShapedRun {
+    let mut run = text.shape(font, size_px, s);
+    let spacing = finite(spacing);
+    if spacing == 0.0 {
+        return run;
+    }
+    let mut clusters = 0usize;
+    for i in 0..run.glyphs.len() {
+        let ends_cluster = run
+            .glyphs
+            .get(i + 1)
+            .is_none_or(|next| next.cluster != run.glyphs[i].cluster);
+        if ends_cluster {
+            run.glyphs[i].x_advance = finite(run.glyphs[i].x_advance + spacing);
+            clusters += 1;
+        }
+    }
+    run.width = finite(run.width + spacing * clusters as f32);
+    run
 }

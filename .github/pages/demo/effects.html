@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Opacity, rounding and clipping</title>
+<style>
+body{margin:0;padding:24px;background:#fdf6f0;color:#3a2a2a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#6a1b4d}
+h2{margin:18px 0 6px;font-size:17px;color:#6a1b4d}
+.cap{margin:0 0 6px;font-size:13px;color:#8a7070}
+.sw{display:inline-block;width:110px;height:60px;margin:0 8px 8px 0;background:#6a1b4d;color:#fff;text-align:center;line-height:60px}
+.o75{opacity:.75}.o50{opacity:.5}.o25{opacity:.25}
+.outer{opacity:.6;background:#2a9d8f;padding:12px;width:300px;color:#fff}
+.inner{opacity:.6;background:#e76f51;padding:12px}
+.r1{border-radius:8px}.r2{border-radius:30px}.r3{border-radius:30px 4px}
+.rb{border-radius:12px;border:5px solid #264653;background:#e9c46a;color:#264653;width:100px;height:50px;line-height:50px}
+.clip{overflow:hidden;width:260px;height:70px;background:#e9c46a;border:3px solid #264653;margin-bottom:6px}
+.big{height:150px;background:#e76f51;color:#fff;padding:8px}
+.rel{position:relative;top:10px;left:20px;background:#a8dadc;padding:6px 12px}
+</style></head><body>
+<h1>Opacity, rounding and clipping</h1>
+<p class="cap">Group opacity, border-radius, overflow: hidden and position: relative.</p>
+<h2>opacity 1, .75, .5, .25</h2>
+<div><span class="sw">1</span><span class="sw o75">0.75</span><span class="sw o50">0.5</span><span class="sw o25">0.25</span></div>
+<h2>Nested opacity (0.6 inside 0.6)</h2>
+<div class="outer">outer<div class="inner">inner</div></div>
+<h2>border-radius</h2>
+<div><span class="sw r1">8px</span><span class="sw r2">30px</span><span class="sw r3">30px 4px</span><span class="sw rb">border</span></div>
+<h2>overflow: hidden clips an oversized child</h2>
+<div class="clip"><div class="big">This box is 150px tall inside a 70px container</div></div>
+<h2>position: relative offsets a box without moving its siblings</h2>
+<div class="rel" style="width:240px">top 10px, left 20px</div>
+<p>This paragraph follows and is not displaced.</p>
+</body></html>

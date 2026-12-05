@@ -4,11 +4,15 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 235 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
   0 failed, 0 ignored.
-  - lode-css 55 (14 unit, 41 in `tests/css.rs`), lode-dom 8, lode-fuzz 3, lode-html 50 (24 unit,
-    25 robustness, 1 html5lib conformance harness), lode-layout 50, lode-paint 15, lode-text 8,
-    lode-shell 8 (3 unit, 5 CLI), lodestone 38 (37 API tests and 1 reftest harness over 5 pages).
+  - lode-css 217 (67 unit, 90 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
+    `tests/custom_properties.rs`), lode-dom 8,
+    lode-fuzz 17 (3 unit, 14 in `tests/regressions.rs`), lode-html 50 (24 unit, 25 robustness,
+    1 html5lib conformance harness), lode-layout 165, lode-paint 96, lode-text
+    10, lode-shell 8 (3 unit, 5 CLI), lodestone 74
+    (50 API tests, 12 border and outline tests in `tests/borders.rs`, 11 in
+    `tests/visibility_canvas.rs`, and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
@@ -75,6 +79,9 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
     linear in the number of display items per frame.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
+- The `~` combinator scans at most 512 sibling steps per match. `a ~ b` does not match when the
+  nearest `a` is more than 512 siblings back. This is a documented deviation; see
+  [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 ### Fuzzing
 
@@ -92,8 +99,15 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
   `rust-toolchain.toml` pins stable, so name nightly explicitly:
   `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,
   `style_attr`, `pipeline`). CI runs this as `fuzz-libfuzzer`.
-- Confirmed bugs found this way get an `#[ignore = "BUG: ..."]` test in
-  `crates/lode-fuzz/tests/regressions.rs` until fixed.
+- The generators cover the newer features too: `calc()`/`min()`/`max()`/`clamp()` (including
+  division by zero and overflow), `var()` chains and cycles, `@media` queries and nesting,
+  `:is()`/`:not()`/`+`/`~` selectors, `border-radius`, `opacity`, `overflow`, `position` offsets,
+  `font` shorthand, list-style types, `<ol start>`/`type`/`reversed`, and 3 to 600 levels of
+  nested boxes with those styles.
+- Confirmed bugs found this way get a test in `crates/lode-fuzz/tests/regressions.rs` (use
+  `#[ignore = "BUG: ..."]` until fixed). The file also holds hand-picked adversarial inputs for
+  the features above (deep calc, var() cycles and fallback chains, 3000 nested
+  overflow/opacity boxes, huge radii and offsets, huge `<ol start>`).
 
 The image decoder path does not exist yet, because there is no image input.
 

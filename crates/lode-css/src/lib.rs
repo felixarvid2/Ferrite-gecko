@@ -6,13 +6,19 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod calc;
 mod cascade;
+mod custom;
+mod media;
 mod parser;
 mod properties;
 mod selector;
 mod tokenizer;
 mod ua;
 mod values;
+#[cfg(test)]
+mod var_tests;
+mod varmap;
 
 pub use properties::Declaration;
 
@@ -77,25 +83,110 @@ impl<T: Copy> Edges<T> {
 }
 
 /// A computed length that may still be a percentage (resolved against the
-/// containing block during layout). `em`, `rem` etc. are already resolved to px.
+/// containing block during layout). `em`, `rem`, `vw` etc. are already resolved to px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
+    /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages.
+    Calc(Calc),
+}
+
+/// The computed radii of one corner (CSS Backgrounds 3 §5.1). Percentages are of the border
+/// box width (`horizontal`) and height (`vertical`); both are non-negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CornerRadius {
+    pub horizontal: LengthPercentage,
+    pub vertical: LengthPercentage,
+}
+
+impl CornerRadius {
+    pub const ZERO: CornerRadius = CornerRadius {
+        horizontal: LengthPercentage::Px(0.0),
+        vertical: LengthPercentage::Px(0.0),
+    };
+}
+
+/// The four computed corner radii (`border-radius`), before overlap scaling (§5.5).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BorderRadius {
+    pub top_left: CornerRadius,
+    pub top_right: CornerRadius,
+    pub bottom_right: CornerRadius,
+    pub bottom_left: CornerRadius,
+}
+
+impl BorderRadius {
+    pub const ZERO: BorderRadius = BorderRadius {
+        top_left: CornerRadius::ZERO,
+        top_right: CornerRadius::ZERO,
+        bottom_right: CornerRadius::ZERO,
+        bottom_left: CornerRadius::ZERO,
+    };
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
     Percent(f32),
+    /// See [`LengthPercentage::Calc`].
+    Calc(Calc),
     Auto,
+}
+
+/// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Linear {
+    pub px: f32,
+    /// In percent: `50.0` is 50%.
+    pub percent: f32,
+}
+
+impl Linear {
+    fn at(&self, base: f32) -> f32 {
+        self.px + self.percent / 100.0 * base
+    }
+}
+
+/// A computed `calc()` that depends on the percentage basis, which is only known at layout
+/// time: `max(lo..., min(value, hi...))` where `value`, `lo` and `hi` are [`Linear`]. Plain
+/// sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is `value: a,
+/// lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style computation only
+/// produces this when a percentage is involved (otherwise the result is a plain `Px`).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Calc {
+    pub value: Linear,
+    pub lo: [Option<Linear>; 2],
+    pub hi: [Option<Linear>; 2],
+}
+
+impl Calc {
+    /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
+    pub fn resolve(&self, base: f32) -> f32 {
+        let mut v = self.value.at(base);
+        for h in self.hi.iter().flatten() {
+            v = v.min(h.at(base));
+        }
+        for l in self.lo.iter().flatten() {
+            v = v.max(l.at(base));
+        }
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
     Inline,
-    /// Treated as `Block` by layout in milestone 1 (no list markers yet).
+    /// An atomic inline-level box whose contents form a block formatting
+    /// context. `inline-flex`, `inline-grid` and `inline-table` are not
+    /// supported and still compute to `Inline`.
+    InlineBlock,
+    /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
 }
@@ -104,6 +195,15 @@ pub enum Display {
 pub enum BorderStyle {
     None,
     Solid,
+    Dashed,
+    Dotted,
+    Double,
+    /// `groove`, `ridge`, `inset` and `outset` are parsed and kept distinct, but painted solid
+    /// (no 3D shading).
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -135,11 +235,142 @@ pub enum TextAlign {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
+}
+
+/// `position`. `absolute`, `fixed` and `sticky` are parsed but compute to `Static` (documented
+/// deviation: out-of-flow positioning is not implemented, so such boxes stay in normal flow).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+}
+
+/// `overflow`. `scroll` and `auto` compute to `Hidden` (there are no scrollbars). The
+/// `overflow-x` / `overflow-y` pair is not supported: the shorthand's two-value form is
+/// `Visible` only when both values are, `Clip` when both are `clip`, else `Hidden`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+}
+
+/// `text-transform`. `full-width` and `full-size-kana` are not supported (invalid values).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+/// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
+/// and flex items, which do not exist here.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
     Pre,
     Nowrap,
+    PreWrap,
+    PreLine,
+    BreakSpaces,
 }
+
+impl WhiteSpace {
+    /// Soft wrapping is allowed (CSS Text 3 §3: everything but `pre` and `nowrap`).
+    pub fn wraps(self) -> bool {
+        !matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap)
+    }
+
+    /// Spaces and tabs are collapsed (`normal`, `nowrap`, `pre-line`).
+    pub fn collapses_spaces(self) -> bool {
+        matches!(
+            self,
+            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
+        )
+    }
+
+    /// Segment breaks (line feeds) force a line break (`pre`, `pre-wrap`, `pre-line`,
+    /// `break-spaces`).
+    pub fn preserves_newlines(self) -> bool {
+        !matches!(self, WhiteSpace::Normal | WhiteSpace::Nowrap)
+    }
+}
+
+/// `list-style-type` (CSS Lists 3 §3.1): the predefined counter styles that are supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    DecimalLeadingZero,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// `list-style-position`. Both values are parsed and computed, but layout only
+/// implements `Outside`; `Inside` is laid out as `Outside`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ListStylePosition {
+    Outside,
+    Inside,
+}
+
+/// The lines of a `text-decoration-line` value (any combination; none set is `none`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct TextDecorationLine {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl TextDecorationLine {
+    pub const NONE: TextDecorationLine = TextDecorationLine {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+    fn union(self, o: TextDecorationLine) -> TextDecorationLine {
+        TextDecorationLine {
+            underline: self.underline || o.underline,
+            overline: self.overline || o.overline,
+            line_through: self.line_through || o.line_through,
+        }
+    }
+}
+
+/// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
+/// the element that set it).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextDecoration {
+    pub line: TextDecorationLine,
+    pub color: Color,
+}
+
+/// At most this many distinct decorations (distinct colours) are kept in
+/// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
+/// nested decorated markup. Decorations of equal colour are merged and never count twice.
+pub const MAX_TEXT_DECORATIONS: usize = 8;
 
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
@@ -157,6 +388,16 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    /// Inherited. A hidden box keeps its layout but paints nothing of its own.
+    pub visibility: Visibility,
+    pub text_transform: TextTransform,
+    /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
+    pub letter_spacing: f32,
+    /// First-line indent of a block container; percentages are of its content width. May be
+    /// negative.
+    pub text_indent: LengthPercentage,
+    pub list_style_type: ListStyleType,
+    pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
     pub margin: Edges<LengthPercentageAuto>,
@@ -165,8 +406,60 @@ pub struct ComputedStyle {
     pub border_width: Edges<f32>,
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
+    pub border_radius: BorderRadius,
+    /// `outline-width` in px (not inherited, not zeroed by `outline-style: none`: the outline
+    /// is only painted when the style is not `none`; it never affects layout).
+    pub outline_width: f32,
+    /// `outline-style` (`auto` computes to `Solid`; `hidden` is invalid).
+    pub outline_style: BorderStyle,
+    /// `outline-color` with `currentcolor` resolved (the initial value).
+    pub outline_color: Color,
+    /// `outline-offset` in px; may be negative.
+    pub outline_offset: f32,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_width: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_width: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_height: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_height: LengthPercentageAuto,
+    pub box_sizing: BoxSizing,
+    /// `text-decoration-line` of this element itself (not inherited).
+    pub text_decoration_line: TextDecorationLine,
+    /// `text-decoration-color` with `currentcolor` resolved (not inherited).
+    pub text_decoration_color: Color,
+    /// The decorations in effect for this element's text: those of its ancestors (CSS Text
+    /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
+    /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
+    pub text_decorations: Vec<TextDecoration>,
+    /// `0.0..=1.0` (not inherited).
+    pub opacity: f32,
+    /// `static` or `relative` (not inherited).
+    pub position: Position,
+    /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
+    pub inset: Edges<LengthPercentageAuto>,
+    /// Boxes with a non-`Visible` value clip their descendants to the padding box.
+    pub overflow: Overflow,
+}
+
+/// `parent`'s decorations plus `own`, merged by colour and capped.
+pub(crate) fn accumulate_decorations(
+    parent: &[TextDecoration],
+    own: TextDecoration,
+) -> Vec<TextDecoration> {
+    let mut v = parent.to_vec();
+    if own.line.is_none() {
+        return v;
+    }
+    if let Some(d) = v.iter_mut().find(|d| d.color == own.color) {
+        d.line = d.line.union(own.line);
+    } else if v.len() < MAX_TEXT_DECORATIONS {
+        v.push(own);
+    }
+    v
 }
 
 impl Default for ComputedStyle {
@@ -181,14 +474,37 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            visibility: Visibility::Visible,
+            text_transform: TextTransform::None,
+            letter_spacing: 0.0,
+            text_indent: LengthPercentage::Px(0.0),
+            list_style_type: ListStyleType::Disc,
+            list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
+            border_radius: BorderRadius::ZERO,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: Color::BLACK,
+            outline_offset: 0.0,
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
+            min_width: LengthPercentageAuto::Auto,
+            max_width: LengthPercentageAuto::Auto,
+            min_height: LengthPercentageAuto::Auto,
+            max_height: LengthPercentageAuto::Auto,
+            box_sizing: BoxSizing::ContentBox,
+            text_decoration_line: TextDecorationLine::NONE,
+            text_decoration_color: Color::BLACK,
+            text_decorations: Vec::new(),
+            opacity: 1.0,
+            position: Position::Static,
+            inset: Edges::all(LengthPercentageAuto::Auto),
+            overflow: Overflow::Visible,
         }
     }
 }
@@ -206,6 +522,13 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            visibility: parent.visibility,
+            text_transform: parent.text_transform,
+            letter_spacing: parent.letter_spacing,
+            text_indent: parent.text_indent,
+            list_style_type: parent.list_style_type,
+            list_style_position: parent.list_style_position,
+            text_decorations: parent.text_decorations.clone(),
             ..ComputedStyle::default()
         }
     }
@@ -247,6 +570,8 @@ impl StyledDocument {
 pub struct Stylesheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
+    /// The `@media` blocks of the sheet; rules refer to them by index.
+    pub(crate) media: Vec<parser::MediaBlock>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -255,6 +580,7 @@ impl Default for Stylesheet {
         Stylesheet {
             origin: Origin::Author,
             rules: Vec::new(),
+            media: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -268,7 +594,21 @@ impl Stylesheet {
     pub fn origin(&self) -> Origin {
         self.origin
     }
-    /// Number of style rules that were kept.
+    /// Whether each `@media` block applies at `viewport` (a block applies when its own query
+    /// list and those of all enclosing blocks match). Parents precede their children, so one
+    /// pass suffices.
+    pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
+        let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
+        for b in &self.media {
+            let parent_ok = b
+                .parent
+                .is_none_or(|p| active.get(p).copied().unwrap_or(false));
+            active.push(parent_ok && b.list.matches(viewport));
+        }
+        active
+    }
+    /// Number of style rules that were kept (including those inside `@media`, whether or not
+    /// their query currently matches).
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }
@@ -277,7 +617,8 @@ impl Stylesheet {
 /// Declarations parsed from a declaration list (e.g. a `style` attribute value).
 #[derive(Clone, Debug, Default)]
 pub struct DeclarationBlock {
-    /// Longhand declarations (shorthands already expanded), in source order.
+    /// Declarations in source order: longhands (shorthands already expanded; a shorthand
+    /// containing `var()` gives one pending declaration per longhand) and custom properties.
     pub declarations: Vec<Declaration>,
     pub diagnostics: Vec<String>,
 }
@@ -295,13 +636,16 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
 ///
-/// At-rules (`@media`, `@import`, `@font-face`, ...) are consumed correctly but skipped.
+/// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
+/// by [`compute_styles_with_viewport`]. Other at-rules (`@import`, `@font-face`, ...) are
+/// consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let rules = parser::parse_rules(source, &mut diagnostics);
+    let (rules, media) = parser::parse_rules(source, &mut diagnostics);
     Stylesheet {
         origin,
         rules,
+        media,
         diagnostics,
     }
 }
@@ -326,6 +670,38 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// Runs selector matching, the cascade (including `style` attributes) and
 /// inheritance for every element in the tree. `sheets` normally is
 /// `[user_agent_stylesheet(), author sheets...]`.
+///
+/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) and `@media` queries are evaluated against
+/// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
+/// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
-    cascade::run(doc, sheets)
+    cascade::run(doc, sheets, Viewport::default())
+}
+
+/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
+/// evaluate against.
+pub fn compute_styles_with_viewport(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+) -> StyledDocument {
+    cascade::run(doc, sheets, viewport)
+}
+
+/// The size in CSS px that viewport units resolve against. Non-finite or negative components
+/// count as 0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for Viewport {
+    /// 800 x 600, the default size of a Lodestone view.
+    fn default() -> Self {
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+        }
+    }
 }

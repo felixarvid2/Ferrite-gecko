@@ -1,18 +1,30 @@
 //! Selector matching, the cascade and computed-value resolution.
+//!
+//! Custom properties are computed per element before the other properties (they feed
+//! `var()`); see `custom.rs` for their model and caps.
 
 use std::collections::HashMap;
+use std::hash::RandomState;
+use std::sync::Arc;
 
+use crate::calc::{Lin, SCalc};
+use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
 use crate::parser::parse_declarations;
 use crate::properties::{
-    DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
-    Value,
+    CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, Value,
 };
-use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specificity, matches};
+use crate::selector::{
+    AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
+};
 use crate::tokenizer::tokenize;
-use crate::values::{ColorValue, Lp, Lpa};
+use crate::values::{ColorValue, Ctx, Lp, Lpa};
+use crate::varmap::VarMap;
 use crate::{
-    BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
-    LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
+    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
+    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
+    Visibility, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -24,6 +36,14 @@ const MEDIUM_BORDER_WIDTH: f32 = 3.0;
 /// 0. No non-finite or huge value leaves this crate.
 pub(crate) const MAX_LENGTH: f32 = 1e7;
 pub(crate) const MAX_FONT_SIZE: f32 = 10_000.0;
+
+fn sane_extent(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, MAX_LENGTH)
+    } else {
+        0.0
+    }
+}
 
 fn clamp_to(v: f32, min: f32, max: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(min, max) }
@@ -73,7 +93,8 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn build(sheets: &'a [&'a Stylesheet]) -> Self {
+    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             by_id: HashMap::new(),
@@ -83,7 +104,14 @@ impl<'a> RuleIndex<'a> {
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
+            let active = sheet.active_media(viewport);
             for (ri, rule) in sheet.rules.iter().enumerate() {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
@@ -218,18 +246,112 @@ fn get<T: Copy>(e: &Edges<T>, s: Side) -> T {
     }
 }
 
-fn resolve_lp(v: Lp, fs: f32, rem: f32) -> LengthPercentage {
-    match v {
-        Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(fs, rem))),
-        Lp::Percent(p) => LengthPercentage::Percent(clamp_length(p)),
+/// A `calc()` with units resolved.
+enum Resolved {
+    Px(f32),
+    Percent(f32),
+    Calc(Calc),
+}
+
+fn linear(l: &Lin, ctx: &Ctx) -> Linear {
+    let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
+    let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
+    let px = l.px
+        + l.em * fs
+        + l.rem * rem
+        + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0;
+    Linear {
+        px: clamp_length(px as f32),
+        percent: clamp_length(l.pct as f32),
     }
 }
 
-fn resolve_lpa(v: Lpa, fs: f32, rem: f32) -> LengthPercentageAuto {
+/// Drops the lines that cannot matter: for a `min` side (`keep_small`) any line that is at
+/// least as large as another in both coordinates, for a `max` side the reverse.
+fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
+    let le = |a: &Linear, b: &Linear| a.px <= b.px && a.percent <= b.percent;
+    let mut kept: Vec<Linear> = Vec::new();
+    for x in items.iter().map(|l| linear(l, ctx)) {
+        let dominated = |a: &Linear, b: &Linear| if keep_small { le(a, b) } else { le(b, a) };
+        if kept.iter().any(|k| dominated(k, &x)) {
+            continue;
+        }
+        kept.retain(|k| !dominated(&x, k));
+        kept.push(x);
+    }
+    kept
+}
+
+fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+    let lo = reduce(&c.lo, ctx, false);
+    let hi = reduce(&c.hi, ctx, true);
+    let value = linear(&c.value, ctx);
+    let pair = |v: &[Linear]| [v.first().copied(), v.get(1).copied()];
+    let calc = Calc {
+        value,
+        lo: pair(&lo),
+        hi: pair(&hi),
+    };
+    let has_percent = value.percent != 0.0 || lo.iter().chain(&hi).any(|l| l.percent != 0.0);
+    if !has_percent {
+        Resolved::Px(calc.resolve(0.0))
+    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 {
+        Resolved::Percent(value.percent)
+    } else {
+        Resolved::Calc(calc)
+    }
+}
+
+/// A computed `calc()` against a known basis (font-size and line-height percentages).
+fn calc_px(c: &SCalc, ctx: &Ctx, base: f32) -> f32 {
+    match resolve_calc(c, ctx) {
+        Resolved::Px(p) => p,
+        Resolved::Percent(p) => p / 100.0 * base,
+        Resolved::Calc(c) => c.resolve(base),
+    }
+}
+
+fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     match v {
-        Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(fs, rem))),
-        Lpa::Percent(p) => LengthPercentageAuto::Percent(clamp_length(p)),
+        Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(ctx))),
+        Lp::Percent(p) => LengthPercentage::Percent(clamp_length(*p)),
+        Lp::Calc(c) => match resolve_calc(c, ctx) {
+            Resolved::Px(p) => LengthPercentage::Px(p),
+            Resolved::Percent(p) => LengthPercentage::Percent(p),
+            Resolved::Calc(c) => LengthPercentage::Calc(c),
+        },
+    }
+}
+
+/// A corner radius: a computed length-percentage that is never negative. A `calc()` that
+/// mixes px and percentages stays a `Calc`; the paint stage floors it at 0 against the box.
+fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
+    match resolve_lp(v, ctx) {
+        LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+        LengthPercentage::Percent(p) => LengthPercentage::Percent(clamp_non_negative(p)),
+        c @ LengthPercentage::Calc(_) => c,
+    }
+}
+
+fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
+    match v {
+        Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
+        Lpa::Percent(p) => LengthPercentageAuto::Percent(clamp_length(*p)),
+        Lpa::Calc(c) => match resolve_calc(c, ctx) {
+            Resolved::Px(p) => LengthPercentageAuto::Px(p),
+            Resolved::Percent(p) => LengthPercentageAuto::Percent(p),
+            Resolved::Calc(c) => LengthPercentageAuto::Calc(c),
+        },
         Lpa::Auto => LengthPercentageAuto::Auto,
+    }
+}
+
+/// A border width: lengths only (the parser rejects percentages).
+fn resolve_border_width(v: &Lp, ctx: &Ctx) -> f32 {
+    match v {
+        Lp::Len(l) => l.resolve(ctx),
+        Lp::Percent(_) => MEDIUM_BORDER_WIDTH,
+        Lp::Calc(c) => calc_px(c, ctx, 0.0),
     }
 }
 
@@ -255,6 +377,7 @@ fn compute_element(
     parent: &ComputedStyle,
     pextra: &Extra,
     rem: f32,
+    vp: Viewport,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
@@ -263,10 +386,13 @@ fn compute_element(
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
-        Act::Value(Value::FontSize(v)) => match *v {
-            FontSizeValue::Length(l) => l.resolve(parent.font_size, rem),
+        Act::Value(Value::FontSize(v)) => match v {
+            FontSizeValue::Length(l) => l.resolve(&Ctx::new(parent.font_size, rem, vp)),
+            FontSizeValue::Calc(c) => {
+                calc_px(c, &Ctx::new(parent.font_size, rem, vp), parent.font_size)
+            }
             FontSizeValue::Percent(p) => p / 100.0 * parent.font_size,
-            FontSizeValue::Absolute(px) => px,
+            FontSizeValue::Absolute(px) => *px,
             FontSizeValue::Smaller => parent.font_size / 1.2,
             FontSizeValue::Larger => parent.font_size * 1.2,
         },
@@ -274,6 +400,7 @@ fn compute_element(
     };
     let fs = clamp_font_size(fs);
     s.font_size = fs;
+    let ctx = Ctx::new(fs, rem, vp);
 
     s.color = match act(cascaded, Prop::Color) {
         Act::Inherit | Act::Value(Value::Color(ColorValue::CurrentColor)) => parent.color,
@@ -317,12 +444,101 @@ fn compute_element(
         Act::Value(Value::TextAlign(v)) => *v,
         Act::Value(_) => parent.text_align,
     };
+    s.visibility = match act(cascaded, Prop::Visibility) {
+        Act::Inherit => parent.visibility,
+        Act::Initial => Visibility::Visible,
+        Act::Value(Value::Visibility(v)) => *v,
+        Act::Value(_) => parent.visibility,
+    };
     s.white_space = match act(cascaded, Prop::WhiteSpace) {
         Act::Inherit => parent.white_space,
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
     };
+    s.text_transform = match act(cascaded, Prop::TextTransform) {
+        Act::Inherit => parent.text_transform,
+        Act::Initial => TextTransform::None,
+        Act::Value(Value::TextTransform(v)) => *v,
+        Act::Value(_) => parent.text_transform,
+    };
+    s.letter_spacing = match act(cascaded, Prop::LetterSpacing) {
+        Act::Inherit => parent.letter_spacing,
+        Act::Initial => 0.0,
+        Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(_) => parent.letter_spacing,
+    };
+    s.text_indent = match act(cascaded, Prop::TextIndent) {
+        Act::Inherit => parent.text_indent,
+        Act::Initial => LengthPercentage::Px(0.0),
+        Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
+        Act::Value(_) => parent.text_indent,
+    };
+    s.list_style_type = match act(cascaded, Prop::ListStyleType) {
+        Act::Inherit => parent.list_style_type,
+        Act::Initial => ComputedStyle::default().list_style_type,
+        Act::Value(Value::ListStyleType(v)) => *v,
+        Act::Value(_) => parent.list_style_type,
+    };
+    s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
+        Act::Inherit => parent.list_style_position,
+        Act::Initial => ComputedStyle::default().list_style_position,
+        Act::Value(Value::ListStylePosition(v)) => *v,
+        Act::Value(_) => parent.list_style_position,
+    };
+
+    s.text_decoration_line = match act(cascaded, Prop::TextDecorationLine) {
+        Act::Inherit => parent.text_decoration_line,
+        Act::Initial => TextDecorationLine::NONE,
+        Act::Value(Value::TextDecorationLine(v)) => *v,
+        Act::Value(_) => TextDecorationLine::NONE,
+    };
+    s.text_decoration_color = match act(cascaded, Prop::TextDecorationColor) {
+        Act::Inherit => parent.text_decoration_color,
+        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(_) => s.color,
+    };
+    s.text_decorations = accumulate_decorations(
+        &parent.text_decorations,
+        TextDecoration {
+            line: s.text_decoration_line,
+            color: s.text_decoration_color,
+        },
+    );
+    s.opacity = match act(cascaded, Prop::Opacity) {
+        Act::Inherit => parent.opacity,
+        Act::Initial => 1.0,
+        Act::Value(Value::Opacity(o)) => clamp_to(*o, 0.0, 1.0),
+        Act::Value(_) => 1.0,
+    };
+
+    s.position = match act(cascaded, Prop::Position) {
+        Act::Inherit => parent.position,
+        Act::Initial => Position::Static,
+        Act::Value(Value::Position(v)) => *v,
+        Act::Value(_) => Position::Static,
+    };
+    s.overflow = match act(cascaded, Prop::Overflow) {
+        Act::Inherit => parent.overflow,
+        Act::Initial => Overflow::Visible,
+        Act::Value(Value::Overflow(v)) => *v,
+        Act::Value(_) => Overflow::Visible,
+    };
+    for (side, prop) in [
+        (Side::Top, Prop::Top),
+        (Side::Right, Prop::Right),
+        (Side::Bottom, Prop::Bottom),
+        (Side::Left, Prop::Left),
+    ] {
+        *pick(&mut s.inset, side) = match act(cascaded, prop) {
+            Act::Inherit => get(&parent.inset, side),
+            Act::Initial => LengthPercentageAuto::Auto,
+            Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+            Act::Value(_) => LengthPercentageAuto::Auto,
+        };
+    }
 
     s.line_height = match act(cascaded, Prop::LineHeight) {
         Act::Inherit => match pextra.line_height_factor {
@@ -333,15 +549,16 @@ fn compute_element(
             None => parent.line_height,
         },
         Act::Initial => LineHeight::Normal,
-        Act::Value(Value::LineHeight(v)) => match *v {
+        Act::Value(Value::LineHeight(v)) => match v {
             LineHeightValue::Normal => LineHeight::Normal,
             LineHeightValue::Number(n) => {
-                let n = clamp_non_negative(n);
+                let n = clamp_non_negative(*n);
                 x.line_height_factor = Some(n);
                 LineHeight::Px(n * fs)
             }
-            LineHeightValue::Length(l) => LineHeight::Px(l.resolve(fs, rem)),
+            LineHeightValue::Length(l) => LineHeight::Px(l.resolve(&ctx)),
             LineHeightValue::Percent(p) => LineHeight::Px(p / 100.0 * fs),
+            LineHeightValue::Calc(c) => LineHeight::Px(calc_px(c, &ctx, fs)),
         },
         Act::Value(_) => LineHeight::Normal,
     };
@@ -370,14 +587,45 @@ fn compute_element(
     s.width = match act(cascaded, Prop::Width) {
         Act::Inherit => parent.width,
         Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
         Act::Value(_) => LengthPercentageAuto::Auto,
     };
     s.height = match act(cascaded, Prop::Height) {
         Act::Inherit => parent.height,
         Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
         Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+
+    s.min_width = match act(cascaded, Prop::MinWidth) {
+        Act::Inherit => parent.min_width,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.max_width = match act(cascaded, Prop::MaxWidth) {
+        Act::Inherit => parent.max_width,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.min_height = match act(cascaded, Prop::MinHeight) {
+        Act::Inherit => parent.min_height,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.max_height = match act(cascaded, Prop::MaxHeight) {
+        Act::Inherit => parent.max_height,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.box_sizing = match act(cascaded, Prop::BoxSizing) {
+        Act::Inherit => parent.box_sizing,
+        Act::Initial => BoxSizing::ContentBox,
+        Act::Value(Value::BoxSizing(v)) => *v,
+        Act::Value(_) => BoxSizing::ContentBox,
     };
 
     for side in SIDES {
@@ -385,13 +633,13 @@ fn compute_element(
         *pick(&mut s.margin, side) = match act(cascaded, Prop::margin(side)) {
             Act::Inherit => get(&parent.margin, side),
             Act::Initial => LengthPercentageAuto::Px(0.0),
-            Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+            Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
             Act::Value(_) => LengthPercentageAuto::Px(0.0),
         };
         *pick(&mut s.padding, side) = match act(cascaded, Prop::padding(side)) {
             Act::Inherit => get(&parent.padding, side),
             Act::Initial => LengthPercentage::Px(0.0),
-            Act::Value(Value::Lp(v)) => resolve_lp(*v, fs, rem),
+            Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
             Act::Value(_) => LengthPercentage::Px(0.0),
         };
         let style = match act(cascaded, Prop::border_style(side)) {
@@ -404,7 +652,7 @@ fn compute_element(
         let raw = match act(cascaded, Prop::border_width(side)) {
             Act::Inherit => pextra.raw_border_width[i],
             Act::Initial => MEDIUM_BORDER_WIDTH,
-            Act::Value(Value::BorderWidth(l)) => l.resolve(fs, rem),
+            Act::Value(Value::BorderWidth(l)) => resolve_border_width(l, &ctx),
             Act::Value(_) => MEDIUM_BORDER_WIDTH,
         };
         let raw = clamp_non_negative(raw);
@@ -428,6 +676,51 @@ fn compute_element(
             Act::Value(_) => s.color,
         };
     }
+    s.outline_width = match act(cascaded, Prop::OutlineWidth) {
+        Act::Inherit => parent.outline_width,
+        Act::Initial => MEDIUM_BORDER_WIDTH,
+        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
+        Act::Value(_) => MEDIUM_BORDER_WIDTH,
+    };
+    s.outline_style = match act(cascaded, Prop::OutlineStyle) {
+        Act::Inherit => parent.outline_style,
+        Act::Initial => BorderStyle::None,
+        Act::Value(Value::BorderStyle(v)) => *v,
+        Act::Value(_) => BorderStyle::None,
+    };
+    s.outline_color = match act(cascaded, Prop::OutlineColor) {
+        Act::Inherit => parent.outline_color,
+        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(_) => s.color,
+    };
+    s.outline_offset = match act(cascaded, Prop::OutlineOffset) {
+        Act::Inherit => parent.outline_offset,
+        Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
+        _ => 0.0,
+    };
+    let corners = [
+        &mut s.border_radius.top_left,
+        &mut s.border_radius.top_right,
+        &mut s.border_radius.bottom_right,
+        &mut s.border_radius.bottom_left,
+    ];
+    for (corner, p) in corners.into_iter().zip(CORNER_PROPS) {
+        *corner = match act(cascaded, p) {
+            Act::Value(Value::Radius(h, v)) => CornerRadius {
+                horizontal: resolve_radius(h, &ctx),
+                vertical: resolve_radius(v, &ctx),
+            },
+            // Not inherited: `inherit` takes the parent's, everything else the initial value.
+            Act::Inherit => match p {
+                Prop::BorderTopLeftRadius => parent.border_radius.top_left,
+                Prop::BorderTopRightRadius => parent.border_radius.top_right,
+                Prop::BorderBottomRightRadius => parent.border_radius.bottom_right,
+                _ => parent.border_radius.bottom_left,
+            },
+            _ => CornerRadius::ZERO,
+        };
+    }
     (s, x)
 }
 
@@ -443,10 +736,34 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
     }
 }
 
-pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
+pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> StyledDocument {
+    run_with_budget(doc, sheets, vp).0
+}
+
+/// [`run`], also returning the custom property substitution counters (time and memory
+/// proxies for tests).
+#[cfg(test)]
+pub(crate) fn run_with_stats(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+) -> (StyledDocument, Budget) {
+    run_with_budget(doc, sheets, vp)
+}
+
+fn run_with_budget(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+) -> (StyledDocument, Budget) {
+    let vp = Viewport {
+        width: sane_extent(vp.width),
+        height: sane_extent(vp.height),
+    };
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets);
+    let index = RuleIndex::build(sheets, vp);
+    let sibling_index = SiblingIndex::build(doc);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();
@@ -455,9 +772,16 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
     );
+    // Custom properties: one random hash key per computation (see `varmap.rs`), and the
+    // substitution budgets (see `custom.rs`).
+    let hasher = RandomState::new();
+    let mut var_budget = Budget::for_document(doc.len());
+    let no_vars = VarMap::default();
     // The element ancestors of the current element (root first), then the element itself.
-    // Between iterations `filter` holds the features of every entry of `path`.
+    // Between iterations `filter` holds the features of every entry of `path`, and
+    // `var_path[i]` holds the computed custom properties of `path[i]`.
     let mut path: Vec<ElementInfo<'_>> = Vec::new();
+    let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
 
     // Iterative pre-order walk: parents are always computed before their children, and
@@ -473,32 +797,68 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
             if let Some(done) = path.pop() {
                 filter.remove_all(&done.hashes);
             }
+            var_path.pop();
         }
-        path.push(ElementInfo::new(doc, el, data));
+        let parent_vars = var_path.last().unwrap_or(&no_vars);
+        path.push(ElementInfo::new(doc, el, data, &sibling_index));
+        let attr_decls = match data.attr("style") {
+            Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
+            None => Vec::new(),
+        };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut applicable: Vec<(CascadeKey, DeclValue, Prop)> = Vec::new();
+        let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
         for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
             let sheet = sheets[si];
             for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
                 let level = importance_level(sheet.origin, d.important);
-                applicable.push(((level, spec, si, ri, di), d.value, d.prop));
+                applicable.push(((level, spec, si, ri, di), d));
             }
         }
-        if let Some(attr) = data.attr("style") {
-            let mut sink = Vec::new();
-            for (di, d) in parse_declarations(&tokenize(attr), &mut sink)
-                .iter()
-                .enumerate()
-            {
-                let level = importance_level(Origin::Author, d.important);
-                let max = (u32::MAX, u32::MAX, u32::MAX);
-                applicable.push(((level, max, usize::MAX, usize::MAX, di), d.value, d.prop));
-            }
+        for (di, d) in attr_decls.iter().enumerate() {
+            let level = importance_level(Origin::Author, d.important);
+            let max = (u32::MAX, u32::MAX, u32::MAX);
+            applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
         }
         applicable.sort_by_key(|a| a.0);
-        let mut cascaded: [Option<DeclValue>; PROP_COUNT] = [None; PROP_COUNT];
-        for (_, v, p) in applicable {
-            cascaded[p as usize] = Some(v);
+        let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
+        let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+        for (_, d) in &applicable {
+            match &d.kind {
+                DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
+                    winners[*p as usize] = Some(&d.kind);
+                }
+                DeclKind::Custom(name, v) => custom.push((name, v)),
+            }
+        }
+        let vars = if custom.is_empty() {
+            parent_vars.clone()
+        } else {
+            compute_element_vars(parent_vars, &custom, &hasher, &mut var_budget)
+        };
+        let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+        let mut pending_cache: PendingCache = Vec::new();
+        let mut budget_started = !custom.is_empty();
+        // Only slots with a winning declaration are written (most elements set few).
+        for (slot, winner) in cascaded.iter_mut().zip(winners) {
+            let Some(winner) = winner else { continue };
+            *slot = match winner {
+                DeclKind::Custom(..) => continue,
+                DeclKind::Longhand(_, v) => Some(v.clone()),
+                DeclKind::Pending(p, pending) => {
+                    if !budget_started {
+                        var_budget.start_element();
+                        budget_started = true;
+                    }
+                    Some(resolve_pending(
+                        *p,
+                        pending,
+                        &vars,
+                        &hasher,
+                        &mut var_budget,
+                        &mut pending_cache,
+                    ))
+                }
+            };
         }
 
         let (parent, pextra) = match parent_id {
@@ -508,18 +868,19 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
             },
             _ => (&default_style, &default_extra),
         };
-        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem);
+        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
-            if style.display == Display::Inline {
+            if matches!(style.display, Display::Inline | Display::InlineBlock) {
                 style.display = Display::Block;
             }
             rem = style.font_size;
         }
         extras[el.index()] = extra;
         out.set(el, style);
+        var_path.push(vars);
         if let Some(me) = path.last() {
             filter.insert_all(&me.hashes);
         }
     }
-    out
+    (out, var_budget)
 }

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Box model</title>
+<style>
+body{margin:0;padding:24px;background:#fbf7ef;color:#33291f;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#5a3e1b}
+h2{margin:18px 0 4px;font-size:17px;color:#5a3e1b}
+.cap{margin:0 0 6px;font-size:13px;color:#7a6a58}
+.col{background:#e8dcc8;padding:6px}
+.m1{margin:20px 0;background:#9bc4a0;padding:6px}
+.m2{margin:30px 0;background:#9bc4cb;padding:6px}
+.sides{border-style:solid;border-width:8px;border-color:#bc4749 #386641 #3a6ea5 #f2a541;padding:10px;background:#fff;width:300px}
+.cb{width:300px;padding:20px;border:5px solid #5a3e1b;background:#f4d58d;margin-bottom:6px}
+.bb{box-sizing:border-box}
+.mm{background:#c9b6e4;padding:6px;min-width:300px;max-width:400px;width:50%;margin-bottom:6px}
+.calc{background:#a7c4a0;padding:6px;width:calc(100% - 120px)}
+</style></head><body>
+<h1>Box model</h1>
+<p class="cap">Margins, padding, borders, sizing and calc().</p>
+<h2>Margin collapsing (20px and 30px collapse to 30px)</h2>
+<div class="col"><div class="m1">margin 20px</div><div class="m2">margin 30px</div></div>
+<h2>Per-side border colours</h2>
+<div class="sides">Four different border colours, 8px wide.</div>
+<h2>box-sizing: content-box, then border-box, both width: 300px</h2>
+<div class="cb">content-box: 300px plus padding and border</div>
+<div class="cb bb">border-box: 300px in total</div>
+<h2>min-width, max-width and calc()</h2>
+<div class="mm">width 50%, clamped by min 300px and max 400px</div>
+<div class="calc">width: calc(100% - 120px)</div>
+</body></html>
