@@ -14,6 +14,9 @@
 //!   style so that inline layout can reserve its start and end edges and emit one painted
 //!   fragment per line (see [`crate::inline`]). Other inline elements emit no markers.
 //! - `<br>` (with `display: inline`) becomes a forced line break.
+//! - A flex container (`flex`, `inline-flex`; see [`crate::flex`]) generates a box whose content
+//!   is the list of its flex items: each element child (blockified), and one anonymous block per
+//!   contiguous run of text. `inline-flex` is atomic like `inline-block`.
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
@@ -129,6 +132,9 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
+        if matches!(style.display, Display::Flex | Display::InlineFlex) {
+            return self.flex_container(kind, el, style, depth);
+        }
         let mut children = Vec::new();
         let mut counter = ListCounter::for_element(self.doc, self.styles, el);
         self.collect(el, style, 1.0, depth, &mut children, &mut counter);
@@ -139,6 +145,79 @@ impl Builder<'_> {
             content: group(children, style, self.doc),
             marker: None,
         }
+    }
+
+    /// A flex container (CSS Flexbox 1 §4): its in-flow children are the flex items, each
+    /// blockified; every contiguous run of text becomes one anonymous item (a run of only
+    /// collapsible white space generates none), `<br>` generates nothing.
+    #[inline(never)]
+    fn flex_container(
+        &self,
+        kind: BoxKind,
+        el: NodeId,
+        style: &ComputedStyle,
+        depth: usize,
+    ) -> BoxNode {
+        let mut items = Vec::new();
+        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
+        if depth < MAX_DEPTH {
+            let mut run: Vec<InlineItem> = Vec::new();
+            for c in self.doc.children(el) {
+                match self.doc.data(c) {
+                    NodeData::Text(_) => run.push(InlineItem::Text {
+                        node: c,
+                        style: boxed_text_style(style, 1.0),
+                    }),
+                    NodeData::Element(e) => {
+                        let Some(cs) = self.styles.get(c) else {
+                            continue;
+                        };
+                        if cs.display == Display::None
+                            || (e.name == "br" && cs.display == Display::Inline)
+                        {
+                            continue;
+                        }
+                        flush_anonymous(&mut run, &mut items, style, self.doc);
+                        items.push(self.flex_item(c, cs, &mut counter, depth + 1));
+                    }
+                    _ => {}
+                }
+            }
+            flush_anonymous(&mut run, &mut items, style, self.doc);
+        }
+        BoxNode {
+            kind,
+            node: Some(el),
+            style: boxed_clone(style),
+            content: BoxContent::Blocks(items),
+            marker: None,
+        }
+    }
+
+    /// One element flex item: its `display` blockified (CSS Display 3 §2.7).
+    #[inline(never)]
+    fn flex_item(
+        &self,
+        c: NodeId,
+        cs: &ComputedStyle,
+        counter: &mut ListCounter,
+        depth: usize,
+    ) -> BoxNode {
+        let mut item_style = boxed_clone(cs);
+        item_style.display = match cs.display {
+            Display::Inline | Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            d => d,
+        };
+        let mut b = self.container(BoxKind::Block, c, &item_style, depth);
+        if cs.display == Display::ListItem {
+            let value = match self.doc.data(c) {
+                NodeData::Element(e) if e.name == "li" => e.attr("value").and_then(parse_html_int),
+                _ => None,
+            };
+            b.marker = marker_spec(cs.list_style_type, counter.next_value(value));
+        }
+        b
     }
 
     /// The atomic inline item of an `inline-block` element. Out of line (and
@@ -213,7 +292,10 @@ impl Builder<'_> {
                                 out.push(Child::Inline(InlineItem::Close));
                             }
                         }
-                        Display::InlineBlock => {
+                        Display::Flex => {
+                            out.push(Child::Block(self.block(c, cs, depth + 1)));
+                        }
+                        Display::InlineBlock | Display::InlineFlex => {
                             let wrap = style.white_space.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
@@ -321,6 +403,29 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
     }
     flush(&mut run, &mut blocks);
     BoxContent::Blocks(blocks)
+}
+
+/// Turns the pending text run of a flex container into an anonymous flex item.
+fn flush_anonymous(
+    run: &mut Vec<InlineItem>,
+    items: &mut Vec<BoxNode>,
+    style: &ComputedStyle,
+    doc: &Document,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let taken = std::mem::take(run);
+    if taken.iter().all(|i| is_collapsible_whitespace_item(i, doc)) {
+        return;
+    }
+    items.push(BoxNode {
+        kind: BoxKind::AnonymousBlock,
+        node: None,
+        style: boxed_inherit(style),
+        content: BoxContent::Inline(taken),
+        marker: None,
+    });
 }
 
 fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {

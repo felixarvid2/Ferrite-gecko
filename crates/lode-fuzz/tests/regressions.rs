@@ -244,3 +244,19 @@ fn style_attribute_mixed() {
         ),
     );
 }
+
+#[test]
+fn nested_flex_containers() {
+    for style in [
+        "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
+        "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px;height:50%",
+        "display:inline-flex;flex-direction:row-reverse;justify-content:space-around;padding:1e7px",
+        "display:flex;flex-direction:column-reverse;align-items:center;flex-shrink:1e9;margin:-1e7px auto",
+    ] {
+        run_all("nested flex", &page("", &nest("div", style, 400, "x y z")));
+        run_all(
+            "nested flex li",
+            &page("", &nest("li", style, 400, "x y z")),
+        );
+    }
+}

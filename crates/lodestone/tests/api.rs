@@ -1129,3 +1129,108 @@ fn overflow_wrap_and_word_break_wrap_long_words() {
     assert_eq!(ib("break-word"), 20.0);
     assert!(ib("anywhere") >= 200.0, "{}", ib("anywhere"));
 }
+
+// ---- flexbox ----
+
+fn render_flex(body: &str) -> lodestone::Frame {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        &format!("<body style='margin:0;background:#fff'>{body}"),
+        u("https://example.test/"),
+    );
+    v.render()
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+#[test]
+fn flex_row_distributes_free_space_to_flex_grow_items() {
+    let f = render_flex(
+        "<div style='display:flex;width:300px'>\
+         <div style='width:100px;height:40px;background:#f00'></div>\
+         <div style='flex:1;height:40px;background:#0f0'></div>\
+         <div style='width:50px;height:40px;background:#00f'></div></div>",
+    );
+    assert_eq!(pixel(&f, 50, 20), RED);
+    assert_eq!(pixel(&f, 99, 20), RED);
+    assert_eq!(pixel(&f, 100, 20), GREEN);
+    assert_eq!(pixel(&f, 249, 20), GREEN);
+    assert_eq!(pixel(&f, 250, 20), BLUE);
+    assert_eq!(pixel(&f, 299, 20), BLUE);
+    assert_eq!(pixel(&f, 300, 20), WHITE);
+    assert_eq!(pixel(&f, 50, 40), WHITE, "the row is 40px tall");
+}
+
+#[test]
+fn flex_justify_content_and_align_items_position_items() {
+    let f = render_flex(
+        "<div style='display:flex;width:400px;height:100px;justify-content:space-between;align-items:center'>\
+         <div style='width:50px;height:20px;background:#f00'></div>\
+         <div style='width:50px;height:60px;background:#00f'></div></div>",
+    );
+    let red = bounds_of(&f, [255, 0, 0]).unwrap();
+    assert_eq!(red, (0, 49, 40, 59));
+    let blue = bounds_of(&f, [0, 0, 255]).unwrap();
+    assert_eq!(blue, (350, 399, 20, 79));
+}
+
+#[test]
+fn flex_column_reverse_and_row_reverse_order_items_from_the_end() {
+    let f = render_flex(
+        "<div style='display:flex;flex-direction:row-reverse;width:200px'>\
+         <div style='width:50px;height:20px;background:#f00'></div>\
+         <div style='width:50px;height:20px;background:#00f'></div></div>\
+         <div style='display:flex;flex-direction:column-reverse;height:100px;width:60px'>\
+         <div style='height:20px;background:#0f0'></div></div>",
+    );
+    assert_eq!(bounds_of(&f, [255, 0, 0]).unwrap(), (150, 199, 0, 19));
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (100, 149, 0, 19));
+    // The column-reverse item sits at the bottom of its 100px container (20..120).
+    assert_eq!(bounds_of(&f, [0, 255, 0]).unwrap(), (0, 59, 100, 119));
+}
+
+#[test]
+fn flex_auto_margin_pushes_an_item_to_the_far_side() {
+    let f = render_flex(
+        "<div style='display:flex;width:300px'>\
+         <div style='width:50px;height:20px;background:#f00'></div>\
+         <div style='width:50px;height:20px;margin-left:auto;background:#00f'></div></div>",
+    );
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (250, 299, 0, 19));
+}
+
+#[test]
+fn flex_text_is_an_anonymous_item_and_inline_flex_is_atomic() {
+    let f = render_flex(
+        "<div style='display:flex;background:#f00;width:300px;color:#000'>text\
+         <span style='width:60px;height:30px;background:#00f'></span></div>\
+         <p style='margin:0'>x <span style='display:inline-flex'>\
+         <i style='display:block;width:20px;height:10px;background:#0f0'></i>\
+         <i style='display:block;width:20px;height:10px;background:#0f0'></i></span></p>",
+    );
+    // The span is blockified, so its width and height apply; the text item comes first.
+    let blue = bounds_of(&f, [0, 0, 255]).unwrap();
+    // (The text item's width is fractional, so the left edge is anti-aliased.)
+    assert!((59..=60).contains(&(blue.1 - blue.0 + 1)), "{blue:?}");
+    assert_eq!(blue.3 - blue.2 + 1, 30);
+    assert!(blue.0 > 0, "after the text item: {blue:?}");
+    // Both inline-flex items are laid side by side on the paragraph's line.
+    let green = bounds_of(&f, [0, 255, 0]).unwrap();
+    assert!((39..=40).contains(&(green.1 - green.0 + 1)), "{green:?}");
+    assert!((9..=10).contains(&(green.3 - green.2 + 1)), "{green:?}");
+}
+
+#[test]
+fn flex_wrap_is_not_supported_and_supports_reports_it() {
+    let f = render_flex(
+        "<style>.a{color:red}@supports (display:flex){.a{background:#0f0}}\
+         @supports (display:grid){.a{background:#00f}}\
+         @supports (flex-wrap:wrap){.a{background:#f00}}</style>\
+         <div class=a style='height:20px'></div>",
+    );
+    assert_eq!(pixel(&f, 5, 5), GREEN);
+}

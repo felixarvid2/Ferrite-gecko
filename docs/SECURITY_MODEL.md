@@ -55,6 +55,10 @@ In place or being built:
   (1000), a stack of template insertion modes bounded by the open-element stack, non-recursive CSS
   block parsing, and iterative DOM traversal. **Implemented**
 - Bounded style and layout:
+  - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
+    `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
+    nested flex containers cannot make layout exponential. The freeze loop runs at most once per
+    item, and `flex-grow` / `flex-shrink` are clamped to 1e9.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still

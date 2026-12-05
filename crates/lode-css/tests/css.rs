@@ -1221,11 +1221,11 @@ fn font_properties() {
 fn display_values() {
     assert_eq!(one("display: none").display, Display::None);
     assert_eq!(one("display: list-item").display, Display::ListItem);
-    assert_eq!(one("display: flex").display, Display::Block);
+    assert_eq!(one("display: flex").display, Display::Flex);
     assert_eq!(one("display: table-cell").display, Display::Block);
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
+    assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
     // Not supported yet: these keep computing as `inline`.
-    assert_eq!(one("display: inline-flex").display, Display::Inline);
     assert_eq!(one("display: inline-table").display, Display::Inline);
     assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
@@ -2700,7 +2700,7 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(color: green)"));
     assert!(red("(display: block)"));
     assert!(red("not (display: grid)"));
-    assert!(!red("(display: flex)"));
+    assert!(red("(display: flex)"));
     assert!(!red("(display: grid)"));
     assert!(!red("(position: absolute)"));
     assert!(red("(--custom: whatever)"));
@@ -2910,4 +2910,177 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     let a = ComputedStyle::inherit_from(i);
     assert_eq!(a.word_break, WordBreak::BreakAll);
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
+}
+
+// ---------- flexbox properties ----------
+
+#[test]
+fn flex_properties_parse_and_compute() {
+    use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
+    let s = one("");
+    assert_eq!(s.flex_direction, FlexDirection::Row);
+    assert_eq!((s.flex_grow, s.flex_shrink), (0.0, 1.0));
+    assert_eq!(s.flex_basis, FlexBasis::Auto);
+    assert_eq!(s.justify_content, JustifyContent::FlexStart);
+    assert_eq!(s.align_items, AlignItems::Stretch);
+    assert_eq!(s.align_self, None);
+
+    assert_eq!(
+        one("flex-direction: column-reverse").flex_direction,
+        FlexDirection::ColumnReverse
+    );
+    assert_eq!(
+        one("flex-flow: row-reverse nowrap").flex_direction,
+        FlexDirection::RowReverse
+    );
+    assert_eq!(
+        one("flex-flow: column").flex_direction,
+        FlexDirection::Column
+    );
+    assert_eq!(one("flex-flow: nowrap").flex_direction, FlexDirection::Row);
+
+    let pct0 = FlexBasis::Size(LengthPercentage::Percent(0.0));
+    let f = one("flex: 2");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (2.0, 1.0, pct0));
+    let f = one("flex: none");
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (0.0, 0.0, FlexBasis::Auto)
+    );
+    let f = one("flex: auto");
+    assert_eq!(
+        (f.flex_grow, f.flex_shrink, f.flex_basis),
+        (1.0, 1.0, FlexBasis::Auto)
+    );
+    let px10 = FlexBasis::Size(LengthPercentage::Px(10.0));
+    let f = one("flex: 3 4 10px");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (3.0, 4.0, px10));
+    let f = one("flex: 10px");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (1.0, 1.0, px10));
+    let f = one("flex: 10px 2");
+    assert_eq!((f.flex_grow, f.flex_shrink, f.flex_basis), (2.0, 1.0, px10));
+    let f = one("flex: 1 1 0");
+    assert_eq!(f.flex_basis, FlexBasis::Size(LengthPercentage::Px(0.0)));
+    let f = one("flex: 0 content");
+    assert_eq!((f.flex_grow, f.flex_basis), (0.0, FlexBasis::Content));
+    assert_eq!(
+        one("flex-basis: 25%").flex_basis,
+        FlexBasis::Size(LengthPercentage::Percent(25.0))
+    );
+
+    assert_eq!(
+        one("justify-content: space-evenly").justify_content,
+        JustifyContent::SpaceEvenly
+    );
+    assert_eq!(
+        one("justify-content: end").justify_content,
+        JustifyContent::End
+    );
+    assert_eq!(
+        one("justify-content: normal").justify_content,
+        JustifyContent::FlexStart
+    );
+    assert_eq!(
+        one("align-items: baseline").align_items,
+        AlignItems::Baseline
+    );
+    assert_eq!(
+        one("align-items: first baseline").align_items,
+        AlignItems::Baseline
+    );
+    assert_eq!(one("align-items: normal").align_items, AlignItems::Stretch);
+    assert_eq!(
+        one("align-self: center").align_self,
+        Some(AlignItems::Center)
+    );
+    assert_eq!(one("align-self: auto").align_self, None);
+}
+
+#[test]
+fn invalid_flex_values_are_dropped() {
+    use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
+    // Each last declaration is invalid, so the earlier valid one stays.
+    let col = |d: &str| one(d).flex_direction == FlexDirection::Column;
+    assert!(col("flex-direction: column; flex-direction: diagonal"));
+    // `flex-wrap` values other than `nowrap` are not supported.
+    assert!(col("flex-direction: column; flex-flow: row wrap"));
+    assert!(col("flex-direction: column; flex-flow: row column"));
+    assert!(col("flex-direction: column; flex-flow: nowrap nowrap"));
+    assert!(col("flex-direction: column; flex-flow: "));
+    assert_eq!(one("flex-grow: 2; flex-grow: -1").flex_grow, 2.0);
+    assert_eq!(one("flex-shrink: 0; flex-shrink: x").flex_shrink, 0.0);
+    assert_eq!(one("flex: 1; flex: 1 2 3 4").flex_grow, 1.0);
+    // The grow and shrink numbers must be adjacent.
+    assert_eq!(one("flex: 1; flex: 1 10px 2").flex_grow, 1.0);
+    assert_eq!(one("flex: 1; flex: -1").flex_grow, 1.0);
+    let five = FlexBasis::Size(LengthPercentage::Px(5.0));
+    assert_eq!(one("flex-basis: 5px; flex-basis: -5px").flex_basis, five);
+    assert_eq!(
+        one("flex-basis: 5px; flex-basis: max-content").flex_basis,
+        five
+    );
+    assert_eq!(
+        one("justify-content: center; justify-content: left").justify_content,
+        JustifyContent::Center
+    );
+    assert_eq!(
+        one("align-items: center; align-items: last baseline").align_items,
+        AlignItems::Center
+    );
+    assert_eq!(
+        one("align-items: center; align-items: auto").align_items,
+        AlignItems::Center
+    );
+}
+
+#[test]
+fn flex_css_wide_keywords_and_inheritance() {
+    use lode_css::{AlignItems, FlexDirection};
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "flex-direction: column; flex-grow: 3; align-items: center",
+        )],
+    );
+    let inherit = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "flex-direction: inherit; flex-grow: inherit; align-items: inherit",
+        )],
+    );
+    let plain = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        inherit,
+        "p",
+        &[("style", "flex: initial; flex-direction: initial")],
+    );
+    let st = styled_only_style(&d);
+    let i = st.get(inherit).unwrap();
+    assert_eq!(i.flex_direction, FlexDirection::Column);
+    assert_eq!(i.flex_grow, 3.0);
+    assert_eq!(i.align_items, AlignItems::Center);
+    // Not inherited by default.
+    let p = st.get(plain).unwrap();
+    assert_eq!(p.flex_direction, FlexDirection::Row);
+    assert_eq!((p.flex_grow, p.align_items), (0.0, AlignItems::Stretch));
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.flex_direction, FlexDirection::Row);
+    assert_eq!((r.flex_grow, r.flex_shrink), (0.0, 1.0));
+}
+
+#[test]
+fn flex_wrap_is_not_supported() {
+    let ss = parse_stylesheet(
+        "a { flex-wrap: wrap } b { flex-wrap: nowrap } c { flex-wrap: wrap-reverse }",
+        Origin::Author,
+    );
+    assert_eq!(ss.diagnostics().len(), 3, "{:?}", ss.diagnostics());
 }

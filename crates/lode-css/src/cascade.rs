@@ -21,10 +21,11 @@ use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
-    FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextTransform, Viewport, Visibility, WordBreak, accumulate_decorations,
+    AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius,
+    Display, Edges, FlexBasis, FlexDirection, FontStyle, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
+    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
+    Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -544,6 +545,54 @@ fn compute_element(
         Act::Value(Value::Overflow(v)) => *v,
         Act::Value(_) => Overflow::Visible,
     };
+    s.flex_direction = match act(cascaded, Prop::FlexDirection) {
+        Act::Inherit => parent.flex_direction,
+        Act::Initial => FlexDirection::Row,
+        Act::Value(Value::FlexDirection(v)) => *v,
+        Act::Value(_) => FlexDirection::Row,
+    };
+    s.flex_grow = match act(cascaded, Prop::FlexGrow) {
+        Act::Inherit => parent.flex_grow,
+        Act::Initial => 0.0,
+        Act::Value(Value::Number(n)) => clamp_non_negative(*n),
+        Act::Value(_) => 0.0,
+    };
+    s.flex_shrink = match act(cascaded, Prop::FlexShrink) {
+        Act::Inherit => parent.flex_shrink,
+        Act::Initial => 1.0,
+        Act::Value(Value::Number(n)) => clamp_non_negative(*n),
+        Act::Value(_) => 1.0,
+    };
+    s.flex_basis = match act(cascaded, Prop::FlexBasis) {
+        Act::Inherit => parent.flex_basis,
+        Act::Initial => FlexBasis::Auto,
+        Act::Value(Value::FlexBasis(None)) => FlexBasis::Content,
+        Act::Value(Value::FlexBasis(Some(v))) => match resolve_lpa(v, &ctx) {
+            LengthPercentageAuto::Auto => FlexBasis::Auto,
+            LengthPercentageAuto::Px(px) => FlexBasis::Size(LengthPercentage::Px(px)),
+            LengthPercentageAuto::Percent(p) => FlexBasis::Size(LengthPercentage::Percent(p)),
+            LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
+        },
+        Act::Value(_) => FlexBasis::Auto,
+    };
+    s.justify_content = match act(cascaded, Prop::JustifyContent) {
+        Act::Inherit => parent.justify_content,
+        Act::Initial => JustifyContent::FlexStart,
+        Act::Value(Value::JustifyContent(v)) => *v,
+        Act::Value(_) => JustifyContent::FlexStart,
+    };
+    s.align_items = match act(cascaded, Prop::AlignItems) {
+        Act::Inherit => parent.align_items,
+        Act::Initial => AlignItems::Stretch,
+        Act::Value(Value::AlignItems(v)) => *v,
+        Act::Value(_) => AlignItems::Stretch,
+    };
+    s.align_self = match act(cascaded, Prop::AlignSelf) {
+        Act::Inherit => parent.align_self,
+        Act::Initial => None,
+        Act::Value(Value::AlignSelf(v)) => *v,
+        Act::Value(_) => None,
+    };
     for (side, prop) in [
         (Side::Top, Prop::Top),
         (Side::Right, Prop::Right),
@@ -921,8 +970,10 @@ fn run_with_budget(
         };
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
-            if matches!(style.display, Display::Inline | Display::InlineBlock) {
-                style.display = Display::Block;
+            match style.display {
+                Display::Inline | Display::InlineBlock => style.display = Display::Block,
+                Display::InlineFlex => style.display = Display::Flex,
+                _ => {}
             }
             rem = style.font_size;
         }

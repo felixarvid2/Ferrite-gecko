@@ -86,7 +86,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `Open`/`Close` inline items, start/end edges in line breaking and intrinsic widths, one
   `InlineBoxFragment` per line painted before the element's text; `border-radius` ignored.
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
-  memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
+  memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
@@ -237,9 +237,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 3
 
-- [ ] (claimed: claude) Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
+- [x] Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
   `flex-grow`, `flex-shrink`, `flex-basis` (and the `flex` shorthand), `justify-content`,
-  `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping).
+  `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping). Done: new `flex` module in
+  lode-layout (flex base size, hypothetical sizes, freeze loop of §9.7, automatic minimum size,
+  auto margins, baseline alignment in rows, anonymous items for text runs, blockified items,
+  `inline-flex` as an atomic inline); `flex-flow` accepts `nowrap` only, `flex-wrap`, `order`,
+  `gap`, `left`/`right`/`stretch` for `justify-content` and `last baseline` are invalid.
+  Capped by `MAX_FLEX_RELAYOUTS` (1024 item re-layouts per pass).
 - [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
   `row-gap`, `column-gap`.
 - [ ] Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table

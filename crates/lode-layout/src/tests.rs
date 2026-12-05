@@ -5023,3 +5023,1208 @@ mod justify {
         assert_eq!(right_edge(&pb.lines[0]), 80.0);
     }
 }
+
+// ---------------------------------------------------------------- flexbox
+
+mod flex_tests {
+    use super::*;
+    use crate::Rect;
+    use lode_css::{AlignItems, FlexBasis, FlexDirection, JustifyContent};
+
+    fn fx(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+        let mut s = ComputedStyle {
+            display: Display::Flex,
+            ..ComputedStyle::default()
+        };
+        f(&mut s);
+        s
+    }
+
+    fn it(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+        let mut s = block();
+        f(&mut s);
+        s
+    }
+
+    /// A block of `w` x `h` px.
+    fn item(w: f32, h: f32) -> ComputedStyle {
+        it(|s| {
+            s.width = LPA::Px(w);
+            s.height = LPA::Px(h);
+        })
+    }
+
+    fn bb(t: &LayoutTree, n: NodeId) -> Rect {
+        get_any(t, n).dimensions.border_box()
+    }
+
+    fn xs(t: &LayoutTree, ns: &[NodeId]) -> Vec<f32> {
+        ns.iter().map(|&n| bb(t, n).x).collect()
+    }
+
+    fn ws(t: &LayoutTree, ns: &[NodeId]) -> Vec<f32> {
+        ns.iter().map(|&n| bb(t, n).width).collect()
+    }
+
+    fn near_all(got: &[f32], want: &[f32]) {
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(approx(*g, *w), "{got:?} vs {want:?}");
+        }
+    }
+
+    /// A flex container in the body with items styled by `styles`; returns the item nodes.
+    fn row_of(container: ComputedStyle, styles: Vec<ComputedStyle>) -> (Doc, NodeId, Vec<NodeId>) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container);
+        let items = styles.into_iter().map(|s| d.el(c, "div", s)).collect();
+        (d, c, items)
+    }
+
+    #[test]
+    fn display_flex_makes_a_row_of_items() {
+        let (d, c, n) = row_of(fx(|_| {}), vec![item(100.0, 30.0), item(50.0, 10.0)]);
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 100.0]);
+        // align-items: stretch only stretches auto heights; the line is the tallest item.
+        assert_eq!(bb(&t, n[0]).height, 30.0);
+        assert_eq!(bb(&t, n[1]).height, 10.0);
+        assert_eq!(bb(&t, c).height, 30.0);
+        assert_eq!(bb(&t, c).width, 800.0);
+    }
+
+    #[test]
+    fn flex_grow_distributes_free_space_by_factor() {
+        let g = |f: f32| {
+            item(100.0, 10.0).tap(|s| {
+                s.flex_grow = f;
+            })
+        };
+        let (d, _, n) = row_of(fx(|_| {}), vec![g(1.0), g(3.0)]);
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[250.0, 550.0]);
+        near_all(&xs(&t, &n), &[0.0, 250.0]);
+    }
+
+    #[test]
+    fn fractional_grow_factors_below_one_leave_free_space() {
+        let g = |f: f32| item(100.0, 10.0).tap(|s| s.flex_grow = f);
+        let (d, _, n) = row_of(fx(|_| {}), vec![g(0.25), g(0.25)]);
+        let t = d.layout();
+        // Free space 600, sum of factors 0.5: only half of it is distributed.
+        near_all(&ws(&t, &n), &[250.0, 250.0]);
+    }
+
+    #[test]
+    fn flex_one_shorthand_shares_equal_thirds() {
+        let third = || {
+            it(|s| {
+                s.flex_grow = 1.0;
+                s.flex_shrink = 1.0;
+                s.flex_basis = FlexBasis::Size(LP::Percent(0.0));
+            })
+        };
+        let (d, _, n) = row_of(
+            fx(|s| s.height = LPA::Px(50.0)),
+            vec![third(), third(), third()],
+        );
+        let t = d.layout();
+        let w = 800.0 / 3.0;
+        near_all(&ws(&t, &n), &[w, w, w]);
+        near_all(&xs(&t, &n), &[0.0, w, 2.0 * w]);
+        // Auto-height items stretch to the container.
+        assert_eq!(bb(&t, n[0]).height, 50.0);
+    }
+
+    #[test]
+    fn flex_shrink_is_weighted_by_base_size() {
+        let (d, _, n) = row_of(
+            fx(|s| s.width = LPA::Px(200.0)),
+            vec![item(300.0, 10.0), item(100.0, 10.0)],
+        );
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[150.0, 50.0]);
+        near_all(&xs(&t, &n), &[0.0, 150.0]);
+    }
+
+    #[test]
+    fn flex_shrink_zero_items_keep_their_size() {
+        let rigid = item(100.0, 10.0).tap(|s| s.flex_shrink = 0.0);
+        let (d, _, n) = row_of(
+            fx(|s| s.width = LPA::Px(150.0)),
+            vec![rigid, item(100.0, 10.0)],
+        );
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[100.0, 50.0]);
+    }
+
+    #[test]
+    fn flex_basis_replaces_width_and_content() {
+        let wide = item(100.0, 10.0).tap(|s| s.flex_basis = FlexBasis::Size(LP::Px(200.0)));
+        let pct = item(100.0, 10.0).tap(|s| s.flex_basis = FlexBasis::Size(LP::Percent(25.0)));
+        let (d, _, n) = row_of(fx(|_| {}), vec![wide, pct]);
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[200.0, 200.0]);
+
+        // `content` ignores the width and uses the max-content size; `auto` uses the width.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        let a = d.el(
+            c,
+            "div",
+            it(|s| {
+                s.width = LPA::Px(300.0);
+                s.flex_basis = FlexBasis::Content;
+                s.flex_shrink = 0.0;
+            }),
+        );
+        d.text(a, "abcd");
+        let b = d.el(c, "div", it(|s| s.width = LPA::Px(300.0)));
+        let t = d.layout();
+        near_all(&ws(&t, &[a, b]), &[32.0, 300.0]);
+    }
+
+    #[test]
+    fn auto_basis_without_width_is_the_max_content_width() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        let a = d.el(c, "div", block());
+        d.text(a, "hello world");
+        let b = d.el(c, "div", block());
+        d.text(b, "xy");
+        let t = d.layout();
+        near_all(&ws(&t, &[a, b]), &[88.0, 16.0]);
+        near_all(&xs(&t, &[a, b]), &[0.0, 88.0]);
+        assert!(approx(bb(&t, a).height, 19.2));
+    }
+
+    #[test]
+    fn max_width_freezes_an_item_and_the_rest_grow() {
+        let capped = it(|s| {
+            s.flex_grow = 1.0;
+            s.flex_basis = FlexBasis::Size(LP::Px(0.0));
+            s.max_width = LPA::Px(150.0);
+        });
+        let free = it(|s| {
+            s.flex_grow = 1.0;
+            s.flex_basis = FlexBasis::Size(LP::Px(0.0));
+        });
+        let (d, _, n) = row_of(fx(|_| {}), vec![capped, free]);
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[150.0, 650.0]);
+    }
+
+    #[test]
+    fn min_width_freezes_a_shrinking_item() {
+        let (d, _, n) = row_of(
+            fx(|s| s.width = LPA::Px(300.0)),
+            vec![
+                item(200.0, 10.0).tap(|s| s.min_width = LPA::Px(180.0)),
+                item(200.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[180.0, 120.0]);
+    }
+
+    #[test]
+    fn min_wins_over_max() {
+        let (d, _, n) = row_of(
+            fx(|_| {}),
+            vec![item(100.0, 10.0).tap(|s| {
+                s.flex_grow = 1.0;
+                s.max_width = LPA::Px(50.0);
+                s.min_width = LPA::Px(120.0);
+            })],
+        );
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[120.0]);
+    }
+
+    #[test]
+    fn automatic_minimum_size_stops_shrinking_at_the_min_content_width() {
+        let build = |tweak: fn(&mut ComputedStyle)| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let c = d.el(body, "div", fx(|s| s.width = LPA::Px(100.0)));
+            let a = d.el(c, "div", it(tweak));
+            d.text(a, "aaaaaaaaaa"); // 80 px, no break opportunity
+            let b = d.el(c, "div", it(tweak));
+            d.text(b, "bbbbbbbbbb");
+            (d.layout(), [a, b])
+        };
+        let (t, n) = build(|_| {});
+        near_all(&ws(&t, &n), &[80.0, 80.0]);
+        near_all(&xs(&t, &n), &[0.0, 80.0]);
+        // `min-width: 0` and a non-visible `overflow` lift the automatic minimum.
+        let (t, n) = build(|s| s.min_width = LPA::Px(0.0));
+        near_all(&ws(&t, &n), &[50.0, 50.0]);
+        let (t, n) = build(|s| s.overflow = Overflow::Hidden);
+        near_all(&ws(&t, &n), &[50.0, 50.0]);
+        // A definite width smaller than the content wins over the content size.
+        let (t, n) = build(|s| s.width = LPA::Px(40.0));
+        near_all(&ws(&t, &n), &[40.0, 40.0]);
+    }
+
+    fn justified(j: JustifyContent, dir: FlexDirection, width: f32) -> Vec<f32> {
+        let rigid = || item(100.0, 10.0).tap(|s| s.flex_shrink = 0.0);
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.justify_content = j;
+                s.flex_direction = dir;
+                s.width = LPA::Px(width);
+            }),
+            vec![rigid(), rigid()],
+        );
+        xs(&d.layout(), &n)
+    }
+
+    #[test]
+    fn justify_content_values() {
+        use FlexDirection::Row;
+        use JustifyContent::*;
+        near_all(&justified(FlexStart, Row, 800.0), &[0.0, 100.0]);
+        near_all(&justified(FlexEnd, Row, 800.0), &[600.0, 700.0]);
+        near_all(&justified(Center, Row, 800.0), &[300.0, 400.0]);
+        near_all(&justified(SpaceBetween, Row, 800.0), &[0.0, 700.0]);
+        near_all(&justified(SpaceAround, Row, 800.0), &[150.0, 550.0]);
+        near_all(&justified(SpaceEvenly, Row, 800.0), &[200.0, 500.0]);
+        near_all(&justified(Start, Row, 800.0), &[0.0, 100.0]);
+        near_all(&justified(End, Row, 800.0), &[600.0, 700.0]);
+    }
+
+    #[test]
+    fn justify_content_in_row_reverse() {
+        use FlexDirection::RowReverse;
+        use JustifyContent::*;
+        // The first item sits at the right end.
+        near_all(&justified(FlexStart, RowReverse, 800.0), &[700.0, 600.0]);
+        near_all(&justified(FlexEnd, RowReverse, 800.0), &[100.0, 0.0]);
+        near_all(&justified(Center, RowReverse, 800.0), &[400.0, 300.0]);
+        near_all(&justified(SpaceBetween, RowReverse, 800.0), &[700.0, 0.0]);
+        // `start` / `end` are physical: left / right regardless of the direction.
+        near_all(&justified(Start, RowReverse, 800.0), &[100.0, 0.0]);
+        near_all(&justified(End, RowReverse, 800.0), &[700.0, 600.0]);
+    }
+
+    #[test]
+    fn justify_content_with_negative_free_space() {
+        use FlexDirection::Row;
+        use JustifyContent::*;
+        near_all(&justified(FlexStart, Row, 150.0), &[0.0, 100.0]);
+        near_all(&justified(FlexEnd, Row, 150.0), &[-50.0, 50.0]);
+        near_all(&justified(Center, Row, 150.0), &[-25.0, 75.0]);
+        // Fallbacks: space-between -> flex-start; space-around / -evenly -> center.
+        near_all(&justified(SpaceBetween, Row, 150.0), &[0.0, 100.0]);
+        near_all(&justified(SpaceAround, Row, 150.0), &[-25.0, 75.0]);
+        near_all(&justified(SpaceEvenly, Row, 150.0), &[-25.0, 75.0]);
+    }
+
+    #[test]
+    fn single_item_justification_fallbacks() {
+        let one = |j| {
+            let (d, _, n) = row_of(fx(|s| s.justify_content = j), vec![item(100.0, 10.0)]);
+            xs(&d.layout(), &n)
+        };
+        near_all(&one(JustifyContent::SpaceBetween), &[0.0]);
+        near_all(&one(JustifyContent::SpaceAround), &[350.0]);
+        near_all(&one(JustifyContent::SpaceEvenly), &[350.0]);
+    }
+
+    fn aligned(a: AlignItems) -> Vec<(f32, f32)> {
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.align_items = a;
+                s.height = LPA::Px(100.0);
+            }),
+            vec![it(|s| s.width = LPA::Px(50.0)), item(50.0, 20.0)],
+        );
+        let t = d.layout();
+        n.iter().map(|&i| (bb(&t, i).y, bb(&t, i).height)).collect()
+    }
+
+    #[test]
+    fn align_items_values() {
+        // (y, height) of an auto-height item and of a 20px item in a 100px line.
+        assert_eq!(aligned(AlignItems::Stretch), [(0.0, 100.0), (0.0, 20.0)]);
+        assert_eq!(aligned(AlignItems::FlexStart), [(0.0, 0.0), (0.0, 20.0)]);
+        assert_eq!(aligned(AlignItems::Start), [(0.0, 0.0), (0.0, 20.0)]);
+        assert_eq!(aligned(AlignItems::FlexEnd), [(100.0, 0.0), (80.0, 20.0)]);
+        assert_eq!(aligned(AlignItems::End), [(100.0, 0.0), (80.0, 20.0)]);
+        assert_eq!(aligned(AlignItems::Center), [(50.0, 0.0), (40.0, 20.0)]);
+    }
+
+    #[test]
+    fn align_self_overrides_align_items() {
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.align_items = AlignItems::Center;
+                s.height = LPA::Px(100.0);
+            }),
+            vec![
+                item(10.0, 20.0).tap(|s| s.align_self = Some(AlignItems::FlexEnd)),
+                item(10.0, 20.0),
+                item(10.0, 20.0).tap(|s| s.align_self = Some(AlignItems::FlexStart)),
+            ],
+        );
+        let t = d.layout();
+        let ys: Vec<f32> = n.iter().map(|&i| bb(&t, i).y).collect();
+        near_all(&ys, &[80.0, 40.0, 0.0]);
+    }
+
+    #[test]
+    fn stretch_respects_margins_and_max_height() {
+        let (d, _, n) = row_of(
+            fx(|s| s.height = LPA::Px(100.0)),
+            vec![
+                it(|s| {
+                    s.width = LPA::Px(10.0);
+                    s.margin = Edges {
+                        top: LPA::Px(10.0),
+                        bottom: LPA::Px(5.0),
+                        ..Edges::all(LPA::Px(0.0))
+                    };
+                }),
+                it(|s| {
+                    s.width = LPA::Px(10.0);
+                    s.max_height = LPA::Px(60.0);
+                }),
+            ],
+        );
+        let t = d.layout();
+        assert_eq!((bb(&t, n[0]).y, bb(&t, n[0]).height), (10.0, 85.0));
+        assert_eq!(bb(&t, n[1]).height, 60.0);
+    }
+
+    #[test]
+    fn baseline_alignment_lines_up_first_baselines() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|s| s.align_items = AlignItems::Baseline));
+        let a = d.el(c, "div", block());
+        d.text(a, "a");
+        let b = d.el(
+            c,
+            "div",
+            it(|s| {
+                s.font_size = 32.0;
+            }),
+        );
+        d.text(b, "b");
+        let t = d.layout();
+        let (ba, bbx) = (get(&t, a), get(&t, b));
+        assert!(approx(ba.lines[0].baseline, bbx.lines[0].baseline));
+        // Baseline offsets: 14.4 (16px) and 28.8 (32px); below: 4.8 and 9.6.
+        assert!(approx(ba.dimensions.border_box().y, 14.4));
+        assert!(approx(bbx.dimensions.border_box().y, 0.0));
+        assert!(approx(get(&t, c).dimensions.content.height, 38.4));
+        // The container's own baseline is the first item's (aligned) baseline.
+        assert!(approx(bbx.lines[0].baseline, 28.8));
+    }
+
+    #[test]
+    fn baseline_falls_back_to_flex_start_in_a_column() {
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::Baseline;
+            }),
+            vec![item(30.0, 10.0), item(50.0, 10.0)],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn baseline_of_an_item_without_text_is_its_bottom_edge() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|s| s.align_items = AlignItems::Baseline));
+        let boxy = d.el(c, "div", item(10.0, 40.0));
+        let text = d.el(c, "div", block());
+        d.text(text, "t");
+        let t = d.layout();
+        // The box's baseline is its bottom (40), the text's is 14.4 below its top.
+        assert!(approx(bb(&t, boxy).y, 0.0));
+        assert!(approx(bb(&t, text).y, 40.0 - 14.4));
+    }
+
+    #[test]
+    fn column_direction_stacks_and_grows_on_the_main_axis() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(300.0);
+            }),
+            vec![
+                it(|s| s.height = LPA::Px(50.0)),
+                it(|s| {
+                    s.height = LPA::Px(50.0);
+                    s.flex_grow = 1.0;
+                }),
+                it(|s| s.height = LPA::Px(50.0)),
+            ],
+        );
+        let t = d.layout();
+        let ys: Vec<f32> = n.iter().map(|&i| bb(&t, i).y).collect();
+        let hs: Vec<f32> = n.iter().map(|&i| bb(&t, i).height).collect();
+        near_all(&ys, &[0.0, 50.0, 250.0]);
+        near_all(&hs, &[50.0, 200.0, 50.0]);
+        // Stretched across the container.
+        near_all(&ws(&t, &n), &[800.0; 3]);
+        assert_eq!(bb(&t, c).height, 300.0);
+    }
+
+    #[test]
+    fn auto_height_column_is_as_tall_as_its_items() {
+        let (d, c, n) = row_of(
+            fx(|s| s.flex_direction = FlexDirection::Column),
+            vec![item(10.0, 40.0), item(10.0, 60.0)],
+        );
+        let t = d.layout();
+        assert_eq!(bb(&t, c).height, 100.0);
+        near_all(&[bb(&t, n[1]).y], &[40.0]);
+    }
+
+    #[test]
+    fn auto_height_column_grows_to_its_min_height() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.min_height = LPA::Px(200.0);
+            }),
+            vec![
+                item(10.0, 40.0).tap(|s| s.flex_grow = 1.0),
+                item(10.0, 40.0),
+            ],
+        );
+        let t = d.layout();
+        assert_eq!(bb(&t, c).height, 200.0);
+        near_all(&[bb(&t, n[0]).height, bb(&t, n[1]).y], &[160.0, 160.0]);
+    }
+
+    #[test]
+    fn column_items_shrink_only_to_their_content_minimum() {
+        let mk = |min0: bool| {
+            let (d, _, n) = row_of(
+                fx(|s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.height = LPA::Px(100.0);
+                }),
+                vec![
+                    item(10.0, 80.0).tap(|s| {
+                        if min0 {
+                            s.min_height = LPA::Px(0.0)
+                        }
+                    }),
+                    item(10.0, 80.0).tap(|s| {
+                        if min0 {
+                            s.min_height = LPA::Px(0.0)
+                        }
+                    }),
+                ],
+            );
+            let t = d.layout();
+            n.iter().map(|&i| bb(&t, i).height).collect::<Vec<_>>()
+        };
+        near_all(&mk(false), &[80.0, 80.0]);
+        near_all(&mk(true), &[50.0, 50.0]);
+    }
+
+    #[test]
+    fn column_alignment_on_the_cross_axis() {
+        let make = |a: AlignItems| {
+            let (d, _, n) = row_of(
+                fx(|s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.align_items = a;
+                }),
+                vec![item(100.0, 10.0), it(|s| s.height = LPA::Px(10.0))],
+            );
+            let t = d.layout();
+            n.iter()
+                .map(|&i| (bb(&t, i).x, bb(&t, i).width))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(make(AlignItems::Stretch), [(0.0, 100.0), (0.0, 800.0)]);
+        assert_eq!(make(AlignItems::FlexStart), [(0.0, 100.0), (0.0, 0.0)]);
+        assert_eq!(make(AlignItems::FlexEnd), [(700.0, 100.0), (800.0, 0.0)]);
+        assert_eq!(make(AlignItems::Center), [(350.0, 100.0), (400.0, 0.0)]);
+    }
+
+    #[test]
+    fn column_auto_width_items_use_fit_content_unless_stretched() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.align_items = AlignItems::Center;
+            }),
+        );
+        let a = d.el(c, "div", block());
+        d.text(a, "abcd");
+        let t = d.layout();
+        near_all(&[bb(&t, a).width, bb(&t, a).x], &[32.0, 384.0]);
+    }
+
+    #[test]
+    fn reverse_directions_place_items_from_the_far_end() {
+        let items = || vec![item(100.0, 10.0), item(50.0, 10.0)];
+        let (d, _, n) = row_of(
+            fx(|s| s.flex_direction = FlexDirection::RowReverse),
+            items(),
+        );
+        near_all(&xs(&d.layout(), &n), &[700.0, 650.0]);
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::ColumnReverse;
+                s.height = LPA::Px(300.0);
+            }),
+            vec![item(10.0, 100.0), item(10.0, 50.0)],
+        );
+        let t = d.layout();
+        let ys: Vec<f32> = n.iter().map(|&i| bb(&t, i).y).collect();
+        near_all(&ys, &[200.0, 150.0]);
+        let _ = items;
+    }
+
+    #[test]
+    fn grow_works_in_reverse_and_margins_flip_with_the_direction() {
+        let (d, _, n) = row_of(
+            fx(|s| s.flex_direction = FlexDirection::RowReverse),
+            vec![
+                it(|s| {
+                    s.width = LPA::Px(100.0);
+                    s.flex_grow = 1.0;
+                    s.margin.left = LPA::Px(7.0);
+                    s.margin.right = LPA::Px(3.0);
+                }),
+                item(100.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        // First item: outer 110 + 590 growth... free = 800 - 110 - 100 = 590.
+        let a = get(&t, n[0]).dimensions;
+        assert!(approx(a.content.width, 690.0));
+        // It sits at the right: margin box right edge at 800, margin-right 3.
+        assert!(approx(a.margin_box().x + a.margin_box().width, 800.0));
+        assert_eq!((a.margin.left, a.margin.right), (7.0, 3.0));
+        assert!(approx(bb(&t, n[1]).x, 0.0));
+    }
+
+    #[test]
+    fn auto_margins_absorb_free_space_before_justify_content() {
+        let (d, _, n) = row_of(
+            fx(|s| s.justify_content = JustifyContent::Center),
+            vec![
+                item(100.0, 10.0),
+                item(100.0, 10.0).tap(|s| s.margin.left = LPA::Auto),
+            ],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 700.0]);
+        assert_eq!(get(&t, n[1]).dimensions.margin.left, 600.0);
+
+        let (d, _, n) = row_of(
+            fx(|_| {}),
+            vec![item(100.0, 10.0).tap(|s| {
+                s.margin.left = LPA::Auto;
+                s.margin.right = LPA::Auto;
+            })],
+        );
+        near_all(&xs(&d.layout(), &n), &[350.0]);
+    }
+
+    #[test]
+    fn auto_margins_on_the_cross_axis_and_in_columns() {
+        let (d, _, n) = row_of(
+            fx(|s| s.height = LPA::Px(100.0)),
+            vec![
+                item(10.0, 20.0).tap(|s| s.margin.top = LPA::Auto),
+                item(10.0, 20.0).tap(|s| {
+                    s.margin.top = LPA::Auto;
+                    s.margin.bottom = LPA::Auto;
+                }),
+                item(10.0, 20.0).tap(|s| s.align_self = Some(AlignItems::FlexStart)),
+            ],
+        );
+        let t = d.layout();
+        let ys: Vec<f32> = n.iter().map(|&i| bb(&t, i).y).collect();
+        near_all(&ys, &[80.0, 40.0, 0.0]);
+
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(200.0);
+            }),
+            vec![
+                item(10.0, 20.0),
+                item(10.0, 20.0).tap(|s| s.margin.top = LPA::Auto),
+                item(40.0, 20.0).tap(|s| {
+                    s.margin.left = LPA::Auto;
+                    s.margin.right = LPA::Auto;
+                }),
+            ],
+        );
+        let t = d.layout();
+        let ys: Vec<f32> = n.iter().map(|&i| bb(&t, i).y).collect();
+        // 200 - 60 = 140 free goes above the second item.
+        near_all(&ys, &[0.0, 160.0, 180.0]);
+        assert!(approx(bb(&t, n[2]).x, 380.0));
+    }
+
+    #[test]
+    fn auto_margins_are_zero_without_free_space() {
+        let (d, _, n) = row_of(
+            fx(|s| s.width = LPA::Px(150.0)),
+            vec![
+                item(100.0, 10.0).tap(|s| {
+                    s.flex_shrink = 0.0;
+                    s.margin.right = LPA::Auto;
+                }),
+                item(100.0, 10.0).tap(|s| s.flex_shrink = 0.0),
+            ],
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 100.0]);
+        assert_eq!(get(&t, n[0]).dimensions.margin.right, 0.0);
+    }
+
+    #[test]
+    fn text_runs_become_anonymous_flex_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        d.text(c, "abc");
+        let mid = d.el(c, "div", item(50.0, 10.0));
+        d.text(c, "de");
+        let t = d.layout();
+        let cb = get(&t, c);
+        assert_eq!(cb.children.len(), 3);
+        let kinds: Vec<BoxKind> = cb.children.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                BoxKind::AnonymousBlock,
+                BoxKind::Block,
+                BoxKind::AnonymousBlock
+            ]
+        );
+        let widths: Vec<f32> = cb
+            .children
+            .iter()
+            .map(|b| b.dimensions.content.width)
+            .collect();
+        near_all(&widths, &[24.0, 50.0, 16.0]);
+        let xs: Vec<f32> = cb.children.iter().map(|b| b.dimensions.content.x).collect();
+        near_all(&xs, &[0.0, 24.0, 74.0]);
+        assert_eq!(line_texts(&cb.children[0]), ["abc"]);
+        assert_eq!(cb.children[1].node, Some(mid));
+    }
+
+    #[test]
+    fn white_space_between_items_generates_no_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        d.text(c, " ");
+        d.el(c, "div", item(10.0, 10.0));
+        d.text(c, "\n  ");
+        d.el(c, "div", item(10.0, 10.0));
+        d.text(c, " ");
+        let t = d.layout();
+        assert_eq!(get(&t, c).children.len(), 2);
+    }
+
+    #[test]
+    fn inline_children_are_blockified_into_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        let s = d.el(c, "span", inline());
+        d.text(s, "hello");
+        let ib_child = d.el(c, "span", ib());
+        d.text(ib_child, "xy");
+        let br = d.el(c, "br", inline());
+        let t = d.layout();
+        let cb = get(&t, c);
+        assert_eq!(cb.children.len(), 2, "`<br>` makes no item");
+        assert!(cb.children.iter().all(|b| b.kind == BoxKind::Block));
+        assert!(approx(bb(&t, s).width, 40.0));
+        assert!(approx(bb(&t, ib_child).x, 40.0));
+        assert!(approx(bb(&t, s).height, 19.2));
+        let _ = br;
+    }
+
+    #[test]
+    fn display_none_children_generate_no_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        d.el(
+            c,
+            "div",
+            ComputedStyle {
+                display: Display::None,
+                ..ComputedStyle::default()
+            },
+        );
+        let b = d.el(c, "div", item(10.0, 10.0));
+        let t = d.layout();
+        assert_eq!(get(&t, c).children.len(), 1);
+        assert_eq!(bb(&t, b).x, 0.0);
+    }
+
+    #[test]
+    fn nested_flex_containers_share_space_recursively() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(body, "div", fx(|_| {}));
+        let inner = d.el(outer, "div", fx(|s| s.flex_grow = 1.0));
+        let c1 = d.el(inner, "div", item(100.0, 10.0));
+        let c2 = d.el(inner, "div", item(100.0, 10.0).tap(|s| s.flex_grow = 1.0));
+        let side = d.el(outer, "div", item(200.0, 10.0));
+        let t = d.layout();
+        // Inner base size = 200 (sum of its items), grows by 400 to 600.
+        near_all(&[bb(&t, inner).width, bb(&t, side).x], &[600.0, 600.0]);
+        near_all(&ws(&t, &[c1, c2]), &[100.0, 500.0]);
+        near_all(&xs(&t, &[c1, c2]), &[0.0, 100.0]);
+    }
+
+    #[test]
+    fn nested_column_inside_a_stretched_row_item_gets_the_final_height() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let row = d.el(body, "div", fx(|s| s.height = LPA::Px(200.0)));
+        let col = d.el(
+            row,
+            "div",
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.width = LPA::Px(100.0);
+            }),
+        );
+        let top = d.el(col, "div", item(10.0, 20.0));
+        let fill = d.el(col, "div", it(|s| s.flex_grow = 1.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, col).height, 200.0);
+        assert_eq!(bb(&t, top).y, 0.0);
+        assert_eq!(bb(&t, fill).height, 180.0);
+        assert_eq!(bb(&t, fill).y, 20.0);
+    }
+
+    #[test]
+    fn flex_container_edges_and_item_edges_count_in_the_sums() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.padding = Edges::all(LP::Px(10.0));
+                s.border_width = Edges::all(5.0);
+            }),
+        );
+        let a = d.el(
+            c,
+            "div",
+            item(100.0, 10.0).tap(|s| {
+                s.padding = Edges::all(LP::Px(5.0));
+                s.flex_grow = 1.0;
+            }),
+        );
+        let t = d.layout();
+        let cd = get(&t, c).dimensions;
+        assert_eq!((cd.content.x, cd.content.width), (15.0, 770.0));
+        let ad = get(&t, a).dimensions;
+        assert_eq!((ad.content.x, ad.content.width), (20.0, 760.0));
+        assert_eq!(ad.border_box().width, 770.0);
+        // Height: 10 + 2 * 5 padding of the item, plus the container's edges.
+        assert_eq!(cd.content.height, 20.0);
+    }
+
+    #[test]
+    fn border_box_sizing_applies_to_flex_basis_and_sizes() {
+        let (d, _, n) = row_of(
+            fx(|_| {}),
+            vec![it(|s| {
+                s.box_sizing = BoxSizing::BorderBox;
+                s.width = LPA::Px(100.0);
+                s.height = LPA::Px(30.0);
+                s.padding = Edges::all(LP::Px(10.0));
+            })],
+        );
+        let t = d.layout();
+        let r = bb(&t, n[0]);
+        assert_eq!((r.width, r.height), (100.0, 30.0));
+        let (d, _, n) = row_of(
+            fx(|_| {}),
+            vec![it(|s| {
+                s.box_sizing = BoxSizing::BorderBox;
+                s.padding = Edges::all(LP::Px(10.0));
+                s.flex_basis = FlexBasis::Size(LP::Px(100.0));
+            })],
+        );
+        assert_eq!(bb(&d.layout(), n[0]).width, 100.0);
+    }
+
+    #[test]
+    fn percentages_resolve_against_the_container() {
+        let (d, _, n) = row_of(
+            fx(|s| s.height = LPA::Px(200.0)),
+            vec![it(|s| {
+                s.width = LPA::Percent(25.0);
+                s.height = LPA::Percent(50.0);
+                s.margin.left = LPA::Percent(10.0);
+                s.padding.top = LP::Percent(5.0);
+            })],
+        );
+        let t = d.layout();
+        let b = get(&t, n[0]).dimensions;
+        assert_eq!((b.content.width, b.content.height), (200.0, 100.0));
+        assert_eq!((b.margin.left, b.padding.top), (80.0, 40.0));
+        assert_eq!(b.content.x, 80.0);
+    }
+
+    #[test]
+    fn percent_height_is_auto_when_the_container_height_is_indefinite() {
+        let (d, c, n) = row_of(fx(|_| {}), vec![it(|s| s.height = LPA::Percent(50.0))]);
+        let t = d.layout();
+        assert_eq!(bb(&t, n[0]).height, 0.0);
+        assert_eq!(bb(&t, c).height, 0.0);
+    }
+
+    #[test]
+    fn empty_flex_container_and_min_height() {
+        let (d, c, _) = row_of(fx(|s| s.min_height = LPA::Px(30.0)), vec![]);
+        assert_eq!(bb(&d.layout(), c).height, 30.0);
+        let (d, c, _) = row_of(fx(|s| s.flex_direction = FlexDirection::Column), vec![]);
+        assert_eq!(bb(&d.layout(), c).height, 0.0);
+    }
+
+    #[test]
+    fn flex_container_margins_do_not_collapse_with_its_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.margin.top = LPA::Px(10.0);
+                s.margin.bottom = LPA::Px(10.0);
+            }),
+        );
+        let a = d.el(
+            c,
+            "div",
+            item(10.0, 20.0).tap(|s| {
+                s.margin.top = LPA::Px(20.0);
+                s.margin.bottom = LPA::Px(20.0);
+            }),
+        );
+        let next = d.el(body, "div", item(10.0, 10.0));
+        let t = d.layout();
+        assert_eq!(bb(&t, c).y, 10.0);
+        assert_eq!(bb(&t, a).y, 30.0, "item margin stays inside the container");
+        assert_eq!(bb(&t, c).height, 60.0);
+        // The container's own bottom margin still adjoins the next block.
+        assert_eq!(bb(&t, next).y, 80.0);
+    }
+
+    #[test]
+    fn sibling_item_margins_do_not_collapse() {
+        let m = |s: &mut ComputedStyle| s.margin = Edges::all(LPA::Px(10.0));
+        let (d, _, n) = row_of(
+            fx(|s| s.flex_direction = FlexDirection::Column),
+            vec![item(10.0, 10.0).tap(m), item(10.0, 10.0).tap(m)],
+        );
+        let t = d.layout();
+        near_all(&[bb(&t, n[0]).y, bb(&t, n[1]).y], &[10.0, 40.0]);
+    }
+
+    #[test]
+    fn relative_positioning_offsets_a_flex_item() {
+        let (d, _, n) = row_of(
+            fx(|_| {}),
+            vec![
+                item(100.0, 10.0).tap(|s| {
+                    s.position = Position::Relative;
+                    s.inset.left = LPA::Px(7.0);
+                    s.inset.top = LPA::Px(3.0);
+                }),
+                item(100.0, 10.0),
+            ],
+        );
+        let t = d.layout();
+        let a = bb(&t, n[0]);
+        assert_eq!((a.x, a.y), (7.0, 3.0));
+        assert_eq!(bb(&t, n[1]).x, 100.0);
+    }
+
+    #[test]
+    fn list_item_flex_items_keep_their_marker() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "ul", fx(|_| {}));
+        let li = d.el(
+            c,
+            "li",
+            ComputedStyle {
+                display: Display::ListItem,
+                ..ComputedStyle::default()
+            },
+        );
+        d.text(li, "x");
+        let t = d.layout();
+        assert!(get(&t, li).marker.is_some());
+    }
+
+    #[test]
+    fn inline_flex_is_an_atomic_inline_sized_to_its_items() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        d.text(p, "a ");
+        let f = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineFlex,
+                ..ComputedStyle::default()
+            },
+        );
+        let i1 = d.el(f, "div", item(30.0, 10.0));
+        let i2 = d.el(f, "div", item(20.0, 25.0));
+        d.text(p, " z");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(pb.lines.len(), 1);
+        let line = &pb.lines[0];
+        assert_eq!(line.atomics.len(), 1);
+        let fb = &line.atomics[0].layout;
+        assert_eq!(fb.kind, BoxKind::InlineBlock);
+        assert_eq!(fb.node, Some(f));
+        let c = fb.dimensions.content;
+        assert_eq!((c.x, c.width), (16.0, 50.0));
+        assert_eq!(c.height, 25.0);
+        assert_eq!(fb.children.len(), 2);
+        assert_eq!(fb.children[0].node, Some(i1));
+        assert_eq!(fb.children[1].node, Some(i2));
+        assert_eq!(fb.children[1].dimensions.content.x, 46.0);
+        // The text after it starts at its right edge.
+        assert_eq!(line.fragments[1].origin.x, 66.0);
+    }
+
+    #[test]
+    fn inline_flex_baseline_is_its_first_baseline() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let f = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineFlex,
+                padding: Edges::all(LP::Px(10.0)),
+                ..ComputedStyle::default()
+            },
+        );
+        let i = d.el(f, "div", block());
+        d.text(i, "hi");
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let inner = &line.atomics[0].layout.children[0];
+        assert!(approx(line.baseline, inner.lines[0].baseline));
+    }
+
+    #[test]
+    fn inline_flex_with_a_row_inside_a_flex_item_nests_intrinsic_widths() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", fx(|_| {}));
+        let inner = d.el(c, "div", fx(|_| {}));
+        d.el(inner, "div", item(40.0, 5.0));
+        d.el(inner, "div", item(60.0, 5.0));
+        let after = d.el(c, "div", item(10.0, 5.0));
+        let t = d.layout();
+        near_all(&[bb(&t, inner).width, bb(&t, after).x], &[100.0, 100.0]);
+    }
+
+    #[test]
+    fn root_may_be_a_flex_container() {
+        let mut d = Doc::new();
+        let root = d.doc.root();
+        let html = d.el(root, "html", fx(|_| {}));
+        let a = d.el(html, "body", item(100.0, 10.0));
+        let b = d.el(html, "div", item(100.0, 10.0));
+        let t = d.layout();
+        near_all(&xs(&t, &[a, b]), &[0.0, 100.0]);
+    }
+
+    #[test]
+    fn hostile_values_stay_finite() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.width = LPA::Px(1e7);
+                s.justify_content = JustifyContent::SpaceEvenly;
+            }),
+        );
+        for k in 0..6 {
+            d.el(
+                c,
+                "div",
+                it(|s| {
+                    s.flex_grow = 1e9;
+                    s.flex_shrink = 1e9;
+                    s.flex_basis = FlexBasis::Size(LP::Px(1e7));
+                    s.margin = Edges::all(LPA::Px(if k % 2 == 0 { 1e7 } else { -1e7 }));
+                    s.padding = Edges::all(LP::Px(1e7));
+                    s.min_width = LPA::Px(1e7);
+                    s.max_height = LPA::Px(1e7);
+                }),
+            );
+        }
+        let col = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.flex_direction = FlexDirection::ColumnReverse;
+                s.height = LPA::Px(1e7);
+                s.align_items = AlignItems::Center;
+            }),
+        );
+        for _ in 0..4 {
+            d.el(
+                col,
+                "div",
+                it(|s| {
+                    s.flex_grow = f32::MAX;
+                    s.height = LPA::Px(1e7);
+                    s.margin.top = LPA::Auto;
+                    s.margin.left = LPA::Auto;
+                }),
+            );
+        }
+        let t = d.layout();
+        assert_finite_box(t.root.as_ref().unwrap());
+        assert!(t.document_height.is_finite());
+    }
+
+    #[test]
+    fn many_items_with_forced_heights_stay_bounded() {
+        // More re-layouts than MAX_FLEX_RELAYOUTS: the rest keep their first layout with the
+        // final height set; every item still ends at its final size and place.
+        let n = crate::flex::MAX_FLEX_RELAYOUTS + 300;
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(n as f32 * 10.0);
+            }),
+        );
+        let items: Vec<NodeId> = (0..n)
+            .map(|_| {
+                let i = d.el(c, "div", it(|s| s.flex_grow = 1.0));
+                d.el(i, "div", block());
+                i
+            })
+            .collect();
+        let t = d.layout();
+        for (k, &i) in items.iter().enumerate() {
+            let r = bb(&t, i);
+            assert!(approx(r.height, 10.0), "item {k}: {r:?}");
+            assert!(approx(r.y, k as f32 * 10.0), "item {k}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn deeply_nested_flex_containers_are_bounded() {
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut d = Doc::new();
+                let (_, body) = d.html_body();
+                let mut parent = body;
+                for k in 0..10_000 {
+                    parent = d.el(
+                        parent,
+                        "div",
+                        fx(|s| {
+                            s.flex_grow = 1.0;
+                            if k % 2 == 0 {
+                                s.flex_direction = FlexDirection::Column;
+                            }
+                        }),
+                    );
+                    d.text(parent, "ab");
+                }
+                let start = std::time::Instant::now();
+                let t = d.layout();
+                assert_finite_box(t.root.as_ref().unwrap());
+                start.elapsed()
+            })
+            .expect("spawn");
+        let elapsed = handle.join().expect("no stack overflow");
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn nested_stretching_layouts_are_bounded() {
+        // A chain of flex containers whose items stretch re-lays out the subtree at every
+        // level; the global budget keeps this from going exponential.
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut d = Doc::new();
+                let (_, body) = d.html_body();
+                let mut parent = body;
+                for _ in 0..60 {
+                    parent = d.el(
+                        parent,
+                        "div",
+                        fx(|s| {
+                            s.min_height = LPA::Px(100.0);
+                        }),
+                    );
+                    d.el(parent, "div", item(10.0, 5.0));
+                }
+                let start = std::time::Instant::now();
+                let t = d.layout();
+                assert_finite_box(t.root.as_ref().unwrap());
+                start.elapsed()
+            })
+            .expect("spawn");
+        let elapsed = handle.join().expect("no stack overflow");
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "took {elapsed:?}"
+        );
+    }
+
+    /// `Option::tap`-style helper so test styles can be built inline.
+    trait Tap: Sized {
+        fn tap(self, f: impl FnOnce(&mut Self)) -> Self;
+    }
+    impl Tap for ComputedStyle {
+        fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
+            f(&mut self);
+            self
+        }
+    }
+}

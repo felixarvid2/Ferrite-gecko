@@ -185,12 +185,69 @@ pub enum Display {
     Block,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
-    /// context. `inline-flex`, `inline-grid` and `inline-table` are not
-    /// supported and still compute to `Inline`.
+    /// context. `inline-grid` and `inline-table` are not supported and still
+    /// compute to `Inline`.
     InlineBlock,
+    /// A block-level flex container (CSS Flexbox 1, single line; see `flex-wrap`).
+    Flex,
+    /// An atomic inline-level flex container (laid out like `inline-block`).
+    InlineFlex,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
+}
+
+/// `flex-direction` (CSS Flexbox 1 §5.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FlexDirection {
+    #[default]
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+/// `justify-content` (the CSS Box Alignment 3 values that apply to flex containers). `normal`
+/// computes to `FlexStart`; `left`, `right`, `stretch` and the `safe` / `unsafe` keywords are
+/// not supported (invalid). `Start` / `End` are the start and end of the main axis in the
+/// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum JustifyContent {
+    #[default]
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Start,
+    End,
+}
+
+/// `align-items` / `align-self` (CSS Flexbox 1 §8.3; `normal` computes to `Stretch`).
+/// `first baseline` is accepted as `baseline`; `last baseline`, `self-start` and `self-end`
+/// are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum AlignItems {
+    #[default]
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    Baseline,
+    Start,
+    End,
+}
+
+/// The computed `flex-basis` (CSS Flexbox 1 §7.2.3). `min-content`, `max-content`,
+/// `fit-content` and `stretch` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum FlexBasis {
+    /// Use the item's `width` / `height`, else its content size.
+    #[default]
+    Auto,
+    Content,
+    Size(LengthPercentage),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -552,6 +609,20 @@ pub struct ComputedStyle {
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
     pub overflow: Overflow,
+    /// `flex-direction` (not inherited; only used by flex containers). There is no `flex-wrap`
+    /// property yet: flex containers are always single-line (`flex-flow` accepts `nowrap` only).
+    pub flex_direction: FlexDirection,
+    /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
+    pub flex_grow: f32,
+    /// `flex-shrink`, a finite number >= 0 (initial 1).
+    pub flex_shrink: f32,
+    pub flex_basis: FlexBasis,
+    /// `justify-content` (flex containers).
+    pub justify_content: JustifyContent,
+    /// `align-items` (flex containers).
+    pub align_items: AlignItems,
+    /// `align-self`; `None` is `auto` (use the container's `align-items`).
+    pub align_self: Option<AlignItems>,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -619,6 +690,13 @@ impl Default for ComputedStyle {
             position: Position::Static,
             inset: Edges::all(LengthPercentageAuto::Auto),
             overflow: Overflow::Visible,
+            flex_direction: FlexDirection::Row,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: FlexBasis::Auto,
+            justify_content: JustifyContent::FlexStart,
+            align_items: AlignItems::Stretch,
+            align_self: None,
         }
     }
 }

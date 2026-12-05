@@ -176,9 +176,15 @@ mod tests {
     fn declarations() {
         assert!(t("(color: red)"));
         assert!(t(" ( color : red ) "));
-        assert!(f("(display: flex)"));
+        assert!(t("(display: flex)"));
         assert!(f("(display: grid)"));
-        assert!(f("(display: inline-flex)"));
+        assert!(t("(display: inline-flex)"));
+        assert!(t("(flex-direction: column)"));
+        assert!(t("(flex: 1 1 0%)"));
+        // `flex-wrap` does not exist yet (only `flex-flow: <direction> nowrap` is accepted).
+        assert!(f("(flex-wrap: nowrap)"));
+        assert!(f("(flex-wrap: wrap)"));
+        assert!(f("(justify-content: left)"));
         assert!(f("(display: table-cell)"));
         assert!(f("(position: absolute)"));
         assert!(f("(position: sticky !important)"));

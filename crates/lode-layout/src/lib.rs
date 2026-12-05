@@ -7,8 +7,9 @@
 //! styled DOM, [`whitespace`] processes white space per inline formatting
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
-//! atomic inline items: [`intrinsic`] computes their min-/max-content widths
-//! for shrink-to-fit, [`block`] lays out their contents as a block formatting
+//! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
+//! (single line, CSS Flexbox 1 §9); [`intrinsic`] computes the min-/max-content widths
+//! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
 //!
@@ -31,8 +32,8 @@
 //! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-flex` /
-//! `inline-grid` / `inline-table` (they compute to `inline`), tables,
+//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-grid` /
+//! `inline-table` (they compute to `inline`), flex wrapping, `order` and `gap`, tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
@@ -42,6 +43,7 @@
 
 mod block;
 mod box_gen;
+mod flex;
 mod inline;
 mod intrinsic;
 mod list;
@@ -290,7 +292,11 @@ pub(crate) fn layout_with<T: TextSystem>(
             width: viewport.width,
             height: Some(viewport.height),
         };
-        let engine = BlockLayout { doc, text };
+        let engine = BlockLayout {
+            doc,
+            text,
+            flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
+        };
         let mut laid_out = engine
             .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root)
             .layout;

@@ -102,8 +102,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: flex`, `grid` and `table` compute as `block`; `inline-block` is an atomic inline (see
-    Layout); `inline-flex`, `inline-grid` and `inline-table` compute as `inline`.
+  - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
+    inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
+  - `flex-direction`, `flex-flow` (with `nowrap` only), `flex-grow`, `flex-shrink`, `flex-basis`
+    (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
+    `align-self` are computed (see Layout, Flexbox); `flex-wrap`, `order` and `gap` do not exist
+    yet (invalid).
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -154,7 +158,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
@@ -221,7 +225,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
-  fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
+  fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+- Flexbox, single line (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+  `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
+  shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
+  `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
+  `flex-start`, `flex-end`, `center`, `baseline`, `start`, `end`); auto margins; `min-*` /
+  `max-*` clamping with the freeze loop; the automatic minimum size of items (`min-width: auto`);
+  anonymous items for text; items are blockified. Limits: no `flex-wrap`, `order`, `gap`,
+  `align-content` (all invalid or absent); baseline alignment in rows only (a column falls back
+  to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
+  grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
+  pass (then only the box's content height is set, so descendants with percentage heights do not
+  see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
+  when the free space is negative; `justify-content: left | right | stretch` and
+  `align-items: self-start | self-end | last baseline` are invalid.
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
   than `baseline`.

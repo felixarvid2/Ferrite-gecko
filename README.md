@@ -98,7 +98,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
   `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no
-  tables and no replaced elements (images). `list-style-image` is not supported.
+  tables, no grid and no replaced elements (images). Flexbox is single-line only (no `flex-wrap`,
+  `order` or `gap`). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
