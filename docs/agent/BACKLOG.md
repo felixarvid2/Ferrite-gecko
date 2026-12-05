@@ -168,10 +168,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (baseline plus one per `top`/`bottom` box) in `inline.rs`; nested elements add offsets; sub/super
   are 0.2em/0.34em of the parent font, `middle` uses 0.25em; inline-blocks with `overflow` other
   than `visible` now sit on their bottom margin edge; no tables, no new caps.
-- [ ] (claimed: claude) `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
+- [x] `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
-  (no scrolling exists yet); document this.
+  (no scrolling exists yet); document this. Done: `Position::Absolute | Fixed` (blockified display,
+  §9.7); out-of-flow boxes are kept apart from flow in box generation and laid out by the nearest
+  positioned ancestor (or `inline-block`) once its padding box is known, all auto combinations of
+  offsets/size/margins, shrink-to-fit width, static position (below the preceding in-flow siblings
+  or inline lines), min/max sizes; appended to the containing block's `children` (paint after its
+  in-flow content, clipped by its `overflow` and its ancestors' only, §11.1.1). `fixed` is
+  absolute against the initial containing block and scrolls with the page; at most 10 000
+  out-of-flow boxes per document; `sticky` unchanged. `@supports (position: absolute | fixed)` is
+  true now.
 - [x] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates. Done: `z-index: auto | <integer>`
   (i32, out-of-range clamps, fractions invalid); `build_display_list` paints each context as own

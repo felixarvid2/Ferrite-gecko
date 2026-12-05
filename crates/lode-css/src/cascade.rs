@@ -570,6 +570,12 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
+    // CSS 2.1 §9.7: an out-of-flow box is blockified.
+    if matches!(s.position, Position::Absolute | Position::Fixed)
+        && matches!(s.display, Display::Inline | Display::InlineBlock)
+    {
+        s.display = Display::Block;
+    }
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,
         Act::Initial => None,

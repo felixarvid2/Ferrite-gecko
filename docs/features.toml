@@ -147,7 +147,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, absolute) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, sticky) are false"
 
 [[category.feature]]
 name = "`@font-face`, `@property`, `@layer`, `@container`"
@@ -201,14 +201,19 @@ note = "Block-level boxes only; relatively positioned inline elements and `inlin
 demo = "effects"
 
 [[category.feature]]
-name = "`position: absolute`, `fixed`, `sticky`"
+name = "`position: absolute`, `fixed`"
+status = "partial"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow; `fixed` scrolls with the page; no z-index; an inline element is not a containing block"
+
+[[category.feature]]
+name = "`position: sticky`"
 status = "planned"
-note = "They compute to `static` for now"
+note = "Computes to `static`"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (`position: relative` today; keyed off `position != static`) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order. Not supported: z-index on flex/grid items, other stacking-context triggers (transform, filter, ...), paint order of floats (none exist), overflow clips of an ancestor above an absolute box's containing block"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order. Not supported: z-index on flex/grid items, other stacking-context triggers (transform, filter, ...), paint order of floats (none exist)"
 
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"

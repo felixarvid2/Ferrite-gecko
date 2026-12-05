@@ -167,7 +167,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: flex | grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
@@ -246,14 +246,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats, `absolute`/`fixed`/`sticky` positioning.
+- Not supported: floats, `sticky` positioning.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
+  layout without affecting siblings. Deviations: `sticky` computes to `static`
   (**Planned**); only block-level boxes are offset (a relatively
   positioned inline element or `inline-block` is not offset itself; it moves with a relatively
   positioned block ancestor).
+- `position: absolute` and `fixed`: **Implemented** (part 1). Out-of-flow boxes (display blockified)
+  leave normal flow and are laid out against the padding box of the nearest positioned ancestor
+  (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
+  and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
+  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
+  position is the block position after the preceding in-flow siblings (below the lines for inline
+  content), not the inline position; `fixed` is absolute against the initial containing block and
+  scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
+  a containing block for its out-of-flow descendants; a positioned inline element is not a
+  containing block (only block-level boxes are); the box is appended to its containing block's
+  children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
+  box's `overflow` and its ancestors' (§11.1.1); out-of-flow boxes do not extend the scrollable
+  document height; at most 10 000 per document.
 - `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
   inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
   Appendix E inside each stacking context: own background and border, negative layers (lowest

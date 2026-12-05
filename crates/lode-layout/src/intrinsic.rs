@@ -89,6 +89,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         outer(&a.node.style, || self.atomic_content(a))
     }
 
+    /// Min-/max-content widths of the content box of an out-of-flow box (shrink-to-fit, CSS 2.1
+    /// §10.3.7). Measured once per box, as it is laid out once.
+    pub fn box_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        self.content_intrinsic(b)
+    }
+
     /// Min-/max-content widths of the content box of `b`.
     #[inline(never)]
     fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {

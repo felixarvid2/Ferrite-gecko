@@ -1239,7 +1239,7 @@ const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
             "table-caption",
         ],
     ),
-    ("position", &["absolute", "fixed", "sticky"]),
+    ("position", &["sticky"]),
 ];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
@@ -1641,8 +1641,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
-                "static" | "absolute" | "fixed" | "sticky" => Position::Static,
+                "static" | "sticky" => Position::Static,
                 "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));

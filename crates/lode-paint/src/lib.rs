@@ -13,7 +13,9 @@
 //! outside the open clips.
 //!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
-//! no z-index stacking (a deviation from CSS 2.1 Appendix E).
+//! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
+//! `fixed`) are children of their containing block in the layout tree, so they paint after that
+//! block's own content and in-flow children.
 
 mod gradient;
 

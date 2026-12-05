@@ -2159,14 +2159,33 @@ fn position_relative_and_offsets_parse() {
 }
 
 #[test]
-fn out_of_flow_positions_compute_to_static_without_diagnostics() {
-    for v in ["absolute", "fixed", "sticky", "static"] {
+fn sticky_and_static_compute_to_static_without_diagnostics() {
+    for v in ["sticky", "static"] {
         let css = format!("div {{ position: relative }} div {{ position: {v} }}");
         let sheet = author(&css);
         assert!(sheet.diagnostics().is_empty(), "{v}");
         assert_eq!(one_div_style(&css).position, Position::Static, "{v}");
     }
     assert!(!author("div { position: bogus }").diagnostics().is_empty());
+}
+
+#[test]
+fn absolute_and_fixed_compute_and_blockify() {
+    for (v, want) in [("absolute", Position::Absolute), ("fixed", Position::Fixed)] {
+        let css = format!("div {{ position: relative }} div {{ position: {v} }}");
+        assert!(author(&css).diagnostics().is_empty(), "{v}");
+        assert_eq!(one_div_style(&css).position, want, "{v}");
+        // CSS 2.1 §9.7: inline and inline-block compute to block.
+        for d in ["inline", "inline-block", "block", "list-item"] {
+            let css = format!("div {{ position: {v}; display: {d} }}");
+            let got = one_div_style(&css).display;
+            let want_d = match d {
+                "list-item" => Display::ListItem,
+                _ => Display::Block,
+            };
+            assert_eq!(got, want_d, "{v} {d}");
+        }
+    }
 }
 
 #[test]
@@ -2777,7 +2796,9 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("not (display: grid)"));
     assert!(!red("(display: flex)"));
     assert!(!red("(display: grid)"));
-    assert!(!red("(position: absolute)"));
+    assert!(red("(position: absolute)"));
+    assert!(red("(position: fixed)"));
+    assert!(!red("(position: sticky)"));
     assert!(red("(--custom: whatever)"));
     assert!(red("not (display: masonry)"));
     assert!(red("(color: green) and (margin: 1px 2px)"));
