@@ -318,9 +318,14 @@ fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:hover { color: red }",
         "p::before { color: red }",
-        "p + p { color: red }",
-        "p ~ p { color: red }",
-        "a:not(.x) { color: red }",
+        "p + { color: red }",
+        "p ~ { color: red }",
+        "+ p { color: red }",
+        "a:not(p q) { color: red }",
+        "a:not() { color: red }",
+        "li:nth-child(2 of .x) { color: red }",
+        "li:nth-child(2n+) { color: red }",
+        "a:has(b) { color: red }",
         "p, { color: red }",
         "> p { color: red }",
         "p > { color: red }",
@@ -612,11 +617,8 @@ fn units() {
     let s = one("width: 2.54cm; height: 101.6q");
     assert_eq!(s.width, px(96.0));
     assert_eq!(s.height, px(96.0));
-    // Unsupported: invalid declaration, so the initial value remains.
+    // Invalid: the declaration is dropped, so the initial value remains.
     for bad in [
-        "width: 10vw",
-        "width: calc(1px + 2px)",
-        "width: 5ex",
         "width: 5",
         "padding-top: -1px",
         "border-width: -2px",
@@ -1320,4 +1322,208 @@ fn font_shorthand_invalid_forms_are_dropped() {
     // a dropped declaration leaves earlier values alone
     let s = font_of("font-weight: bold; font: caption");
     assert_eq!(s.font_weight, 700);
+}
+
+// ---------- min/max sizes and box-sizing ----------
+
+#[test]
+fn min_max_and_box_sizing_parse_and_do_not_inherit() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("id", "o")]);
+    let inner = el(&mut d, outer, "div", &[("id", "i")]);
+    let forced = el(&mut d, outer, "div", &[("id", "f")]);
+    let st = only(
+        &d,
+        "#o { min-width: 10px; max-width: 50%; min-height: 2em; max-height: none; box-sizing: border-box } \
+         #f { min-width: inherit; box-sizing: inherit; max-width: auto; min-height: -1px }",
+    );
+    let o = st.get(outer).unwrap();
+    assert_eq!(o.min_width, px(10.0));
+    assert_eq!(o.max_width, LengthPercentageAuto::Percent(50.0));
+    assert_eq!(o.min_height, px(32.0));
+    assert_eq!(o.max_height, LengthPercentageAuto::Auto);
+    assert_eq!(o.box_sizing, BoxSizing::BorderBox);
+    // Not inherited by default.
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.min_width, LengthPercentageAuto::Auto);
+    assert_eq!(i.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(i.box_sizing, BoxSizing::ContentBox);
+    // Explicit inherit works; invalid declarations (`max-width: auto`, negative) are dropped.
+    let f = st.get(forced).unwrap();
+    assert_eq!(f.min_width, px(10.0));
+    assert_eq!(f.box_sizing, BoxSizing::BorderBox);
+    assert_eq!(f.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(f.min_height, LengthPercentageAuto::Auto);
+}
+
+// ---------- sibling combinators, structural and logical pseudo-classes ----------
+
+/// body > ul > li * n with text between; returns (doc, the li elements).
+fn list(n: usize) -> (Document, Vec<NodeId>) {
+    let (mut d, _, _, body) = skeleton("");
+    let ul = el(&mut d, body, "ul", &[]);
+    let lis = (0..n)
+        .map(|i| {
+            d.append_text(ul, " ");
+            el(
+                &mut d,
+                ul,
+                "li",
+                &[("class", if i % 3 == 0 { "t" } else { "" })],
+            )
+        })
+        .collect();
+    (d, lis)
+}
+
+#[test]
+fn sibling_combinators_in_the_cascade() {
+    let (d, lis) = list(6);
+    let st = only(
+        &d,
+        "li + li { width: 1px } .t ~ li { height: 2px } .t + .t { margin-top: 9px } \
+         li + li + li + li + li + li { margin-left: 5px } \
+         li + li + li + li + li { margin-right: 6px }",
+    );
+    let w = |i: usize| st.get(lis[i]).unwrap().width;
+    assert_eq!(w(0), LengthPercentageAuto::Auto);
+    assert!((1..6).all(|i| w(i) == px(1.0)));
+    assert_eq!(st.get(lis[0]).unwrap().height, LengthPercentageAuto::Auto);
+    assert!((1..6).all(|i| st.get(lis[i]).unwrap().height == px(2.0)));
+    assert!((0..6).all(|i| st.get(lis[i]).unwrap().margin.top == px(0.0)));
+    // A chain of n `li` needs n elements up to and including the subject.
+    assert_eq!(st.get(lis[5]).unwrap().margin.left, px(5.0));
+    assert_eq!(st.get(lis[4]).unwrap().margin.left, px(0.0));
+    assert_eq!(st.get(lis[4]).unwrap().margin.right, px(6.0));
+    assert_eq!(st.get(lis[5]).unwrap().margin.right, px(6.0));
+    assert_eq!(st.get(lis[3]).unwrap().margin.right, px(0.0));
+}
+
+#[test]
+fn structural_pseudo_classes_in_the_cascade() {
+    let (d, lis) = list(7);
+    let st = only(
+        &d,
+        "li:nth-child(odd) { width: 1px } li:nth-child(3n+2) { height: 2px } \
+         li:nth-last-child(-n+2) { margin-top: 3px } li:first-child { margin-left: 4px } \
+         li:last-child { margin-right: 5px } li:only-child { padding-top: 9px } \
+         li:nth-of-type(2) { padding-left: 6px } li:last-of-type { padding-right: 7px }",
+    );
+    for (i, &n) in lis.iter().enumerate() {
+        let s = st.get(n).unwrap();
+        let pos = i + 1;
+        assert_eq!(s.width == px(1.0), pos % 2 == 1, "{pos}");
+        assert_eq!(s.height == px(2.0), pos % 3 == 2, "{pos}");
+        assert_eq!(s.margin.top == px(3.0), pos >= 6, "{pos}");
+        assert_eq!(s.margin.left == px(4.0), pos == 1);
+        assert_eq!(s.margin.right == px(5.0), pos == 7);
+        assert_eq!(s.padding.top, LengthPercentage::Px(0.0));
+        assert_eq!(s.padding.left == LengthPercentage::Px(6.0), pos == 2);
+        assert_eq!(s.padding.right == LengthPercentage::Px(7.0), pos == 7);
+    }
+}
+
+#[test]
+fn logical_pseudo_classes_and_specificity_in_the_cascade() {
+    let (d, lis) = list(3);
+    // lis[0] has class t. `:where` contributes nothing, so the plain `li.t` rule wins even
+    // though it comes first; `:is(.t, #x)` counts as an id, `:not(.t)` as a class.
+    let st = only(
+        &d,
+        "li.t { color: #010101 } :where(li, ul, #zzz).t { color: #020202 } \
+         li { width: 1px } li:not(.t) { width: 2px } li:is(.t, #x) { width: 3px } \
+         :is(li, p):not(:first-child) { height: 4px } li:where(:last-child) { height: 5px } \
+         li:not(.t):not(:last-child) { margin-top: 6px }",
+    );
+    let c = |i: usize| st.get(lis[i]).unwrap();
+    assert_eq!(c(0).color, Color::rgb(1, 1, 1));
+    assert_eq!(c(0).width, px(3.0));
+    assert_eq!(c(1).width, px(2.0));
+    assert_eq!(c(2).width, px(2.0));
+    assert_eq!(c(0).height, LengthPercentageAuto::Auto);
+    // `li:where(:last-child)` (0,0,1) loses to `:is(li, p):not(:first-child)` (0,1,1).
+    assert_eq!(c(2).height, px(4.0));
+    assert_eq!(c(1).margin.top, px(6.0));
+    assert_eq!(c(2).margin.top, px(0.0));
+}
+
+#[test]
+fn invalid_new_selector_syntax_drops_the_rule_with_a_diagnostic() {
+    let deep = format!("{}a{} {{ color: red }}", ":not(".repeat(9), ")".repeat(9));
+    let s = author(&deep);
+    assert_eq!(s.rule_count(), 0);
+    assert!(
+        s.diagnostics().iter().any(|m| m.contains("nested deeper")),
+        "{:?}",
+        s.diagnostics()
+    );
+    let ok = format!("{}a{} {{ color: red }}", ":not(".repeat(8), ")".repeat(8));
+    assert_eq!(author(&ok).rule_count(), 1);
+    // A bad selector in a list drops the entire rule.
+    let s = author("li:nth-child(2n+1), p:nth-child(bogus) { color: red }");
+    assert_eq!(s.rule_count(), 0);
+    assert_eq!(s.diagnostics().len(), 1);
+}
+
+#[test]
+fn adversarial_selectors_and_wide_trees_stay_bounded() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+
+    // Parsing: very deep :not nesting, huge an+b numbers, long sibling chains, big lists.
+    let deep = ":not(".repeat(100_000) + &")".repeat(100_000);
+    let big = "9".repeat(5_000);
+    let mut css = String::new();
+    css.push_str(&format!("{deep} {{ color: red }}\n"));
+    css.push_str(&format!("li:nth-child({big}n+{big}) {{ color: red }}\n"));
+    css.push_str(&format!(
+        "li:nth-last-of-type(-{big}n-{big}) {{ color: red }}\n"
+    ));
+    css.push_str(&format!("li:nth-child(n-{big}) {{ width: 1px }}\n"));
+    css.push_str(&format!(
+        "{} {{ color: red }}\n",
+        vec!["li"; 5_000].join(" + ")
+    ));
+    css.push_str(&format!(
+        ":is({}) {{ color: red }}\n",
+        vec!["li"; 100_000].join(",")
+    ));
+    css.push_str(&format!(
+        "{} {{ color: red }}\n",
+        ":first-child".repeat(100_000)
+    ));
+    let sheet = author(&css);
+    // Valid: the three huge an+b rules and the `:first-child` pile-up (a plain compound);
+    // the deep nesting, the 5000-link chain and the 100 000-argument list are dropped.
+    assert_eq!(sheet.rule_count(), 4, "{:?}", sheet.diagnostics());
+
+    // Matching: 10 000 siblings and chains of `~` and `+` that mostly cannot match.
+    let (d, lis) = list(10_000);
+    let rules = [
+        "li ~ li ~ li ~ li ~ li ~ li ~ li ~ li ~ li ~ li ~ b { color: red }",
+        "i ~ i ~ i ~ li { color: red }",
+        "li ~ li ~ li ~ li ~ i { color: red }",
+        ".nope ~ li { height: 1px }",
+        "li:not(.t) ~ li:not(.t) ~ li:not(.t) ~ .nope { height: 1px }",
+        "li + li + li + li + li + li + li + li + li + li + b { color: red }",
+        "ul li:nth-child(2n+1) ~ li:nth-last-child(3n+1) + li { margin-top: 1px }",
+    ]
+    .join("\n");
+    let st = only(&d, &rules);
+    // None of the rules but the last can match anything.
+    for &n in &lis {
+        let s = st.get(n).unwrap();
+        assert_eq!(s.color, Color::BLACK);
+        assert_eq!(s.height, LengthPercentageAuto::Auto);
+    }
+    assert!(
+        lis.iter()
+            .any(|&n| st.get(n).unwrap().margin.top == px(1.0))
+    );
+
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(60),
+        "adversarial selectors took {elapsed:?}"
+    );
 }

@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod calc;
 mod cascade;
 mod media;
 mod parser;
@@ -15,7 +16,6 @@ mod tokenizer;
 mod ua;
 mod values;
 
-pub use media::Viewport;
 pub use properties::Declaration;
 
 use std::sync::OnceLock;
@@ -79,18 +79,66 @@ impl<T: Copy> Edges<T> {
 }
 
 /// A computed length that may still be a percentage (resolved against the
-/// containing block during layout). `em`, `rem` etc. are already resolved to px.
+/// containing block during layout). `em`, `rem`, `vw` etc. are already resolved to px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
+    /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages.
+    Calc(Calc),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
     Percent(f32),
+    /// See [`LengthPercentage::Calc`].
+    Calc(Calc),
     Auto,
+}
+
+/// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Linear {
+    pub px: f32,
+    /// In percent: `50.0` is 50%.
+    pub percent: f32,
+}
+
+impl Linear {
+    fn at(&self, base: f32) -> f32 {
+        self.px + self.percent / 100.0 * base
+    }
+}
+
+/// A computed `calc()` that depends on the percentage basis, which is only known at layout
+/// time: `max(lo..., min(value, hi...))` where `value`, `lo` and `hi` are [`Linear`]. Plain
+/// sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is `value: a,
+/// lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style computation only
+/// produces this when a percentage is involved (otherwise the result is a plain `Px`).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Calc {
+    pub value: Linear,
+    pub lo: [Option<Linear>; 2],
+    pub hi: [Option<Linear>; 2],
+}
+
+impl Calc {
+    /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
+    pub fn resolve(&self, base: f32) -> f32 {
+        let mut v = self.value.at(base);
+        for h in self.hi.iter().flatten() {
+            v = v.min(h.at(base));
+        }
+        for l in self.lo.iter().flatten() {
+            v = v.max(l.at(base));
+        }
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -137,11 +185,56 @@ pub enum TextAlign {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
     Pre,
     Nowrap,
 }
+
+/// The lines of a `text-decoration-line` value (any combination; none set is `none`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct TextDecorationLine {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl TextDecorationLine {
+    pub const NONE: TextDecorationLine = TextDecorationLine {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+    fn union(self, o: TextDecorationLine) -> TextDecorationLine {
+        TextDecorationLine {
+            underline: self.underline || o.underline,
+            overline: self.overline || o.overline,
+            line_through: self.line_through || o.line_through,
+        }
+    }
+}
+
+/// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
+/// the element that set it).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextDecoration {
+    pub line: TextDecorationLine,
+    pub color: Color,
+}
+
+/// At most this many distinct decorations (distinct colours) are kept in
+/// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
+/// nested decorated markup. Decorations of equal colour are merged and never count twice.
+pub const MAX_TEXT_DECORATIONS: usize = 8;
 
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
@@ -169,6 +262,42 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_width: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_width: LengthPercentageAuto,
+    /// `auto` means 0 (no minimum).
+    pub min_height: LengthPercentageAuto,
+    /// `auto` means `none` (no maximum).
+    pub max_height: LengthPercentageAuto,
+    pub box_sizing: BoxSizing,
+    /// `text-decoration-line` of this element itself (not inherited).
+    pub text_decoration_line: TextDecorationLine,
+    /// `text-decoration-color` with `currentcolor` resolved (not inherited).
+    pub text_decoration_color: Color,
+    /// The decorations in effect for this element's text: those of its ancestors (CSS Text
+    /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
+    /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
+    pub text_decorations: Vec<TextDecoration>,
+    /// `0.0..=1.0` (not inherited).
+    pub opacity: f32,
+}
+
+/// `parent`'s decorations plus `own`, merged by colour and capped.
+pub(crate) fn accumulate_decorations(
+    parent: &[TextDecoration],
+    own: TextDecoration,
+) -> Vec<TextDecoration> {
+    let mut v = parent.to_vec();
+    if own.line.is_none() {
+        return v;
+    }
+    if let Some(d) = v.iter_mut().find(|d| d.color == own.color) {
+        d.line = d.line.union(own.line);
+    } else if v.len() < MAX_TEXT_DECORATIONS {
+        v.push(own);
+    }
+    v
 }
 
 impl Default for ComputedStyle {
@@ -191,6 +320,15 @@ impl Default for ComputedStyle {
             border_color: Edges::all(Color::BLACK),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
+            min_width: LengthPercentageAuto::Auto,
+            max_width: LengthPercentageAuto::Auto,
+            min_height: LengthPercentageAuto::Auto,
+            max_height: LengthPercentageAuto::Auto,
+            box_sizing: BoxSizing::ContentBox,
+            text_decoration_line: TextDecorationLine::NONE,
+            text_decoration_color: Color::BLACK,
+            text_decorations: Vec::new(),
+            opacity: 1.0,
         }
     }
 }
@@ -208,6 +346,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_decorations: parent.text_decorations.clone(),
             ..ComputedStyle::default()
         }
     }
@@ -348,18 +487,37 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// inheritance for every element in the tree. `sheets` normally is
 /// `[user_agent_stylesheet(), author sheets...]`.
 ///
-/// Media queries are evaluated against the default [`Viewport`] (800 x 600 CSS px); use
-/// [`compute_styles_with_viewport`] to choose it.
+/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) and `@media` queries are evaluated against
+/// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
+/// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     cascade::run(doc, sheets, Viewport::default())
 }
 
-/// Like [`compute_styles`], with `@media` rules evaluated against `viewport`. Call it again
-/// when the viewport changes.
+/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
+/// evaluate against.
 pub fn compute_styles_with_viewport(
     doc: &Document,
     sheets: &[&Stylesheet],
     viewport: Viewport,
 ) -> StyledDocument {
     cascade::run(doc, sheets, viewport)
+}
+
+/// The size in CSS px that viewport units resolve against. Non-finite or negative components
+/// count as 0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for Viewport {
+    /// 800 x 600, the default size of a Lodestone view.
+    fn default() -> Self {
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+        }
+    }
 }

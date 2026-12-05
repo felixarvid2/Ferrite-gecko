@@ -807,3 +807,149 @@ fn resize_re_evaluates_media_queries() {
     });
     assert_eq!(pixel(&v.render(), 650, 250), [0, 0, 255, 255]);
 }
+
+#[test]
+fn resize_recomputes_viewport_units() {
+    let e = engine();
+    let mut v = view_with(&e, 800, 600, 1.0);
+    v.load_html(
+        "<style>body { margin: 0 } div { height: 150vh }</style><div></div>",
+        u("https://example.test/"),
+    );
+    assert_eq!(v.document_height(), 900.0);
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 1.0,
+    });
+    assert_eq!(v.document_height(), 600.0);
+    // Device pixels / scale factor give the CSS viewport.
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 2.0,
+    });
+    assert_eq!(v.document_height(), 300.0);
+}
+
+// ---- text decoration and opacity ----
+
+fn render_html(html: &str) -> lodestone::Frame {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(html, u("https://example.test/"));
+    v.render()
+}
+
+/// Rows in which at least 90% of the pixels of `x0..x1` are not white.
+fn solid_rows(f: &lodestone::Frame, x0: u32, x1: u32) -> Vec<u32> {
+    (0..f.height)
+        .filter(|&y| {
+            let dark = (x0..x1)
+                .filter(|&x| pixel(f, x, y) != [255, 255, 255, 255])
+                .count() as u32;
+            dark * 10 >= (x1 - x0) * 9
+        })
+        .collect()
+}
+
+const P40: &str = "<body style=\"margin:0\"><p style=\"margin:0;font-size:40px\">";
+
+#[test]
+fn underline_is_painted_below_the_text() {
+    let plain = render_html(&format!("{P40}HHHH</p>"));
+    assert!(solid_rows(&plain, 2, 100).is_empty());
+    let under = render_html(
+        "<body style=\"margin:0\"><p style=\"margin:0;font-size:40px;\
+         text-decoration:underline red\">HHHH</p>",
+    );
+    let rows = solid_rows(&under, 2, 100);
+    assert!((1..=4).contains(&rows.len()), "{rows:?}");
+    // Contiguous, red, and below the glyphs' baseline (text is ~30 px tall at 40px).
+    assert!(rows.windows(2).all(|w| w[1] == w[0] + 1), "{rows:?}");
+    assert_eq!(pixel(&under, 50, rows[0]), [255, 0, 0, 255]);
+    assert!(rows[0] >= 30, "{rows:?}");
+    // The line spans the text width and stops at its end.
+    assert_eq!(pixel(&under, 3, rows[0]), [255, 0, 0, 255]);
+    assert_eq!(pixel(&under, 300, rows[0]), [255, 255, 255, 255]);
+}
+
+#[test]
+fn line_through_is_above_the_underline_and_links_underline_by_default() {
+    let del = render_html(&format!("{P40}<del>HHHH</del>"));
+    let ins = render_html(&format!("{P40}<ins>HHHH</ins>"));
+    let strike = solid_rows(&del, 2, 100);
+    let under = solid_rows(&ins, 2, 100);
+    assert!(!strike.is_empty() && !under.is_empty());
+    assert!(strike[0] < under[0], "{strike:?} {under:?}");
+    let link = render_html(&format!("{P40}<a href=\"/x\">HHHH</a>"));
+    let rows = solid_rows(&link, 2, 100);
+    assert_eq!(rows.first(), under.first());
+    assert_eq!(pixel(&link, 50, rows[0]), [0, 0, 238, 255]);
+    let plain_a = render_html(&format!("{P40}<a>HHHH</a>"));
+    assert!(solid_rows(&plain_a, 2, 100).is_empty());
+}
+
+#[test]
+fn a_descendants_none_does_not_remove_an_ancestors_underline() {
+    let f = render_html(
+        "<body style=\"margin:0\"><div style=\"font-size:40px;text-decoration:underline\">\
+         <span style=\"text-decoration:none\">HHHH</span></div>",
+    );
+    assert!(!solid_rows(&f, 2, 100).is_empty());
+}
+
+fn near(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 2)
+}
+
+#[test]
+fn opacity_blends_a_box_and_zero_hides_it_but_keeps_layout() {
+    let page = |style: &str| {
+        render_html(&format!(
+            "<body style=\"margin:0\"><div style=\"width:100px;height:100px;\
+             background:#ff0000;{style}\"></div>\
+             <div style=\"height:50px;background:#0000ff\"></div>"
+        ))
+    };
+    assert_eq!(pixel(&page(""), 50, 50), [255, 0, 0, 255]);
+    let half = pixel(&page("opacity:0.5"), 50, 50);
+    assert!(near(half, [255, 128, 128, 255]), "{half:?}");
+    let pct = pixel(&page("opacity:25%"), 50, 50);
+    assert!(near(pct, [255, 191, 191, 255]), "{pct:?}");
+    assert_eq!(pixel(&page("opacity:7"), 50, 50), [255, 0, 0, 255]);
+    let zero = page("opacity:0");
+    assert_eq!(pixel(&zero, 50, 50), [255, 255, 255, 255]);
+    // Layout is kept: the blue box still starts at y = 100.
+    assert_eq!(pixel(&zero, 50, 99), [255, 255, 255, 255]);
+    assert_eq!(pixel(&zero, 50, 110), [0, 0, 255, 255]);
+}
+
+#[test]
+fn nested_opacity_groups_composite_once() {
+    let f = render_html(
+        "<body style=\"margin:0\"><div style=\"opacity:0.5;width:100px;height:100px;\
+         background:#000000\"><div style=\"opacity:0.5;width:50px;height:50px;\
+         background:#000000\"></div></div>",
+    );
+    // Outer only: 50% black over white. The inner black box over the outer's black stays black
+    // inside the outer group, so the overlap is the same 50% grey (not 75%).
+    let outer = pixel(&f, 80, 80);
+    assert!(near(outer, [128, 128, 128, 255]), "{outer:?}");
+    let inner = pixel(&f, 20, 20);
+    assert!(near(inner, [128, 128, 128, 255]), "{inner:?}");
+    assert_eq!(pixel(&f, 150, 150), [255, 255, 255, 255]);
+}
+
+#[test]
+fn deeply_nested_opacity_page_renders() {
+    let mut html = String::from("<body style=\"margin:0\">");
+    for _ in 0..200 {
+        html.push_str("<div style=\"opacity:0.99\">");
+    }
+    html.push_str("<div style=\"height:50px;background:#000\"></div>");
+    let f = render_html(&html);
+    let p = pixel(&f, 10, 10);
+    assert_eq!(p[3], 255);
+    assert!(p[0] < 255, "{p:?}");
+}

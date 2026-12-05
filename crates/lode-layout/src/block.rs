@@ -10,9 +10,11 @@
 //! The root box's margins never collapse (it establishes a block formatting
 //! context). Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
-//! had a bottom border), and `min-height` / clearance do not exist yet.
+//! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
+//! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
+//! margin inside the box.
 
-use lode_css::{ComputedStyle, LengthPercentage, LengthPercentageAuto};
+use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
@@ -80,6 +82,7 @@ fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
     match v {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
+        LengthPercentage::Calc(c) => non_negative(c.resolve(base)),
     }
 }
 
@@ -89,6 +92,7 @@ fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
+        LengthPercentageAuto::Calc(c) => Some(finite(c.resolve(base))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -97,6 +101,8 @@ fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
+        // Like a percentage, a calc() with one is `auto` when the basis is unknown.
+        LengthPercentageAuto::Calc(c) => base.map(|b| non_negative(c.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -111,17 +117,31 @@ struct Horizontal {
     margin: (f32, f32),
 }
 
-fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
-    let cbw = cb.width;
-    let pl = resolve_lp(style.padding.left, cbw);
-    let pr = resolve_lp(style.padding.right, cbw);
-    let bl = non_negative(style.border_width.left);
-    let br = non_negative(style.border_width.right);
-    let mut ml = resolve_margin(style.margin.left, cbw);
-    let mut mr = resolve_margin(style.margin.right, cbw);
-    let width = resolve_size(style.width, Some(cbw));
-    let edges = pl + pr + bl + br;
+/// A `width`/`height`-like value as a content-box size: `border-box` sizes lose the
+/// padding and border (floored at 0). `None` for `auto`/`none` and for percentages of
+/// an indefinite base.
+fn content_size(
+    v: LengthPercentageAuto,
+    base: Option<f32>,
+    edges: f32,
+    sizing: BoxSizing,
+) -> Option<f32> {
+    let s = resolve_size(v, base)?;
+    Some(match sizing {
+        BoxSizing::ContentBox => s,
+        BoxSizing::BorderBox => non_negative(s - edges),
+    })
+}
 
+/// CSS 2.1 §10.3.3 for a tentative `width` (`None` is `auto`): the used content
+/// width and the resolved left/right margins.
+fn solve_width(
+    cbw: f32,
+    edges: f32,
+    width: Option<f32>,
+    mut ml: Option<f32>,
+    mut mr: Option<f32>,
+) -> (f32, f32, f32) {
     let width = match width {
         Some(w) => {
             let used = w + edges + ml.unwrap_or(0.0) + mr.unwrap_or(0.0);
@@ -158,8 +178,35 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
             }
         }
     };
-    let ml = ml.unwrap_or(0.0);
-    let mr = mr.unwrap_or(0.0);
+    (width, finite(ml.unwrap_or(0.0)), finite(mr.unwrap_or(0.0)))
+}
+
+/// Horizontal box model (CSS 2.1 §10.3.3 with the §10.4 min/max constraints): the
+/// width is computed as if unconstrained; when it exceeds `max-width` the algorithm
+/// runs again with `width: max-width`, and when the result is below `min-width` again
+/// with `width: min-width` (so `min-width` wins over `max-width`).
+fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
+    let cbw = cb.width;
+    let pl = resolve_lp(style.padding.left, cbw);
+    let pr = resolve_lp(style.padding.right, cbw);
+    let bl = non_negative(style.border_width.left);
+    let br = non_negative(style.border_width.right);
+    let ml = resolve_margin(style.margin.left, cbw);
+    let mr = resolve_margin(style.margin.right, cbw);
+    let edges = pl + pr + bl + br;
+    let size = |v| content_size(v, Some(cbw), edges, style.box_sizing);
+
+    let mut solved = solve_width(cbw, edges, size(style.width), ml, mr);
+    if let Some(max) = size(style.max_width)
+        && solved.0 > max
+    {
+        solved = solve_width(cbw, edges, Some(max), ml, mr);
+    }
+    let min = size(style.min_width).unwrap_or(0.0);
+    if solved.0 < min {
+        solved = solve_width(cbw, edges, Some(min), ml, mr);
+    }
+    let (width, ml, mr) = solved;
     Horizontal {
         content_x: finite(cb.x + ml + bl + pl),
         width,
@@ -190,7 +237,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let bb = non_negative(style.border_width.bottom);
         let mt = resolve_margin(style.margin.top, cbw).unwrap_or(0.0);
         let mb = resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0);
-        let specified_height = resolve_size(style.height, cb.height);
+        let vedges = pt + pb + bt + bb;
+        let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
+        // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
+        let min_h = hsize(style.min_height).unwrap_or(0.0);
+        let max_h = hsize(style.max_height);
+        let clamp_h = |h: f32| {
+            let h = max_h.map_or(h, |m| h.min(m));
+            finite(h.max(min_h))
+        };
+        let specified_height = hsize(style.height).map(clamp_h);
 
         let separated_top = is_root || pt > 0.0 || bt > 0.0;
         let separated_bottom = is_root || pb > 0.0 || bb > 0.0;
@@ -251,7 +307,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
 
-        let zero_height = specified_height.is_none_or(|h| h == 0.0);
+        let zero_height = specified_height.is_none_or(|h| h == 0.0) && min_h == 0.0;
         if !has_content && !separated_top && !separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
@@ -286,7 +342,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         let (height, margin_out) = match specified_height {
             Some(hgt) => (hgt, CollapsedMargin::new(mb)),
-            None if !separated_bottom => {
+            None if !separated_bottom && clamp_h(cursor - content_y) == cursor - content_y => {
                 // The last child's bottom margin collapses with ours.
                 (
                     cursor - content_y,
@@ -294,7 +350,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 )
             }
             None => (
-                finite(cursor + pending.resolve() - content_y),
+                clamp_h(finite(cursor + pending.resolve() - content_y)),
                 CollapsedMargin::new(mb),
             ),
         };

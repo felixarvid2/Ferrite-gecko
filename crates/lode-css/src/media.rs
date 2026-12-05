@@ -1,5 +1,5 @@
 //! Media Queries 4 (the subset Lodestone supports): parsing of `@media` preludes and
-//! evaluation against a [`Viewport`].
+//! evaluation against a [`Viewport`](crate::Viewport).
 //!
 //! Supported media types are `all` and `screen` (true) and `print` (false; every other type
 //! name is false too). Supported features: `width`, `height` and `aspect-ratio` (plain,
@@ -13,26 +13,10 @@
 //! bounded: [`MAX_QUERIES_PER_LIST`] queries per list, [`MAX_PRELUDE_TOKENS`] tokens per
 //! prelude and [`MAX_CONDITION_DEPTH`] levels of parentheses.
 
+use crate::Viewport;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
-use crate::values::{Length, parse_length};
-
-/// The area media queries are evaluated against, in CSS pixels.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Viewport {
-    pub width: f32,
-    pub height: f32,
-}
-
-impl Default for Viewport {
-    /// 800 x 600, the size of a default `ViewConfig`.
-    fn default() -> Self {
-        Viewport {
-            width: 800.0,
-            height: 600.0,
-        }
-    }
-}
+use crate::values::{Ctx, Length, parse_length};
 
 /// Queries allowed in one comma-separated list; longer lists drop the whole `@media` rule.
 pub(crate) const MAX_QUERIES_PER_LIST: usize = 64;
@@ -42,7 +26,7 @@ pub(crate) const MAX_PRELUDE_TOKENS: usize = 4096;
 pub(crate) const MAX_CONDITION_DEPTH: usize = 32;
 
 /// The initial font size that `em` and `rem` resolve against in queries.
-const INITIAL_FONT_SIZE: f64 = 16.0;
+const INITIAL_FONT_SIZE: f32 = 16.0;
 const EPS: f64 = 1e-4;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -185,17 +169,8 @@ impl Cmp {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
-enum Unit {
-    Px,
-    Vw,
-    Vh,
-    Vmin,
-    Vmax,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq)]
 enum Operand {
-    Dim(f64, Unit),
+    Dim(Length),
     Ratio(f64, f64),
 }
 
@@ -226,24 +201,17 @@ impl Cond {
     }
 }
 
-fn dim_px(v: f64, u: Unit, vp: Viewport) -> f64 {
-    let (w, h) = (f64::from(vp.width), f64::from(vp.height));
-    match u {
-        Unit::Px => v,
-        Unit::Vw => v * w / 100.0,
-        Unit::Vh => v * h / 100.0,
-        Unit::Vmin => v * w.min(h) / 100.0,
-        Unit::Vmax => v * w.max(h) / 100.0,
-    }
-}
-
 fn eval_compare(f: Feature, op: Cmp, o: Operand, vp: Viewport) -> Tri {
     match (f, o) {
-        (Feature::Width, Operand::Dim(v, u)) => {
-            Tri::of(op.holds(f64::from(vp.width), dim_px(v, u, vp)))
-        }
-        (Feature::Height, Operand::Dim(v, u)) => {
-            Tri::of(op.holds(f64::from(vp.height), dim_px(v, u, vp)))
+        (Feature::Width | Feature::Height, Operand::Dim(l)) => {
+            // Lengths resolve through the cascade's own unit logic, against the initial font.
+            let ctx = Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, vp);
+            let side = if f == Feature::Width {
+                vp.width
+            } else {
+                vp.height
+            };
+            Tri::of(op.holds(f64::from(side), f64::from(l.resolve(&ctx))))
         }
         (Feature::AspectRatio, Operand::Ratio(n, d)) => {
             // Viewport w/h against n/d by cross-multiplication, so a zero part needs no
@@ -460,29 +428,10 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
     Some((c, end))
 }
 
-fn px_operand(t: &Token) -> Option<Operand> {
-    match parse_length(t)? {
-        Length::Px(p) => Some(Operand::Dim(f64::from(p), Unit::Px)),
-        Length::Em(e) | Length::Rem(e) => {
-            Some(Operand::Dim(f64::from(e) * INITIAL_FONT_SIZE, Unit::Px))
-        }
-    }
-}
-
 fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
     match feature {
         Feature::Width | Feature::Height => match t {
-            [Token::Dimension { value, unit, .. }] => {
-                let u = match unit.to_ascii_lowercase().as_str() {
-                    "vw" => Unit::Vw,
-                    "vh" => Unit::Vh,
-                    "vmin" => Unit::Vmin,
-                    "vmax" => Unit::Vmax,
-                    _ => return px_operand(&t[0]),
-                };
-                Some(Operand::Dim(*value, u))
-            }
-            [n @ Token::Number { .. }] => px_operand(n),
+            [tok] => parse_length(tok).map(Operand::Dim),
             _ => None,
         },
         Feature::AspectRatio => {
@@ -533,7 +482,7 @@ fn parse_plain(name: &str, value: &[Token]) -> Option<Cond> {
     let f = Feature::from_name(base)?;
     if f.is_range() {
         let o = parse_operand(f, value)?;
-        if matches!(o, Operand::Dim(v, _) if v < 0.0) {
+        if matches!(o, Operand::Dim(l) if l.is_negative()) {
             return None;
         }
         return Some(Cond::Compare(f, op, o));
