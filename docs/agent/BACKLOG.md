@@ -362,9 +362,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
   `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
   `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).
-- [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
+- [x] `font-style: italic | oblique` rendered as a synthetic oblique of the
   bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
   layout, paint and hit testing.
+  Done: `FontStyle` gained `Oblique(angle)`; `font-style: oblique <angle>` (and `font: oblique <angle> ...`)
+  parse the angle (deg/grad/rad/turn, clamped to +-90deg; unitless or extra values invalid), bare `oblique`
+  and `italic` mean 14deg. `FontStyle::skew()` gives tan of the angle clamped to +-30deg (synthesis limit,
+  like browsers' smaller range). `TextFragment` and `DisplayItem::Text` carry `skew`; layout is untouched
+  (advances, widths, boxes, ellipsis, `::before`/`::after`, inline boxes all identical to upright text).
+  `lode_text::GlyphOutline::skewed` shears outlines about the baseline (`x' = x - skew * y`); the painter's
+  glyph cache key includes the skew bits, the culling extents widen by the lean, and text decorations are
+  separate unskewed items; text in transforms is sheared before the transform. No italic font file.
 - [ ] (claimed: claude) `text-shadow` (one or more shadows with offset, blur and colour, painted
   below the text and its decorations; blur capped like `box-shadow`).
 - [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,

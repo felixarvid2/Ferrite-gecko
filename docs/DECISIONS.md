@@ -88,7 +88,7 @@ skrifa and harfrust share one read-fonts. winit uses `wayland-csd-adwaita-notitl
 ab_glyph/ttf-parser stay out of the tree.
 
 **Consequences.** Tests produce the same glyphs on every machine. Pages that name other fonts fall
-back to the bundled faces. There is no italic face and no synthesized style, and no fallback across
+back to the bundled faces. There is no italic face (`font-style` is a synthetic oblique of the upright faces, no synthesized bold), and no fallback across
 faces for missing glyphs. System font discovery is needed later for real use.
 
 ## D6: Small workspace

@@ -939,6 +939,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             decorations: Vec::new(),
             opacity: 1.0,
             visible: style.visibility == lode_css::Visibility::Visible,
+            skew: style.font_style.skew(),
         });
     }
 
@@ -1086,6 +1087,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 decorations,
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
+                skew: style.font_style.skew(),
             });
             pen = finite(pen + width);
         }

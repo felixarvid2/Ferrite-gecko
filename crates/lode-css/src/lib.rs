@@ -341,10 +341,38 @@ pub fn font_unit_ratios(family: GenericFamily, weight: u16) -> FontUnitRatios {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// `font-style`. Lodestone bundles no italic faces, so both `italic` and `oblique` are drawn
+/// as a synthetic oblique (see [`FontStyle::skew`]).
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FontStyle {
     Normal,
+    /// `italic`, and `oblique` without an angle (which means 14deg).
     Italic,
+    /// `oblique <angle>`: the angle in degrees, clamped to -90..=90 by the parser.
+    Oblique(f32),
+}
+
+impl FontStyle {
+    /// The angle of `oblique` without one (CSS Fonts 4 §2.3), in degrees.
+    pub const DEFAULT_OBLIQUE_DEG: f32 = 14.0;
+    /// Largest angle (degrees, either direction) a synthesized oblique is skewed by. The
+    /// specified angle may be up to 90deg, but browsers clamp synthesis to a smaller range
+    /// because a near-horizontal skew only smears glyphs; this is Lodestone's own limit.
+    pub const MAX_SYNTHETIC_OBLIQUE_DEG: f32 = 30.0;
+
+    /// Horizontal shear for synthesizing this style: how far outlines move right per unit
+    /// above the baseline. 0 for `normal`; otherwise `tan` of the angle clamped to
+    /// [`Self::MAX_SYNTHETIC_OBLIQUE_DEG`]. Always finite.
+    pub fn skew(self) -> f32 {
+        let deg = match self {
+            FontStyle::Normal => return 0.0,
+            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
+            FontStyle::Oblique(a) if a.is_finite() => a,
+            FontStyle::Oblique(_) => 0.0,
+        };
+        let max = Self::MAX_SYNTHETIC_OBLIQUE_DEG;
+        deg.clamp(-max, max).to_radians().tan()
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]

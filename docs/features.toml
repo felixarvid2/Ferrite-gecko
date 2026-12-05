@@ -281,8 +281,8 @@ demo = "text"
 
 [[category.feature]]
 name = "Italic and system fonts"
-status = "unsupported"
-note = "No italic face is bundled; no system font discovery"
+status = "partial"
+note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled and there is no system font discovery"
 
 [[category.feature]]
 name = "`text-align`"

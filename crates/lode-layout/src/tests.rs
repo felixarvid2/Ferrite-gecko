@@ -8046,3 +8046,36 @@ mod text_overflow {
         assert_eq!(line_texts(&get(&t, outer).children[0]), [LONG]);
     }
 }
+
+// ---------------------------------------------------------------- synthetic oblique
+
+#[test]
+fn italic_text_keeps_its_layout_and_carries_the_skew() {
+    use lode_css::FontStyle;
+    let frag = |style: FontStyle| {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                font_style: style,
+                ..block()
+            },
+        );
+        d.text(p, "hello world");
+        let tree = d.layout();
+        let b = get(&tree, p);
+        (b.dimensions.content, first_fragment(b).clone())
+    };
+    let (rect_n, n) = frag(FontStyle::Normal);
+    let (rect_i, i) = frag(FontStyle::Italic);
+    assert_eq!(rect_n, rect_i);
+    assert_eq!(
+        (n.origin, n.width, &n.glyphs),
+        (i.origin, i.width, &i.glyphs)
+    );
+    assert_eq!(n.skew, 0.0);
+    assert_eq!(i.skew, FontStyle::Italic.skew());
+    assert!(frag(FontStyle::Oblique(-10.0)).1.skew < 0.0);
+}

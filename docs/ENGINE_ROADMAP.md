@@ -215,8 +215,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
-- No italics, no synthesized bold or italic for the serif and mono families, no bidi (LTR only),
-  and no fallback across faces for missing glyphs.
+- `font-style: italic | oblique [<angle>]`: **Implemented** as a synthetic oblique: the glyph outlines
+  are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
+  for `oblique <angle>` clamped to +-90deg by the parser and to +-30deg for synthesis); advances,
+  shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
+  face (no italic glyph shapes).
+- No synthesized bold for the serif and mono families, no bidi (LTR only), and no fallback across
+  faces for missing glyphs.
 - System font discovery: **Planned** (not in M1)
 
 ### Layout

@@ -103,7 +103,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   tables, no grid and no replaced elements (images). Flexbox supports `flex-wrap`, `order`
   and `gap` (baseline alignment in rows only). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
-  discovery, no italics, no bidi.
+  discovery, italics are a synthetic oblique of the upright faces, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
   they are painted solid). Rounded corners, opacity, 2D transforms, text decorations and `overflow: hidden` clipping (to the
