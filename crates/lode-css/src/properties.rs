@@ -14,7 +14,8 @@ use crate::values::{
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
     MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
-    TextDecorationLine, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -99,9 +100,10 @@ pub(crate) enum Prop {
     BackgroundImage,
     VerticalAlign,
     Content,
+    TextOverflow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Content as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -228,6 +230,7 @@ pub(crate) enum Value {
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
+    TextOverflow(TextOverflow),
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
     Opacity(f32),
@@ -326,6 +329,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
+        "text-overflow" => vec![Prop::TextOverflow],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -1664,6 +1668,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, p, Value::Overflow(overflow_keyword(t)?));
         }
         "content" => spec(out, Prop::Content, Value::Content(parse_content(toks)?)),
+        "text-overflow" => {
+            // Two values and `<string>` are unsupported, so they are invalid.
+            let v = match kw(one()?)?.as_str() {
+                "clip" => TextOverflow::Clip,
+                "ellipsis" => TextOverflow::Ellipsis,
+                _ => return None,
+            };
+            spec(out, Prop::TextOverflow, Value::TextOverflow(v));
+        }
         _ => return None,
     }
     Some(())

@@ -386,6 +386,17 @@ fn boxed_clone(style: &ComputedStyle) -> Box<ComputedStyle> {
     Box::new(style.clone())
 }
 
+/// The style of an anonymous block inside `style`'s box: inherited properties only, plus the
+/// `text-overflow` of a block that clips (its lines are the anonymous block's lines).
+#[inline(never)]
+fn boxed_anonymous(style: &ComputedStyle) -> Box<ComputedStyle> {
+    let mut s = ComputedStyle::inherit_from(style);
+    if style.overflow_x != lode_css::Overflow::Visible {
+        s.text_overflow = style.text_overflow;
+    }
+    Box::new(s)
+}
+
 #[inline(never)]
 fn boxed_inherit(style: &ComputedStyle) -> Box<ComputedStyle> {
     Box::new(ComputedStyle::inherit_from(style))
@@ -443,7 +454,7 @@ fn group(
         blocks.push(BoxNode {
             kind: BoxKind::AnonymousBlock,
             node: None,
-            style: boxed_inherit(style),
+            style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             marker: None,
             abs: Vec::new(),

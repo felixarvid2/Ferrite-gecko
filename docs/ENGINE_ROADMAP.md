@@ -362,6 +362,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
   to contain), so `hidden` and `clip` differ only through the computed-value rule;
   `overflow-clip-margin` is not supported.
+- `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
+  block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
+  inherited. A line whose content is wider than the content box loses whole shaping clusters from the
+  end (an atomic inline that does not fit entirely is removed) until the U+2026 of the block's own
+  font fits; it is appended as a text fragment, so painting and hit boxes see only the shortened line.
+  Inline element backgrounds and borders end where the remaining content ends (their end edge goes
+  with the removed content); an element that starts after the cut loses its box. With `white-space`
+  other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
+  ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
+  behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
+  text decoration; only the end edge of a left-to-right line (no bidi, no `direction: rtl`);
+  clusters are the shaper's, so ligature parts may separate.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always

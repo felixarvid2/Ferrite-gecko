@@ -222,6 +222,11 @@ note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like 
 demo = "effects"
 
 [[category.feature]]
+name = "`text-overflow`: `clip`, `ellipsis`"
+status = "partial"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); no two-value syntax or `<string>`, no ellipsis decoration, left-to-right only"
+
+[[category.feature]]
 name = "Floats and `clear`"
 status = "planned"
 

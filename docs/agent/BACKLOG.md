@@ -263,8 +263,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   queries the initial 16px sans face); `vertical-align: middle` uses the real x-height.
 - [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
   order of CSS Cascade 5; `!important` reverses layer order.
-- [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
-  `visible` and `white-space: nowrap`.
+- [x] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+  `visible` and `white-space: nowrap`. Done: `TextOverflow` / `ComputedStyle::text_overflow` (not
+  inherited; two values and `<string>` are invalid). `lode-layout` `InlineContext::apply_ellipsis`
+  runs on every finished line of a block with `overflow-x` other than `visible` (also the anonymous
+  blocks inside it, whatever `white-space`): content wider than the content box loses whole shaping
+  clusters (atomic inlines that do not fit entirely) from the end until the U+2026 of the block's own
+  font fits, which is appended as a text fragment; inline element boxes are cut at the end of the
+  remaining content (end edge dropped); painting is unchanged. No new cap (linear in the line).
 
 ## Layout, part 3
 

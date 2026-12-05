@@ -24,8 +24,8 @@ use crate::{
     BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
     FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
     OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
-    TextDecorationLine, TextTransform, VerticalAlign, Viewport, Visibility, WordBreak,
-    accumulate_decorations,
+    TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Viewport, Visibility,
+    WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -827,6 +827,11 @@ fn compute_element(
             _ => CornerRadius::ZERO,
         };
     }
+    s.text_overflow = match act(cascaded, Prop::TextOverflow) {
+        Act::Inherit => parent.text_overflow,
+        Act::Value(Value::TextOverflow(v)) => *v,
+        Act::Initial | Act::Value(_) => TextOverflow::Clip,
+    };
     s.content = match act(cascaded, Prop::Content) {
         Act::Inherit => parent.content.clone(),
         Act::Value(Value::Content(c)) => c.clone(),

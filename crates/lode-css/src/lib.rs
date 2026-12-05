@@ -313,6 +313,18 @@ pub enum Position {
     Fixed,
 }
 
+/// `text-overflow` (CSS Overflow 3 §5.1, CSS UI 3): what a block with `overflow` other than
+/// `visible` shows where a line overflows its content box at the end. Not inherited. The
+/// two-value syntax and `<string>` values are not supported (the declaration is invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// The line is clipped at the content box edge.
+    #[default]
+    Clip,
+    /// The end of the line is replaced by "\u{2026}" so that it fits.
+    Ellipsis,
+}
+
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
 /// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
 /// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
@@ -635,6 +647,8 @@ pub struct ComputedStyle {
     /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
     /// on elements it is computed but has no effect.
     pub content: Option<Arc<str>>,
+    /// `text-overflow` (not inherited).
+    pub text_overflow: TextOverflow,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -706,6 +720,7 @@ impl Default for ComputedStyle {
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             content: None,
+            text_overflow: TextOverflow::Clip,
         }
     }
 }

@@ -3141,3 +3141,63 @@ fn vertical_align_is_not_inherited() {
     assert_eq!(styles.get(forced).unwrap().vertical_align, VA::Super);
     assert_eq!(styles.get(reset).unwrap().vertical_align, VA::Baseline);
 }
+
+// ---------- text-overflow ----------
+
+#[test]
+fn text_overflow_parses_clip_and_ellipsis_only() {
+    assert_eq!(one("").text_overflow, TextOverflow::Clip);
+    assert_eq!(
+        one("text-overflow: ellipsis").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(
+        one("text-overflow: ELLIPSIS").text_overflow,
+        TextOverflow::Ellipsis
+    );
+    assert_eq!(one("text-overflow: clip").text_overflow, TextOverflow::Clip);
+    // Unsupported syntax makes the declaration invalid, so an earlier one stands.
+    for bad in [
+        "clip clip",
+        "ellipsis ellipsis",
+        "clip ellipsis",
+        "'...'",
+        "\"-\"",
+        "fade",
+        "5px",
+        "",
+    ] {
+        assert_eq!(
+            one(&format!("text-overflow: ellipsis; text-overflow: {bad}")).text_overflow,
+            TextOverflow::Ellipsis,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn text_overflow_is_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "text-overflow: ellipsis")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(&mut d, outer, "div", &[("style", "text-overflow: inherit")]);
+    let s = styled_only_style(&d);
+    assert_eq!(s.get(outer).unwrap().text_overflow, TextOverflow::Ellipsis);
+    assert_eq!(s.get(inner).unwrap().text_overflow, TextOverflow::Clip);
+    assert_eq!(s.get(forced).unwrap().text_overflow, TextOverflow::Ellipsis);
+}
+
+#[test]
+fn text_overflow_supports_query() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(text-overflow: ellipsis)"));
+    assert!(red("(text-overflow: clip)"));
+    assert!(!red("(text-overflow: \"x\")"));
+    assert!(!red("(text-overflow: clip clip)"));
+}
