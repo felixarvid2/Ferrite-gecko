@@ -380,7 +380,7 @@ demo = "paint"
 name = "`text-shadow` (offset, blur, colour, several layers)"
 status = "supported"
 note = "Inherited; covers underlines and the ellipsis; blur capped at 100px, at most 16 layers"
-demo = "paint"
+demo = "tables"
 
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
@@ -392,7 +392,7 @@ demo = "paint"
 name = "Radial, conic and repeating gradients"
 status = "partial"
 note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* limits as linear"
-demo = "paint"
+demo = "tables"
 
 [[category.feature]]
 name = "Images (`<img>`, background images)"
