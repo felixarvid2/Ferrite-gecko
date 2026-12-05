@@ -4,20 +4,20 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 207 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 223 passed,
   0 failed, 0 ignored.
-  - lode-dom 6, lode-html 28 (15 unit, 12 robustness, 1 conformance harness with 40 cases),
-    lode-css 54, lode-text 8, lode-layout 50, lode-paint 15, lodestone 38 (37 API tests and 1
-    reftest harness over 5 pages), lode-shell 8.
+  - lode-css 54 (14 unit, 40 in `tests/css.rs`), lode-dom 6, lode-fuzz 3, lode-html 41 (23 unit,
+    17 robustness, 1 html5lib conformance harness), lode-layout 50, lode-paint 15, lode-text 8,
+    lode-shell 8 (3 unit, 5 CLI), lodestone 38 (37 API tests and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
-- html5lib-tests (tree construction): **Implemented** as a harness over 40 hand-written cases in
-  html5lib format. Upstream files are not vendored. Vendoring WPT's html5lib-derived tests and
-  recording a pass rate is **Planned**.
+- html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
+  web-platform-tests, plus 40 hand-written cases. Result: 1319 passed, 4 failed, 546 skipped.
 - Reftests (rendered PNG vs committed reference): **Implemented** (5 pages)
-- Robustness tests (random and malformed input, deep nesting): **Implemented** (12 tests in
+- Robustness tests (random and malformed input, deep nesting): **Implemented** (17 tests in
   `lode-html`; see Robustness below)
-- Fuzzing (cargo-fuzz) of parsers: **Planned**
+- Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
+  (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
 - Focused WPT subset: **Planned**, only for supported areas
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
@@ -32,12 +32,19 @@ Each crate has unit tests for its own behaviour. Run with `cargo test --workspac
 
 ### html5lib-tests (tree construction)
 
-The harness in `crates/lode-html/tests/conformance.rs` runs any `.dat` file placed in
-`tests/html5lib/`. It currently runs 40 hand-written cases in html5lib format, all passing. The
-upstream html5lib-tests tree-construction files have moved to web-platform-tests and are not
-vendored here. The tree builder is checked with a pass-count floor: the number of passing cases
-must not drop below the recorded value. The floor is raised when the count rises. This is a
-non-regression check, not a claim of conformance.
+The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
+`tests/conformance/` and `tests/html5lib/`. The upstream tree-construction files (55 `.dat` files from web-platform-tests
+`html/syntax/parsing/resources/`) are vendored in `crates/lode-html/tests/html5lib/` (see its
+README), with 40 hand-written cases in `crates/lode-html/tests/conformance/`.
+
+Result: 1319 passed, 4 failed, 546 skipped. Skipped cases are those using `#script-on`,
+`#document-fragment`, or an expected tree that contains `template`, SVG or MathML. The 4 failures
+are processing instructions (`<?...?>`), listed in `crates/lode-html/tests/html5lib/FAILURES.md`.
+
+The tree builder is checked with a pass-count floor (`BASELINE = 1319`): the number of passing cases
+must not drop below the recorded value. The floor is raised when the count rises. History: 951, then
+1017, then 1319. This is a non-regression check, not a claim of conformance. No other WPT tests are
+run yet.
 
 ### Reftests
 

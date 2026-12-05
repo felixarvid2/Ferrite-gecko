@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 207 passed,
-  0 failed, 0 ignored. Per crate: lode-dom 6, lode-html 28, lode-css 54, lode-text 8,
-  lode-layout 50, lode-paint 15, lodestone 38, lode-shell 8.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 223 passed,
+  0 failed, 0 ignored. Per crate: lode-css 54, lode-dom 6, lode-fuzz 3, lode-html 41, lode-layout 50,
+  lode-paint 15, lode-text 8, lodestone 38, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -36,7 +36,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
 | M1.2 | DOM (`lode-dom`) | **Implemented** (6 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
-| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`, minimal scope; html5lib-format harness with 40 cases) |
+| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1319 passed, 4 failed, 546 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.6 | Cascade and computed style (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.7 | Text (`lode-text`) | **Implemented** (`lode-text`, bundled fonts only) |
@@ -49,22 +49,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### HTML
 
-- Tokenizer: WHATWG-style state machine. **Implemented** (minimal scope). Script-data escape
-  states and CDATA are not implemented; `noscript` is parsed as raw text.
-- Tree builder: simplified. **Implemented** (minimal scope). Caps: 512 open elements (deeper
-  elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors.
-- Quirks mode is only detected from a missing or non-html doctype.
-- Adoption agency algorithm (misnested formatting elements): **Planned**, not in scope for M1
-- Table insertion modes and foster parenting: **Planned**, not in scope for M1 (only a few implied
-  table rules exist)
-- Select, template and frameset modes, fragment parsing: not in M1
+- Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states.
+  `<![CDATA[` is always a bogus comment (no foreign content) and processing instructions are not
+  tokenized yet.
+- Tree builder: WHATWG tree construction. **Implemented** (no template, foreign content or fragment
+  parsing). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
+  64 entries in the active formatting list.
+- Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
+  system identifier lists.
+- Adoption agency algorithm (misnested formatting elements): **Implemented** (bounded)
+- Tables and foster parenting: **Implemented**
+- Select (current spec, `selectedcontent`), frameset, in-head-noscript and ruby: **Implemented**
+- Template and fragment parsing: **Planned**, not in M1
 - Scripting, SVG, MathML: not planned for M1
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
 - Named character references: about 190 of the 2231 defined by the standard
-- html5lib-tests subset with a pass-count floor: the harness in `crates/lode-html/tests/conformance.rs`
-  runs 40 hand-written html5lib-format cases (all passing). The upstream tree-construction files
-  are no longer in the html5lib-tests repository and are not vendored. **Planned**: vendor the
-  html5lib-derived tests from web-platform-tests and record the pass rate.
+- html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
+  web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 40 hand-written
+  cases in `crates/lode-html/tests/conformance/`. Result: 1319 passed, 4 failed, 546 skipped. The
+  4 failures are processing instructions (see `tests/html5lib/FAILURES.md`). **Done**.
+- Not done: script-on cases, fragment parsing, `template`, foreign content (SVG, MathML), processing
+  instructions.
 
 ### CSS
 
@@ -155,8 +160,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 Suggested milestone 2: conformance and robustness.
 
-- Vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
-- Add cargo-fuzz targets for the HTML and CSS parsers.
+- **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
+- **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
+  iterations, 0 failures).
 - Write a dirty-tracking design (currently every change means full restyle and relayout; a resize
   of a 5.4 MB page took 6.9 s).
 
