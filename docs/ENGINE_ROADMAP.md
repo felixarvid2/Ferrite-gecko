@@ -99,7 +99,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono): **Implemented**. Font selection uses
   these faces only.
-- Shaping (rustybuzz), metrics and outlines (ttf-parser): **Implemented** (minimal scope)
+- Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
 - No italics, no synthesized bold or italic for the serif and mono families, no bidi (LTR only),

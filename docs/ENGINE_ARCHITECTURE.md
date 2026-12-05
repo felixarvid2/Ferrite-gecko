@@ -26,7 +26,7 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-dom` | Arena DOM. `Document` owns nodes; `NodeId` is an index. No `Rc`/`RefCell`. Detached nodes stay in the arena. | **Implemented** |
 | `lode-html` | WHATWG-style tokenizer state machine and a simplified tree builder that writes into `lode-dom`. | **Implemented** (minimal scope) |
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
-| `lode-text` | Bundled DejaVu faces, font selection, shaping (rustybuzz), metrics and glyph outlines (ttf-parser), UAX #14 line-break opportunities (unicode-linebreak). | **Implemented** (minimal scope) |
+| `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak). | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
