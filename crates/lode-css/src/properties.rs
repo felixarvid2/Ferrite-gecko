@@ -82,6 +82,7 @@ pub(crate) enum Prop {
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
     Position,
+    ZIndex,
     Top,
     Right,
     Bottom,
@@ -228,6 +229,8 @@ pub(crate) enum Value {
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
+    /// `None` is `auto`.
+    ZIndex(Option<i32>),
     Overflow(Overflow),
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
@@ -389,6 +392,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "opacity" => vec![Prop::Opacity],
         "position" => vec![Prop::Position],
+        "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
         "bottom" => vec![Prop::Bottom],
@@ -1159,6 +1163,17 @@ fn parse_opacity(tok: &Token) -> Option<f32> {
     Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
 }
 
+/// `z-index`: `auto` or an integer. Integers beyond the `i32` range are clamped to it; a
+/// number with a fraction or exponent is invalid.
+fn parse_z_index(tok: &Token) -> Option<Option<i32>> {
+    match tok {
+        Token::Number { value, is_int } if *is_int && value.is_finite() => {
+            Some(Some((*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32))
+        }
+        _ => (kw(tok)? == "auto").then_some(None),
+    }
+}
+
 fn overflow_keyword(tok: &Token) -> Option<Overflow> {
     Some(match kw(tok)?.as_str() {
         "visible" => Overflow::Visible,
@@ -1569,6 +1584,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::TextDecorationColor, Value::Color(color));
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
+        "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
                 "static" | "absolute" | "fixed" | "sticky" => Position::Static,

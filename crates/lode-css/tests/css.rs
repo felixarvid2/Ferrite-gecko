@@ -2911,3 +2911,43 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.word_break, WordBreak::BreakAll);
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
+
+// ---------- z-index ----------
+
+fn z_of(decl: &str) -> Option<i32> {
+    one_div_style(&format!("div {{ z-index: 7; z-index: {decl} }}")).z_index
+}
+
+#[test]
+fn z_index_parses_auto_and_integers() {
+    assert_eq!(one_div_style("div { }").z_index, None);
+    assert_eq!(one_div_style("div { z-index: 3 }").z_index, Some(3));
+    assert_eq!(one_div_style("div { z-index: -12 }").z_index, Some(-12));
+    assert_eq!(one_div_style("div { z-index: +0 }").z_index, Some(0));
+    assert_eq!(z_of("auto"), None);
+    assert_eq!(z_of("AUTO"), None);
+}
+
+#[test]
+fn z_index_out_of_range_clamps_and_non_integers_are_invalid() {
+    assert_eq!(z_of("99999999999"), Some(i32::MAX));
+    assert_eq!(z_of("-99999999999"), Some(i32::MIN));
+    // Invalid declarations are dropped, so the earlier `7` stays.
+    for bad in ["1.5", "1e2", "10px", "50%", "foo", "1 2", "calc(1 + 1)"] {
+        assert_eq!(z_of(bad), Some(7), "{bad:?}");
+    }
+}
+
+#[test]
+fn z_index_is_not_inherited_but_can_be_forced() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let st = only(&d, "div { z-index: 4 }");
+    assert_eq!(st.get(outer).unwrap().z_index, Some(4));
+    assert_eq!(st.get(inner).unwrap().z_index, None);
+    let st = only(&d, "div { z-index: 4 } p { z-index: inherit }");
+    assert_eq!(st.get(inner).unwrap().z_index, Some(4));
+    let st = only(&d, "div { z-index: 4 } div { z-index: initial }");
+    assert_eq!(st.get(outer).unwrap().z_index, None);
+}

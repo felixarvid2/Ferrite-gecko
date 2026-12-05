@@ -223,21 +223,33 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
   fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
-- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
+- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `vertical-align` other
   than `baseline`.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
-  (**Planned**); no `z-index` or stacking contexts; only block-level boxes are offset (a relatively
+  (**Planned**); only block-level boxes are offset (a relatively
   positioned inline element or `inline-block` is not offset itself; it moves with a relatively
   positioned block ancestor).
+- `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
+  inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
+  Appendix E inside each stacking context: own background and border, negative layers (lowest
+  first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
+  tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
+  an integer `z-index` and any box with `opacity < 1` start a context (an opacity box that is not
+  positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
+  positioned box with `z-index: auto` paints in the layer 0 step with its own layered descendants
+  joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
+  `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
+  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
+  floats' paint step.
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds) or z-index. Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds). Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both

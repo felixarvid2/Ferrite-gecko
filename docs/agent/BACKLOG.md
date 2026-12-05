@@ -169,8 +169,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
   (no scrolling exists yet); document this.
-- [ ] (claimed: claude) `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
-  including the stacking contexts that `opacity < 1` creates.
+- [x] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
+  including the stacking contexts that `opacity < 1` creates. Done: `z-index: auto | <integer>`
+  (i32, out-of-range clamps, fractions invalid); `build_display_list` paints each context as own
+  items, negative layers, in-flow content, layer 0/auto in tree order, positive layers (stable
+  sort); `opacity < 1` boxes are layer-0 contexts and the opacity group holds the whole context;
+  z-auto positioned boxes pass their layered descendants to the enclosing context; ancestors'
+  `overflow` clips are re-applied to layered descendants. Keyed off `position != static`. Not
+  done: flex/grid item z-index, other context triggers (transform, filter).
 - [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
   `visible`/`clip` computed-value rules); clip each axis independently.
 - [x] `text-align: justify` (distribute space between words on all lines but the last, and before
