@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tables, counters and gradients</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+table{background:#fff;border-spacing:4px;border-radius:8px}
+th{background:#1d3557;color:#fff;padding:6px 12px}
+td{background:#eef2f8;padding:6px 12px}
+td.num{text-align:right}
+caption{color:#6b7a90;font-size:13px;padding-bottom:4px}
+.toc{counter-reset:sec;background:#fff;padding:8px 14px;border-radius:8px;width:360px}
+.toc div{counter-increment:sec;counter-reset:sub}
+.toc div::before{content:counter(sec) ". ";font-weight:bold;color:#e63946}
+.toc p{margin:0 0 0 22px;counter-increment:sub}
+.toc p::before{content:counter(sec) "." counter(sub) " ";color:#457b9d}
+.q{quotes:"«" "»" "‹" "›"}
+.wrap{display:flex;flex-wrap:wrap;gap:8px;width:420px;background:#fff;padding:8px;border-radius:8px}
+.wrap div{width:90px;height:40px;border-radius:6px;background:#a8dadc;text-align:center;line-height:40px}
+.wrap .o{order:-1;background:#f1a208}
+.g{display:inline-block;width:150px;height:90px;margin:0 12px 12px 0;border-radius:8px;color:#fff;text-align:center;line-height:90px;font-weight:bold}
+.r1{background:radial-gradient(circle,#f1a208,#e63946 60%,#6a1b4d)}
+.r2{background:radial-gradient(ellipse at top left,#a8dadc,#1d3557)}
+.c1{background:conic-gradient(#e63946,#f1a208,#2a9d8f,#457b9d,#e63946)}
+.rp{background:repeating-linear-gradient(45deg,#1d3557 0 10px,#457b9d 10px 20px)}
+.shadow{font-size:28px;font-weight:bold;color:#1d3557;text-shadow:2px 2px 0 #a8dadc,0 0 8px rgba(230,57,70,.6)}
+.it{font-size:22px;font-style:italic;color:#1d3557}
+</style></head><body>
+<h1>Tables, counters and gradients</h1>
+<p class="cap">CSS tables, counters and quotes, flex-wrap and order, radial/conic/repeating gradients, text-shadow and synthetic italic.</p>
+<h2>Table with caption, header and border-spacing</h2>
+<table>
+<caption>Engines</caption>
+<thead><tr><th>Crate</th><th>Purpose</th><th>Tests</th></tr></thead>
+<tbody>
+<tr><td>lode-html</td><td>Tokenizer and tree builder</td><td class="num">59</td></tr>
+<tr><td>lode-css</td><td>Parser and cascade</td><td class="num">317</td></tr>
+<tr><td>lode-layout</td><td>Block, inline, flex and table layout</td><td class="num">393</td></tr>
+</tbody>
+</table>
+<h2>Counters and quotes</h2>
+<div class="toc"><div>Parsing</div><p>Tokenizer</p><p>Tree builder</p><div>Layout</div><p>Flexbox</p><p>Tables</p></div>
+<p>Nested quotes: <q>outer <q>inner</q> text</q> and custom: <q class="q">guillemets <q>nested</q></q></p>
+<h2>flex-wrap with gap, and order: -1 (orange first)</h2>
+<div class="wrap"><div>1</div><div>2</div><div>3</div><div class="o">order</div><div>5</div><div>6</div></div>
+<h2>radial-gradient, conic-gradient, repeating-linear-gradient</h2>
+<div><span class="g r1">circle</span><span class="g r2">ellipse</span><span class="g c1">conic</span><span class="g rp">repeating</span></div>
+<h2>text-shadow and synthetic italic</h2>
+<p class="shadow">Shadowed heading</p>
+<p class="it">Italic text is a synthetic oblique of the bundled face.</p>
+</body></html>
