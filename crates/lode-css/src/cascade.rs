@@ -18,13 +18,15 @@ use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
 };
 use crate::tokenizer::tokenize;
+use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
     FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
     OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextTransform, Viewport, Visibility, WordBreak, accumulate_decorations,
+    TextTransform, TransformFunction, TransformOrigin, Viewport, Visibility, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -753,6 +755,30 @@ fn compute_element(
                 .collect()
         }
         Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.transform = match act(cascaded, Prop::Transform) {
+        Act::Inherit => parent.transform.clone(),
+        Act::Value(Value::Transform(list)) => list
+            .iter()
+            .map(|f| match f {
+                SpecFn::Matrix(m) => TransformFunction::Matrix(*m),
+                SpecFn::Translate(x, y) => {
+                    TransformFunction::Translate(resolve_lp(x, &ctx), resolve_lp(y, &ctx))
+                }
+                SpecFn::Scale(x, y) => TransformFunction::Scale(*x, *y),
+                SpecFn::Rotate(a) => TransformFunction::Rotate(*a),
+                SpecFn::Skew(x, y) => TransformFunction::Skew(*x, *y),
+            })
+            .collect(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.transform_origin = match act(cascaded, Prop::TransformOrigin) {
+        Act::Inherit => parent.transform_origin,
+        Act::Value(Value::TransformOrigin(x, y)) => TransformOrigin {
+            x: resolve_lp(x, &ctx),
+            y: resolve_lp(y, &ctx),
+        },
+        Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
     };
     let corners = [
         &mut s.border_radius.top_left,

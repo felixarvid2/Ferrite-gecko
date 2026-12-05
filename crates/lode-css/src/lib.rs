@@ -16,6 +16,7 @@ mod properties;
 mod selector;
 mod supports;
 mod tokenizer;
+mod transform;
 mod ua;
 mod values;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod var_tests;
 mod varmap;
 
 pub use properties::{Declaration, MAX_BOX_SHADOWS};
+pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
 use std::sync::OnceLock;
 
@@ -430,6 +432,37 @@ pub struct TextDecoration {
 /// nested decorated markup. Decorations of equal colour are merged and never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
+/// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
+/// be percentages of the border box, angles are degrees. `translateX()`, `scaleX()`, `skewX()`
+/// and the like compute to the two-axis forms with the other axis neutral.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TransformFunction {
+    /// `matrix(a, b, c, d, e, f)`: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+    Matrix([f32; 6]),
+    Translate(LengthPercentage, LengthPercentage),
+    Scale(f32, f32),
+    /// Degrees, clockwise.
+    Rotate(f32),
+    /// Degrees (x, y).
+    Skew(f32, f32),
+}
+
+/// The computed `transform-origin` (x, y) relative to the border box's top-left corner. The z
+/// component is accepted by the parser and dropped (2D only).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TransformOrigin {
+    pub x: LengthPercentage,
+    pub y: LengthPercentage,
+}
+
+impl TransformOrigin {
+    /// The initial value, `50% 50%`.
+    pub const CENTER: TransformOrigin = TransformOrigin {
+        x: LengthPercentage::Percent(50.0),
+        y: LengthPercentage::Percent(50.0),
+    };
+}
+
 /// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BoxShadow {
@@ -577,6 +610,11 @@ pub struct ComputedStyle {
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `transform` as a list of functions applied left to right in the box's local coordinate
+    /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
+    pub transform: Vec<TransformFunction>,
+    /// `transform-origin` (not inherited).
+    pub transform_origin: TransformOrigin,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -645,6 +683,8 @@ impl Default for ComputedStyle {
             inset: Edges::all(LengthPercentageAuto::Auto),
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            transform: Vec::new(),
+            transform_origin: TransformOrigin::CENTER,
         }
     }
 }

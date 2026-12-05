@@ -271,6 +271,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.
+- `transform` and `transform-origin` (2D): **Implemented** (not inherited). `matrix()`, `translate()`,
+  `translateX/Y()`, `scale()`, `scaleX/Y()`, `rotate()`, `skew()`, `skewX/Y()`; angles in deg, rad, grad
+  and turn; percentages in `translate` are of the border box; at most 32 functions per value. The 3D
+  functions, `perspective()` and the individual `translate`/`rotate`/`scale` properties are invalid.
+  `transform-origin` takes one to three values (keywords, lengths, percentages; the z length is parsed
+  and ignored) relative to the border box. Applies to block-level boxes and `inline-block`; non-replaced
+  inline boxes ignore it. Painted by compositing an offscreen surface of the box and its descendants
+  through the matrix (bilinear, exact when pixel-aligned), so layout, hit areas and scrollable overflow
+  are unaffected. A transformed box paints as one stacking-context group in tree order (there is no
+  `z-index`). A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
+  box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
+  over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers; a transformed
+  box is not yet a containing block for `position: absolute` (that feature is pending).
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
