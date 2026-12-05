@@ -111,6 +111,12 @@ In place or being built:
   one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
   painted. Blur cost is linear in the mask size (three box passes in each direction, no
   per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
+  (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
+  of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
+  generate no box), so text layout stays linear in the input however many elements a page
+  styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
+  match per element and pseudo-element, charged to the same match budget.
 - Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides

@@ -22,9 +22,10 @@ mod values;
 mod var_tests;
 mod varmap;
 
-pub use properties::{Declaration, MAX_BOX_SHADOWS};
+pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
 
@@ -552,6 +553,10 @@ pub struct ComputedStyle {
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
     pub overflow: Overflow,
+    /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
+    /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
+    /// on elements it is computed but has no effect.
+    pub content: Option<Arc<str>>,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -619,6 +624,7 @@ impl Default for ComputedStyle {
             position: Position::Static,
             inset: Edges::all(LengthPercentageAuto::Auto),
             overflow: Overflow::Visible,
+            content: None,
         }
     }
 }
@@ -663,13 +669,32 @@ pub enum Origin {
 #[derive(Clone, Debug, Default)]
 pub struct StyledDocument {
     styles: Vec<Option<ComputedStyle>>,
+    /// Styles of generated boxes by `(element index, which)`; only pseudo-elements that
+    /// generate a box (`content` is a string and `display` is not `none`) are present.
+    pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+}
+
+/// The supported pseudo-elements (CSS Pseudo-Elements 4 §3.1): generated content before or
+/// after an element's children.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    Before,
+    After,
 }
 
 impl StyledDocument {
     pub fn new(node_count: usize) -> Self {
         StyledDocument {
             styles: vec![None; node_count],
+            pseudo: HashMap::new(),
         }
+    }
+    /// The style of the generated box of `which` on element `id`, if it generates one.
+    pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
+        self.pseudo.get(&(id.index(), which))
+    }
+    pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.pseudo.insert((id.index(), which), style);
     }
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(id.index()).and_then(|s| s.as_ref())

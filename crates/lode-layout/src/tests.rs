@@ -16,6 +16,8 @@ use lode_text::{
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
+mod generated;
+
 struct FakeText;
 
 /// UAX #14 class ID, roughly: breaks are allowed between two of these.

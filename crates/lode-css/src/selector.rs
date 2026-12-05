@@ -33,7 +33,13 @@
 //! HTML elements get case-insensitive names is not distinguished. Namespaces (`ns|attr`) are
 //! unsupported.
 //!
-//! Everything else (other pseudo-classes, pseudo-elements, namespaces, other attribute
+//! Pseudo-elements: `::before` and `::after` (and the legacy single-colon `:before` /
+//! `:after`), only at the very end of a complex selector (so not inside `:not()`, `:is()` or
+//! `:where()`, not followed by a pseudo-class or a combinator). The selector then matches the
+//! generated box of the element its other parts select; see [`Selector::pseudo_element`].
+//! Specificity: the pseudo-element counts like a type selector `(0,0,1)`.
+//!
+//! Everything else (other pseudo-classes, other pseudo-elements, namespaces, other attribute
 //! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
 //! drops the whole rule (the parser records a diagnostic).
 //!
@@ -76,6 +82,7 @@
 //! style computation in `O(n log n)` worst case), so they cost `O(1)` per test. Logical
 //! pseudo-classes cost at most [`MAX_SELECTOR_NODES`] compound tests per selector.
 
+use crate::PseudoElement;
 use crate::tokenizer::Token;
 use lode_dom::{Document, ElementData, NodeId};
 use std::cell::Cell;
@@ -219,6 +226,9 @@ pub(crate) struct Selector {
     /// Left to right.
     pub parts: Vec<Part>,
     pub specificity: Specificity,
+    /// The pseudo-element the selector ends in; such a selector matches generated boxes, not
+    /// elements.
+    pub pseudo_element: Option<PseudoElement>,
     /// Feature hashes (see [`feature_hash`]) that some ancestor of a matching element must
     /// carry: tags, ids, classes and attribute names of the compounds left of the rightmost.
     /// Empty for selectors without combinators. At most [`MAX_ANCESTOR_HASHES`].
@@ -277,6 +287,17 @@ fn parse_compound(
                 *pos += 1;
                 c.attrs.push(parse_attribute(toks, pos)?);
             }
+            Some(Token::Colon) if pseudo_element_at(toks, *pos).is_some() => {
+                if depth > 0 {
+                    return Err(
+                        "pseudo-elements are not allowed inside `:not()`, `:is()` or `:where()`"
+                            .into(),
+                    );
+                }
+                // The caller parses it; `::before` alone is a universal selector.
+                any = true;
+                break;
+            }
             Some(Token::Colon) => match toks.get(*pos + 1) {
                 Some(Token::Ident(name)) => {
                     let pseudo = match name.to_ascii_lowercase().as_str() {
@@ -331,6 +352,21 @@ fn parse_compound(
         Ok(c)
     } else {
         Err("expected a selector".into())
+    }
+}
+
+/// The supported pseudo-element at `toks[pos]` (a colon) and the number of tokens it takes:
+/// `::before`, `::after`, or the legacy `:before`, `:after`. Names are ASCII case-insensitive.
+fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize)> {
+    let (name, len) = match (toks.get(pos + 1), toks.get(pos + 2)) {
+        (Some(Token::Colon), Some(Token::Ident(n))) => (n, 3),
+        (Some(Token::Ident(n)), _) => (n, 2),
+        _ => return None,
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "before" => Some((PseudoElement::Before, len)),
+        "after" => Some((PseudoElement::After, len)),
+        _ => None,
     }
 }
 
@@ -675,7 +711,7 @@ fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
         combinator: Combinator::Descendant,
         compound: parse_compound(toks, &mut pos, 0, &mut nodes)?,
     }];
-    while pos < toks.len() {
+    while pos < toks.len() && toks[pos] != Token::Colon {
         let ws = skip_ws(toks, &mut pos);
         let explicit = match toks.get(pos) {
             Some(Token::Delim('>')) => Some(Combinator::Child),
@@ -700,11 +736,26 @@ fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
             compound: parse_compound(toks, &mut pos, 0, &mut nodes)?,
         });
     }
-    let specificity = specificity(&parts);
+    let mut pseudo_element = None;
+    if toks.get(pos) == Some(&Token::Colon) {
+        let Some((pe, len)) = pseudo_element_at(toks, pos) else {
+            return Err("unsupported pseudo-element".into());
+        };
+        pos += len;
+        if pos < toks.len() {
+            return Err("a pseudo-element must end the selector".into());
+        }
+        pseudo_element = Some(pe);
+    }
+    let mut specificity = specificity(&parts);
+    if pseudo_element.is_some() {
+        specificity = add_spec(specificity, (0, 0, 1));
+    }
     let ancestor_hashes = ancestor_hashes(&parts);
     Ok(Selector {
         parts,
         specificity,
+        pseudo_element,
         ancestor_hashes,
     })
 }
@@ -1835,6 +1886,68 @@ mod tests {
         assert_eq!(spec(":not(:is(.a, #b))"), (1, 0, 0));
         assert_eq!(spec(":not(:where(#b))"), (0, 0, 0));
         assert_eq!(spec(".a:is(.b.c)"), (0, 3, 0));
+    }
+
+    #[test]
+    fn pseudo_elements_parse_only_at_the_end() {
+        let pe = |s: &str| parse(s).unwrap().pop().unwrap().pseudo_element;
+        assert_eq!(pe("p::before"), Some(PseudoElement::Before));
+        assert_eq!(pe("p::after"), Some(PseudoElement::After));
+        assert_eq!(pe("p:before"), Some(PseudoElement::Before));
+        assert_eq!(pe("p:AFTER"), Some(PseudoElement::After));
+        assert_eq!(pe("P::Before"), Some(PseudoElement::Before));
+        assert_eq!(pe("::before"), Some(PseudoElement::Before));
+        assert_eq!(pe(":after"), Some(PseudoElement::After));
+        assert_eq!(
+            pe("ul > li.x:first-child::after"),
+            Some(PseudoElement::After)
+        );
+        assert_eq!(pe("a ::before"), Some(PseudoElement::Before));
+        assert_eq!(pe("p"), None);
+        // The rest of the selector is kept: `a ::before` is `a *::before`.
+        assert_eq!(parse("a ::before").unwrap()[0].parts.len(), 2);
+        let l = parse("a::before, b").unwrap();
+        assert_eq!(
+            (l[0].pseudo_element, l[1].pseudo_element),
+            (Some(PseudoElement::Before), None)
+        );
+        for s in [
+            "p::before b",
+            "p::before > b",
+            "p::before + b",
+            "p::before:hover",
+            "p::before:first-child",
+            "p::before::after",
+            "p::before.x",
+            "p::before[a]",
+            "p:before:after",
+            "p::first-line",
+            "p::first-letter",
+            "p::selection",
+            "p::marker",
+            "p::backdrop",
+            "p::after(1)",
+            "p::",
+            "p:",
+            "p:::before",
+            ":not(::before)",
+            ":not(p::before)",
+            ":is(p::after)",
+            ":where(:before)",
+            "p:nth-child(1 of a::before)",
+            "p:nth-child(1 of ::before)",
+        ] {
+            assert!(parse(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn pseudo_element_specificity_is_a_type_selector() {
+        assert_eq!(spec("p::before"), (0, 0, 2));
+        assert_eq!(spec("::before"), (0, 0, 1));
+        assert_eq!(spec(".a::after"), (0, 1, 1));
+        assert_eq!(spec("#a > p.b:first-child:before"), (1, 2, 2));
+        assert_eq!(spec("a ::after"), (0, 0, 2));
     }
 
     #[test]

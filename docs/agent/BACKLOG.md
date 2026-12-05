@@ -225,9 +225,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
-- [ ] (claimed: claude) `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
+- [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
-  in layout and painting like an inline (or block, per `display`) child.
+  in layout and painting like an inline (or block, per `display`) child. Done: selector parser
+  accepts `::before`/`::after`/`:before`/`:after` only at the end of a complex selector
+  (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
+  4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
+  boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
 - [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
   available bundled face) instead of the 0.5em fallback.
 - [ ] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer

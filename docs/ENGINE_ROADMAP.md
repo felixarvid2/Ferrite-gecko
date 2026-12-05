@@ -94,7 +94,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
     **Implemented** (partial: no `of S` on `*-of-type`).
   - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
-    pseudo-classes and pseudo-elements.
+    pseudo-classes and pseudo-elements besides the two below.
+  - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
+    `content: normal | none | <string>+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
+    **Implemented** (partial). They parse only at the end of a complex selector (not inside
+    `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
+    rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
+    when `content` is a string (an empty one counts) and `display` is not `none`; it inherits from
+    its originating element and is the first (`::before`) or last (`::after`) child, inline,
+    `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
+    pseudo styles from `StyledDocument::pseudo`). `counter()`, `attr()`, `url()`, quotes,
+    `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
+    generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
+    strings are cut) and 4 MiB of generated text per document (later pseudo-elements generate no
+    box). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
