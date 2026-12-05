@@ -2361,7 +2361,11 @@ fn supports_rules_apply_only_when_the_condition_holds() {
         ) == RED
     };
     assert!(red("(color: green)"));
-    assert!(red("(display: flex)"));
+    assert!(red("(display: block)"));
+    assert!(red("not (display: grid)"));
+    assert!(!red("(display: flex)"));
+    assert!(!red("(display: grid)"));
+    assert!(!red("(position: absolute)"));
     assert!(red("(--custom: whatever)"));
     assert!(red("not (display: masonry)"));
     assert!(red("(color: green) and (margin: 1px 2px)"));

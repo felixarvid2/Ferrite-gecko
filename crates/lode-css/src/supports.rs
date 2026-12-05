@@ -9,7 +9,9 @@
 //!
 //! Support is decided by the same code that the cascade uses: a declaration is supported when
 //! [`parse_declarations`] keeps it (known property, valid value, custom properties, `var()`
-//! templates), a selector when [`parse_selector_list`] accepts exactly one complex selector. The
+//! templates) and its value is not in the table of accepted-but-unimplemented keywords
+//! (`display: grid`, `position: absolute`, ...; see `properties::UNIMPLEMENTED_KEYWORDS`).
+//! A selector is supported when [`parse_selector_list`] accepts exactly one complex selector. The
 //! answer is static, so the condition is evaluated once at parse time and the parser either
 //! parses the block's rules into the enclosing list or skips them.
 //!
@@ -17,6 +19,7 @@
 //! [`MAX_SUPPORTS_DEPTH`] levels of parentheses (a deeper block is `<general-enclosed>`, false).
 
 use crate::parser::{find_semicolon, parse_declarations, skip_block};
+use crate::properties::is_unimplemented_value;
 use crate::selector::parse_selector_list;
 use crate::tokenizer::Token;
 
@@ -127,7 +130,22 @@ fn supports_declaration(toks: &[Token]) -> bool {
         return false;
     }
     let mut ignored = Vec::new();
-    !parse_declarations(toks, &mut ignored).is_empty()
+    if parse_declarations(toks, &mut ignored).is_empty() {
+        return false;
+    }
+    // Accepted by the parser, but is the value really implemented?
+    let (Some(Token::Ident(name)), Some(colon)) =
+        (toks.first(), toks.iter().position(|t| *t == Token::Colon))
+    else {
+        return true;
+    };
+    let mut value = trim_ws(&toks[colon + 1..]);
+    if let [head @ .., Token::Delim('!'), Token::Ident(i)] = value
+        && i.eq_ignore_ascii_case("important")
+    {
+        value = head;
+    }
+    !is_unimplemented_value(&name.to_ascii_lowercase(), value)
 }
 
 /// Whether `toks` is exactly one complex selector that the selector parser accepts.
@@ -158,7 +176,18 @@ mod tests {
     fn declarations() {
         assert!(t("(color: red)"));
         assert!(t(" ( color : red ) "));
-        assert!(t("(display: flex)"));
+        assert!(f("(display: flex)"));
+        assert!(f("(display: grid)"));
+        assert!(f("(display: inline-flex)"));
+        assert!(f("(display: table-cell)"));
+        assert!(f("(position: absolute)"));
+        assert!(f("(position: sticky !important)"));
+        assert!(f("(text-align: justify)"));
+        assert!(t("(display: block)"));
+        assert!(t("(display: flow-root)"));
+        assert!(t("(position: relative)"));
+        assert!(t("(overflow: auto)"));
+        assert!(t("(width: 2ch)"));
         assert!(t("(COLOR: RED)"));
         assert!(t("(margin: 1px 2px)"));
         assert!(t("(color: red !important)"));
@@ -179,6 +208,7 @@ mod tests {
     #[test]
     fn combinators() {
         assert!(t("not (frobnicate: 1)"));
+        assert!(t("not (display: grid)"));
         assert!(f("not (color: red)"));
         assert!(t("(color: red) and (display: block)"));
         assert!(f("(color: red) and (frobnicate: 1)"));

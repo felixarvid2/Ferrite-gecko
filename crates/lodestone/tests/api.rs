@@ -1069,7 +1069,7 @@ fn supports_rules_apply_through_the_engine() {
     let mut v = view_with(&e, 400, 300, 1.0);
     v.load_html(
         "<style>body{margin:0;background:#00f} \
-         @supports (display: flex) and (--x: 1) and selector(body > div) { body{background:#0f0} } \
+         @supports (display: block) and (--x: 1) and selector(body > div) { body{background:#0f0} } \
          @supports (display: masonry) { body{background:#f00} } \
          @supports not (color: notacolor) { div{height:100px;background:#fff} } \
          @supports (color: red) and (a: b) or (c: d) { div{background:#f00} } \

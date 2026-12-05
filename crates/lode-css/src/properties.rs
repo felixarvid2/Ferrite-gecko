@@ -1042,6 +1042,51 @@ fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
 /// Parses the value of declaration `name` (lower-case) and expands it to longhands into `out`.
 /// `toks` must contain no whitespace tokens. Returns an error message when the property is
 /// unknown or the value invalid; `out` is only extended on success.
+/// Keyword values that the parser accepts (so the declaration is valid and inherits, cascades
+/// and so on) but that compute to something else because the feature is not implemented.
+/// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
+/// out-of-flow positioning take their fallback path. Whoever implements one of these values
+/// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
+/// true): `overflow: scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
+/// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
+    (
+        "display",
+        &[
+            "flex",
+            "inline-flex",
+            "grid",
+            "inline-grid",
+            "table",
+            "inline-table",
+            "table-row",
+            "table-cell",
+            "table-row-group",
+            "table-header-group",
+            "table-footer-group",
+            "table-column",
+            "table-column-group",
+            "table-caption",
+        ],
+    ),
+    ("position", &["absolute", "fixed", "sticky"]),
+    // Computes as `left`; remove when `justify` is implemented.
+    ("text-align", &["justify"]),
+];
+
+/// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
+/// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
+pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
+    let mut it = value.iter().filter(|t| **t != Token::Whitespace);
+    let (Some(t), None) = (it.next(), it.next()) else {
+        return false;
+    };
+    let Some(k) = kw(t) else { return false };
+    UNIMPLEMENTED_KEYWORDS
+        .iter()
+        .any(|(n, ks)| *n == name && ks.contains(&k.as_str()))
+}
+
 pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Result<(), String> {
     let Some(longhands) = longhands_of(name) else {
         return Err(format!("unsupported property `{name}`"));
