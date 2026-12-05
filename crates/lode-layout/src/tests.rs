@@ -6,7 +6,7 @@
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
     LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
-    WhiteSpace,
+    TextTransform, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -3499,5 +3499,321 @@ fn relative_offset_moves_inline_blocks_and_list_markers() {
     assert_eq!(
         get(&moved, after).dimensions.content,
         get(&base, after).dimensions.content
+    );
+}
+
+// ---------------------------------------------------------------- text-transform,
+// letter-spacing, text-indent (fake metrics at 16px: 8px per character)
+
+fn text_block(width: f32, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+    let mut s = ComputedStyle {
+        width: LPA::Px(width),
+        ..block()
+    };
+    f(&mut s);
+    s
+}
+
+#[test]
+fn text_transform_uppercase_changes_length_and_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(400.0, |s| s.text_transform = TextTransform::Uppercase),
+    );
+    d.text(p, "stra\u{df}e  \n ok");
+    let t = d.layout();
+    let pb = get(&t, p);
+    // Applied after white-space collapsing; the sharp s maps to two characters.
+    assert_eq!(line_texts(pb), ["STRASSE OK"]);
+    assert_eq!(pb.lines[0].fragments[0].width, 10.0 * 8.0);
+    assert_eq!(pb.lines[0].fragments[0].glyphs.len(), 10);
+}
+
+#[test]
+fn text_transform_lowercase_and_none() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let lower = d.el(
+        body,
+        "p",
+        text_block(400.0, |s| s.text_transform = TextTransform::Lowercase),
+    );
+    d.text(lower, "Hello \u{c9}COLE");
+    let none = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(none, "Hello \u{c9}COLE");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, lower)), ["hello \u{e9}cole"]);
+    assert_eq!(line_texts(get(&t, none)), ["Hello \u{c9}COLE"]);
+}
+
+#[test]
+fn text_transform_capitalize_words() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(600.0, |s| s.text_transform = TextTransform::Capitalize),
+    );
+    d.text(p, "hello wORLD (foo) \"bar\" well-known 3d \u{e9}t\u{e9}");
+    let q = d.el(
+        body,
+        "p",
+        text_block(600.0, |s| s.text_transform = TextTransform::Capitalize),
+    );
+    // A word continues across inline element boundaries.
+    d.text(q, "ab");
+    let span = d.el(q, "span", inline_with_transform());
+    d.text(span, "cd ef");
+    d.text(q, "gh ij");
+    let t = d.layout();
+    assert_eq!(
+        line_texts(get(&t, p)),
+        ["Hello WORLD (Foo) \"Bar\" Well-known 3d \u{c9}t\u{e9}"]
+    );
+    assert_eq!(line_texts(get(&t, q)), ["Abcd Efgh Ij"]);
+}
+
+fn inline_with_transform() -> ComputedStyle {
+    ComputedStyle {
+        text_transform: TextTransform::Capitalize,
+        ..inline()
+    }
+}
+
+#[test]
+fn text_transform_affects_line_breaking() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // "\u{df} x" is 3 characters (24px) and fits in 24px; uppercased "SS X" is 32px.
+    let plain = d.el(body, "p", text_block(24.0, |_| {}));
+    d.text(plain, "\u{df} x");
+    let upper = d.el(
+        body,
+        "p",
+        text_block(24.0, |s| s.text_transform = TextTransform::Uppercase),
+    );
+    d.text(upper, "\u{df} x");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, plain)), ["\u{df} x"]);
+    assert_eq!(line_texts(get(&t, upper)), ["SS", "X"]);
+}
+
+#[test]
+fn text_transform_in_pre_keeps_layout_of_spaces() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "pre",
+        text_block(400.0, |s| {
+            s.white_space = WhiteSpace::Pre;
+            s.text_transform = TextTransform::Uppercase;
+        }),
+    );
+    d.text(p, "a  b\nc");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, p)), ["A  B", "C"]);
+}
+
+#[test]
+fn letter_spacing_widens_every_character() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |s| s.letter_spacing = 2.0));
+    d.text(p, "abcd");
+    let t = d.layout();
+    let f = &get(&t, p).lines[0].fragments[0];
+    // 4 characters * (8 + 2); the spacing follows each character including the last.
+    assert_eq!(f.width, 40.0);
+    assert_eq!(f.glyphs.len(), 4);
+    assert!(f.glyphs.iter().all(|g| g.x_advance == 10.0));
+    let sum: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
+    assert_eq!(
+        sum, f.width,
+        "painted advances agree with the measured width"
+    );
+}
+
+#[test]
+fn letter_spacing_negative_and_zero() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let neg = d.el(body, "p", text_block(400.0, |s| s.letter_spacing = -2.0));
+    d.text(neg, "abcd");
+    let zero = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(zero, "abcd");
+    let t = d.layout();
+    assert_eq!(get(&t, neg).lines[0].fragments[0].width, 24.0);
+    assert_eq!(get(&t, zero).lines[0].fragments[0].width, 32.0);
+}
+
+#[test]
+fn letter_spacing_changes_line_breaking() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // "ab cd" is 5 * 8 = 40px and fits in 40px; with 4px spacing it is 5 * 12 = 60px.
+    let plain = d.el(body, "p", text_block(40.0, |_| {}));
+    d.text(plain, "ab cd");
+    let spaced = d.el(body, "p", text_block(40.0, |s| s.letter_spacing = 4.0));
+    d.text(spaced, "ab cd");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, plain)), ["ab cd"]);
+    assert_eq!(line_texts(get(&t, spaced)), ["ab", "cd"]);
+}
+
+#[test]
+fn letter_spacing_per_run_and_in_intrinsic_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "ab");
+    let span = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            letter_spacing: 3.0,
+            ..inline()
+        },
+    );
+    d.text(span, "cd");
+    let ib_box = d.el(p, "span", ib());
+    d.text(ib_box, "xy");
+    let ib_spaced = d.el(p, "span", ib_with(|s| s.letter_spacing = 4.0));
+    d.text(ib_spaced, "xy");
+    let t = d.layout();
+    let line = &get(&t, p).lines[0];
+    assert_eq!(line.fragments[0].width, 16.0);
+    assert_eq!(line.fragments[1].width, 22.0);
+    assert_eq!(line.fragments[1].origin.x, 16.0);
+    // Shrink-to-fit uses the spaced content width: 2 * 8 vs 2 * (8 + 4).
+    assert_eq!(
+        find_any(get(&t, p), ib_box)
+            .unwrap()
+            .dimensions
+            .content
+            .width,
+        16.0
+    );
+    assert_eq!(
+        find_any(get(&t, p), ib_spaced)
+            .unwrap()
+            .dimensions
+            .content
+            .width,
+        24.0
+    );
+}
+
+#[test]
+fn text_indent_shifts_only_the_first_line() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // Width 80 holds 10 characters; the indent leaves 64px for the first line.
+    let p = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| s.text_indent = LP::Px(16.0)),
+    );
+    d.text(p, "abcd efgh ijkl");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(line_texts(pb), ["abcd", "efgh ijkl"]);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 16.0);
+    assert_eq!(pb.lines[0].rect.x, 16.0);
+    assert_eq!(pb.lines[0].rect.width, 64.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+    assert_eq!(pb.lines[1].rect.width, 80.0);
+}
+
+#[test]
+fn text_indent_does_not_apply_after_a_forced_break() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(200.0, |s| s.text_indent = LP::Px(20.0)),
+    );
+    d.text(p, "one");
+    d.el(p, "br", inline());
+    d.text(p, "two");
+    let t = d.layout();
+    let pb = get(&t, p);
+    assert_eq!(pb.lines[0].fragments[0].origin.x, 20.0);
+    assert_eq!(pb.lines[1].fragments[0].origin.x, 0.0);
+}
+
+#[test]
+fn text_indent_negative_and_percentage() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let neg = d.el(
+        body,
+        "p",
+        text_block(80.0, |s| s.text_indent = LP::Px(-16.0)),
+    );
+    // 12 characters = 96px fit in 80 + 16 on the first line.
+    d.text(neg, "abcdefghijk l");
+    let pct = d.el(
+        body,
+        "p",
+        text_block(200.0, |s| s.text_indent = LP::Percent(10.0)),
+    );
+    d.text(pct, "abcd");
+    let calc = d.el(
+        body,
+        "p",
+        text_block(200.0, |s| {
+            s.text_indent = LP::Calc(lode_css::Calc {
+                value: lode_css::Linear {
+                    px: 10.0,
+                    percent: 5.0,
+                },
+                lo: [None, None],
+                hi: [None, None],
+            });
+        }),
+    );
+    d.text(calc, "abcd");
+    let t = d.layout();
+    let nb = get(&t, neg);
+    assert_eq!(nb.lines[0].fragments[0].origin.x, -16.0);
+    assert_eq!(nb.lines[0].rect.width, 96.0);
+    assert_eq!(line_texts(nb), ["abcdefghijk", "l"]);
+    assert_eq!(get(&t, pct).lines[0].fragments[0].origin.x, 20.0);
+    assert_eq!(get(&t, calc).lines[0].fragments[0].origin.x, 20.0);
+}
+
+#[test]
+fn text_indent_with_text_align_and_intrinsic_width() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        text_block(100.0, |s| {
+            s.text_indent = LP::Px(20.0);
+            s.text_align = TextAlign::Center;
+        }),
+    );
+    d.text(p, "abcd");
+    let wrap = d.el(body, "p", block());
+    let ib_box = d.el(wrap, "span", ib_with(|s| s.text_indent = LP::Px(10.0)));
+    d.text(ib_box, "abcd");
+    let t = d.layout();
+    // Centered in the 80px left of the indent: (80 - 32) / 2 + 20.
+    assert_eq!(get(&t, p).lines[0].fragments[0].origin.x, 44.0);
+    // Shrink-to-fit includes the indent: 32 + 10.
+    assert_eq!(
+        find_any(get(&t, wrap), ib_box)
+            .unwrap()
+            .dimensions
+            .content
+            .width,
+        42.0
     );
 }

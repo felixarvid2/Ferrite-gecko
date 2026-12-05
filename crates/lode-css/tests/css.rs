@@ -1928,3 +1928,156 @@ fn overflow_keywords() {
     );
     assert_eq!(one_div_style("div { }").overflow, Overflow::Visible);
 }
+
+// ---------- text-transform / letter-spacing / text-indent ----------
+
+#[test]
+fn text_transform_values_and_invalid() {
+    assert_eq!(one("").text_transform, TextTransform::None);
+    assert_eq!(
+        one("text-transform: uppercase").text_transform,
+        TextTransform::Uppercase
+    );
+    assert_eq!(
+        one("text-transform: LOWERCASE").text_transform,
+        TextTransform::Lowercase
+    );
+    assert_eq!(
+        one("text-transform: capitalize").text_transform,
+        TextTransform::Capitalize
+    );
+    // Out of scope values are invalid: the declaration is dropped, the earlier one stays.
+    for bad in [
+        "full-width",
+        "full-size-kana",
+        "uppercase full-width",
+        "capitalize lowercase",
+        "none none",
+        "10px",
+    ] {
+        assert_eq!(
+            one(&format!("text-transform: uppercase; text-transform: {bad}")).text_transform,
+            TextTransform::Uppercase,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn text_properties_inherit_and_initial() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[(
+            "style",
+            "text-transform: capitalize; letter-spacing: 3px; text-indent: 10%",
+        )],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[(
+            "style",
+            "text-transform: initial; letter-spacing: initial; text-indent: initial",
+        )],
+    );
+    let st = styled_only_style(&d);
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.text_transform, TextTransform::Capitalize);
+    assert_eq!(i.letter_spacing, 3.0);
+    assert_eq!(i.text_indent, LengthPercentage::Percent(10.0));
+    let r = st.get(reset).unwrap();
+    assert_eq!(r.text_transform, TextTransform::None);
+    assert_eq!(r.letter_spacing, 0.0);
+    assert_eq!(r.text_indent, LengthPercentage::Px(0.0));
+    // Anonymous boxes inherit too.
+    let a = ComputedStyle::inherit_from(i);
+    assert_eq!(a.letter_spacing, 3.0);
+    assert_eq!(a.text_indent, LengthPercentage::Percent(10.0));
+    assert_eq!(a.text_transform, TextTransform::Capitalize);
+}
+
+#[test]
+fn letter_spacing_values() {
+    assert_eq!(one("letter-spacing: normal").letter_spacing, 0.0);
+    assert_eq!(one("letter-spacing: 2px").letter_spacing, 2.0);
+    assert_eq!(one("letter-spacing: -1.5px").letter_spacing, -1.5);
+    assert_eq!(one("letter-spacing: 0").letter_spacing, 0.0);
+    // em is relative to the element's own font size.
+    assert_eq!(
+        one("font-size: 20px; letter-spacing: 0.1em").letter_spacing,
+        2.0
+    );
+    assert_eq!(one("letter-spacing: calc(1px + 2px)").letter_spacing, 3.0);
+    assert_eq!(
+        one("font-size: 10px; letter-spacing: calc(1em - 4px)").letter_spacing,
+        6.0
+    );
+    // Computed as an absolute length: inherited as px, not re-resolved.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 10px; letter-spacing: 1em")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().letter_spacing, 10.0);
+    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto"] {
+        assert_eq!(
+            one(&format!("letter-spacing: 7px; letter-spacing: {bad}")).letter_spacing,
+            7.0,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn text_indent_values() {
+    assert_eq!(one("").text_indent, LengthPercentage::Px(0.0));
+    assert_eq!(
+        one("text-indent: 12px").text_indent,
+        LengthPercentage::Px(12.0)
+    );
+    assert_eq!(
+        one("text-indent: -2em").text_indent,
+        LengthPercentage::Px(-32.0)
+    );
+    assert_eq!(
+        one("text-indent: 25%").text_indent,
+        LengthPercentage::Percent(25.0)
+    );
+    assert_eq!(
+        one("text-indent: -10%").text_indent,
+        LengthPercentage::Percent(-10.0)
+    );
+    assert!(matches!(
+        one("text-indent: calc(10px + 5%)").text_indent,
+        LengthPercentage::Calc(_)
+    ));
+    assert_eq!(
+        one("text-indent: calc(10px + 5px)").text_indent,
+        LengthPercentage::Px(15.0)
+    );
+    // `hanging` / `each-line` are not supported: invalid.
+    for bad in [
+        "hanging",
+        "10px hanging",
+        "10px each-line",
+        "10px each-line hanging",
+        "each-line",
+        "auto",
+        "3",
+    ] {
+        assert_eq!(
+            one(&format!("text-indent: 7px; text-indent: {bad}")).text_indent,
+            LengthPercentage::Px(7.0),
+            "{bad}"
+        );
+    }
+}

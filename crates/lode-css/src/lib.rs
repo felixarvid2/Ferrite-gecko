@@ -251,6 +251,16 @@ pub enum Overflow {
     Clip,
 }
 
+/// `text-transform`. `full-width` and `full-size-kana` are not supported (invalid values).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -336,6 +346,12 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    pub text_transform: TextTransform,
+    /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
+    pub letter_spacing: f32,
+    /// First-line indent of a block container; percentages are of its content width. May be
+    /// negative.
+    pub text_indent: LengthPercentage,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     // Not inherited
@@ -405,6 +421,9 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            letter_spacing: 0.0,
+            text_indent: LengthPercentage::Px(0.0),
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
@@ -445,6 +464,9 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_transform: parent.text_transform,
+            letter_spacing: parent.letter_spacing,
+            text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
             text_decorations: parent.text_decorations.clone(),

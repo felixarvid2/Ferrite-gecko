@@ -118,7 +118,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
   weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
   subproperties. System font keywords are not supported.
-- `text-transform`: **Planned**.
+- `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
+  applied after white-space processing and before shaping with Rust's full Unicode case mappings
+  (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit
+  of each word (a word starts at the paragraph start, after white space or after an atomic inline,
+  also across inline element boundaries; leading punctuation is skipped). Deviations: no titlecase
+  mapping (`ǆ` becomes `Ǆ`), no final-sigma rule, no language-specific rules. `full-width` and
+  `full-size-kana` are invalid.
+- `letter-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()`
+  without percentages; computed as an absolute px length; negative values are allowed. The spacing
+  is added after every cluster (including the last one of a run) in layout widths, intrinsic
+  widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
+- `text-indent`: **Implemented** (inherited). A length or percentage (of the block container's
+  content width), also in `calc()`; negative values are allowed. It indents the first line of each
+  block container's inline formatting context only (not lines after a forced break), and is
+  included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
+  `hanging` and `each-line` are invalid.
 - Not supported: `@property`, `env()`, `attr()`, background images, `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**

@@ -54,7 +54,8 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   features listed in ENGINE_ROADMAP; re-evaluated on resize.
 - [x] The `font` shorthand. Done: style, variant, weight, stretch, size[/line-height] and family;
   resets the unset subproperties. System font keywords are not supported.
-- [ ] `text-transform`.
+- [x] `text-transform`. Done: `none`, `uppercase`, `lowercase` and `capitalize` before shaping;
+  `full-width` and `full-size-kana` are rejected as invalid (see ENGINE_ROADMAP for the rules).
 
 ## Layout
 
@@ -71,7 +72,8 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
-- [ ] `text-indent` and `letter-spacing`.
+- [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
+  and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 
 ## Paint
 

@@ -34,7 +34,7 @@
 
 use std::ops::Range;
 
-use lode_css::{ComputedStyle, LineHeight, TextAlign, TextDecoration};
+use lode_css::{ComputedStyle, LengthPercentage, LineHeight, TextAlign, TextDecoration};
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
@@ -42,7 +42,7 @@ use crate::block::{
     horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, InlineItem};
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
+use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, LayoutBox, LineBox, Point, Rect, TextFragment,
@@ -92,12 +92,23 @@ pub(crate) fn layout_inline<T: TextSystem>(
         x,
         y,
         width,
+        indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
     };
     for p in &paragraphs {
         cx.layout_paragraph(p);
     }
     cx.lines
+}
+
+/// `text-indent` in px against the block container's content width `base`; negative values are
+/// kept (unlike [`crate::block::resolve_lp`]).
+pub(crate) fn resolve_indent(v: LengthPercentage, base: f32) -> f32 {
+    finite(match v {
+        LengthPercentage::Px(px) => px,
+        LengthPercentage::Percent(p) => p / 100.0 * base,
+        LengthPercentage::Calc(c) => c.resolve(base),
+    })
 }
 
 /// Font and vertical extent (above / below the baseline, half-leading included)
@@ -211,10 +222,31 @@ struct InlineContext<'a, T> {
     x: f32,
     y: f32,
     width: f32,
+    /// `text-indent`: applies to the first line of the context only (px, may be negative).
+    indent: f32,
     lines: Vec<LineBox>,
 }
 
 impl<T: TextSystem> InlineContext<'_, T> {
+    /// The indent of the line being built: `text-indent` on the first line, else 0.
+    fn line_indent(&self) -> f32 {
+        if self.lines.is_empty() {
+            self.indent
+        } else {
+            0.0
+        }
+    }
+
+    /// Available width of the line being built (the indent is taken off the first line).
+    fn line_width(&self) -> f32 {
+        non_negative(self.width - self.line_indent())
+    }
+
+    /// Left edge of the line being built.
+    fn line_x(&self) -> f32 {
+        finite(self.x + self.line_indent())
+    }
+
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
         match self.items.get(item) {
             Some(InlineItem::Text { style, .. }) => Some(style),
@@ -297,7 +329,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             start = end;
             let body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
             let full: f32 = segment.iter().map(|s| s.width).sum();
-            if !line.is_empty() && line_width + body > self.width + FIT_EPSILON {
+            if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
                 self.finish_line(std::mem::take(&mut line));
                 line_width = 0.0;
             }
@@ -356,7 +388,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 }
                 let f = self.item_font(run.item);
-                let shaped = self.text.shape(f.font, f.size, &p.text[lo..hi]);
+                let spacing = self.item_style(run.item).map_or(0.0, |s| s.letter_spacing);
+                let shaped = shape_spaced(self.text, f.font, f.size, &p.text[lo..hi], spacing);
                 pieces.push(Piece {
                     item: run.item,
                     text: p.text[lo..hi].to_string(),
@@ -402,7 +435,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
         }
         let content_width = finite(runs.iter().map(|r| r.3).sum());
-        let slack = non_negative(self.width - content_width);
+        let (line_x, avail) = (self.line_x(), self.line_width());
+        let slack = non_negative(avail - content_width);
         let shift = match self.align {
             TextAlign::Left => 0.0,
             TextAlign::Right => slack,
@@ -411,7 +445,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let (above, below) = (finite(above), finite(below));
         let height = finite(above + below);
         let baseline = finite(self.y + above);
-        let mut pen = finite(self.x + shift);
+        let mut pen = finite(line_x + shift);
         let mut fragments = Vec::with_capacity(runs.len());
         let mut atomics = Vec::new();
         for (item, text, glyphs, width) in runs {
@@ -451,9 +485,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         self.lines.push(LineBox {
             rect: Rect {
-                x: self.x,
+                x: line_x,
                 y: self.y,
-                width: self.width,
+                width: avail,
                 height,
             },
             baseline,

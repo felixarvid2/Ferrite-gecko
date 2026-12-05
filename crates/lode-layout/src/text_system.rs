@@ -72,3 +72,34 @@ pub(crate) fn finite(v: f32) -> f32 {
         0.0
     }
 }
+
+/// Shapes `s` and adds `spacing` px (`letter-spacing`) after every cluster, i.e. to the advance of
+/// the last glyph of each run of glyphs sharing a cluster, and to the run's width. Painted glyph
+/// positions accumulate those advances, so measured and painted text agree. Spacing is added
+/// after the last character of a run too, as browsers do.
+pub(crate) fn shape_spaced<T: TextSystem>(
+    text: &T,
+    font: FontId,
+    size_px: f32,
+    s: &str,
+    spacing: f32,
+) -> ShapedRun {
+    let mut run = text.shape(font, size_px, s);
+    let spacing = finite(spacing);
+    if spacing == 0.0 {
+        return run;
+    }
+    let mut clusters = 0usize;
+    for i in 0..run.glyphs.len() {
+        let ends_cluster = run
+            .glyphs
+            .get(i + 1)
+            .is_none_or(|next| next.cluster != run.glyphs[i].cluster);
+        if ends_cluster {
+            run.glyphs[i].x_advance = finite(run.glyphs[i].x_advance + spacing);
+            clusters += 1;
+        }
+    }
+    run.width = finite(run.width + spacing * clusters as f32);
+    run
+}

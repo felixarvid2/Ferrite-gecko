@@ -30,10 +30,10 @@ use crate::block::{
     BlockLayout, clamp_size, content_size, horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
-use crate::inline::break_cuts;
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
+use crate::inline::{break_cuts, resolve_indent};
+use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{Paragraph, process};
-use lode_css::ComputedStyle;
+use lode_css::{ComputedStyle, LengthPercentage};
 
 /// Min-content and max-content widths (px, `min <= max`).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -94,32 +94,42 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
                 acc.union(outer(&c.style, || self.content_intrinsic(c)))
             }),
-            BoxContent::Inline(items) => self.inline_intrinsic(items),
+            BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
     }
 
     /// Min-/max-content widths of an inline formatting context. Out of line so
     /// its locals stay off the recursive frames.
     #[inline(never)]
-    fn inline_intrinsic(&self, items: &[InlineItem]) -> Intrinsic {
+    fn inline_intrinsic(&self, items: &[InlineItem], indent: LengthPercentage) -> Intrinsic {
         let mut m = Measure {
             engine: self,
             items,
             fonts: vec![None; items.len()],
         };
         let mut out = Intrinsic::default();
+        // `text-indent` widens the first line; a percentage cannot be resolved here and counts 0.
+        let mut indent = resolve_indent(indent, 0.0);
         for p in &process(items, self.doc) {
-            let mut line = 0.0f32;
+            let mut line = indent;
+            let mut first = true;
             let mut start = 0;
             for (end, mandatory) in break_cuts(self.text, p) {
                 let s = m.segment(p, start, end);
                 start = end;
-                out = out.union(Intrinsic::new(s.body_min, finite(line + s.body_max)));
+                let min = if first {
+                    finite(indent + s.body_min)
+                } else {
+                    s.body_min
+                };
+                out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
+                first = false;
                 line = finite(line + s.full_max);
                 if mandatory {
                     line = 0.0;
                 }
             }
+            indent = 0.0;
         }
         out
     }
@@ -195,7 +205,11 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         let (font, size) = self.font(run.item, style);
                         let width = match p.text.get(lo..hi) {
                             Some(slice) => {
-                                non_negative(self.engine.text.shape(font, size, slice).width)
+                                let spacing = style.letter_spacing;
+                                non_negative(
+                                    shape_spaced(self.engine.text, font, size, slice, spacing)
+                                        .width,
+                                )
                             }
                             None => 0.0,
                         };

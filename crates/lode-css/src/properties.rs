@@ -12,7 +12,7 @@ use crate::values::{
 };
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    Overflow, Position, TextAlign, TextDecorationLine, WhiteSpace,
+    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -80,9 +80,12 @@ pub(crate) enum Prop {
     Bottom,
     Left,
     Overflow,
+    TextTransform,
+    LetterSpacing,
+    TextIndent,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Overflow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextIndent as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -145,6 +148,9 @@ impl Prop {
                 | Prop::LineHeight
                 | Prop::TextAlign
                 | Prop::WhiteSpace
+                | Prop::TextTransform
+                | Prop::LetterSpacing
+                | Prop::TextIndent
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
         )
@@ -205,6 +211,7 @@ pub(crate) enum Value {
     Opacity(f32),
     Position(Position),
     Overflow(Overflow),
+    TextTransform(TextTransform),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -322,6 +329,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
+        "text-transform" => vec![Prop::TextTransform],
+        "letter-spacing" => vec![Prop::LetterSpacing],
+        "text-indent" => vec![Prop::TextIndent],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
@@ -1158,6 +1168,27 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
         }
+        "text-transform" => {
+            let t = match kw(one()?)?.as_str() {
+                "none" => TextTransform::None,
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                _ => return None,
+            };
+            spec(out, Prop::TextTransform, Value::TextTransform(t));
+        }
+        "letter-spacing" => {
+            let v = match toks {
+                [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
+                // A length (or a `calc()` without percentages); never a percentage.
+                [Token::Percentage(_)] => return None,
+                [_] => parse_lp(toks, true)?,
+                _ => parse_calc_lp(toks, false)?,
+            };
+            spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
         "list-style-type" => {
             let t = list_style_type_kw(&kw(one()?)?)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));

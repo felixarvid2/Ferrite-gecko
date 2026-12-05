@@ -3310,6 +3310,90 @@ mod tests {
         assert!(marker_ink > 10, "marker ink {marker_ink}");
     }
 
+    // ---------------------------------------------------------------- letter-spacing
+
+    fn spaced_page(style: &str) -> (lode_dom::Document, lode_css::StyledDocument) {
+        let mut d = lode_dom::Document::new();
+        let root = d.root();
+        let html = d.create_element("html", vec![]);
+        d.append_child(root, html).unwrap();
+        let body = d.create_element("body", vec![]);
+        d.append_child(html, body).unwrap();
+        let p = d.create_element("p", vec![lode_dom::Attribute::new("style", style)]);
+        d.append_child(body, p).unwrap();
+        d.append_text(p, "iiiiii");
+        let st = lode_css::compute_styles(&d, &[lode_css::user_agent_stylesheet()]);
+        (d, st)
+    }
+
+    /// (display list advance sum, layout fragment width, ink left, ink right) of the one text run.
+    fn spaced_measure(style: &str) -> (f32, f32, u32, u32) {
+        let f = fonts();
+        let (d, st) = spaced_page(style);
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 100.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        let advance: f32 = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Text { glyphs, .. } => {
+                    Some(glyphs.iter().map(|g| g.x_advance).sum::<f32>())
+                }
+                _ => None,
+            })
+            .sum();
+        let mut fragment_width = 0.0;
+        fn walk(b: &LayoutBox, w: &mut f32) {
+            for l in &b.lines {
+                for fr in &l.fragments {
+                    *w += fr.width;
+                }
+            }
+            for c in &b.children {
+                walk(c, w);
+            }
+        }
+        walk(tree.root.as_ref().unwrap(), &mut fragment_width);
+        let img = rasterize(&dl, &f, 300, 100, 1.0);
+        let inked: Vec<u32> = (0..300)
+            .filter(|&x| (0..100).any(|y| img.pixel(x, y) != [255, 255, 255, 255]))
+            .collect();
+        (
+            advance,
+            fragment_width,
+            *inked.first().expect("ink"),
+            *inked.last().expect("ink"),
+        )
+    }
+
+    #[test]
+    fn letter_spacing_painted_text_matches_layout() {
+        let (adv0, w0, left0, right0) = spaced_measure("margin: 0");
+        let (adv1, w1, left1, right1) = spaced_measure("margin: 0; letter-spacing: 10px");
+        // Layout and the painted glyph advances agree, with and without spacing.
+        assert!((adv0 - w0).abs() < 1e-3, "{adv0} vs {w0}");
+        assert!((adv1 - w1).abs() < 1e-3, "{adv1} vs {w1}");
+        // Six characters, 10px after each.
+        assert!((w1 - w0 - 60.0).abs() < 1e-3, "{w0} -> {w1}");
+        // The first glyph does not move; the last one moves by the five gaps before it.
+        assert_eq!(left0, left1);
+        let moved = (right1 - right0) as f32;
+        assert!((moved - 50.0).abs() <= 1.0, "last glyph moved {moved}px");
+        // Negative spacing pulls the glyphs together by the same rule.
+        let (adv2, w2, _, right2) = spaced_measure("margin: 0; letter-spacing: -1px");
+        assert!((adv2 - w2).abs() < 1e-3);
+        assert!((w0 - w2 - 6.0).abs() < 1e-3);
+        assert!((right0 as f32 - right2 as f32 - 5.0).abs() <= 1.0);
+    }
+
     // ---------------------------------------------------------------- clipping
 
     fn clipping(mut b: LayoutBox) -> LayoutBox {

@@ -23,7 +23,7 @@ use crate::varmap::VarMap;
 use crate::{
     BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
-    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, Viewport,
+    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
     accumulate_decorations,
 };
 use lode_dom::Document;
@@ -449,6 +449,25 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+    s.text_transform = match act(cascaded, Prop::TextTransform) {
+        Act::Inherit => parent.text_transform,
+        Act::Initial => TextTransform::None,
+        Act::Value(Value::TextTransform(v)) => *v,
+        Act::Value(_) => parent.text_transform,
+    };
+    s.letter_spacing = match act(cascaded, Prop::LetterSpacing) {
+        Act::Inherit => parent.letter_spacing,
+        Act::Initial => 0.0,
+        Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(_) => parent.letter_spacing,
+    };
+    s.text_indent = match act(cascaded, Prop::TextIndent) {
+        Act::Inherit => parent.text_indent,
+        Act::Initial => LengthPercentage::Px(0.0),
+        Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
+        Act::Value(_) => parent.text_indent,
     };
     s.list_style_type = match act(cascaded, Prop::ListStyleType) {
         Act::Inherit => parent.list_style_type,

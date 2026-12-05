@@ -16,12 +16,21 @@
 //!   CHARACTER in its own run: it is not white space, so spaces on both sides
 //!   of it are kept (each collapsed to one).
 //!
+//! `text-transform` is applied here, after white-space collapsing and before shaping, with the
+//! full Unicode case mappings of `char::to_uppercase` / `to_lowercase` (so the text may change
+//! length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit-bearing
+//! character of each word, where a word starts at the paragraph start, after a white space
+//! character or after an atomic inline, also across inline element boundaries; characters before
+//! it that are neither letters nor digits (opening quotes, brackets) are skipped and left as is.
+//! Deviations: the uppercase mapping is used where Unicode has a distinct titlecase (`ǆ` becomes
+//! `Ǆ`, not `ǅ`), and a capital sigma is lowercased to `σ` even at the end of a word.
+//!
 //! The output is a list of paragraphs (text between forced breaks), each one
 //! string with runs mapping byte ranges back to their inline item.
 
 use std::ops::Range;
 
-use lode_css::WhiteSpace;
+use lode_css::{TextTransform, WhiteSpace};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -75,9 +84,44 @@ struct Builder {
     prev_space: bool,
     /// Characters since the paragraph start (for tab stops).
     column: usize,
+    /// The next non-white-space character starts a word (for `text-transform: capitalize`).
+    word_start: bool,
 }
 
 impl Builder {
+    /// Pushes `c` after applying `transform`; may push several characters.
+    fn push_text(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, t: TextTransform) {
+        if c.is_whitespace() {
+            self.word_start = true;
+            return self.push_char(c, item, wrap, collapsible);
+        }
+        match t {
+            TextTransform::None => self.push_char(c, item, wrap, collapsible),
+            TextTransform::Uppercase => {
+                for u in c.to_uppercase() {
+                    self.push_char(u, item, wrap, collapsible);
+                }
+            }
+            TextTransform::Lowercase => {
+                for l in c.to_lowercase() {
+                    self.push_char(l, item, wrap, collapsible);
+                }
+            }
+            TextTransform::Capitalize => {
+                if self.word_start && c.is_alphanumeric() {
+                    for u in c.to_uppercase() {
+                        self.push_char(u, item, wrap, collapsible);
+                    }
+                } else {
+                    self.push_char(c, item, wrap, collapsible);
+                }
+            }
+        }
+        if c.is_alphanumeric() {
+            self.word_start = false;
+        }
+    }
+
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
         let p = &mut self.current;
         let start = p.text.len();
@@ -102,6 +146,7 @@ impl Builder {
         self.paragraphs.push(p);
         self.prev_space = true;
         self.column = 0;
+        self.word_start = true;
     }
 }
 
@@ -112,6 +157,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         current: Paragraph::default(),
         prev_space: true,
         column: 0,
+        word_start: true,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -122,22 +168,24 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                     r.atomic = true;
                 }
                 b.prev_space = false;
+                b.word_start = true;
             }
             InlineItem::Text { node, style } => {
                 let NodeData::Text(text) = doc.data(*node) else {
                     continue;
                 };
+                let t = style.text_transform;
                 match style.white_space {
                     WhiteSpace::Normal | WhiteSpace::Nowrap => {
                         let wrap = style.white_space == WhiteSpace::Normal;
                         for c in text.chars() {
                             if is_collapsible_ws(c) {
                                 if !b.prev_space {
-                                    b.push_char(' ', index, wrap, true);
+                                    b.push_text(' ', index, wrap, true, t);
                                     b.prev_space = true;
                                 }
                             } else {
-                                b.push_char(c, index, wrap, true);
+                                b.push_text(c, index, wrap, true, t);
                                 b.prev_space = false;
                             }
                         }
@@ -150,12 +198,12 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                                 '\t' => {
                                     let n = TAB_SIZE - b.column % TAB_SIZE;
                                     for _ in 0..n {
-                                        b.push_char(' ', index, false, false);
+                                        b.push_text(' ', index, false, false, t);
                                     }
                                     b.prev_space = false;
                                 }
                                 c => {
-                                    b.push_char(c, index, false, false);
+                                    b.push_text(c, index, false, false, t);
                                     b.prev_space = false;
                                 }
                             }
