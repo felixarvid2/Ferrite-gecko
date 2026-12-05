@@ -9,7 +9,10 @@ use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
-use crate::{BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
+use crate::{
+    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, TextDecorationLine,
+    WhiteSpace,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -61,9 +64,12 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     WhiteSpace,
+    TextDecorationLine,
+    TextDecorationColor,
+    Opacity,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::WhiteSpace as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Opacity as usize + 1;
 
 impl Prop {
     pub(crate) fn margin(s: Side) -> Prop {
@@ -167,6 +173,9 @@ pub(crate) enum Value {
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
     BoxSizing(BoxSizing),
+    TextDecorationLine(TextDecorationLine),
+    /// Already clamped to `0..=1`.
+    Opacity(f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,6 +275,10 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
+        "text-decoration" => vec![Prop::TextDecorationLine, Prop::TextDecorationColor],
+        "text-decoration-line" => vec![Prop::TextDecorationLine],
+        "text-decoration-color" => vec![Prop::TextDecorationColor],
+        "opacity" => vec![Prop::Opacity],
         _ => return None,
     })
 }
@@ -612,6 +625,72 @@ fn parse_line_height(toks: &[Token]) -> Option<LineHeightValue> {
     }
 }
 
+/// `text-decoration-line`: `none` or one to three distinct line keywords in any order.
+fn parse_decoration_line(toks: &[Token]) -> Option<TextDecorationLine> {
+    let mut line = TextDecorationLine::NONE;
+    for (i, t) in toks.iter().enumerate() {
+        match kw(t)?.as_str() {
+            "none" if i == 0 && toks.len() == 1 => return Some(line),
+            "underline" if !line.underline => line.underline = true,
+            "overline" if !line.overline => line.overline = true,
+            "line-through" if !line.line_through => line.line_through = true,
+            _ => return None,
+        }
+    }
+    (!toks.is_empty()).then_some(line)
+}
+
+/// `text-decoration`: line keywords, a colour and a style keyword (accepted, painted solid),
+/// in any order, each at most once. Omitted components take their initial value.
+fn parse_text_decoration(toks: &[Token]) -> Option<(TextDecorationLine, ColorValue)> {
+    let mut line = TextDecorationLine::NONE;
+    let mut color = None;
+    let mut style_seen = false;
+    let mut none_seen = false;
+    let mut i = 0;
+    while i < toks.len() {
+        if let Some(k) = kw(&toks[i]) {
+            match k.as_str() {
+                "none" if !none_seen && line.is_none() => none_seen = true,
+                "underline" if !line.underline && !none_seen => line.underline = true,
+                "overline" if !line.overline && !none_seen => line.overline = true,
+                "line-through" if !line.line_through && !none_seen => line.line_through = true,
+                "solid" | "double" | "dotted" | "dashed" | "wavy" if !style_seen => {
+                    style_seen = true;
+                }
+                _ => {
+                    if color.is_some() {
+                        return None;
+                    }
+                    let (c, n) = parse_color(&toks[i..])?;
+                    color = Some(c);
+                    i += n;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if color.is_some() {
+            return None;
+        }
+        let (c, n) = parse_color(&toks[i..])?;
+        color = Some(c);
+        i += n;
+    }
+    Some((line, color.unwrap_or(ColorValue::CurrentColor)))
+}
+
+/// `opacity`: a number or percentage, clamped to `0..=1`.
+fn parse_opacity(tok: &Token) -> Option<f32> {
+    let v = match tok {
+        Token::Number { value, .. } => *value as f32,
+        Token::Percentage(p) => *p as f32 / 100.0,
+        _ => return None,
+    };
+    Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
+}
+
 /// Parses the value of declaration `name` (lower-case) and expands it to longhands into `out`.
 /// `toks` must contain no whitespace tokens. Returns an error message when the property is
 /// unknown or the value invalid; `out` is only extended on success.
@@ -802,6 +881,26 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
         }
+        "text-decoration-line" => spec(
+            out,
+            Prop::TextDecorationLine,
+            Value::TextDecorationLine(parse_decoration_line(toks)?),
+        ),
+        "text-decoration-color" => spec(
+            out,
+            Prop::TextDecorationColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "text-decoration" => {
+            let (line, color) = parse_text_decoration(toks)?;
+            spec(
+                out,
+                Prop::TextDecorationLine,
+                Value::TextDecorationLine(line),
+            );
+            spec(out, Prop::TextDecorationColor, Value::Color(color));
+        }
+        "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
         _ => return None,
     }
     Some(())

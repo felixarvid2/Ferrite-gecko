@@ -2,11 +2,15 @@
 //! use deterministic fake metrics. Production code uses [`FontContext`].
 
 use lode_css::{ComputedStyle, FontStyle, GenericFamily};
-use lode_text::{BreakOpportunity, Family, FontContext, FontId, FontMetrics, FontQuery, ShapedRun};
+use lode_text::{
+    BreakOpportunity, DecorationMetrics, Family, FontContext, FontId, FontMetrics, FontQuery,
+    ShapedRun,
+};
 
 pub(crate) trait TextSystem {
     fn select(&self, query: &FontQuery) -> FontId;
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
+    fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
 }
@@ -17,6 +21,9 @@ impl TextSystem for FontContext {
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
+    }
+    fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
+        FontContext::decoration_metrics(self, font, size_px)
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)

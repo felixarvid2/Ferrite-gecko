@@ -196,6 +196,45 @@ pub enum WhiteSpace {
     Nowrap,
 }
 
+/// The lines of a `text-decoration-line` value (any combination; none set is `none`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct TextDecorationLine {
+    pub underline: bool,
+    pub overline: bool,
+    pub line_through: bool,
+}
+
+impl TextDecorationLine {
+    pub const NONE: TextDecorationLine = TextDecorationLine {
+        underline: false,
+        overline: false,
+        line_through: false,
+    };
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+    fn union(self, o: TextDecorationLine) -> TextDecorationLine {
+        TextDecorationLine {
+            underline: self.underline || o.underline,
+            overline: self.overline || o.overline,
+            line_through: self.line_through || o.line_through,
+        }
+    }
+}
+
+/// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
+/// the element that set it).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TextDecoration {
+    pub line: TextDecorationLine,
+    pub color: Color,
+}
+
+/// At most this many distinct decorations (distinct colours) are kept in
+/// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
+/// nested decorated markup. Decorations of equal colour are merged and never count twice.
+pub const MAX_TEXT_DECORATIONS: usize = 8;
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +270,33 @@ pub struct ComputedStyle {
     /// `auto` means `none` (no maximum).
     pub max_height: LengthPercentageAuto,
     pub box_sizing: BoxSizing,
+    /// `text-decoration-line` of this element itself (not inherited).
+    pub text_decoration_line: TextDecorationLine,
+    /// `text-decoration-color` with `currentcolor` resolved (not inherited).
+    pub text_decoration_color: Color,
+    /// The decorations in effect for this element's text: those of its ancestors (CSS Text
+    /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
+    /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
+    pub text_decorations: Vec<TextDecoration>,
+    /// `0.0..=1.0` (not inherited).
+    pub opacity: f32,
+}
+
+/// `parent`'s decorations plus `own`, merged by colour and capped.
+pub(crate) fn accumulate_decorations(
+    parent: &[TextDecoration],
+    own: TextDecoration,
+) -> Vec<TextDecoration> {
+    let mut v = parent.to_vec();
+    if own.line.is_none() {
+        return v;
+    }
+    if let Some(d) = v.iter_mut().find(|d| d.color == own.color) {
+        d.line = d.line.union(own.line);
+    } else if v.len() < MAX_TEXT_DECORATIONS {
+        v.push(own);
+    }
+    v
 }
 
 impl Default for ComputedStyle {
@@ -258,6 +324,10 @@ impl Default for ComputedStyle {
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,
             box_sizing: BoxSizing::ContentBox,
+            text_decoration_line: TextDecorationLine::NONE,
+            text_decoration_color: Color::BLACK,
+            text_decorations: Vec::new(),
+            opacity: 1.0,
         }
     }
 }
@@ -275,6 +345,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_decorations: parent.text_decorations.clone(),
             ..ComputedStyle::default()
         }
     }

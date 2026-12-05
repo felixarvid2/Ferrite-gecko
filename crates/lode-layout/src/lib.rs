@@ -97,6 +97,25 @@ impl Dimensions {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DecorationKind {
+    Underline,
+    Overline,
+    LineThrough,
+}
+
+/// One text decoration line of a fragment. It spans the fragment horizontally
+/// (`origin.x ..= origin.x + width`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DecorationLine {
+    pub kind: DecorationKind,
+    pub color: Color,
+    /// Absolute y of the line's top edge, whole px.
+    pub y: f32,
+    /// At least 1 px, whole px.
+    pub thickness: f32,
+}
+
 /// A run of shaped text placed on a line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment {
@@ -112,6 +131,15 @@ pub struct TextFragment {
     /// Glyphs; positions are relative to `origin` by accumulating `x_advance`.
     pub glyphs: Vec<ShapedGlyph>,
     pub width: f32,
+    /// Text decoration lines in effect for this fragment (propagated from ancestors per CSS
+    /// Text Decoration 3), positioned from the fragment's own font. Position and thickness
+    /// come from the font's `post`/`OS/2` metrics (em-based fallback), rounded to whole px with
+    /// a 1 px minimum. Simplification: a decoration set on an ancestor uses each fragment's
+    /// own font and size rather than the decorating box's.
+    pub decorations: Vec<DecorationLine>,
+    /// Product of the `opacity` of the inline elements around this text (1 outside any); the
+    /// opacity of block-level boxes is applied by the painter as a group.
+    pub opacity: f32,
 }
 
 /// One line box of an inline formatting context.

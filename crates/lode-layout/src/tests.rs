@@ -8,7 +8,9 @@ use lode_css::{
     LengthPercentageAuto as LPA, LineHeight, StyledDocument, TextAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
-use lode_text::{BreakOpportunity, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun};
+use lode_text::{
+    BreakOpportunity, DecorationMetrics, FontId, FontMetrics, FontQuery, ShapedGlyph, ShapedRun,
+};
 
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
@@ -24,6 +26,14 @@ impl TextSystem for FakeText {
             ascent: 0.8 * size,
             descent: 0.2 * size,
             line_gap: 0.2 * size,
+        }
+    }
+    fn decoration_metrics(&self, _font: FontId, size: f32) -> DecorationMetrics {
+        DecorationMetrics {
+            underline_offset: 0.15 * size,
+            underline_thickness: 0.1 * size,
+            strikeout_offset: -0.3 * size,
+            strikeout_thickness: 0.1 * size,
         }
     }
     fn shape(&self, _font: FontId, size: f32, text: &str) -> ShapedRun {
@@ -1849,4 +1859,173 @@ fn calc_extremes_never_produce_non_finite_boxes() {
     let dims = get(&t, huge).dimensions;
     assert!(dims.content.width.is_finite() && dims.content.x.is_finite());
     assert!(dims.padding.left.is_finite() && dims.margin.top.is_finite());
+}
+
+// ------------------------------------------------- text decoration and opacity
+
+use crate::DecorationKind;
+use lode_css::{TextDecoration, TextDecorationLine};
+
+fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
+    TextDecoration {
+        line: TextDecorationLine {
+            underline: u,
+            overline: o,
+            line_through: l,
+        },
+        color,
+    }
+}
+
+fn first_fragment(b: &LayoutBox) -> &crate::TextFragment {
+    b.lines[0].fragments.first().expect("fragment")
+}
+
+#[test]
+fn decorations_reach_text_of_a_block_and_are_positioned_from_metrics() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let red = Color::rgb(255, 0, 0);
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            text_decorations: vec![deco(true, true, true, red)],
+            ..block()
+        },
+    );
+    d.text(p, "hello");
+    let tree = d.layout();
+    let f = first_fragment(get(&tree, p));
+    assert_eq!(f.decorations.len(), 3);
+    let base = f.origin.y;
+    let find = |k| f.decorations.iter().find(|l| l.kind == k).unwrap();
+    // Fake metrics at 16px: underline top 2.4 below, strike top 4.8 above, ascent 12.8,
+    // thickness 1.6 -> 2 whole px.
+    let u = find(DecorationKind::Underline);
+    assert_eq!(
+        (u.y, u.thickness, u.color),
+        ((base + 2.4).round(), 2.0, red)
+    );
+    let s = find(DecorationKind::LineThrough);
+    assert_eq!((s.y, s.thickness), ((base - 4.8).round(), 2.0));
+    let o = find(DecorationKind::Overline);
+    assert_eq!((o.y, o.thickness), ((base - 12.8).round(), 2.0));
+}
+
+#[test]
+fn inline_decoration_applies_to_its_text_only_and_nested_text_keeps_ancestors() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let blue = Color::rgb(0, 0, 255);
+    let p = d.el(body, "p", block());
+    d.text(p, "plain ");
+    let span = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(span, "under ");
+    // A descendant whose own line is `none` still carries the ancestor's decoration.
+    let inner = d.el(
+        span,
+        "b",
+        ComputedStyle {
+            text_decorations: vec![deco(true, false, false, blue)],
+            ..inline()
+        },
+    );
+    d.text(inner, "nested");
+    let tree = d.layout();
+    let frags = &get(&tree, p).lines[0].fragments;
+    let with: Vec<(&str, usize)> = frags
+        .iter()
+        .map(|f| (f.text.as_str(), f.decorations.len()))
+        .collect();
+    assert_eq!(with, vec![("plain ", 0), ("under ", 1), ("nested", 1)]);
+    assert!(frags[1].width > 0.0);
+}
+
+#[test]
+fn decoration_thickness_is_at_least_one_pixel_and_whole() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(
+        body,
+        "p",
+        ComputedStyle {
+            font_size: 4.0,
+            text_decorations: vec![deco(true, false, false, Color::BLACK)],
+            ..block()
+        },
+    );
+    d.text(p, "tiny");
+    let tree = d.layout();
+    let l = first_fragment(get(&tree, p)).decorations[0];
+    assert_eq!(l.thickness, 1.0);
+    assert_eq!(l.y, l.y.round());
+}
+
+#[test]
+fn undecorated_text_has_no_decorations() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "text");
+    let tree = d.layout();
+    assert!(first_fragment(get(&tree, p)).decorations.is_empty());
+}
+
+#[test]
+fn inline_opacity_multiplies_into_fragments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    d.text(p, "a");
+    let outer = d.el(
+        p,
+        "span",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(outer, "b");
+    let inner = d.el(
+        outer,
+        "i",
+        ComputedStyle {
+            opacity: 0.5,
+            ..inline()
+        },
+    );
+    d.text(inner, "c");
+    let tree = d.layout();
+    let ops: Vec<f32> = get(&tree, p).lines[0]
+        .fragments
+        .iter()
+        .map(|f| f.opacity)
+        .collect();
+    assert_eq!(ops, vec![1.0, 0.5, 0.25]);
+}
+
+#[test]
+fn opacity_zero_keeps_layout() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            opacity: 0.0,
+            ..sized(30.0)
+        },
+    );
+    let b = d.el(body, "div", sized(10.0));
+    let tree = d.layout();
+    assert_eq!(get(&tree, a).dimensions.content.height, 30.0);
+    assert_eq!(get(&tree, b).dimensions.content.y, 30.0);
 }
