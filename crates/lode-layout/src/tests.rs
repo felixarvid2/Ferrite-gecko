@@ -17,6 +17,7 @@ use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
 mod generated;
+mod table;
 
 struct FakeText;
 

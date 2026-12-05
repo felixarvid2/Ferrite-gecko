@@ -247,6 +247,12 @@ fn layout_atomic<T: TextSystem>(
             c.min.max(available).min(c.max)
         }
     };
+    // An `inline-table` is never narrower than its min-content width (CSS 2.1 §17.5.2.2).
+    let width = if style.display.is_table() {
+        width.max(engine.atomic_content(a).min)
+    } else {
+        width
+    };
     let width = clamp_size(width, limits);
     let cb = ContainingBlock {
         x: 0.0,

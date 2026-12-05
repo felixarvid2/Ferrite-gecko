@@ -13,6 +13,8 @@
 //!   measure.
 //! - Block content: the widest outer contribution of the child boxes. A flex container in a row
 //!   adds its items' contributions instead (flex factors and `flex-basis` are not considered).
+//! - A table's content measure is its columns' min / max widths plus `border-spacing`, or its
+//!   widest caption (see [`crate::table`]); its definite `width` never goes below the minimum.
 //! - Outer contributions add padding, border and margins; a definite `width`
 //!   replaces the content measure; `min-width` / `max-width` clamp it;
 //!   `box-sizing` is honoured. The containing block is unknown here (CSS
@@ -46,7 +48,7 @@ pub(crate) struct Intrinsic {
 }
 
 impl Intrinsic {
-    fn new(min: f32, max: f32) -> Self {
+    pub(crate) fn new(min: f32, max: f32) -> Self {
         let min = non_negative(min);
         Intrinsic {
             min,
@@ -61,12 +63,17 @@ impl Intrinsic {
 
 /// Outer (margin-box) contributions of a box whose content measures `content`
 /// (only evaluated when the box has no definite width).
-fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
+pub(crate) fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
     let edges = horizontal_edges(style, 0.0);
     let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
         + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
     let limits = size_limits(style, style.min_width, style.max_width, None, edges);
     let inner = match content_size(style.width, None, edges, style.box_sizing) {
+        // A table is never narrower than its min-content width (CSS 2.1 §17.5.2.2).
+        Some(w) if style.display.is_table() => {
+            let w = w.max(content().min);
+            Intrinsic::new(w, w)
+        }
         Some(w) => Intrinsic::new(w, w),
         None => content(),
     };
@@ -100,6 +107,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
+            BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the
             // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
             // `flex-basis` are ignored); in a column it is as wide as its widest item.

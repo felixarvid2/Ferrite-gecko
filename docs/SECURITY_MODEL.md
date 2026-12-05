@@ -59,6 +59,13 @@ In place or being built:
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
     item, and `flex-grow` / `flex-shrink` are clamped to 1e9.
+  - Tables: at most 1000 cells per row (`lode_layout::table::MAX_TABLE_COLUMNS`) and 65 534 rows
+    per table (`MAX_TABLE_ROWS`); further cells and rows generate no layout box. A table's
+    column metrics are measured once (cached by box address), so nested tables cannot make
+    intrinsic sizing exponential; each cell is laid out once (cells are stretched to the row's
+    height afterwards, never laid out again). Table, row group, row and cell elements count
+    towards `MAX_DEPTH` like any element, and anonymous wrappers add no depth. Spacing, widths
+    and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still

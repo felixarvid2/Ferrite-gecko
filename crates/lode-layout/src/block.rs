@@ -28,6 +28,10 @@
 //! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
 //! their children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
+//!
+//! Tables (see [`crate::table`]) are formatting-context roots too: a block-level `table` gets its
+//! width from [`BlockLayout::child_flow`] ([`Flow::Table`], auto margins centre it) and its
+//! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
     BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
@@ -41,6 +45,7 @@ use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
+use crate::table::{TableArea, TableMetrics};
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect, translate};
 
@@ -97,6 +102,13 @@ pub(crate) struct PendingAbs<'b> {
     y: f32,
 }
 
+impl<'b> PendingAbs<'b> {
+    /// An out-of-flow box whose static position is (`x`, `y`).
+    pub(crate) fn new(node: &'b BoxNode, x: f32, y: f32) -> Self {
+        PendingAbs { node, x, y }
+    }
+}
+
 impl PendingAbs<'_> {
     /// Moves the static position (the box it belongs to was moved).
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
@@ -134,6 +146,11 @@ pub(crate) enum Flow {
     Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
+    /// A block-level table with its used content width decided by [`crate::table`]; auto margins
+    /// centre it (§10.3.3 with that width).
+    Table { width: f32 },
+    /// A table cell: `width` is the used border-box width (the column width); margins are 0.
+    Cell { width: f32 },
 }
 
 pub(crate) struct BlockResult<'b> {
@@ -162,6 +179,9 @@ pub(crate) struct BlockLayout<'a, T> {
     pub flex_budget: std::cell::Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
+    /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
+    pub table_cache:
+        std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
 }
 
 pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
@@ -314,6 +334,19 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
             margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
         };
     }
+    if let Flow::Cell { width } = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let pr = resolve_lp(style.padding.right, cbw);
+        let bl = non_negative(style.border_width.left);
+        let br = non_negative(style.border_width.right);
+        return Horizontal {
+            content_x: finite(cb.x + bl + pl),
+            width: non_negative(width - pl - pr - bl - br),
+            padding: (pl, pr),
+            border: (bl, br),
+            margin: (0.0, 0.0),
+        };
+    }
     if let Flow::Abs(a) = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
@@ -334,15 +367,22 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
     let edges = pl + pr + bl + br;
     let size = |v| content_size(v, Some(cbw), edges, style.box_sizing);
 
-    let mut solved = solve_width(cbw, edges, size(style.width), ml, mr);
-    if let Some(max) = size(style.max_width)
-        && solved.0 > max
-    {
-        solved = solve_width(cbw, edges, Some(max), ml, mr);
-    }
-    let min = size(style.min_width).unwrap_or(0.0);
-    if solved.0 < min {
-        solved = solve_width(cbw, edges, Some(min), ml, mr);
+    let mut solved = if let Flow::Table { width } = flow {
+        // The table algorithm already applied `width`, `min-width` and `max-width`.
+        solve_width(cbw, edges, Some(width), ml, mr)
+    } else {
+        solve_width(cbw, edges, size(style.width), ml, mr)
+    };
+    if !matches!(flow, Flow::Table { .. }) {
+        if let Some(max) = size(style.max_width)
+            && solved.0 > max
+        {
+            solved = solve_width(cbw, edges, Some(max), ml, mr);
+        }
+        let min = size(style.min_width).unwrap_or(0.0);
+        if solved.0 < min {
+            solved = solve_width(cbw, edges, Some(min), ml, mr);
+        }
     }
     let (width, ml, mr) = solved;
     Horizontal {
@@ -376,6 +416,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let bb = non_negative(style.border_width.bottom);
         let (mt, mb) = match flow {
             Flow::Abs(a) => a.margin_v,
+            Flow::Cell { .. } => (0.0, 0.0),
             _ => (
                 resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
                 resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
@@ -390,7 +431,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let h = max_h.map_or(h, |m| h.min(m));
             finite(h.max(min_h))
         };
+        // A table's `height` and a cell's are minimums (CSS 2.1 §17.5.3): the table module
+        // applies them, so the box itself has an auto height.
+        let is_table = style.display.is_table() && matches!(b.content, BoxContent::Blocks(_));
         let specified_height = match flow {
+            _ if is_table || matches!(flow, Flow::Cell { .. }) => None,
             Flow::Flex {
                 height: Some(h), ..
             } => Some(non_negative(h)),
@@ -401,8 +446,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         // A flex container establishes an independent formatting context: its margins do not
         // collapse with its children's.
-        let separated_top = is_root || is_flex || pt > 0.0 || bt > 0.0;
-        let separated_bottom = is_root || is_flex || pb > 0.0 || bb > 0.0;
+        let separated_top = is_root || is_flex || is_table || pt > 0.0 || bt > 0.0;
+        let separated_bottom = is_root || is_flex || is_table || pb > 0.0 || bb > 0.0;
         let top_set = incoming.join(mt);
 
         let child_cb = ContainingBlock {
@@ -466,10 +511,39 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 // The container is never collapsed through: its height is final.
                 has_content = true;
             }
+            BoxContent::Blocks(boxes) if is_table => {
+                let start = content_y.unwrap_or(y);
+                let table_height = match flow {
+                    Flow::Flex { height, .. } => height,
+                    Flow::Abs(a) => a.height,
+                    _ => hsize(style.height),
+                };
+                let out = self.layout_table(
+                    b,
+                    boxes,
+                    TableArea {
+                        x: h.content_x,
+                        y: start,
+                        width: h.width,
+                        height: table_height,
+                    },
+                );
+                record_abs(usize::MAX, start, &mut abs);
+                abs.extend(out.abs);
+                children = out.children;
+                first_baseline = out.first_baseline;
+                baseline = out.first_baseline;
+                content_y = Some(start);
+                cursor = finite(start + out.height);
+                pending = CollapsedMargin::default();
+                // A table is never collapsed through: its height is final.
+                has_content = true;
+            }
             BoxContent::Blocks(boxes) => {
                 for (i, child) in boxes.iter().enumerate() {
                     record_abs(i, finite(cursor + pending.resolve()), &mut abs);
-                    let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
+                    let flow = self.child_flow(child, child_cb);
+                    let r = self.layout_block(child, child_cb, cursor, pending, flow);
                     abs.extend(r.abs);
                     let mut child_box = r.layout;
                     if r.baseline.is_some() {
@@ -523,7 +597,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let transformed = !style.transform.is_empty();
         let claims = match flow {
             Flow::Root => false,
-            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
+            Flow::Normal | Flow::Flex { .. } | Flow::Table { .. } | Flow::Cell { .. } => {
+                style.position == Position::Relative || transformed
+            }
             Flow::Atomic { .. } | Flow::Abs(_) => true,
         };
         // A transformed box is also the containing block of `fixed` descendants (CSS Transforms

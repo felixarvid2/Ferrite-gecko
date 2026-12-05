@@ -252,8 +252,8 @@ note = "`display: grid` computes as `block`"
 
 [[category.feature]]
 name = "Tables (CSS table layout)"
-status = "unsupported"
-note = "Parsed into the DOM correctly, but laid out as blocks"
+status = "partial"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `border-spacing`, captions on top, header / footer groups; no `colspan` / `rowspan`, `border-collapse`, `table-layout: fixed`, `vertical-align` in cells"
 
 [[category]]
 name = "Text and fonts"

@@ -1222,11 +1222,36 @@ fn display_values() {
     assert_eq!(one("display: none").display, Display::None);
     assert_eq!(one("display: list-item").display, Display::ListItem);
     assert_eq!(one("display: flex").display, Display::Flex);
-    assert_eq!(one("display: table-cell").display, Display::Block);
+    for (css, d) in [
+        ("table", Display::Table),
+        ("inline-table", Display::InlineTable),
+        ("table-row-group", Display::TableRowGroup),
+        ("table-header-group", Display::TableHeaderGroup),
+        ("table-footer-group", Display::TableFooterGroup),
+        ("table-row", Display::TableRow),
+        ("table-column-group", Display::TableColumnGroup),
+        ("table-column", Display::TableColumn),
+        ("table-cell", Display::TableCell),
+        ("table-caption", Display::TableCaption),
+    ] {
+        assert_eq!(one(&format!("display: {css}")).display, d, "{css}");
+    }
+    // Out-of-flow boxes are blockified (CSS 2.1 §9.7).
+    assert_eq!(
+        one("display: table-cell; position: absolute").display,
+        Display::Block
+    );
+    assert_eq!(
+        one("display: inline-table; position: absolute").display,
+        Display::Table
+    );
+    assert_eq!(
+        one("display: table-cell; display: bogus").display,
+        Display::TableCell
+    );
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
-    // Not supported yet: these keep computing as `inline`.
-    assert_eq!(one("display: inline-table").display, Display::Inline);
+    // Not supported yet: this keeps computing as `inline`.
     assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
         one("display: block; display: contents").display,
@@ -3633,4 +3658,72 @@ fn text_overflow_supports_query() {
     assert!(red("(text-overflow: clip)"));
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
+}
+
+// ---------- tables ----------
+
+#[test]
+fn border_spacing_takes_one_or_two_non_negative_lengths_and_inherits() {
+    let sp = |v: &str| one(&format!("border-spacing: {v}")).border_spacing;
+    assert_eq!(sp("3px"), (3.0, 3.0));
+    assert_eq!(sp("3px 5px"), (3.0, 5.0));
+    assert_eq!(sp("1em 2em"), (16.0, 32.0));
+    assert_eq!(sp("calc(1px + 2px)"), (3.0, 3.0));
+    assert_eq!(sp("0"), (0.0, 0.0));
+    // Invalid values are dropped, leaving the initial 0.
+    for bad in [
+        "-1px",
+        "5%",
+        "1px 2px 3px",
+        "auto",
+        "1px -2px",
+        "calc(5% + 1px)",
+    ] {
+        assert_eq!(sp(bad), (0.0, 0.0), "{bad}");
+    }
+    let (mut d, _, _, body) =
+        skeleton("div { border-spacing: 7px 9px } p { border-spacing: inherit }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let st = styled(&d);
+    assert_eq!(
+        st.get(span).unwrap().border_spacing,
+        (7.0, 9.0),
+        "inherited"
+    );
+    assert_eq!(st.get(p).unwrap().border_spacing, (7.0, 9.0));
+}
+
+#[test]
+fn ua_stylesheet_styles_table_elements() {
+    let (mut d, _, _, body) = skeleton("");
+    let table = el(&mut d, body, "table", &[]);
+    let caption = el(&mut d, table, "caption", &[]);
+    let colgroup = el(&mut d, table, "colgroup", &[]);
+    let col = el(&mut d, colgroup, "col", &[]);
+    let thead = el(&mut d, table, "thead", &[]);
+    let tbody = el(&mut d, table, "tbody", &[]);
+    let tfoot = el(&mut d, table, "tfoot", &[]);
+    let tr = el(&mut d, tbody, "tr", &[]);
+    let td = el(&mut d, tr, "td", &[]);
+    let th = el(&mut d, tr, "th", &[]);
+    let st = styled(&d);
+    let display = |n| st.get(n).unwrap().display;
+    assert_eq!(display(table), Display::Table);
+    assert_eq!(display(caption), Display::TableCaption);
+    assert_eq!(display(colgroup), Display::TableColumnGroup);
+    assert_eq!(display(col), Display::TableColumn);
+    assert_eq!(display(thead), Display::TableHeaderGroup);
+    assert_eq!(display(tbody), Display::TableRowGroup);
+    assert_eq!(display(tfoot), Display::TableFooterGroup);
+    assert_eq!(display(tr), Display::TableRow);
+    assert_eq!(display(td), Display::TableCell);
+    assert_eq!(display(th), Display::TableCell);
+    assert_eq!(st.get(table).unwrap().border_spacing, (2.0, 2.0));
+    assert_eq!(st.get(td).unwrap().border_spacing, (2.0, 2.0), "inherited");
+    assert_eq!(st.get(th).unwrap().font_weight, 700);
+    assert_eq!(st.get(th).unwrap().text_align, TextAlign::Center);
+    assert_eq!(st.get(td).unwrap().font_weight, 400);
+    assert_eq!(st.get(td).unwrap().padding.left, LengthPercentage::Px(1.0));
 }

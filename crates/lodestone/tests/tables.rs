@@ -1,0 +1,191 @@
+//! End to end: tables through parse (with the HTML table insertion modes), the UA style sheet,
+//! layout, paint and hit testing.
+
+use lodestone::{AllowAll, Engine, EngineConfig, Frame, Url, View, ViewConfig};
+
+fn view(html: &str, w: u32, h: u32) -> View {
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: w,
+            height: h,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(html, Url::parse("https://example.test/").unwrap());
+    view
+}
+
+fn px(f: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * f.width + x) * 4) as usize;
+    [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GREEN: [u8; 4] = [0, 128, 0, 255];
+
+const BASE: &str = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+    td{width:50px;height:20px;padding:0}</style>";
+
+#[test]
+fn cells_paint_side_by_side_with_the_default_spacing() {
+    // The UA style sheet gives `table` a 2px `border-spacing`.
+    let v = view(
+        &format!(
+            "{BASE}<table><tr><td style='background:red'></td>\
+             <td style='background:blue'></td></tr></table>"
+        ),
+        200,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 1, 10), WHITE, "spacing before the first cell");
+    assert_eq!(px(&f, 2, 2), RED);
+    assert_eq!(px(&f, 51, 21), RED);
+    assert_eq!(px(&f, 52, 10), WHITE, "spacing between the cells");
+    assert_eq!(px(&f, 54, 10), BLUE);
+    assert_eq!(px(&f, 103, 10), BLUE);
+    assert_eq!(px(&f, 104, 10), WHITE);
+    assert_eq!(px(&f, 10, 22), WHITE, "below the cell");
+}
+
+#[test]
+fn header_group_paints_above_the_body_and_footer_below_whatever_the_source_order() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tfoot><tr><td style='background:green'></td></tr></tfoot>\
+             <tbody><tr><td style='background:red'></td></tr></tbody>\
+             <thead><tr><td style='background:blue'></td></tr></thead></table>"
+        ),
+        200,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), BLUE);
+    assert_eq!(px(&f, 10, 30), RED);
+    assert_eq!(px(&f, 10, 50), GREEN);
+}
+
+#[test]
+fn display_values_build_a_table_from_divs_and_a_stray_cell_works() {
+    let v = view(
+        &format!(
+            "{BASE}<style>.t{{display:table}}.r{{display:table-row}}\
+             .c{{display:table-cell}}</style>\
+             <div class=t style='border-spacing:0'><div class=r>\
+             <div class=c style='background:red;width:50px;height:20px'></div>\
+             <div class=c style='background:blue;width:50px;height:20px'></div></div></div>\
+             <div class=c style='background:green;margin-top:40px;width:50px;height:20px'></div>"
+        ),
+        200,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 25, 10), RED);
+    assert_eq!(px(&f, 75, 10), BLUE);
+    assert_eq!(px(&f, 125, 10), WHITE);
+    // The stray cell sits in an anonymous table below (cells ignore their margin).
+    assert_eq!(px(&f, 25, 30), GREEN);
+}
+
+#[test]
+fn th_is_centred_and_a_caption_is_above() {
+    let v = view(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff;font:16px monospace}\
+         table{border-spacing:0;width:200px}th,td{padding:0}caption{background:red}</style>\
+         <table><caption>cap</caption><tr><th style='background:blue'>x</th></tr></table>",
+        200,
+        100,
+    );
+    let f = v.render();
+    // The caption fills the top line, the header cell the line below.
+    assert_eq!(px(&f, 190, 2), RED);
+    assert_eq!(px(&f, 190, 25), BLUE);
+    // Centred text: the left part of the cell shows only the background.
+    assert_eq!(px(&f, 5, 25), BLUE);
+}
+
+#[test]
+fn hit_testing_finds_cells_rows_and_the_table() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:4px}}</style><table id=t>\
+             <tr id=r><td id=a></td><td id=b></td></tr></table>"
+        ),
+        200,
+        100,
+    );
+    let hit = |x: f32, y: f32| v.hit_test(x, y).map(|r| r.id.unwrap_or(r.tag));
+    assert_eq!(hit(10.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(hit(70.0, 10.0).as_deref(), Some("b"));
+    // In the spacing the row is not hit (it spans the cells), the table is.
+    assert_eq!(hit(2.0, 10.0).as_deref(), Some("t"));
+    assert_eq!(hit(56.0, 10.0).as_deref(), Some("r"));
+}
+
+#[test]
+fn tables_in_inline_blocks_flex_items_and_overflow_clips() {
+    let v = view(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         table{border-spacing:0}td{padding:0;width:30px;height:10px;background:red}\
+         .f{display:flex}.ib{display:inline-block;overflow:hidden;height:5px;background:blue;vertical-align:top}\
+         </style>\
+         <div class=f><table><tr><td></td><td></td></tr></table><div style='width:10px;\
+         height:10px;background:green'></div></div>\
+         <span class=ib><table><tr><td></td></tr></table></span>",
+        200,
+        100,
+    );
+    let f = v.render();
+    // The flex item table is 60px wide; the next item starts right after it.
+    assert_eq!(px(&f, 59, 5), RED);
+    assert_eq!(px(&f, 61, 5), GREEN);
+    // The inline-block is 30px wide, 5px tall and clips its table.
+    assert_eq!(px(&f, 10, 12), RED);
+    assert_eq!(px(&f, 10, 16), WHITE);
+}
+
+#[test]
+fn a_positioned_cell_with_z_index_paints_over_the_next_row() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tr><td style='background:red;position:relative;top:10px;z-index:1'></td></tr>\
+             <tr><td style='background:blue'></td></tr></table>"
+        ),
+        200,
+        100,
+    );
+    let f = v.render();
+    // The red cell (y 10..30 after its offset) covers the top of the blue one (y 20..40).
+    assert_eq!(px(&f, 10, 25), RED);
+    assert_eq!(px(&f, 10, 35), BLUE);
+    assert_eq!(px(&f, 10, 5), WHITE);
+}
+
+#[test]
+fn hostile_tables_do_not_hang_or_panic() {
+    // Thousands of cells and deeply nested tables render without panicking.
+    let mut html = String::from("<!DOCTYPE html><table>");
+    for _ in 0..300 {
+        html.push_str("<tr>");
+        for _ in 0..30 {
+            html.push_str("<td>a</td>");
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</table>");
+    let v = view(&html, 200, 100);
+    let _ = v.render();
+    let mut nested = String::from("<!DOCTYPE html>");
+    for _ in 0..60 {
+        nested.push_str("<table><tr><td>");
+    }
+    nested.push('x');
+    let v = view(&nested, 200, 100);
+    let _ = v.render();
+}

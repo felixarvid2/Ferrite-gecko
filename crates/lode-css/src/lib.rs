@@ -188,9 +188,22 @@ pub enum Display {
     Block,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
-    /// context. `inline-grid` and `inline-table` are not supported and still
-    /// compute to `Inline`.
+    /// context. `inline-grid` is not supported and still computes to `Inline`.
     InlineBlock,
+    /// A block-level table (CSS 2.1 §17; see `lode-layout`'s `table` module).
+    Table,
+    /// An atomic inline-level table.
+    InlineTable,
+    TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
+    TableRow,
+    /// `table-column-group` and `table-column` generate no box (their `width` and background
+    /// have no effect yet).
+    TableColumnGroup,
+    TableColumn,
+    TableCell,
+    TableCaption,
     /// A block-level flex container (CSS Flexbox 1, single line; see `flex-wrap`).
     Flex,
     /// An atomic inline-level flex container (laid out like `inline-block`).
@@ -198,6 +211,28 @@ pub enum Display {
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
+}
+
+impl Display {
+    /// A table-internal display: row group, row, column (group), cell or caption.
+    pub fn is_table_internal(self) -> bool {
+        matches!(
+            self,
+            Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRow
+                | Display::TableColumnGroup
+                | Display::TableColumn
+                | Display::TableCell
+                | Display::TableCaption
+        )
+    }
+
+    /// `table` or `inline-table`.
+    pub fn is_table(self) -> bool {
+        matches!(self, Display::Table | Display::InlineTable)
+    }
 }
 
 /// `flex-direction` (CSS Flexbox 1 §5.1).
@@ -670,6 +705,8 @@ pub struct ComputedStyle {
     pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
+    /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
+    pub border_spacing: (f32, f32),
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
@@ -795,6 +832,7 @@ impl Default for ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
+            border_spacing: (0.0, 0.0),
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
@@ -862,6 +900,7 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
+            border_spacing: parent.border_spacing,
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
