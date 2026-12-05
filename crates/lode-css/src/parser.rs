@@ -4,7 +4,13 @@
 //! are parsed as flat declaration lists (nested rules are not supported), so arbitrarily deep
 //! `{[(` nesting cannot overflow the call stack.
 
-use crate::properties::{Declaration, parse_property};
+use std::sync::Arc;
+
+use crate::custom::{
+    PendingValue, contains_var, is_custom_property_name, parse_custom_value, parse_template,
+    trim_whitespace,
+};
+use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::selector::{Selector, parse_selector_list};
 use crate::tokenizer::{Token, tokenize};
 
@@ -95,10 +101,14 @@ fn find_semicolon(toks: &[Token], mut i: usize) -> usize {
 }
 
 fn parse_one_declaration(toks: &[Token], diags: &mut Vec<String>, out: &mut Vec<Declaration>) {
-    let Some(Token::Ident(name)) = toks.first() else {
+    let Some(Token::Ident(raw_name)) = toks.first() else {
         return;
     };
-    let name = name.to_ascii_lowercase();
+    if raw_name.starts_with("--") {
+        parse_custom_declaration(raw_name, &toks[1..], diags, out);
+        return;
+    }
+    let name = raw_name.to_ascii_lowercase();
     let mut rest: Vec<Token> = toks[1..]
         .iter()
         .filter(|t| **t != Token::Whitespace)
@@ -116,18 +126,70 @@ fn parse_one_declaration(toks: &[Token], diags: &mut Vec<String>, out: &mut Vec<
         important = true;
         rest.truncate(rest.len() - 2);
     }
-    if name.starts_with("--") {
-        diags.push(format!("custom property `{name}` is not supported"));
+    if contains_var(&rest) {
+        // Valid at parse time if the property exists and the `var()` syntax is right; the
+        // value is parsed after substitution, at computed-value time.
+        let Some(props) = longhands_of(&name) else {
+            diags.push(format!("unsupported property `{name}`"));
+            return;
+        };
+        match parse_template(&rest) {
+            Ok(Some(template)) => {
+                let pending = Arc::new(PendingValue {
+                    property: name.into(),
+                    template,
+                });
+                out.extend(props.into_iter().map(|p| Declaration {
+                    kind: DeclKind::Pending(p, pending.clone()),
+                    important,
+                }));
+            }
+            Ok(None) => diags.push(format!("invalid value for `{name}`")),
+            Err(e) => diags.push(format!("invalid value for `{name}`: {e}")),
+        }
         return;
     }
     let mut longhands = Vec::new();
     match parse_property(&name, &rest, &mut longhands) {
         Ok(()) => out.extend(longhands.into_iter().map(|(prop, value)| Declaration {
-            prop,
-            value,
+            kind: DeclKind::Longhand(prop, value),
             important,
         })),
         Err(e) => diags.push(e),
+    }
+}
+
+/// Parses `--name: value` (`toks` start after the name). The name keeps its case.
+fn parse_custom_declaration(
+    name: &str,
+    toks: &[Token],
+    diags: &mut Vec<String>,
+    out: &mut Vec<Declaration>,
+) {
+    if !is_custom_property_name(name) {
+        diags.push(format!("invalid custom property name `{name}`"));
+        return;
+    }
+    let toks = trim_whitespace(toks);
+    let [Token::Colon, value @ ..] = toks else {
+        diags.push(format!("declaration `{name}`: expected `:`"));
+        return;
+    };
+    let mut value = trim_whitespace(value);
+    let mut important = false;
+    if let [head @ .., Token::Ident(i)] = value
+        && i.eq_ignore_ascii_case("important")
+        && let [head @ .., Token::Delim('!')] = trim_whitespace(head)
+    {
+        important = true;
+        value = head;
+    }
+    match parse_custom_value(value) {
+        Ok(v) => out.push(Declaration {
+            kind: DeclKind::Custom(Arc::from(name), v),
+            important,
+        }),
+        Err(e) => diags.push(format!("invalid value for `{name}`: {e}")),
     }
 }
 

@@ -1,6 +1,9 @@
 //! Supported properties, their specified values, and declaration value parsing
 //! (including shorthand expansion).
 
+use std::sync::Arc;
+
+use crate::custom::{CustomValue, PendingValue};
 use crate::tokenizer::Token;
 use crate::values::{
     ColorValue, Length, Lp, Lpa, parse_color, parse_length, parse_lp, parse_lpa, parse_single_color,
@@ -164,12 +167,23 @@ pub(crate) enum DeclValue {
     Specified(Value),
 }
 
-/// One longhand declaration (shorthands are expanded at parse time).
+/// One declaration: a longhand (shorthands are expanded at parse time), a longhand whose
+/// value contains `var()`, or a custom property.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declaration {
-    pub(crate) prop: Prop,
-    pub(crate) value: DeclValue,
+    pub(crate) kind: DeclKind,
     pub(crate) important: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DeclKind {
+    /// A longhand with a value parsed at parse time.
+    Longhand(Prop, DeclValue),
+    /// A longhand set by a declaration containing `var()`, parsed at computed-value time.
+    /// All longhands of one shorthand share the same pending value.
+    Pending(Prop, Arc<PendingValue>),
+    /// A custom property (`--name`, case-sensitive).
+    Custom(Arc<str>, CustomValue),
 }
 
 type Out = Vec<(Prop, DeclValue)>;
@@ -190,7 +204,7 @@ fn kw(tok: &Token) -> Option<String> {
 }
 
 /// All longhands a property name (longhand or shorthand) sets, for CSS-wide keywords.
-fn longhands_of(name: &str) -> Option<Vec<Prop>> {
+pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
     let all = |f: fn(Side) -> Prop| SIDES.iter().map(|&s| f(s)).collect::<Vec<_>>();
     let border_all = || {
         let mut v = all(Prop::border_width);

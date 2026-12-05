@@ -1,15 +1,22 @@
 //! Selector matching, the cascade and computed-value resolution.
+//!
+//! Custom properties are computed per element before the other properties (they feed
+//! `var()`); see `custom.rs` for their model and caps.
 
 use std::collections::HashMap;
+use std::hash::RandomState;
+use std::sync::Arc;
 
+use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
 use crate::parser::parse_declarations;
 use crate::properties::{
-    DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
-    Value,
+    DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT,
+    Prop, SIDES, Side, Value,
 };
 use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specificity, matches};
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
+use crate::varmap::VarMap;
 use crate::{
     BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
     LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
@@ -444,6 +451,17 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
 }
 
 pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
+    run_with_budget(doc, sheets).0
+}
+
+/// [`run`], also returning the custom property substitution counters (time and memory
+/// proxies for tests).
+#[cfg(test)]
+pub(crate) fn run_with_stats(doc: &Document, sheets: &[&Stylesheet]) -> (StyledDocument, Budget) {
+    run_with_budget(doc, sheets)
+}
+
+fn run_with_budget(doc: &Document, sheets: &[&Stylesheet]) -> (StyledDocument, Budget) {
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
     let index = RuleIndex::build(sheets);
@@ -455,9 +473,16 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
     );
+    // Custom properties: one random hash key per computation (see `varmap.rs`), and the
+    // substitution budgets (see `custom.rs`).
+    let hasher = RandomState::new();
+    let mut var_budget = Budget::for_document(doc.len());
+    let no_vars = VarMap::default();
     // The element ancestors of the current element (root first), then the element itself.
-    // Between iterations `filter` holds the features of every entry of `path`.
+    // Between iterations `filter` holds the features of every entry of `path`, and
+    // `var_path[i]` holds the computed custom properties of `path[i]`.
     let mut path: Vec<ElementInfo<'_>> = Vec::new();
+    let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
 
     // Iterative pre-order walk: parents are always computed before their children, and
@@ -473,32 +498,66 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
             if let Some(done) = path.pop() {
                 filter.remove_all(&done.hashes);
             }
+            var_path.pop();
         }
+        let parent_vars = var_path.last().unwrap_or(&no_vars);
         path.push(ElementInfo::new(doc, el, data));
+        let attr_decls = match data.attr("style") {
+            Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
+            None => Vec::new(),
+        };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut applicable: Vec<(CascadeKey, DeclValue, Prop)> = Vec::new();
+        let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
         for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
             let sheet = sheets[si];
             for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
                 let level = importance_level(sheet.origin, d.important);
-                applicable.push(((level, spec, si, ri, di), d.value, d.prop));
+                applicable.push(((level, spec, si, ri, di), d));
             }
         }
-        if let Some(attr) = data.attr("style") {
-            let mut sink = Vec::new();
-            for (di, d) in parse_declarations(&tokenize(attr), &mut sink)
-                .iter()
-                .enumerate()
-            {
-                let level = importance_level(Origin::Author, d.important);
-                let max = (u32::MAX, u32::MAX, u32::MAX);
-                applicable.push(((level, max, usize::MAX, usize::MAX, di), d.value, d.prop));
-            }
+        for (di, d) in attr_decls.iter().enumerate() {
+            let level = importance_level(Origin::Author, d.important);
+            let max = (u32::MAX, u32::MAX, u32::MAX);
+            applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
         }
         applicable.sort_by_key(|a| a.0);
+        let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
+        let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+        for (_, d) in &applicable {
+            match &d.kind {
+                DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
+                    winners[*p as usize] = Some(&d.kind);
+                }
+                DeclKind::Custom(name, v) => custom.push((name, v)),
+            }
+        }
+        let vars = if custom.is_empty() {
+            parent_vars.clone()
+        } else {
+            compute_element_vars(parent_vars, &custom, &hasher, &mut var_budget)
+        };
         let mut cascaded: [Option<DeclValue>; PROP_COUNT] = [None; PROP_COUNT];
-        for (_, v, p) in applicable {
-            cascaded[p as usize] = Some(v);
+        let mut pending_cache: PendingCache = Vec::new();
+        let mut budget_started = !custom.is_empty();
+        for (slot, winner) in cascaded.iter_mut().zip(winners) {
+            *slot = match winner {
+                None | Some(DeclKind::Custom(..)) => None,
+                Some(DeclKind::Longhand(_, v)) => Some(*v),
+                Some(DeclKind::Pending(p, pending)) => {
+                    if !budget_started {
+                        var_budget.start_element();
+                        budget_started = true;
+                    }
+                    Some(resolve_pending(
+                        *p,
+                        pending,
+                        &vars,
+                        &hasher,
+                        &mut var_budget,
+                        &mut pending_cache,
+                    ))
+                }
+            };
         }
 
         let (parent, pextra) = match parent_id {
@@ -517,9 +576,10 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
         }
         extras[el.index()] = extra;
         out.set(el, style);
+        var_path.push(vars);
         if let Some(me) = path.last() {
             filter.insert_all(&me.hashes);
         }
     }
-    out
+    (out, var_budget)
 }
