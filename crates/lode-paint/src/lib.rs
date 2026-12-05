@@ -67,13 +67,37 @@ impl Image {
     }
 }
 
+/// Painting work still to do, in reverse order on a stack.
+enum Work<'a> {
+    Box(&'a lode_layout::LayoutBox),
+    Text(&'a lode_layout::TextFragment),
+}
+
 /// Builds the display list from a layout tree (CSS painting order, simplified:
-/// for each block in tree order: background, border, then its text, then children).
-/// Iterative, so arbitrarily deep trees cannot overflow the stack.
+/// for each block in tree order: background, border, then its lines, then
+/// children). On a line, text fragments and `inline-block` boxes paint in tree
+/// order, and each `inline-block` paints atomically (background, border, then
+/// its own contents) where it sits. Iterative, so arbitrarily deep trees cannot
+/// overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     let mut items = Vec::new();
-    let mut stack: Vec<&lode_layout::LayoutBox> = tree.root.iter().collect();
-    while let Some(b) = stack.pop() {
+    let mut stack: Vec<Work<'_>> = tree.root.iter().map(Work::Box).collect();
+    while let Some(work) = stack.pop() {
+        let b = match work {
+            Work::Box(b) => b,
+            Work::Text(f) => {
+                if !f.glyphs.is_empty() {
+                    items.push(DisplayItem::Text {
+                        origin: f.origin,
+                        font: f.font,
+                        font_size: f.font_size,
+                        color: f.color,
+                        glyphs: f.glyphs.clone(),
+                    });
+                }
+                continue;
+            }
+        };
         let rect = b.dimensions.border_box();
         let has_area = rect.width > 0.0 && rect.height > 0.0;
         if has_area && !b.style.background_color.is_transparent() {
@@ -98,21 +122,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 styles,
             });
         }
-        for line in &b.lines {
-            for f in &line.fragments {
-                if f.glyphs.is_empty() {
-                    continue;
+        // Pushed in reverse: children last, lines first.
+        stack.extend(b.children.iter().rev().map(Work::Box));
+        for line in b.lines.iter().rev() {
+            let mut atomics = line.atomics.iter().rev().peekable();
+            for (i, f) in line.fragments.iter().enumerate().rev() {
+                while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
+                    stack.push(Work::Box(&a.layout));
                 }
-                items.push(DisplayItem::Text {
-                    origin: f.origin,
-                    font: f.font,
-                    font_size: f.font_size,
-                    color: f.color,
-                    glyphs: f.glyphs.clone(),
-                });
+                stack.push(Work::Text(f));
             }
+            stack.extend(atomics.map(|a| Work::Box(&a.layout)));
         }
-        stack.extend(b.children.iter().rev());
     }
     DisplayList {
         background: tree.canvas_background,
@@ -547,6 +568,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![fragment("a")],
+            atomics: vec![],
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];

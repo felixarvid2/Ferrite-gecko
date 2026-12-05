@@ -95,9 +95,21 @@ pub enum LengthPercentageAuto {
 pub enum Display {
     Block,
     Inline,
+    /// An atomic inline-level box whose contents form a block formatting
+    /// context. `inline-flex`, `inline-grid` and `inline-table` are not
+    /// supported and still compute to `Inline`.
+    InlineBlock,
     /// Treated as `Block` by layout in milestone 1 (no list markers yet).
     ListItem,
     None,
+}
+
+/// `box-sizing`: which box `width`, `height` and their `min-*` / `max-*`
+/// limits measure.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    ContentBox,
+    BorderBox,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -167,6 +179,15 @@ pub struct ComputedStyle {
     pub border_color: Edges<Color>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
+    /// `min-width`; `Auto` (the CSS Sizing initial value) is used as 0.
+    pub min_width: LengthPercentageAuto,
+    /// `max-width`; `Auto` stands for `none` (no limit).
+    pub max_width: LengthPercentageAuto,
+    /// `min-height`; `Auto` is used as 0.
+    pub min_height: LengthPercentageAuto,
+    /// `max-height`; `Auto` stands for `none` (no limit).
+    pub max_height: LengthPercentageAuto,
+    pub box_sizing: BoxSizing,
 }
 
 impl Default for ComputedStyle {
@@ -189,6 +210,11 @@ impl Default for ComputedStyle {
             border_color: Edges::all(Color::BLACK),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
+            min_width: LengthPercentageAuto::Auto,
+            max_width: LengthPercentageAuto::Auto,
+            min_height: LengthPercentageAuto::Auto,
+            max_height: LengthPercentageAuto::Auto,
+            box_sizing: BoxSizing::ContentBox,
         }
     }
 }

@@ -934,11 +934,46 @@ fn display_values() {
     assert_eq!(one("display: list-item").display, Display::ListItem);
     assert_eq!(one("display: flex").display, Display::Block);
     assert_eq!(one("display: table-cell").display, Display::Block);
-    assert_eq!(one("display: inline-block").display, Display::Inline);
+    assert_eq!(one("display: inline-block").display, Display::InlineBlock);
+    // Not supported yet: these keep computing as `inline`.
+    assert_eq!(one("display: inline-flex").display, Display::Inline);
+    assert_eq!(one("display: inline-table").display, Display::Inline);
+    assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
         one("display: block; display: contents").display,
         Display::Block
     );
+}
+
+#[test]
+fn min_max_sizes_and_box_sizing() {
+    let s = one("min-width: 10px; max-width: 50%; min-height: 2em; max-height: none");
+    assert_eq!(s.min_width, LengthPercentageAuto::Px(10.0));
+    assert_eq!(s.max_width, LengthPercentageAuto::Percent(50.0));
+    assert_eq!(s.min_height, LengthPercentageAuto::Px(32.0));
+    assert_eq!(s.max_height, LengthPercentageAuto::Auto);
+    assert_eq!(s.box_sizing, BoxSizing::ContentBox);
+    let d = one("min-width: auto; max-width: none");
+    assert_eq!(d.min_width, LengthPercentageAuto::Auto);
+    assert_eq!(d.max_width, LengthPercentageAuto::Auto);
+    // Invalid values are dropped: negative sizes, `max-width: auto`.
+    let bad = one("min-width: -5px; max-width: auto; max-height: -1px");
+    assert_eq!(bad.min_width, LengthPercentageAuto::Auto);
+    assert_eq!(bad.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(bad.max_height, LengthPercentageAuto::Auto);
+    assert_eq!(one("box-sizing: border-box").box_sizing, BoxSizing::BorderBox);
+    assert_eq!(one("box-sizing: padding-box").box_sizing, BoxSizing::ContentBox);
+}
+
+#[test]
+fn inline_block_root_is_blockified() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "x-root", &[("style", "display: inline-block")]);
+    let child = el(&mut d, html, "span", &[("style", "display: inline-block")]);
+    let st = compute_styles(&d, &[]);
+    assert_eq!(st.get(html).unwrap().display, Display::Block);
+    assert_eq!(st.get(child).unwrap().display, Display::InlineBlock);
 }
 
 // ---------- UA ----------

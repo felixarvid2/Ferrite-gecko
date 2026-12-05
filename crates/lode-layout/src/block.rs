@@ -10,14 +10,26 @@
 //! The root box's margins never collapse (it establishes a block formatting
 //! context). Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
-//! had a bottom border), and `min-height` / clearance do not exist yet.
+//! had a bottom border), and clearance does not exist yet.
+//!
+//! `min-width` / `max-width` follow CSS 2.1 §10.4 (the tentative width is
+//! clamped and the margins resolved again), `min-height` / `max-height` clamp
+//! the used height (§10.7); a non-zero `min-height` stops a box from
+//! collapsing through. `box-sizing: border-box` makes `width`, `height` and
+//! their limits measure the border box. Percentage heights and height limits
+//! resolve only against a definite containing block height.
+//!
+//! Boxes that establish a block formatting context (the root and
+//! `inline-block` boxes, see [`Flow`]) never collapse margins with their
+//! children. An `inline-block` gets its used width from the inline layout
+//! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 
-use lode_css::{ComputedStyle, LengthPercentage, LengthPercentageAuto};
+use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
 use crate::inline::layout_inline;
-use crate::text_system::{TextSystem, finite, non_negative};
+use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, Rect};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
@@ -61,8 +73,23 @@ pub(crate) struct ContainingBlock {
     pub height: Option<f32>,
 }
 
+/// How a box takes part in layout.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Flow {
+    /// A block-level box in normal flow.
+    Normal,
+    /// The root box; it establishes a block formatting context.
+    Root,
+    /// An `inline-block` box with its used content width already decided; it
+    /// establishes a block formatting context and its auto margins are 0.
+    Atomic { width: f32 },
+}
+
 pub(crate) struct BlockResult {
     pub layout: LayoutBox,
+    /// Absolute y of the baseline of the last line box in this box's normal
+    /// flow, if it has any (the baseline of an `inline-block`).
+    pub baseline: Option<f32>,
     /// Margins that adjoin whatever follows this box (its bottom margin, possibly
     /// collapsed with its last child's and with margins collapsed through it).
     pub margin_out: CollapsedMargin,
@@ -76,7 +103,7 @@ pub(crate) struct BlockLayout<'a, T> {
     pub text: &'a T,
 }
 
-fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
+pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
     match v {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
@@ -85,7 +112,7 @@ fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
 
 /// Margins: auto resolves to `None` (decided by the caller), percentages
 /// against the containing block width; negative values are allowed.
-fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
+pub(crate) fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
@@ -93,12 +120,51 @@ fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     }
 }
 
-fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+pub(crate) fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
         LengthPercentageAuto::Auto => None,
     }
+}
+
+/// A resolved `width` / `height`-like value as a content-box size: with
+/// `box-sizing: border-box` the padding and border on that axis (`edges`) are
+/// subtracted.
+pub(crate) fn to_content(style: &ComputedStyle, v: Option<f32>, edges: f32) -> Option<f32> {
+    v.map(|v| match style.box_sizing {
+        BoxSizing::ContentBox => v,
+        BoxSizing::BorderBox => non_negative(v - edges),
+    })
+}
+
+/// Content-box (minimum, maximum) from a `min-*` / `max-*` pair. `auto`
+/// minimums are 0 and `none` maximums unlimited; percentages resolve against
+/// `base` and are ignored when it is unknown.
+pub(crate) fn size_limits(
+    style: &ComputedStyle,
+    min: LengthPercentageAuto,
+    max: LengthPercentageAuto,
+    base: Option<f32>,
+    edges: f32,
+) -> (f32, f32) {
+    let lo = to_content(style, resolve_size(min, base), edges).unwrap_or(0.0);
+    let hi = to_content(style, resolve_size(max, base), edges).unwrap_or(MAX_COORD);
+    (lo, hi)
+}
+
+/// CSS 2.1 §10.4 / §10.7: the maximum applies first, then the minimum (which
+/// wins when the two conflict).
+pub(crate) fn clamp_size(v: f32, (lo, hi): (f32, f32)) -> f32 {
+    non_negative(v.min(hi).max(lo))
+}
+
+/// Horizontal padding plus border of a box (percentages against `cbw`).
+pub(crate) fn horizontal_edges(style: &ComputedStyle, cbw: f32) -> f32 {
+    resolve_lp(style.padding.left, cbw)
+        + resolve_lp(style.padding.right, cbw)
+        + non_negative(style.border_width.left)
+        + non_negative(style.border_width.right)
 }
 
 /// Horizontal box model (CSS 2.1 §10.3.3): returns content x, width and the
@@ -111,7 +177,35 @@ struct Horizontal {
     margin: (f32, f32),
 }
 
-fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
+fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
+    let cbw = cb.width;
+    if let Flow::Atomic { width } = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let bl = non_negative(style.border_width.left);
+        let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
+        return Horizontal {
+            content_x: finite(cb.x + ml + bl + pl),
+            width: non_negative(width),
+            padding: (pl, resolve_lp(style.padding.right, cbw)),
+            border: (bl, non_negative(style.border_width.right)),
+            margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
+        };
+    }
+    let edges = horizontal_edges(style, cbw);
+    let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+    let specified = to_content(style, resolve_size(style.width, Some(cbw)), edges);
+    let mut h = horizontal_with(style, cb, specified);
+    if h.width > limits.1 {
+        h = horizontal_with(style, cb, Some(limits.1));
+    }
+    if h.width < limits.0 {
+        h = horizontal_with(style, cb, Some(limits.0));
+    }
+    h
+}
+
+/// CSS 2.1 §10.3.3 with the content width `width` (`None` for auto).
+fn horizontal_with(style: &ComputedStyle, cb: ContainingBlock, width: Option<f32>) -> Horizontal {
     let cbw = cb.width;
     let pl = resolve_lp(style.padding.left, cbw);
     let pr = resolve_lp(style.padding.right, cbw);
@@ -119,7 +213,6 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
     let br = non_negative(style.border_width.right);
     let mut ml = resolve_margin(style.margin.left, cbw);
     let mut mr = resolve_margin(style.margin.right, cbw);
-    let width = resolve_size(style.width, Some(cbw));
     let edges = pl + pr + bl + br;
 
     let width = match width {
@@ -179,10 +272,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb: ContainingBlock,
         y: f32,
         incoming: CollapsedMargin,
-        is_root: bool,
+        flow: Flow,
     ) -> BlockResult {
         let style = &b.style;
-        let h = horizontal(style, cb);
+        let is_bfc = !matches!(flow, Flow::Normal);
+        let h = horizontal(style, cb, flow);
         let cbw = cb.width;
         let pt = resolve_lp(style.padding.top, cbw);
         let pb = resolve_lp(style.padding.bottom, cbw);
@@ -190,10 +284,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let bb = non_negative(style.border_width.bottom);
         let mt = resolve_margin(style.margin.top, cbw).unwrap_or(0.0);
         let mb = resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0);
-        let specified_height = resolve_size(style.height, cb.height);
+        let v_edges = pt + pb + bt + bb;
+        let height_limits =
+            size_limits(style, style.min_height, style.max_height, cb.height, v_edges);
+        let specified_height = to_content(style, resolve_size(style.height, cb.height), v_edges)
+            .map(|h| clamp_size(h, height_limits));
 
-        let separated_top = is_root || pt > 0.0 || bt > 0.0;
-        let separated_bottom = is_root || pb > 0.0 || bb > 0.0;
+        let separated_top = is_bfc || pt > 0.0 || bt > 0.0;
+        let separated_bottom = is_bfc || pb > 0.0 || bb > 0.0;
         let top_set = incoming.join(mt);
 
         let child_cb = ContainingBlock {
@@ -214,11 +312,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             top_set
         };
         let mut has_content = false;
+        let mut baseline = None;
 
         match &b.content {
             BoxContent::Blocks(boxes) => {
                 for child in boxes {
-                    let r = self.layout_block(child, child_cb, cursor, pending, false);
+                    let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
+                    if r.baseline.is_some() {
+                        baseline = r.baseline;
+                    }
                     if !r.collapsed_through {
                         let border_box = r.layout.dimensions.border_box();
                         if content_y.is_none() {
@@ -236,13 +338,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 lines = layout_inline(
                     items,
                     style,
-                    self.doc,
-                    self.text,
+                    self,
                     h.content_x,
                     start,
                     h.width,
+                    specified_height,
                 );
                 if let Some(last) = lines.last() {
+                    baseline = Some(last.baseline);
                     content_y = Some(start);
                     cursor = finite(last.rect.y + last.rect.height);
                     pending = CollapsedMargin::default();
@@ -251,7 +354,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
 
-        let zero_height = specified_height.is_none_or(|h| h == 0.0);
+        let zero_height = specified_height.is_none_or(|h| h == 0.0) && height_limits.0 == 0.0;
         if !has_content && !separated_top && !separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
@@ -267,6 +370,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             };
             return BlockResult {
                 layout,
+                baseline,
                 margin_out: pending.join(mb),
                 collapsed_through: true,
             };
@@ -298,7 +402,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 CollapsedMargin::new(mb),
             ),
         };
-        let height = non_negative(height);
+        let height = clamp_size(height, height_limits);
         let border_y = finite(content_y - bt - pt);
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
         BlockResult {
@@ -310,6 +414,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 children,
                 lines,
             },
+            baseline,
             margin_out,
             collapsed_through: false,
         }

@@ -5,7 +5,7 @@ use crate::tokenizer::Token;
 use crate::values::{
     ColorValue, Length, Lp, Lpa, parse_color, parse_length, parse_lp, parse_lpa, parse_single_color,
 };
-use crate::{BorderStyle, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
+use crate::{BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -45,6 +45,11 @@ pub(crate) enum Prop {
     BorderLeftColor,
     Width,
     Height,
+    MinWidth,
+    MaxWidth,
+    MinHeight,
+    MaxHeight,
+    BoxSizing,
     FontSize,
     FontWeight,
     FontStyle,
@@ -154,6 +159,7 @@ pub(crate) enum Value {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    BoxSizing(BoxSizing),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -187,6 +193,15 @@ fn ident(tok: &Token) -> Option<&str> {
 
 fn kw(tok: &Token) -> Option<String> {
     ident(tok).map(|s| s.to_ascii_lowercase())
+}
+
+/// `max-width` / `max-height`: `none` (stored as `Auto`) or a non-negative
+/// length-percentage; `auto` is invalid.
+fn parse_max_size(tok: &Token) -> Option<Lpa> {
+    if let Token::Ident(i) = tok {
+        return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
+    }
+    parse_lpa(tok, false)
 }
 
 /// All longhands a property name (longhand or shorthand) sets, for CSS-wide keywords.
@@ -241,6 +256,11 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-left" => one_side(Side::Left),
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
+        "min-width" => vec![Prop::MinWidth],
+        "max-width" => vec![Prop::MaxWidth],
+        "min-height" => vec![Prop::MinHeight],
+        "max-height" => vec![Prop::MaxHeight],
+        "box-sizing" => vec![Prop::BoxSizing],
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
@@ -594,9 +614,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 | "table-column" | "table-column-group" | "table-caption" | "flow-root" => {
                     Display::Block
                 }
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
-                    Display::Inline
-                }
+                "inline" | "inline-flex" | "inline-grid" | "inline-table" => Display::Inline,
+                "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
                 _ => return None,
@@ -689,6 +708,18 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(one()?, false)?)),
         "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(one()?, false)?)),
+        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(one()?, false)?)),
+        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(one()?, false)?)),
+        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max_size(one()?)?)),
+        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max_size(one()?)?)),
+        "box-sizing" => {
+            let b = match kw(one()?)?.as_str() {
+                "content-box" => BoxSizing::ContentBox,
+                "border-box" => BoxSizing::BorderBox,
+                _ => return None,
+            };
+            spec(out, Prop::BoxSizing, Value::BoxSizing(b));
+        }
         "font-size" => spec(
             out,
             Prop::FontSize,

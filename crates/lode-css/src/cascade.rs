@@ -11,7 +11,7 @@ use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specif
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
 use crate::{
-    BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
+    BorderStyle, BoxSizing, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
     LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
 };
 use lode_dom::Document;
@@ -379,6 +379,20 @@ fn compute_element(
         Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
         Act::Value(_) => LengthPercentageAuto::Auto,
     };
+    let size = |p: Prop, inherited: LengthPercentageAuto| match act(cascaded, p) {
+        Act::Inherit => inherited,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Initial | Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.min_width = size(Prop::MinWidth, parent.min_width);
+    s.max_width = size(Prop::MaxWidth, parent.max_width);
+    s.min_height = size(Prop::MinHeight, parent.min_height);
+    s.max_height = size(Prop::MaxHeight, parent.max_height);
+    s.box_sizing = match act(cascaded, Prop::BoxSizing) {
+        Act::Inherit => parent.box_sizing,
+        Act::Value(Value::BoxSizing(b)) => *b,
+        Act::Initial | Act::Value(_) => BoxSizing::ContentBox,
+    };
 
     for side in SIDES {
         let i = side as usize;
@@ -510,7 +524,7 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
         };
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem);
         if Some(el) == root_el {
-            if style.display == Display::Inline {
+            if matches!(style.display, Display::Inline | Display::InlineBlock) {
                 style.display = Display::Block;
             }
             rem = style.font_size;
