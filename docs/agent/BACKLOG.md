@@ -93,6 +93,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Docs and quality
 
-- [ ] Turn every crash or hang found by `lode-fuzz` into a regression test in
+- [x] Turn every crash or hang found by `lode-fuzz` into a regression test in
   `crates/lode-fuzz/tests/regressions.rs`. Run the fuzzer for 200 000 iterations per target and fix
   what it finds.
+  Done: the generators now emit calc/min/max/clamp, var() chains and cycles, @media, :is()/:not()
+  and combinators, border-radius, opacity, overflow, position offsets, font shorthand, list
+  styles, `<ol start>` and 3 to 600 levels of nested styled boxes. Ran 200 000 iterations per
+  target for each of seeds 11, 12 and 13 (600 000 per target, release build, all four targets
+  including `pipeline`): 0 panics, 0 hangs (slowest pipeline input 169 ms). No engine bug was
+  found, so no engine fix was needed; `regressions.rs` holds 14 hand-picked adversarial tests
+  (deep calc, var() cycles and fallback chains, 3000 nested overflow+opacity boxes, huge radii
+  and offsets, NaN calc, huge `<ol start>`, selector/@media nesting).

@@ -80,7 +80,8 @@ const VOID: &[&str] = &["br", "hr", "img", "input", "col", "meta", "link", "base
 const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe"];
 const ATTRS: &[&str] = &[
     "class", "id", "style", "href", "src", "title", "lang", "dir", "hidden", "colspan", "rowspan",
-    "name", "value", "type", "onclick", "data-x", "xmlns", "width", "height", "align",
+    "name", "value", "type", "onclick", "data-x", "xmlns", "width", "height", "align", "start",
+    "reversed",
 ];
 const ENTITIES: &[&str] = &[
     "&amp;",
@@ -151,6 +152,13 @@ fn gen_attrs(rng: &mut Rng, out: &mut String) {
                     "b c",
                     "x y z",
                     "1",
+                    "-5",
+                    "2147483647",
+                    "-2147483648",
+                    "99999999999999999999",
+                    "1e30",
+                    "a",
+                    "I",
                     "#frag",
                     "http://e.com/?a=1&b=2",
                 ]));
@@ -180,6 +188,44 @@ fn gen_pi(rng: &mut Rng, out: &mut String) {
     }
     if rng.chance(80) {
         out.push_str("?>");
+    }
+}
+
+/// A deep run of nested boxes sharing one style (overflow clipping, opacity layers, rounded
+/// borders, relative offsets, list markers, inline-blocks), then a leaf. Left unclosed
+/// sometimes so the depth limits are what ends it.
+fn gen_nested(rng: &mut Rng, out: &mut String) {
+    let style = *rng.pick(&[
+        "overflow:hidden;opacity:.5",
+        "overflow:hidden;border-radius:1e30px",
+        "position:relative;top:1e30px;left:-1e30px",
+        "opacity:0.99;border-radius:50%;border:2px solid red;padding:1px",
+        "display:inline-block;width:50%;vertical-align:middle",
+        "display:list-item;list-style-type:upper-alpha",
+        "--x:var(--x);margin:var(--x)",
+        "width:calc(100% - 1px);height:calc(1px/0)",
+        "float:left;overflow:hidden;position:relative;opacity:.3",
+    ]);
+    let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
+    let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
+    for _ in 0..depth {
+        out.push('<');
+        out.push_str(tag);
+        if tag == "ol" && rng.chance(50) {
+            out.push_str(" start=");
+            out.push_str(rng.pick(&["-2147483648", "2147483647", "99999999999", "0", "-1"]));
+        }
+        out.push_str(" style=\"");
+        out.push_str(style);
+        out.push_str("\">");
+    }
+    gen_text(rng, out);
+    if rng.chance(70) {
+        for _ in 0..depth {
+            out.push_str("</");
+            out.push_str(tag);
+            out.push('>');
+        }
     }
 }
 
@@ -263,6 +309,7 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
                     ]));
                 }
             }
+            94..=95 => gen_nested(rng, &mut s),
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }
     }
@@ -292,6 +339,17 @@ const SELECTORS: &[&str] = &[
     "p::before",
     "li:nth-child(2n+1)",
     "p:not(.a)",
+    ":not(:not(:not(:is(a, :where(b, .c)))))",
+    ":is(:is(:is(:is(div, p), span), a), li) > :not(.x) ~ b + i",
+    "div > div > div > div > div > div > div > div",
+    "li:nth-child(odd):not(:first-child)",
+    "p:nth-child(-n+3)",
+    "p:nth-last-child(2n)",
+    "p:first-of-type:last-child",
+    ":not()",
+    ":is()",
+    ":not(,)",
+    ":is(a,,b)",
     ":is(a, b)",
     ":where(p)",
     "a:visited",
@@ -349,7 +407,31 @@ const PROPS: &[&str] = &[
     "z-index",
     "overflow",
     "--custom",
+    "--x",
+    "--y",
     "unknown-prop",
+    "border-radius",
+    "border-top-left-radius",
+    "border-bottom-right-radius",
+    "opacity",
+    "overflow",
+    "overflow-x",
+    "position",
+    "top",
+    "left",
+    "right",
+    "bottom",
+    "list-style",
+    "list-style-type",
+    "font",
+    "min-width",
+    "max-width",
+    "min-height",
+    "max-height",
+    "text-indent",
+    "text-transform",
+    "letter-spacing",
+    "vertical-align",
 ];
 const VALUES: &[&str] = &[
     "red",
@@ -426,6 +508,61 @@ const VALUES: &[&str] = &[
     "1.5",
     "0 auto",
     "inherit !important",
+    "calc(1px/0)",
+    "calc(0px/0)",
+    "calc(1e30px * 1e30)",
+    "calc(100% - 2em)",
+    "calc(calc(calc(calc(1px + 2px) * 2) + 3px) - 1px)",
+    "calc((((((((((1px))))))))))",
+    "calc(1px +)",
+    "calc(",
+    "calc()",
+    "min(1px, 2em, 50%)",
+    "max(10px, calc(1px + 1em))",
+    "clamp(1px, 5%, 10px)",
+    "clamp(1px)",
+    "min()",
+    "var(--x)",
+    "var(--x, 5px)",
+    "var(--x, var(--y, var(--x)))",
+    "var(--y, calc(var(--x) * 2))",
+    "var(",
+    "var(--)",
+    "var(x)",
+    "var(--x,)",
+    "var(--x) var(--y) var(--x)",
+    "10px var(--x)",
+    "1e30px",
+    "-1e30px",
+    "1e308px",
+    "50% 50% 50% 50% / 1e30px",
+    "1e30px / 5px",
+    "9999px",
+    "relative",
+    "absolute",
+    "fixed",
+    "sticky",
+    "hidden",
+    "scroll",
+    "clip",
+    "visible",
+    "decimal",
+    "lower-roman",
+    "upper-alpha",
+    "lower-greek",
+    "disc square",
+    "inside",
+    "0.5",
+    "-3",
+    "2",
+    "1e30",
+    "bold 12px/1.5 serif",
+    "italic small-caps 700 1e30px/1e30 'x', serif",
+    "uppercase",
+    "capitalize",
+    "1em",
+    "-1e30px",
+    "5em 1e30px",
 ];
 
 fn declarations_str(rng: &mut Rng, n: u32) -> String {
@@ -472,6 +609,14 @@ pub fn css(rng: &mut Rng, max_len: usize) -> Vec<u8> {
             70..=79 => {
                 s.push_str(rng.pick(&[
                     "@media screen { p { color: red } }",
+                    "@media (min-width: 10px) and (max-width: 1e30px) { div { opacity: .5 } }",
+                    "@media not all and (min-width: 1px), print { p { color: red } }",
+                    "@media (min-width: calc(1px + 1px)) { p { color: red } }",
+                    "@media (min-width: 0) { @media (max-width: 1e9px) { p { margin: 0 } } }",
+                    "@media screen and (min-width: 1e30px) { * { overflow: hidden } }",
+                    ":root { --x: 1px; --y: var(--x) var(--x); --z: var(--z) }",
+                    "div { --x: var(--y); --y: var(--x) }",
+                    "* { --a: var(--b); --b: var(--c); --c: var(--a, 1px); margin: var(--a) }",
                     "@media (min-width: 100px) {",
                     "@import url(x.css);",
                     "@charset \"utf-8\";",
