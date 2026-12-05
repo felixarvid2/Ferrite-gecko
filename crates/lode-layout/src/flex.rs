@@ -32,6 +32,12 @@
 //!    other end of the main axis; `start` / `end` stay on the same physical side.
 //!
 //! Deviations (each is deliberate and bounded):
+//! - Out-of-flow children (`position: absolute | fixed`) are not items: box generation keeps them
+//!   in the container's `abs` list (anchor 0), so their static position is the start of the
+//!   content box. The unclaimed out-of-flow descendants of the items are carried up with their
+//!   static positions shifted along with the item.
+//! - `z-index` on a static flex item does not create a stacking context (paint keys off
+//!   `position`).
 //! - A single line only: there is no `flex-wrap`, `order`, `gap` or `align-content`.
 //! - An item's min-/max-content contribution uses [`crate::intrinsic`]'s block rules (a nested
 //!   flex row adds up its items); it does not look at flex factors, so a row of shrinkable items
@@ -49,13 +55,13 @@
 
 use lode_css::{
     AlignItems, ComputedStyle, FlexBasis, FlexDirection, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, Overflow,
+    LengthPercentageAuto,
 };
 
 use crate::LayoutBox;
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, apply_relative, clamp_size, content_size,
-    horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    BlockLayout, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative, clamp_size,
+    content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::BoxNode;
 use crate::intrinsic::Intrinsic;
@@ -79,11 +85,14 @@ pub(crate) struct FlexArea {
     pub max_height: Option<f32>,
 }
 
-pub(crate) struct FlexOutput {
+pub(crate) struct FlexOutput<'b> {
     pub children: Vec<LayoutBox>,
     /// The used content height of the container.
     pub height: f32,
     pub first_baseline: Option<f32>,
+    /// The out-of-flow descendants of the items, and the container's own out-of-flow children are
+    /// added by the caller.
+    pub abs: Vec<PendingAbs<'b>>,
 }
 
 #[derive(Copy, Clone)]
@@ -93,12 +102,15 @@ struct Axis {
 }
 
 /// An item laid out with its margin box's top left corner at (0, 0) and auto margins 0.
-struct Measured {
+struct Measured<'b> {
     /// The forced content height this layout was made with.
     height: Option<f32>,
     layout: LayoutBox,
     /// First baseline relative to the margin box's top edge.
     baseline: Option<f32>,
+    /// Out-of-flow descendants nobody inside the item claimed (static positions relative to the
+    /// item's current place).
+    abs: Vec<PendingAbs<'b>>,
 }
 
 /// Logical margins (main-start, main-end, cross-start, cross-end); `None` is `auto`.
@@ -128,7 +140,7 @@ struct Item<'a> {
     natural: Option<f32>,
     /// The item's content min-/max-content widths, once measured.
     intrinsic: Option<Intrinsic>,
-    measured: Option<Box<Measured>>,
+    measured: Option<Box<Measured<'a>>>,
 }
 
 impl Item<'_> {
@@ -377,10 +389,13 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
 /// Moves a laid-out item (margin box at the origin, auto margins 0) to its place and records
 /// its resolved margins. Returns the item's first baseline in absolute coordinates.
 #[inline(never)]
-fn place_item(m: &mut Measured, p: &Placement) -> f32 {
+fn place_item(m: &mut Measured<'_>, p: &Placement) -> f32 {
     let old = m.layout.dimensions.margin;
     let (dx, dy) = (p.x + p.margin.left - old.left, p.y + p.margin.top - old.top);
     translate(&mut m.layout, dx, dy);
+    for a in &mut m.abs {
+        a.shift(dx, dy);
+    }
     m.layout.dimensions.margin = p.margin;
     match m.baseline {
         Some(b) => finite(b + dy),
@@ -395,14 +410,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays `node` out as a flex item at content width `width` (content height `height` when
     /// forced), with its margin box's top left corner at (0, 0).
     #[inline(never)]
-    fn measure_item(
+    fn measure_item<'b>(
         &self,
-        node: &BoxNode,
+        node: &'b BoxNode,
         width: f32,
         height: Option<f32>,
         cbw: f32,
         cb_height: Option<f32>,
-    ) -> Box<Measured> {
+    ) -> Box<Measured<'b>> {
         let cb = ContainingBlock {
             x: 0.0,
             width: cbw,
@@ -419,19 +434,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height,
             layout: r.layout,
             baseline: r.first_baseline.map(finite),
+            abs: r.abs,
         })
     }
 
     /// The item's final layout: the measured one when it already has the used size, else a
     /// new one (see [`MAX_FLEX_RELAYOUTS`]).
     #[inline(never)]
-    fn final_item(
+    fn final_item<'b>(
         &self,
-        it: &mut Item,
+        it: &mut Item<'b>,
         p: &Placement,
         cbw: f32,
         cb_height: Option<f32>,
-    ) -> Box<Measured> {
+    ) -> Box<Measured<'b>> {
         let mut m = match it.measured.take() {
             Some(m) => m,
             None => self.measure_item(it.node, p.width, None, cbw, cb_height),
@@ -458,12 +474,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// on the stack while an item is laid out (the work between layouts is done by leaf
     /// functions), so deeply nested flex containers cost little stack.
     #[inline(never)]
-    pub(crate) fn layout_flex(
+    pub(crate) fn layout_flex<'b>(
         &self,
-        container: &BoxNode,
-        boxes: &[BoxNode],
+        container: &'b BoxNode,
+        boxes: &'b [BoxNode],
         area: FlexArea,
-    ) -> FlexOutput {
+    ) -> FlexOutput<'b> {
         let cs = &container.style;
         let axis = Axis {
             row: matches!(
@@ -476,7 +492,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             ),
         };
         let cbw = area.width;
-        let mut items: Vec<Item> = boxes
+        let mut items: Vec<Item<'b>> = boxes
             .iter()
             .map(|b| self.prepare_item(b, cs, axis, area))
             .collect();
@@ -529,6 +545,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let mut children = Vec::with_capacity(items.len());
         let mut first_baseline = None;
+        let mut abs = Vec::new();
         let mut baseline_found = false;
         let mut offset = frame.lead;
         for (idx, it) in items.iter_mut().enumerate() {
@@ -541,6 +558,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             } else if idx == 0 && !baseline_found {
                 first_baseline = Some(baseline);
             }
+            abs.append(&mut m.abs);
             let mut layout = m.layout;
             apply_relative(&mut layout, child_cb);
             children.push(layout);
@@ -551,6 +569,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             children,
             height: non_negative(if axis.row { line_cross } else { main_size }),
             first_baseline,
+            abs,
         }
     }
 
@@ -661,7 +680,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let max = non_negative(size(max_prop).unwrap_or(MAX_COORD));
         let wants_content = basis.is_none()
-            || (matches!(min_prop, LengthPercentageAuto::Auto) && st.overflow == Overflow::Visible);
+            || (matches!(min_prop, LengthPercentageAuto::Auto)
+                && !st.overflow_x.clips()
+                && !st.overflow_y.clips());
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
@@ -670,7 +691,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
         let base = non_negative(finite(basis.unwrap_or(content_max)));
         let min = if matches!(min_prop, LengthPercentageAuto::Auto) {
-            if st.overflow == Overflow::Visible {
+            if !st.overflow_x.clips() && !st.overflow_y.clips() {
                 // Content-based minimum (§4.5).
                 let suggestion = size(main_prop).map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)

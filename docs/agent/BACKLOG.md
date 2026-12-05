@@ -162,17 +162,39 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 2
 
-- [ ] (claimed: claude) `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
+- [x] `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
   `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and `<percentage>` (CSS 2.1
-  §10.8), with the line-box height computed from the aligned boxes.
-- [ ] (claimed: claude) `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
+  §10.8), with the line-box height computed from the aligned boxes. Done: per-line frames
+  (baseline plus one per `top`/`bottom` box) in `inline.rs`; nested elements add offsets; sub/super
+  are 0.2em/0.34em of the parent font, `middle` uses 0.25em; inline-blocks with `overflow` other
+  than `visible` now sit on their bottom margin edge; no tables, no new caps.
+- [x] `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
-  (no scrolling exists yet); document this.
-- [ ] (claimed: claude) `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
-  including the stacking contexts that `opacity < 1` creates.
-- [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
-  `visible`/`clip` computed-value rules); clip each axis independently.
+  (no scrolling exists yet); document this. Done: `Position::Absolute | Fixed` (blockified display,
+  §9.7); out-of-flow boxes are kept apart from flow in box generation and laid out by the nearest
+  positioned ancestor (or `inline-block`) once its padding box is known, all auto combinations of
+  offsets/size/margins, shrink-to-fit width, static position (below the preceding in-flow siblings
+  or inline lines), min/max sizes; appended to the containing block's `children` (paint after its
+  in-flow content, clipped by its `overflow` and its ancestors' only, §11.1.1). `fixed` is
+  absolute against the initial containing block and scrolls with the page; at most 10 000
+  out-of-flow boxes per document; `sticky` unchanged. `@supports (position: absolute | fixed)` is
+  true now.
+- [x] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
+  including the stacking contexts that `opacity < 1` creates. Done: `z-index: auto | <integer>`
+  (i32, out-of-range clamps, fractions invalid); `build_display_list` paints each context as own
+  items, negative layers, in-flow content, layer 0/auto in tree order, positive layers (stable
+  sort); `opacity < 1` boxes are layer-0 contexts and the opacity group holds the whole context;
+  z-auto positioned boxes pass their layered descendants to the enclosing context; ancestors'
+  `overflow` clips are re-applied to layered descendants. Keyed off `position != static`. Not
+  done: flex/grid item z-index, other context triggers (transform, filter).
+- [x] `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the
+  `visible`/`clip` computed-value rules); clip each axis independently. Done: `Overflow` is
+  `visible | hidden | clip | scroll | auto` per axis (`ComputedStyle::overflow_x/_y`), `overflow` is a
+  one/two-value shorthand (x first), `Overflow::computed_pair` applies visible->auto / clip->hidden next
+  to a scrollable axis. Paint emits the padding box clipped on clipping axes and effectively unbounded
+  (+-1e7 px) on the other. Layout is unaffected (no BFC modelling, nothing to scroll); rounded corners
+  are still not clipped to (also per axis); `overflow-clip-margin` not supported.
 - [x] `text-align: justify` (distribute space between words on all lines but the last, and before
   forced breaks). Done: `TextAlign::Justify` and an inherited `text-align-last` (`auto | start |
   end | left | right | center | justify`). Soft-wrapped lines widen the glyph advance of each U+0020 /
@@ -225,14 +247,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
-- [ ] (claimed: claude) `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
+- [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
-  in layout and painting like an inline (or block, per `display`) child.
-- [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
+  in layout and painting like an inline (or block, per `display`) child. Done: selector parser
+  accepts `::before`/`::after`/`:before`/`:after` only at the end of a complex selector
+  (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
+  4 MiB per document), pseudo styles in `StyledDocument::pseudo`, generated inline/inline-block/block
+  boxes in `lode-layout` box generation (DOM untouched); `@supports selector(::before)` is true.
+- [ ] (claimed: claude) `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
   available bundled face) instead of the 0.5em fallback.
-- [ ] `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
+- [ ] (claimed: claude) `@layer` (named and anonymous layers, layer statement, nested layers) with the cascade-layer
   order of CSS Cascade 5; `!important` reverses layer order.
-- [ ] `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
+- [ ] (claimed: claude) `text-overflow: clip | ellipsis` for single-line overflow in blocks with `overflow` other than
   `visible` and `white-space: nowrap`.
 
 ## Layout, part 3
@@ -257,8 +283,8 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Platform, part 3
 
-- [ ] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
+- [ ] (claimed: claude) Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
   under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
   tests. No event dispatch yet.
-- [ ] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
+- [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.

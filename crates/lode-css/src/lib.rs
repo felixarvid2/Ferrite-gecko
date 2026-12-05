@@ -22,9 +22,10 @@ mod values;
 mod var_tests;
 mod varmap;
 
-pub use properties::{Declaration, MAX_BOX_SHADOWS};
+pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use lode_dom::{Document, NodeId};
 
@@ -306,30 +307,73 @@ pub enum TextAlignLast {
     Justify,
 }
 
+/// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
+/// `<length>` / `<percentage>` (a percentage is of the element's own `line-height`), raising the
+/// box when positive and lowering it when negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Sub,
+    Super,
+    TextTop,
+    TextBottom,
+    Middle,
+    Top,
+    Bottom,
+    Length(LengthPercentage),
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BoxSizing {
     ContentBox,
     BorderBox,
 }
 
-/// `position`. `absolute`, `fixed` and `sticky` are parsed but compute to `Static` (documented
-/// deviation: out-of-flow positioning is not implemented, so such boxes stay in normal flow).
+/// `position`. `sticky` is parsed but computes to `Static` (documented deviation: sticky
+/// positioning is not implemented, so such boxes stay in normal flow). `absolute` and `fixed`
+/// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
+/// like `absolute` against the initial containing block and scrolls with the page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Position {
     #[default]
     Static,
     Relative,
+    Absolute,
+    Fixed,
 }
 
-/// `overflow`. `scroll` and `auto` compute to `Hidden` (there are no scrollbars). The
-/// `overflow-x` / `overflow-y` pair is not supported: the shorthand's two-value form is
-/// `Visible` only when both values are, `Clip` when both are `clip`, else `Hidden`.
+/// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
+/// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
+/// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Overflow {
     #[default]
     Visible,
     Hidden,
     Clip,
+    Scroll,
+    Auto,
+}
+
+impl Overflow {
+    /// Whether this axis clips its descendants (everything but `visible`).
+    pub fn clips(self) -> bool {
+        self != Overflow::Visible
+    }
+
+    /// The computed `(overflow-x, overflow-y)` for specified values (CSS Overflow 3 §3.1): if
+    /// one axis is `visible` or `clip` and the other is `hidden`, `scroll` or `auto`, `visible`
+    /// computes to `auto` and `clip` to `hidden`. `visible`/`clip` pairs are left alone.
+    pub fn computed_pair(x: Overflow, y: Overflow) -> (Overflow, Overflow) {
+        let scrollable =
+            |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
+        let fix = |o: Overflow, other: Overflow| match o {
+            Overflow::Visible if scrollable(other) => Overflow::Auto,
+            Overflow::Clip if scrollable(other) => Overflow::Hidden,
+            o => o,
+        };
+        (fix(x, y), fix(y, x))
+    }
 }
 
 /// `text-transform`. `full-width` and `full-size-kana` are not supported (invalid values).
@@ -556,6 +600,8 @@ pub struct ComputedStyle {
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
+    /// `vertical-align` (not inherited).
+    pub vertical_align: VerticalAlign,
     pub list_style_type: ListStyleType,
     pub list_style_position: ListStylePosition,
     // Not inherited
@@ -605,10 +651,12 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `static` or `relative` (not inherited).
     pub position: Position,
+    /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
+    /// inherited). It only matters on boxes whose `position` is not `Static`.
+    pub z_index: Option<i32>,
     /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
-    pub overflow: Overflow,
     /// `flex-direction` (not inherited; only used by flex containers). There is no `flex-wrap`
     /// property yet: flex containers are always single-line (`flex-flow` accepts `nowrap` only).
     pub flex_direction: FlexDirection,
@@ -623,6 +671,13 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     /// `align-self`; `None` is `auto` (use the container's `align-items`).
     pub align_self: Option<AlignItems>,
+    /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
+    pub overflow_x: Overflow,
+    pub overflow_y: Overflow,
+    /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
+    /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
+    /// on elements it is computed but has no effect.
+    pub content: Option<Arc<str>>,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -661,6 +716,7 @@ impl Default for ComputedStyle {
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             text_indent: LengthPercentage::Px(0.0),
+            vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
@@ -688,8 +744,8 @@ impl Default for ComputedStyle {
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
+            z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
-            overflow: Overflow::Visible,
             flex_direction: FlexDirection::Row,
             flex_grow: 0.0,
             flex_shrink: 1.0,
@@ -697,6 +753,9 @@ impl Default for ComputedStyle {
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: None,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            content: None,
         }
     }
 }
@@ -741,13 +800,32 @@ pub enum Origin {
 #[derive(Clone, Debug, Default)]
 pub struct StyledDocument {
     styles: Vec<Option<ComputedStyle>>,
+    /// Styles of generated boxes by `(element index, which)`; only pseudo-elements that
+    /// generate a box (`content` is a string and `display` is not `none`) are present.
+    pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+}
+
+/// The supported pseudo-elements (CSS Pseudo-Elements 4 §3.1): generated content before or
+/// after an element's children.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    Before,
+    After,
 }
 
 impl StyledDocument {
     pub fn new(node_count: usize) -> Self {
         StyledDocument {
             styles: vec![None; node_count],
+            pseudo: HashMap::new(),
         }
+    }
+    /// The style of the generated box of `which` on element `id`, if it generates one.
+    pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
+        self.pseudo.get(&(id.index(), which))
+    }
+    pub fn set_pseudo(&mut self, id: NodeId, which: PseudoElement, style: ComputedStyle) {
+        self.pseudo.insert((id.index(), which), style);
     }
     pub fn get(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(id.index()).and_then(|s| s.as_ref())

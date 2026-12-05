@@ -15,7 +15,7 @@ use crate::{
     AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FontStyle, GenericFamily,
     JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS, Overflow,
     OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextTransform,
-    Visibility, WhiteSpace, WordBreak,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -83,11 +83,13 @@ pub(crate) enum Prop {
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
     Position,
+    ZIndex,
     Top,
     Right,
     Bottom,
     Left,
-    Overflow,
+    OverflowX,
+    OverflowY,
     TextTransform,
     LetterSpacing,
     TextIndent,
@@ -96,6 +98,8 @@ pub(crate) enum Prop {
     WordBreak,
     OverflowWrap,
     BackgroundImage,
+    VerticalAlign,
+    Content,
     FlexDirection,
     FlexGrow,
     FlexShrink,
@@ -236,6 +240,8 @@ pub(crate) enum Value {
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
+    /// `None` is `auto`.
+    ZIndex(Option<i32>),
     Overflow(Overflow),
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
@@ -253,6 +259,11 @@ pub(crate) enum Value {
     AlignSelf(Option<AlignItems>),
     /// `background-image` layers, top-most first.
     BackgroundImage(Vec<SpecGradient>),
+    /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
+    VerticalAlign(VerticalAlign),
+    /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
+    /// [`MAX_CONTENT_BYTES`]).
+    Content(Option<Arc<str>>),
 }
 
 /// One specified `box-shadow` layer.
@@ -331,6 +342,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "display" => vec![Prop::Display],
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
+        "content" => vec![Prop::Content],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -395,6 +407,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
+        "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
         "flex-flow" => vec![Prop::FlexDirection],
@@ -415,11 +428,14 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "opacity" => vec![Prop::Opacity],
         "position" => vec![Prop::Position],
+        "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
-        "overflow" => vec![Prop::Overflow],
+        "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-x" => vec![Prop::OverflowX],
+        "overflow-y" => vec![Prop::OverflowY],
         "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
         "border-top-right-radius" => vec![Prop::BorderTopRightRadius],
         "border-bottom-right-radius" => vec![Prop::BorderBottomRightRadius],
@@ -1271,27 +1287,36 @@ fn parse_opacity(tok: &Token) -> Option<f32> {
     Some(if v.is_nan() { 1.0 } else { v.clamp(0.0, 1.0) })
 }
 
+/// `z-index`: `auto` or an integer. Integers beyond the `i32` range are clamped to it; a
+/// number with a fraction or exponent is invalid.
+fn parse_z_index(tok: &Token) -> Option<Option<i32>> {
+    match tok {
+        Token::Number { value, is_int } if *is_int && value.is_finite() => {
+            Some(Some((*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32))
+        }
+        _ => (kw(tok)? == "auto").then_some(None),
+    }
+}
+
 fn overflow_keyword(tok: &Token) -> Option<Overflow> {
     Some(match kw(tok)?.as_str() {
         "visible" => Overflow::Visible,
-        "hidden" | "scroll" | "auto" => Overflow::Hidden,
+        "hidden" => Overflow::Hidden,
         "clip" => Overflow::Clip,
+        "scroll" => Overflow::Scroll,
+        "auto" => Overflow::Auto,
         _ => return None,
     })
 }
 
-/// `overflow`: one or two keywords (see [`Overflow`] for how a pair is merged).
-fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
+/// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
+fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
-        [a] => overflow_keyword(a),
-        [a, b] => {
-            let (a, b) = (overflow_keyword(a)?, overflow_keyword(b)?);
-            Some(match (a, b) {
-                (Overflow::Visible, Overflow::Visible) => Overflow::Visible,
-                (Overflow::Clip, Overflow::Clip) => Overflow::Clip,
-                _ => Overflow::Hidden,
-            })
+        [a] => {
+            let a = overflow_keyword(a)?;
+            Some((a, a))
         }
+        [a, b] => Some((overflow_keyword(a)?, overflow_keyword(b)?)),
         _ => None,
     }
 }
@@ -1304,7 +1329,7 @@ fn parse_overflow(toks: &[Token]) -> Option<Overflow> {
 /// `@supports` evaluates these as unsupported, so pages that feature-test for grid, flex or
 /// out-of-flow positioning take their fallback path. Whoever implements one of these values
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
-/// true): `overflow: scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
+/// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables), `outline-style: auto` and the `ch`/`ex` unit fallback.
 const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     (
@@ -1324,8 +1349,34 @@ const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
             "table-caption",
         ],
     ),
-    ("position", &["absolute", "fixed", "sticky"]),
+    ("position", &["sticky"]),
 ];
+
+/// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
+/// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
+pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
+
+/// `content` for pseudo-elements (CSS Generated Content 3 §2): `normal`, `none` or one or more
+/// strings, which concatenate. `counter()`, `attr()`, `url()`, quotes keywords and everything
+/// else make the declaration invalid. `None` means no box is generated.
+fn parse_content(toks: &[Token]) -> Option<Option<Arc<str>>> {
+    if let [t] = toks
+        && matches!(kw(t).as_deref(), Some("normal" | "none"))
+    {
+        return Some(None);
+    }
+    let mut text = String::new();
+    for t in toks {
+        let Token::String(s) = t else { return None };
+        let room = MAX_CONTENT_BYTES - text.len();
+        let mut cut = s.len().min(room);
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.push_str(&s[..cut]);
+    }
+    (!toks.is_empty()).then(|| Some(Arc::from(text)))
+}
 
 /// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
 /// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
@@ -1646,6 +1697,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
         }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
+        "vertical-align" => {
+            let v = match toks {
+                [t] if ident(t).is_some() => Value::VerticalAlign(match kw(t)?.as_str() {
+                    "baseline" => VerticalAlign::Baseline,
+                    "sub" => VerticalAlign::Sub,
+                    "super" => VerticalAlign::Super,
+                    "text-top" => VerticalAlign::TextTop,
+                    "text-bottom" => VerticalAlign::TextBottom,
+                    "middle" => VerticalAlign::Middle,
+                    "top" => VerticalAlign::Top,
+                    "bottom" => VerticalAlign::Bottom,
+                    _ => return None,
+                }),
+                [_] => Value::Lp(lp_one(true)?),
+                _ => Value::Lp(parse_calc_lp(toks, true)?),
+            };
+            spec(out, Prop::VerticalAlign, v);
+        }
         "list-style-type" => {
             let t = list_style_type_kw(&kw(one()?)?)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
@@ -1679,10 +1748,13 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::TextDecorationColor, Value::Color(color));
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
+        "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
-                "static" | "absolute" | "fixed" | "sticky" => Position::Static,
+                "static" | "sticky" => Position::Static,
                 "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
@@ -1691,7 +1763,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
         }
-        "overflow" => spec(out, Prop::Overflow, Value::Overflow(parse_overflow(toks)?)),
+        "overflow" => {
+            let (x, y) = parse_overflow(toks)?;
+            spec(out, Prop::OverflowX, Value::Overflow(x));
+            spec(out, Prop::OverflowY, Value::Overflow(y));
+        }
+        "overflow-x" | "overflow-y" => {
+            let [t] = toks else { return None };
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::Overflow(overflow_keyword(t)?));
+        }
+        "content" => spec(out, Prop::Content, Value::Content(parse_content(toks)?)),
         "flex-direction" => {
             let d = flex_direction_kw(kw(one()?)?.as_str())?;
             spec(out, Prop::FlexDirection, Value::FlexDirection(d));

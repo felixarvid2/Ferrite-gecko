@@ -14,6 +14,15 @@
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
 //! margin inside the box.
 //!
+//! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
+//! parent's flow. While the in-flow tree is laid out each one is recorded with its static
+//! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
+//! `static`), or an `inline-block`, then lays them out against its padding box once its own size
+//! is known (§10.1, §10.3.7, §10.6.4) and appends them to its `children` (so they paint after the
+//! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
+//! claims (and every `fixed` box) are laid out by the caller against the initial containing
+//! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
+//!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes and flex
 //! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
 //! their children. An `inline-block` gets its used width from the inline layout
@@ -23,10 +32,13 @@ use lode_css::{
     BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
 };
 use lode_dom::Document;
+use std::cell::Cell;
+use std::collections::VecDeque;
 
 use crate::box_gen::{BoxContent, BoxNode};
 use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
+use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect, translate};
@@ -72,6 +84,38 @@ pub(crate) struct ContainingBlock {
     pub height: Option<f32>,
 }
 
+/// Most out-of-flow boxes laid out per document; further ones generate no box. Each box is laid
+/// out once, so this bounds the work they cause (see docs/SECURITY_MODEL.md).
+pub(crate) const MAX_ABS_BOXES: usize = 10_000;
+
+/// An out-of-flow box waiting for its containing block, with its static position (the margin
+/// box's top-left corner where it would have been in flow, absolute px).
+pub(crate) struct PendingAbs<'b> {
+    node: &'b BoxNode,
+    x: f32,
+    y: f32,
+}
+
+impl PendingAbs<'_> {
+    /// Moves the static position (the box it belongs to was moved).
+    pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
+        self.x = finite(self.x + dx);
+        self.y = finite(self.y + dy);
+    }
+}
+
+/// The solved geometry of an out-of-flow box (CSS 2.1 §10.3.7, §10.6.4).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct AbsFlow {
+    /// Left edge of the margin box.
+    x: f32,
+    width: f32,
+    margin_h: (f32, f32),
+    margin_v: (f32, f32),
+    /// Used content height when it does not depend on the content (clamped).
+    height: Option<f32>,
+}
+
 /// How a box takes part in layout.
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum Flow {
@@ -87,9 +131,11 @@ pub(crate) enum Flow {
     /// used content height (the main size or the stretched cross size decided by the flex
     /// algorithm; `min-height` / `max-height` were applied there).
     Flex { width: f32, height: Option<f32> },
+    /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
+    Abs(AbsFlow),
 }
 
-pub(crate) struct BlockResult {
+pub(crate) struct BlockResult<'b> {
     pub layout: LayoutBox,
     /// Absolute y of the baseline of the last line box in this box's normal
     /// flow, if it has any (the baseline of an `inline-block`).
@@ -102,6 +148,9 @@ pub(crate) struct BlockResult {
     pub collapsed_through: bool,
     /// Baseline of the first line box in this box or its in-flow descendants.
     pub first_baseline: Option<f32>,
+    /// Out-of-flow descendants not claimed by a positioned box inside this one (all of them for
+    /// a non-positioned box), in tree order.
+    pub abs: Vec<PendingAbs<'b>>,
 }
 
 pub(crate) struct BlockLayout<'a, T> {
@@ -110,6 +159,8 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Flex item re-layouts still allowed in this layout pass (see
     /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
     pub flex_budget: std::cell::Cell<usize>,
+    /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
+    pub abs_count: Cell<usize>,
 }
 
 pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
@@ -262,6 +313,17 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
             margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
         };
     }
+    if let Flow::Abs(a) = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let bl = non_negative(style.border_width.left);
+        return Horizontal {
+            content_x: finite(a.x + a.margin_h.0 + bl + pl),
+            width: a.width,
+            padding: (pl, resolve_lp(style.padding.right, cbw)),
+            border: (bl, non_negative(style.border_width.right)),
+            margin: a.margin_h,
+        };
+    }
     let pl = resolve_lp(style.padding.left, cbw);
     let pr = resolve_lp(style.padding.right, cbw);
     let bl = non_negative(style.border_width.left);
@@ -295,14 +357,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays out `b` whose margin box starts after content ending at `y`, with
     /// `incoming` margins (previous siblings' bottom margins, or the parent's
     /// top margin when they collapse) adjoining its top margin.
-    pub fn layout_block(
+    pub fn layout_block<'b>(
         &self,
-        b: &BoxNode,
+        b: &'b BoxNode,
         cb: ContainingBlock,
         y: f32,
         incoming: CollapsedMargin,
         flow: Flow,
-    ) -> BlockResult {
+    ) -> BlockResult<'b> {
         let style = &b.style;
         let is_root = !matches!(flow, Flow::Normal);
         let h = horizontal(style, cb, flow);
@@ -311,8 +373,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let pb = resolve_lp(style.padding.bottom, cbw);
         let bt = non_negative(style.border_width.top);
         let bb = non_negative(style.border_width.bottom);
-        let mt = resolve_margin(style.margin.top, cbw).unwrap_or(0.0);
-        let mb = resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0);
+        let (mt, mb) = match flow {
+            Flow::Abs(a) => a.margin_v,
+            _ => (
+                resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
+                resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
+            ),
+        };
         let vedges = pt + pb + bt + bb;
         let hsize = |v| content_size(v, cb.height, vedges, style.box_sizing);
         // min/max-height (§10.7): a percentage of an indefinite height is none / 0.
@@ -326,6 +393,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Flow::Flex {
                 height: Some(h), ..
             } => Some(non_negative(h)),
+            Flow::Abs(a) => a.height,
             _ => hsize(style.height).map(clamp_h),
         };
         let is_flex = matches!(style.display, Display::Flex | Display::InlineFlex);
@@ -356,6 +424,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut has_content = false;
         let mut baseline = None;
         let mut first_baseline = None;
+        let mut abs: Vec<PendingAbs<'b>> = Vec::new();
+        // Records the out-of-flow children anchored at or before `upto` (static position: the
+        // content box's left edge, and `at_y`).
+        let mut next_abs = 0;
+        let mut record_abs = |upto: usize, at_y: f32, abs: &mut Vec<PendingAbs<'b>>| {
+            while let Some(a) = b.abs.get(next_abs).filter(|a| a.anchor <= upto) {
+                abs.push(PendingAbs {
+                    node: &a.node,
+                    x: h.content_x,
+                    y: at_y,
+                });
+                next_abs += 1;
+            }
+        };
 
         match &b.content {
             BoxContent::Blocks(boxes) if is_flex => {
@@ -372,6 +454,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         max_height: max_h,
                     },
                 );
+                record_abs(usize::MAX, start, &mut abs);
+                abs.extend(out.abs);
                 children = out.children;
                 first_baseline = out.first_baseline;
                 baseline = out.first_baseline;
@@ -382,8 +466,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 has_content = true;
             }
             BoxContent::Blocks(boxes) => {
-                for child in boxes {
+                for (i, child) in boxes.iter().enumerate() {
+                    record_abs(i, finite(cursor + pending.resolve()), &mut abs);
                     let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
+                    abs.extend(r.abs);
                     let mut child_box = r.layout;
                     if r.baseline.is_some() {
                         baseline = r.baseline;
@@ -403,9 +489,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     apply_relative(&mut child_box, child_cb);
                     children.push(child_box);
                 }
+                record_abs(usize::MAX, finite(cursor + pending.resolve()), &mut abs);
             }
             BoxContent::Inline(items) => {
                 let start = content_y.unwrap_or_else(|| finite(y + top_set.resolve()));
+                record_abs(0, start, &mut abs);
                 lines = layout_inline(
                     items,
                     style,
@@ -423,8 +511,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     pending = CollapsedMargin::default();
                     has_content = true;
                 }
+                record_abs(usize::MAX, finite(cursor.max(start)), &mut abs);
             }
         }
+        // Whether this box is the containing block of the out-of-flow boxes inside it.
+        let claims = match flow {
+            Flow::Root => false,
+            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative,
+            Flow::Atomic { .. } | Flow::Abs(_) => true,
+        };
 
         let zero_height = specified_height.is_none_or(|h| h == 0.0) && min_h == 0.0;
         if !has_content && !separated_top && !separated_bottom && zero_height {
@@ -433,6 +528,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let border_y = finite(y + top_set.resolve());
             let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
             let marker = self.marker(b, &dims, first_baseline);
+            let abs = if claims {
+                self.claim(abs, dims.padding_box(), &mut children, false)
+            } else {
+                abs
+            };
             let layout = LayoutBox {
                 kind: b.kind,
                 node: b.node,
@@ -448,6 +548,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 margin_out: pending.join(mb),
                 collapsed_through: true,
                 first_baseline,
+                abs,
             };
         }
 
@@ -481,6 +582,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let border_y = finite(content_y - bt - pt);
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
         let marker = self.marker(b, &dims, first_baseline);
+        let abs = if claims {
+            self.claim(abs, dims.padding_box(), &mut children, false)
+        } else {
+            abs
+        };
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
@@ -495,7 +601,192 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             margin_out,
             collapsed_through: false,
             first_baseline,
+            abs,
         }
+    }
+
+    /// Lays out the pending out-of-flow boxes whose containing block is `cb` (a padding box) and
+    /// appends them to `children`. `fixed` boxes are laid out only when `take_fixed` (against the
+    /// initial containing block); otherwise they, and the `fixed` descendants of the boxes laid
+    /// out here, are returned for the caller to pass up.
+    pub fn claim<'b>(
+        &self,
+        pending: Vec<PendingAbs<'b>>,
+        cb: Rect,
+        children: &mut Vec<LayoutBox>,
+        take_fixed: bool,
+    ) -> Vec<PendingAbs<'b>> {
+        let mut rest = Vec::new();
+        let mut work: VecDeque<PendingAbs<'b>> = pending.into();
+        while let Some(p) = work.pop_front() {
+            if p.node.style.position == Position::Fixed && !take_fixed {
+                rest.push(p);
+                continue;
+            }
+            if let Some((laid_out, more)) = self.resolve_abs(p, cb) {
+                children.push(laid_out);
+                work.extend(more);
+            }
+        }
+        rest
+    }
+
+    /// CSS 2.1 §10.3.7 and §10.6.4: sizes and places one out-of-flow box against the padding
+    /// box `cb` of its containing block. Returns the box and the `fixed` descendants it did not
+    /// claim, or `None` past [`MAX_ABS_BOXES`].
+    ///
+    /// The static position is the margin box's top-left corner as if the box were a block in
+    /// flow right after the preceding in-flow siblings (or below the lines of an inline
+    /// context); line position, `text-align` and inline position within a line are not
+    /// considered.
+    fn resolve_abs<'b>(
+        &self,
+        p: PendingAbs<'b>,
+        cb: Rect,
+    ) -> Option<(LayoutBox, Vec<PendingAbs<'b>>)> {
+        if self.abs_count.get() >= MAX_ABS_BOXES {
+            return None;
+        }
+        self.abs_count.set(self.abs_count.get() + 1);
+        let node = p.node;
+        let style = &node.style;
+        let (cbw, cbh) = (non_negative(cb.width), non_negative(cb.height));
+        let pl = resolve_lp(style.padding.left, cbw);
+        let pr = resolve_lp(style.padding.right, cbw);
+        let pt = resolve_lp(style.padding.top, cbw);
+        let pb = resolve_lp(style.padding.bottom, cbw);
+        let bw = style.border_width;
+        let hedges = pl + pr + non_negative(bw.left) + non_negative(bw.right);
+        let vedges = pt + pb + non_negative(bw.top) + non_negative(bw.bottom);
+        let ml = resolve_margin(style.margin.left, cbw);
+        let mr = resolve_margin(style.margin.right, cbw);
+        let mt = resolve_margin(style.margin.top, cbw);
+        let mb = resolve_margin(style.margin.bottom, cbw);
+        let inset = |v| resolve_inset(v, Some(cbw));
+        let (left, right) = (inset(style.inset.left), inset(style.inset.right));
+        let vinset = |v| resolve_inset(v, Some(cbh));
+        let (top, bottom) = (vinset(style.inset.top), vinset(style.inset.bottom));
+
+        // Horizontal (§10.3.7, with the §10.4 min/max re-runs).
+        let wsz = |v| content_size(v, Some(cbw), hedges, style.box_sizing);
+        let intrinsic: Option<Intrinsic> = (wsz(style.width).is_none()
+            && !(left.is_some() && right.is_some()))
+        .then(|| self.box_intrinsic(node));
+        // Static left edge, relative to the containing block.
+        let static_left = finite(p.x - cb.x);
+        let shrink = |available: f32| {
+            let a = non_negative(available);
+            intrinsic.map_or(a, |c| c.min.max(a).min(c.max))
+        };
+        // (left, width, margin-left, margin-right) for a tentative width.
+        let solve_h = |width: Option<f32>| -> (f32, f32, f32, f32) {
+            if let (Some(l), Some(w), Some(r)) = (left, width, right) {
+                let free = cbw - l - r - w - hedges;
+                let (ml, mr) = match (ml, mr) {
+                    (None, None) if free >= 0.0 => (free / 2.0, free / 2.0),
+                    // Negative: `direction: ltr` zeroes the left margin.
+                    (None, None) => (0.0, free),
+                    (None, Some(mr)) => (free - mr, mr),
+                    (Some(ml), None) => (ml, free - ml),
+                    // Over-constrained: `right` is ignored.
+                    (Some(ml), Some(mr)) => (ml, mr),
+                };
+                return (l, w, ml, mr);
+            }
+            let (ml, mr) = (ml.unwrap_or(0.0), mr.unwrap_or(0.0));
+            let rest = ml + mr + hedges;
+            match (left, width, right) {
+                (None, None, None) => {
+                    let l = static_left;
+                    (l, shrink(cbw - l - rest), ml, mr)
+                }
+                (None, None, Some(r)) => {
+                    let w = shrink(cbw - r - rest);
+                    (cbw - r - w - rest, w, ml, mr)
+                }
+                (None, Some(w), None) => (static_left, w, ml, mr),
+                (Some(l), None, None) => (l, shrink(cbw - l - rest), ml, mr),
+                (None, Some(w), Some(r)) => (cbw - r - w - rest, w, ml, mr),
+                (Some(l), None, Some(r)) => (l, non_negative(cbw - l - r - rest), ml, mr),
+                (Some(l), Some(w), None) => (l, w, ml, mr),
+                // Handled above.
+                (Some(l), Some(w), Some(_)) => (l, w, ml, mr),
+            }
+        };
+        let mut solved = solve_h(wsz(style.width));
+        if let Some(max) = wsz(style.max_width)
+            && solved.1 > max
+        {
+            solved = solve_h(Some(max));
+        }
+        let min = wsz(style.min_width).unwrap_or(0.0);
+        if solved.1 < min {
+            solved = solve_h(Some(min));
+        }
+        let (left, width, ml, mr) = solved;
+
+        // Vertical (§10.6.4).
+        let vsz = |v| content_size(v, Some(cbh), vedges, style.box_sizing);
+        let min_h = vsz(style.min_height).unwrap_or(0.0);
+        let max_h = vsz(style.max_height);
+        let clamp_h = |h: f32| finite(max_h.map_or(h, |m| h.min(m)).max(min_h));
+        let mut height = vsz(style.height).map(clamp_h);
+        let (mt, mb) = match (top, height, bottom) {
+            (Some(t), Some(hgt), Some(bt)) => {
+                let free = cbh - t - bt - hgt - vedges;
+                match (mt, mb) {
+                    (None, None) => (free / 2.0, free / 2.0),
+                    (None, Some(mb)) => (free - mb, mb),
+                    (Some(mt), None) => (mt, free - mt),
+                    (Some(mt), Some(mb)) => (mt, mb),
+                }
+            }
+            _ => (mt.unwrap_or(0.0), mb.unwrap_or(0.0)),
+        };
+        if let (None, Some(t), Some(bt)) = (height, top, bottom) {
+            // Auto height between two offsets stretches to fill the containing block.
+            height = Some(clamp_h(non_negative(cbh - t - bt - mt - mb - vedges)));
+        }
+        // Top of the margin box, relative to the containing block's top padding edge, for a
+        // content height `h`.
+        let margin_top = |h: f32| match (top, bottom) {
+            (Some(t), _) => t,
+            (None, Some(bt)) => cbh - bt - (mt + vedges + h + mb),
+            (None, None) => finite(p.y - cb.y),
+        };
+        let known_y = (top.is_some() || bottom.is_none() || height.is_some())
+            .then(|| finite(cb.y + margin_top(height.unwrap_or(0.0))));
+        let flow = Flow::Abs(AbsFlow {
+            x: finite(cb.x + left),
+            width,
+            margin_h: (ml, mr),
+            margin_v: (mt, mb),
+            height,
+        });
+        let cbk = ContainingBlock {
+            x: cb.x,
+            width: cbw,
+            height: Some(cbh),
+        };
+        let mut r = self.layout_block(
+            node,
+            cbk,
+            known_y.unwrap_or(0.0),
+            CollapsedMargin::default(),
+            flow,
+        );
+        if known_y.is_none() {
+            // `bottom` with an auto height: the height is known only now.
+            let h = r.layout.dimensions.content.height;
+            let dy = finite(cb.y + margin_top(h) - r.layout.dimensions.margin_box().y);
+            if dy != 0.0 {
+                translate(&mut r.layout, 0.0, dy);
+                for q in &mut r.abs {
+                    q.y = finite(q.y + dy);
+                }
+            }
+        }
+        Some((r.layout, r.abs))
     }
 
     /// The positioned marker of a list item: on the first line's baseline, or

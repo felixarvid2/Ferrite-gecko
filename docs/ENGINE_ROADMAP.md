@@ -5,10 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 645 passed,
-  0 failed, 0 ignored. Per crate: lode-css 217, lode-dom 8,
-  lode-fuzz 17, lode-html 50, lode-layout 165, lode-paint 96,
-  lode-text 10, lodestone 74, lode-shell 8.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 897 passed,
+  0 failed, 0 ignored. Per crate: lode-css 261, lode-dom 8, lode-fuzz 17, lode-html 59,
+  lode-layout 249, lode-paint 145, lode-text 11, lodestone 134, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -94,7 +93,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
     **Implemented** (partial: no `of S` on `*-of-type`).
   - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
-    pseudo-classes and pseudo-elements.
+    pseudo-classes and pseudo-elements besides the two below.
+  - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
+    `content: normal | none | <string>+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
+    **Implemented** (partial). They parse only at the end of a complex selector (not inside
+    `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
+    rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
+    when `content` is a string (an empty one counts) and `display` is not `none`; it inherits from
+    its originating element and is the first (`::before`) or last (`::after`) child, inline,
+    `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
+    pseudo styles from `StyledDocument::pseudo`). `counter()`, `attr()`, `url()`, quotes,
+    `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
+    generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
+    strings are cut) and 4 MiB of generated text per document (later pseudo-elements generate no
+    box). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -158,7 +171,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: absolute | fixed | sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
@@ -215,7 +228,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
   styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
   the line when it has no text, a block inside an inline element ends the element's box (it is not
-  re-opened after the block), and there is no `vertical-align`.
+  re-opened after the block). See
+  `vertical-align` below.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
@@ -224,8 +238,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
-  min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
+  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
   fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+
 - Flexbox, single line (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
@@ -240,22 +255,60 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
   when the free space is negative; `justify-content: left | right | stretch` and
   `align-items: self-start | self-end | last baseline` are invalid.
+  `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
+  absolute machinery with the start of the container's content box as static position;
+  `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
+  no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
+  create a stacking context (only positioned boxes take part in z-ordering).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
-- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
-  than `baseline`.
+- `vertical-align` (CSS 2.1 §10.8.1): **Implemented** for inline elements and `inline-block`:
+  `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
+  `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
+  to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
+  `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
+  parent's font size (no font subscript metrics), `middle` uses an x-height of 0.5em like `ex`,
+  `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
+  extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
+  supported (no tables).
+- Not supported: floats, `sticky` positioning.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
-  (**Planned**); no `z-index` or stacking contexts; only block-level boxes are offset (a relatively
+  layout without affecting siblings. Deviations: `sticky` computes to `static`
+  (**Planned**); only block-level boxes are offset (a relatively
   positioned inline element or `inline-block` is not offset itself; it moves with a relatively
   positioned block ancestor).
+- `position: absolute` and `fixed`: **Implemented** (part 1). Out-of-flow boxes (display blockified)
+  leave normal flow and are laid out against the padding box of the nearest positioned ancestor
+  (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
+  and §10.6.4 equations: every auto combination of `top`/`right`/`bottom`/`left`, size and margins,
+  shrink-to-fit width, `min-*`/`max-*`, percentages of the containing block. Deviations: the static
+  position is the block position after the preceding in-flow siblings (below the lines for inline
+  content), not the inline position; `fixed` is absolute against the initial containing block and
+  scrolls with the page (the display list is scroll-independent); an `inline-block` is treated as
+  a containing block for its out-of-flow descendants; a positioned inline element is not a
+  containing block (only block-level boxes are); the box is appended to its containing block's
+  children, so it paints in its containing block's stacking order (z-index applies) and is clipped by that
+  box's `overflow` and its ancestors' (§11.1.1); out-of-flow boxes do not extend the scrollable
+  document height; at most 10 000 per document.
+- `z-index` and stacking contexts: **Implemented** (partial). `z-index: auto | <integer>` (not
+  inherited; integers beyond the `i32` range clamp to it; fractions are invalid). Paint order per CSS 2.1
+  Appendix E inside each stacking context: own background and border, negative layers (lowest
+  first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
+  tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
+  an integer `z-index` and any box with `opacity < 1` start a context (an opacity box that is not
+  positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
+  positioned box with `z-index: auto` paints in the layer 0 step with its own layered descendants
+  joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
+  `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
+  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
+  floats' paint step.
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds) or z-index. Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds). Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -320,11 +373,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.
-- `overflow: hidden` clipping: **Implemented**. Descendants are clipped to the padding box with a clip
-  stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+- `overflow` / `overflow-x` / `overflow-y` clipping: **Implemented**. `overflow` is a shorthand for the
+  two longhands (`visible | hidden | clip | scroll | auto`, one or two values, x first) with the CSS
+  Overflow 3 §3.1 computed rule (`visible` next to `hidden`/`scroll`/`auto` computes to `auto`, `clip` to
+  `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
+  unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
-  Deviations: `overflow-x`/`overflow-y` are not supported; `scroll` and `auto` clip like `hidden`
-  (no scrolling or scrollbars).
+  Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
+  `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
+  to contain), so `hidden` and `clip` differ only through the computed-value rule;
+  `overflow-clip-margin` is not supported.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always

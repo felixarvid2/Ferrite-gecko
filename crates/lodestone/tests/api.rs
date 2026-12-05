@@ -1234,3 +1234,48 @@ fn flex_wrap_is_not_supported_and_supports_reports_it() {
     );
     assert_eq!(pixel(&f, 5, 5), GREEN);
 }
+
+#[test]
+fn flex_absolute_child_is_not_an_item() {
+    let f = render_flex(
+        "<div style='display:flex;position:relative;width:200px;height:50px'>\
+         <div style='width:50px;height:10px;background:#f00'></div>\
+         <div style='position:absolute;left:100px;top:20px;width:30px;height:10px;background:#00f'></div>\
+         <div style='width:50px;height:10px;background:#0f0'></div></div>",
+    );
+    // The green item follows the red one directly: the absolute box takes no part in the row.
+    assert_eq!(bounds_of(&f, [0, 255, 0]).unwrap(), (50, 99, 0, 9));
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (100, 129, 20, 29));
+    // Without offsets its static position is the start of the container's content box.
+    let f = render_flex(
+        "<div style='display:flex;width:200px;height:50px;padding:5px'>\
+         <div style='width:50px;height:10px;background:#f00'></div>\
+         <div style='position:absolute;width:30px;height:10px;background:#00f'></div></div>",
+    );
+    assert_eq!(bounds_of(&f, [0, 0, 255]).unwrap(), (5, 34, 5, 14));
+}
+
+#[test]
+fn flex_generated_content_becomes_items() {
+    let f = render_flex(
+        "<style>.f::before{content:'x';display:block;width:30px;height:10px;background:#00f}\
+         .g::before{content:'AAAA';color:#f0f}</style>\
+         <div class=f style='display:flex'>\
+         <div style='width:20px;height:10px;background:#f00'></div></div>\
+         <div class=g style='display:flex;margin-top:30px'>\
+         <div style='width:20px;height:10px;background:#0f0'></div></div>",
+    );
+    // A generated block is an item before the real one.
+    assert_eq!(
+        bounds_of(&f, [0, 0, 255]).map(|b| (b.0, b.1)),
+        Some((0, 29))
+    );
+    assert_eq!(
+        bounds_of(&f, [255, 0, 0]).map(|b| (b.0, b.1)),
+        Some((30, 49))
+    );
+    // Generated text is an anonymous item of its own: the green box starts after it.
+    let green = bounds_of(&f, [0, 255, 0]).unwrap();
+    let text = bounds_of(&f, [255, 0, 255]).expect("generated text painted");
+    assert!(text.0 < text.1 && text.1 < green.0, "{text:?} {green:?}");
+}

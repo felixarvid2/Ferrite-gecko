@@ -301,7 +301,8 @@ fn no_outline_item_when_none_zero_transparent_or_collapsed() {
 fn outline_is_outside_overflow_clip_and_inside_opacity_layer() {
     let mut root = outline_box(
         ComputedStyle {
-            overflow: lode_css::Overflow::Hidden,
+            overflow_x: lode_css::Overflow::Hidden,
+            overflow_y: lode_css::Overflow::Hidden,
             opacity: 0.5,
             ..outlined(3.0, 0.0, BorderStyle::Solid)
         },
