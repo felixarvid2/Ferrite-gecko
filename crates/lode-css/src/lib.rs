@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod background;
 mod calc;
 mod cascade;
 mod content;
@@ -773,6 +774,63 @@ impl GradientPoint {
     };
 }
 
+/// A `background-origin` / `background-clip` box (CSS Backgrounds 3 §3.7, §3.8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundBox {
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+/// One axis of `background-repeat` (CSS Backgrounds 3 §3.4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundRepeatStyle {
+    Repeat,
+    NoRepeat,
+    Space,
+    Round,
+}
+
+/// `background-repeat` of one layer: the horizontal and vertical style.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundRepeat {
+    pub x: BackgroundRepeatStyle,
+    pub y: BackgroundRepeatStyle,
+}
+
+/// One dimension of a `background-size`, computed: non-negative and finite.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BackgroundSizeDim {
+    Auto,
+    Px(f32),
+    /// Of the background positioning area's size on that axis (`50.0` is half).
+    Percent(f32),
+}
+
+/// `background-size` of one layer (CSS Backgrounds 3 §3.9).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BackgroundSize {
+    Cover,
+    Contain,
+    /// Width and height; a single specified value has `Auto` height.
+    Dims(BackgroundSizeDim, BackgroundSizeDim),
+}
+
+/// The per-layer properties other than the image of one background layer. The position is
+/// `percent * (area - image) + px` on each axis (not `percent * size`, unlike a gradient's
+/// `at <position>`); `GradientPoint` is reused for its four numbers.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BackgroundLayerStyle {
+    /// Whether this layer has an image; the images of the layers that have one are the
+    /// entries of [`ComputedStyle::background_image`], in the same order.
+    pub has_image: bool,
+    pub size: BackgroundSize,
+    pub position: GradientPoint,
+    pub repeat: BackgroundRepeat,
+    pub origin: BackgroundBox,
+    pub clip: BackgroundBox,
+}
+
 /// Which side or corner a `radial-gradient()` keyword size ends at (CSS Images 3 §3.2.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RadialExtent {
@@ -862,6 +920,12 @@ pub struct ComputedStyle {
     /// `background-image` layers, top-most first (`none` layers are dropped). Gradients are the
     /// only image type; at most [`MAX_BACKGROUND_LAYERS`].
     pub background_image: Vec<Gradient>,
+    /// One entry per `background-image` layer (`none` layers included), top-most first, with
+    /// `background-size`, `-position`, `-repeat`, `-origin` and `-clip` already repeated or
+    /// truncated to the layer count (CSS Backgrounds 3 §3). Never empty after the cascade.
+    pub background_layers: Vec<BackgroundLayerStyle>,
+    /// The `background-clip` of the last layer, which also clips `background-color`.
+    pub background_color_clip: BackgroundBox,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
     /// px; already 0 where the side's style is `none`.
@@ -1000,6 +1064,8 @@ impl Default for ComputedStyle {
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
+            background_layers: Vec::new(),
+            background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),

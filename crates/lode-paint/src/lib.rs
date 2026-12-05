@@ -23,9 +23,11 @@
 //! `fixed`) are children of their containing block in the layout tree, so they paint after that
 //! block's own content and in-flow children.
 
+mod background;
 mod gradient;
 pub mod transform;
 
+pub use background::MAX_TILE_SIZE;
 pub use gradient::{ColorStop, GradientShape};
 pub use transform::Matrix;
 
@@ -292,6 +294,7 @@ pub enum DisplayItem {
     Gradient {
         rect: Rect,
         tile: Rect,
+        tiling: Tiling,
         radii: CornerRadii,
         shape: GradientShape,
         repeat: bool,
@@ -1014,23 +1017,39 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
-    if has_area && !b.style.background_color.is_transparent() {
-        let color = b.style.background_color;
-        out.push(
-            if radii.is_zero() {
-                DisplayItem::SolidRect { rect, color }
-            } else {
-                DisplayItem::RoundedRect { rect, color, radii }
-            },
-            Extent::of_rect(rect),
-        );
-    }
-    // Gradient layers paint over the colour, the last layer lowest.
     if has_area {
-        let tile = b.dimensions.padding_box();
-        for g in b.style.background_image.iter().rev() {
-            if let Some(item) = gradient_item(g, rect, tile, radii) {
-                out.push(item, Extent::of_rect(rect));
+        let boxes = BackgroundBoxes::of(b, rect, radii);
+        // The colour is clipped to the last layer's `background-clip`.
+        let (crect, cradii) = boxes.get(b.style.background_color_clip);
+        if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
+            let color = b.style.background_color;
+            out.push(
+                if cradii.is_zero() {
+                    DisplayItem::SolidRect { rect: crect, color }
+                } else {
+                    DisplayItem::RoundedRect {
+                        rect: crect,
+                        color,
+                        radii: cradii,
+                    }
+                },
+                Extent::of_rect(crect),
+            );
+        }
+        // Gradient layers paint over the colour, the last layer lowest.
+        let mut images = b.style.background_image.iter();
+        let layers: Vec<_> = b
+            .style
+            .background_layers
+            .iter()
+            .filter(|l| l.has_image)
+            .zip(&mut images)
+            .collect();
+        for (layer, g) in layers.into_iter().rev() {
+            let (clip, clip_radii) = boxes.get(layer.clip);
+            let (origin, _) = boxes.get(layer.origin);
+            if let Some(item) = gradient_layer_item(g, layer, origin, clip, clip_radii) {
+                out.push(item, Extent::of_rect(clip));
             }
         }
     }
@@ -1179,23 +1198,104 @@ fn push_shadows(
     }
 }
 
-/// A gradient layer of a box with border box `rect` and padding box `tile`. `None` when the
-/// padding box has no area (there is no image then).
+/// The border, padding and content boxes of a box with the rounded corners each has
+/// (CSS Backgrounds 3 §5.2: the inner radii are the outer ones minus the border and padding).
+struct BackgroundBoxes {
+    border: (Rect, CornerRadii),
+    padding: (Rect, CornerRadii),
+    content: (Rect, CornerRadii),
+}
+
+impl BackgroundBoxes {
+    fn of(b: &lode_layout::LayoutBox, rect: Rect, radii: CornerRadii) -> BackgroundBoxes {
+        let d = &b.dimensions;
+        let (padding, content) = (d.padding_box(), d.content);
+        let inner = |r: Rect, widths: EdgeSizes| {
+            if radii.is_zero() {
+                CornerRadii::ZERO
+            } else {
+                radii.inset(widths).scaled_to_fit(r.width, r.height)
+            }
+        };
+        let both = EdgeSizes {
+            top: d.border.top + d.padding.top,
+            right: d.border.right + d.padding.right,
+            bottom: d.border.bottom + d.padding.bottom,
+            left: d.border.left + d.padding.left,
+        };
+        BackgroundBoxes {
+            border: (rect, radii),
+            padding: (padding, inner(padding, d.border)),
+            content: (content, inner(content, both)),
+        }
+    }
+
+    fn get(&self, which: lode_css::BackgroundBox) -> (Rect, CornerRadii) {
+        match which {
+            lode_css::BackgroundBox::BorderBox => self.border,
+            lode_css::BackgroundBox::PaddingBox => self.padding,
+            lode_css::BackgroundBox::ContentBox => self.content,
+        }
+    }
+}
+
+/// A gradient layer painted in `clip` (rounded by `radii`), placed in the positioning area
+/// `origin` per the layer's size, position and repeat. `None` when the image or an area has
+/// no size.
+fn gradient_layer_item(
+    g: &lode_css::Gradient,
+    layer: &lode_css::BackgroundLayerStyle,
+    origin: Rect,
+    clip: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    if !(clip.width > 0.0 && clip.height > 0.0) {
+        return None;
+    }
+    let p = background::place(layer.size, layer.position, layer.repeat, origin)?;
+    let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
+    Some(DisplayItem::Gradient {
+        rect: clip,
+        tile: p.tile,
+        tiling: p.tiling,
+        radii,
+        shape: r.shape.translated(p.tile.x, p.tile.y),
+        repeat: r.repeat,
+        stops: r.stops,
+    })
+}
+
+/// A default (`repeat`, `auto`, `0% 0%`) layer of `g`: `rect` is the painting area and `tile`
+/// the positioning area.
+#[cfg(test)]
 fn gradient_item(
     g: &lode_css::Gradient,
     rect: Rect,
     tile: Rect,
     radii: CornerRadii,
 ) -> Option<DisplayItem> {
-    let r = gradient::resolve(g, tile.width, tile.height)?;
-    Some(DisplayItem::Gradient {
-        rect,
-        tile,
-        radii,
-        shape: r.shape.translated(tile.x, tile.y),
-        repeat: r.repeat,
-        stops: r.stops,
-    })
+    gradient_layer_item(g, &default_layer(), tile, rect, radii)
+}
+
+#[cfg(test)]
+fn default_layer() -> lode_css::BackgroundLayerStyle {
+    use lode_css::{BackgroundRepeatStyle::Repeat, BackgroundSizeDim::Auto};
+    lode_css::BackgroundLayerStyle {
+        has_image: true,
+        size: lode_css::BackgroundSize::Dims(Auto, Auto),
+        position: lode_css::GradientPoint {
+            x_percent: 0.0,
+            x_px: 0.0,
+            y_percent: 0.0,
+            y_px: 0.0,
+        },
+        repeat: lode_css::BackgroundRepeat {
+            x: Repeat,
+            y: Repeat,
+        },
+        origin: lode_css::BackgroundBox::PaddingBox,
+        clip: lode_css::BackgroundBox::BorderBox,
+    }
 }
 
 /// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
@@ -2753,14 +2853,39 @@ fn draw_text_shadow(
 }
 
 /// At most this many repeats of a gradient image are painted for one
-/// [`DisplayItem::Gradient`] (more are only needed when the border is far wider than the padding
-/// box); beyond it only the tile at the padding box paints.
+/// [`DisplayItem::Gradient`] (more are only needed for small `background-size`s or a border
+/// far wider than the padding box); beyond it only the first tile (the one at the
+/// `background-position`) paints.
 pub const MAX_GRADIENT_TILES: usize = 64;
+
+/// How a [`DisplayItem::Gradient`]'s tile repeats: tile `(c, r)` is the first tile moved by
+/// `(c * step_x, r * step_y)`; without `repeat_x` / `repeat_y` only column / row 0 exists.
+/// `step` equals the tile size for `repeat` and `round`, and exceeds it for `space`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Tiling {
+    pub step_x: f32,
+    pub step_y: f32,
+    pub repeat_x: bool,
+    pub repeat_y: bool,
+}
+
+impl Tiling {
+    /// Edge to edge in both directions.
+    pub fn both(tile: Rect) -> Tiling {
+        Tiling {
+            step_x: tile.width,
+            step_y: tile.height,
+            repeat_x: true,
+            repeat_y: true,
+        }
+    }
+}
 
 /// A [`DisplayItem::Gradient`] to draw; `flat` is the opacity of the flat layer it is in.
 struct GradientDraw<'a> {
     rect: Rect,
     tile: Rect,
+    tiling: Tiling,
     radii: &'a CornerRadii,
     shape: GradientShape,
     repeat: bool,
@@ -2769,10 +2894,10 @@ struct GradientDraw<'a> {
 }
 
 impl GradientDraw<'_> {
-    /// Fills the border box `rect` with the repeated gradient image. Skips anything that is
+    /// Fills the painting area `rect` with the tiled gradient image. Skips anything that is
     /// not finite (tiny-skia's rasterizer can panic on it).
     fn draw(&self, pm: &mut Pixmap, ts: Transform) {
-        let (rect, tile) = (self.rect, self.tile);
+        let (rect, tile, tg) = (self.rect, self.tile, self.tiling);
         let finite = [
             rect.x,
             rect.y,
@@ -2782,26 +2907,45 @@ impl GradientDraw<'_> {
             tile.y,
             tile.width,
             tile.height,
+            tg.step_x,
+            tg.step_y,
         ]
         .iter()
         .all(|v| v.is_finite())
             && self.shape.is_finite();
         if !finite
             || !(tile.width > 0.0 && tile.height > 0.0 && rect.width > 0.0 && rect.height > 0.0)
+            || !(tg.step_x > 0.0 && tg.step_y > 0.0)
         {
             return;
         }
         // Tile indices (column, row) that overlap the painting area.
-        let span = |origin: f32, size: f32, lo: f32, len: f32| {
-            let a = ((lo - origin) / size).floor();
-            let b = ((lo + len - origin) / size).ceil();
+        let span = |origin: f32, size: f32, step: f32, repeat: bool, lo: f32, len: f32| {
+            if !repeat {
+                return (0.0, 1.0);
+            }
+            let a = ((lo - origin - size) / step).floor() + 1.0;
+            let b = ((lo + len - origin) / step).ceil();
             (a, b.max(a + 1.0))
         };
-        let (c0, c1) = span(tile.x, tile.width, rect.x, rect.width);
-        let (r0, r1) = span(tile.y, tile.height, rect.y, rect.height);
+        let (c0, c1) = span(
+            tile.x,
+            tile.width,
+            tg.step_x,
+            tg.repeat_x,
+            rect.x,
+            rect.width,
+        );
+        let (r0, r1) = span(
+            tile.y,
+            tile.height,
+            tg.step_y,
+            tg.repeat_y,
+            rect.y,
+            rect.height,
+        );
         let count = (c1 - c0) * (r1 - r0);
-        let tiled = count <= MAX_GRADIENT_TILES as f32;
-        let (cols, rows) = if tiled {
+        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
             ((c0, c1), (r0, r1))
         } else {
             ((0.0, 1.0), (0.0, 1.0))
@@ -2818,27 +2962,6 @@ impl GradientDraw<'_> {
             m.fill_path(&path, FillRule::Winding, true, ts);
             Some(m)
         };
-        if let GradientShape::Conic {
-            center,
-            from,
-            period,
-        } = self.shape
-        {
-            let area = if tiled {
-                tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
-            } else {
-                tiny_skia::Rect::from_ltrb(
-                    rect.x.max(tile.x),
-                    rect.y.max(tile.y),
-                    (rect.x + rect.width).min(tile.x + tile.width),
-                    (rect.y + rect.height).min(tile.y + tile.height),
-                )
-            };
-            if let Some(area) = area {
-                self.draw_conic(pm, ts, mask.as_ref(), area, (center, from, period), tiled);
-            }
-            return;
-        }
         let stops: Vec<tiny_skia::GradientStop> = self
             .stops
             .iter()
@@ -2860,7 +2983,7 @@ impl GradientDraw<'_> {
         while c < cols.1 {
             let mut r = rows.0;
             while r < rows.1 {
-                let (dx, dy) = (c * tile.width, r * tile.height);
+                let (dx, dy) = (c * tg.step_x, r * tg.step_y);
                 let (x0, y0) = ((tile.x + dx).max(rect.x), (tile.y + dy).max(rect.y));
                 let x1 = (tile.x + dx + tile.width).min(rect.x + rect.width);
                 let y1 = (tile.y + dy + tile.height).min(rect.y + rect.height);
@@ -2868,6 +2991,19 @@ impl GradientDraw<'_> {
                 let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                     continue;
                 };
+                if let GradientShape::Conic {
+                    center,
+                    from,
+                    period,
+                } = self.shape.translated(dx, dy)
+                {
+                    let origin = Point {
+                        x: tile.x + dx,
+                        y: tile.y + dy,
+                    };
+                    self.draw_conic(pm, ts, mask.as_ref(), area, (center, from, period), origin);
+                    continue;
+                }
                 let shader = match self.shape.translated(dx, dy) {
                     GradientShape::Linear { start, end } => tiny_skia::LinearGradient::new(
                         pt(start),
@@ -2909,7 +3045,7 @@ impl GradientDraw<'_> {
     /// colour of each device pixel in the area's bounding box (clipped to the surface, so the
     /// work is bounded by the surface size) is computed from its angle around the centre into
     /// a scratch pixmap, which then fills `area` as a pattern (anti-aliased edges, rounded
-    /// corner `mask`). With `tiled` the image repeats every tile.
+    /// corner `mask`). `origin` is the top-left corner of the tile being painted.
     fn draw_conic(
         &self,
         pm: &mut Pixmap,
@@ -2917,7 +3053,7 @@ impl GradientDraw<'_> {
         mask: Option<&Mask>,
         area: tiny_skia::Rect,
         (center, from, period): (Point, f32, f32),
-        tiled: bool,
+        origin: Point,
     ) {
         let Some(inv) = ts.invert() else { return };
         let mut corners = [
@@ -2957,8 +3093,7 @@ impl GradientDraw<'_> {
                 )
             })
             .collect();
-        let tile = self.tile;
-        let (cx, cy) = (center.x - tile.x, center.y - tile.y);
+        let (cx, cy) = (center.x - origin.x, center.y - origin.y);
         let from_turns = from / 360.0;
         let period = if period > 0.0 { period } else { 1.0 };
         let width = w as usize;
@@ -2966,12 +3101,8 @@ impl GradientDraw<'_> {
             let dy = y0 + row as f32 + 0.5;
             for (col, px) in line.iter_mut().enumerate() {
                 let dx = x0 + col as f32 + 0.5;
-                let mut ux = inv.sx * dx + inv.kx * dy + inv.tx - tile.x;
-                let mut uy = inv.ky * dx + inv.sy * dy + inv.ty - tile.y;
-                if tiled {
-                    ux = ux.rem_euclid(tile.width);
-                    uy = uy.rem_euclid(tile.height);
-                }
+                let ux = inv.sx * dx + inv.kx * dy + inv.tx - origin.x;
+                let uy = inv.ky * dx + inv.sy * dy + inv.ty - origin.y;
                 let turns = (ux - cx).atan2(cy - uy) / std::f32::consts::TAU - from_turns;
                 let u = (turns.rem_euclid(1.0) / period).rem_euclid(1.0);
                 let k = stops.partition_point(|s| s.0 <= u);
@@ -3912,6 +4043,7 @@ fn rasterize_inner(
             DisplayItem::Gradient {
                 rect,
                 tile,
+                tiling,
                 radii,
                 shape,
                 repeat,
@@ -3925,6 +4057,7 @@ fn rasterize_inner(
                 let g = GradientDraw {
                     rect: *rect,
                     tile: *tile,
+                    tiling: *tiling,
                     radii,
                     shape: *shape,
                     repeat: *repeat,
@@ -4832,6 +4965,7 @@ mod tests {
         DisplayItem::Gradient {
             rect: rect_,
             tile,
+            tiling: Tiling::both(tile),
             radii,
             shape: GradientShape::Linear {
                 start: Point {
@@ -7818,3 +7952,6 @@ mod transform_tests;
 
 #[cfg(test)]
 mod oblique_tests;
+
+#[cfg(test)]
+mod background_tests;

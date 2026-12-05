@@ -385,13 +385,13 @@ demo = "tables"
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No url() images or background-size/position/repeat/origin/clip; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. No url() images, background-attachment or calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]
 name = "Radial, conic and repeating gradients"
 status = "partial"
-note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* limits as linear"
+note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
 demo = "tables"
 
 [[category.feature]]

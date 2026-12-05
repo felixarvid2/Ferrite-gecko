@@ -173,8 +173,12 @@ In place or being built:
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
   each segment with differing alpha into 16 pieces and each transition hint into 32, so a display
   item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
-  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
-  paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the first tile, at the
+  `background-position`, paints). `background-size`, `-position`, `-repeat`, `-origin` and
+  `-clip` take at most 16 comma-separated layers like the image list (more is invalid); a
+  computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
+  size paints no image, and `round` / `space` only compute a tile count with floating-point
+  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
   Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
   gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the

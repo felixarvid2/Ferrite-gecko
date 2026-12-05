@@ -22,12 +22,14 @@ use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle,
-    CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
-    TextDecorationLine, TextOverflow, TextShadow, TextTransform, TransformFunction,
-    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderStyle, BoxShadow, BoxSizing,
+    Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap,
+    FontStyle, Gap, Gradient, GradientPoint, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
+    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextOverflow,
+    TextShadow, TextTransform, TransformFunction, TransformOrigin, VerticalAlign, Viewport,
+    Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -869,14 +871,101 @@ fn compute_element(
         Act::Value(_) => Color::TRANSPARENT,
     };
 
-    s.background_image = match act(cascaded, Prop::BackgroundImage) {
-        Act::Inherit => parent.background_image.clone(),
-        Act::Initial => Vec::new(),
-        Act::Value(Value::BackgroundImage(layers)) => {
-            layers.iter().map(|g| g.compute(&ctx, s.color)).collect()
+    // Background layers (CSS Backgrounds 3 §3): the image list sets the layer count, the other
+    // lists repeat or are truncated to it.
+    let images: Vec<Option<Gradient>> = match act(cascaded, Prop::BackgroundImage) {
+        Act::Inherit => {
+            let mut gradients = parent.background_image.iter();
+            parent
+                .background_layers
+                .iter()
+                .map(|l| {
+                    if l.has_image {
+                        gradients.next().cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         }
-        Act::Value(_) => Vec::new(),
+        Act::Value(Value::BackgroundImage(layers)) => layers
+            .iter()
+            .map(|g| g.as_ref().map(|g| g.compute(&ctx, s.color)))
+            .collect(),
+        _ => Vec::new(),
     };
+    let count = images.len().max(1);
+    let sizes: Vec<BackgroundSize> = match act(cascaded, Prop::BackgroundSize) {
+        Act::Inherit => parent.background_layers.iter().map(|l| l.size).collect(),
+        Act::Value(Value::BgSize(v)) => v.iter().map(|z| z.compute(&ctx)).collect(),
+        _ => Vec::new(),
+    };
+    let repeats: Vec<BackgroundRepeat> = match act(cascaded, Prop::BackgroundRepeat) {
+        Act::Inherit => parent.background_layers.iter().map(|l| l.repeat).collect(),
+        Act::Value(Value::BgRepeat(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    let boxes = |p: Prop, of: fn(&BackgroundLayerStyle) -> BackgroundBox| -> Vec<BackgroundBox> {
+        match act(cascaded, p) {
+            Act::Inherit => parent.background_layers.iter().map(of).collect(),
+            Act::Value(Value::BgBox(v)) => v.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let origins = boxes(Prop::BackgroundOrigin, |l| l.origin);
+    let clips = boxes(Prop::BackgroundClip, |l| l.clip);
+    let axis = |p: Prop, of: fn(&BackgroundLayerStyle) -> (f32, f32)| -> Vec<(f32, f32)> {
+        match act(cascaded, p) {
+            Act::Inherit => parent.background_layers.iter().map(of).collect(),
+            Act::Value(Value::BgPosAxis(v)) => v.iter().map(|a| a.compute(&ctx)).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let xs = axis(Prop::BackgroundPositionX, |l| {
+        (l.position.x_percent, l.position.x_px)
+    });
+    let ys = axis(Prop::BackgroundPositionY, |l| {
+        (l.position.y_percent, l.position.y_px)
+    });
+    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+        if list.is_empty() {
+            initial
+        } else {
+            list[i % list.len()]
+        }
+    }
+    s.background_layers = (0..count)
+        .map(|i| {
+            let (x_percent, x_px) = at(&xs, i, (0.0, 0.0));
+            let (y_percent, y_px) = at(&ys, i, (0.0, 0.0));
+            BackgroundLayerStyle {
+                has_image: images.get(i).is_some_and(Option::is_some),
+                size: at(
+                    &sizes,
+                    i,
+                    BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto),
+                ),
+                position: GradientPoint {
+                    x_percent,
+                    x_px,
+                    y_percent,
+                    y_px,
+                },
+                repeat: at(
+                    &repeats,
+                    i,
+                    BackgroundRepeat {
+                        x: BackgroundRepeatStyle::Repeat,
+                        y: BackgroundRepeatStyle::Repeat,
+                    },
+                ),
+                origin: at(&origins, i, BackgroundBox::PaddingBox),
+                clip: at(&clips, i, BackgroundBox::BorderBox),
+            }
+        })
+        .collect();
+    s.background_color_clip = at(&clips, count - 1, BackgroundBox::BorderBox);
+    s.background_image = images.into_iter().flatten().collect();
 
     s.width = match act(cascaded, Prop::Width) {
         Act::Inherit => parent.width,

@@ -31,15 +31,26 @@ pub(crate) enum SpecItem {
 /// One axis of a specified `<position>`: `percent% + len` (`len` negated when the flag is set,
 /// for `right 10px` and `bottom 10px`).
 #[derive(Copy, Clone, Debug, PartialEq)]
-struct SpecAxis {
-    percent: f32,
-    len: Option<(Length, bool)>,
+pub(crate) struct SpecAxis {
+    pub(crate) percent: f32,
+    pub(crate) len: Option<(Length, bool)>,
+}
+
+impl SpecAxis {
+    /// `(percent, px)` with the length resolved.
+    pub(crate) fn compute(self, ctx: &Ctx) -> (f32, f32) {
+        let px = self.len.map_or(0.0, |(l, neg)| {
+            let v = finite(l.resolve(ctx));
+            if neg { -v } else { v }
+        });
+        (self.percent, px)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct SpecPoint {
-    x: SpecAxis,
-    y: SpecAxis,
+    pub(crate) x: SpecAxis,
+    pub(crate) y: SpecAxis,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -71,13 +82,7 @@ impl SpecGradient {
             SpecPos::Len(l) => GradientPosition::Px(finite(l.resolve(ctx))),
             SpecPos::Percent(v) => GradientPosition::Percent(v),
         };
-        let axis = |a: SpecAxis| {
-            let px = a.len.map_or(0.0, |(l, neg)| {
-                let v = finite(l.resolve(ctx));
-                if neg { -v } else { v }
-            });
-            (a.percent, px)
-        };
+        let axis = |a: SpecAxis| a.compute(ctx);
         let point = |p: SpecPoint| {
             let (x_percent, x_px) = axis(p.x);
             let (y_percent, y_px) = axis(p.y);
@@ -199,7 +204,7 @@ fn parse_direction(arg: &[Token]) -> Option<GradientDirection> {
     })
 }
 
-fn parse_pos(tok: &Token) -> Option<SpecPos> {
+pub(crate) fn parse_pos(tok: &Token) -> Option<SpecPos> {
     match tok {
         Token::Percentage(p) => Some(SpecPos::Percent(finite(*p as f32))),
         t => parse_length(t).map(SpecPos::Len),
@@ -295,14 +300,14 @@ fn parse_linear_args(inner: &[Token], repeating: bool) -> Option<SpecGradient> {
 }
 
 #[derive(Copy, Clone, PartialEq)]
-enum Side {
+pub(crate) enum Side {
     X,
     Y,
     Either,
 }
 
 /// A position keyword: its axis and percentage.
-fn position_keyword(t: &Token) -> Option<(Side, f32)> {
+pub(crate) fn position_keyword(t: &Token) -> Option<(Side, f32)> {
     let Token::Ident(i) = t else { return None };
     Some(match i.to_ascii_lowercase().as_str() {
         "left" => (Side::X, 0.0),
@@ -337,7 +342,7 @@ fn fit(x: AxisItem, y: AxisItem) -> Option<SpecPoint> {
 }
 
 /// `<position>` (CSS Values 4 §9.3): one to four values, with the edge-offset forms.
-fn parse_position(toks: &[Token]) -> Option<SpecPoint> {
+pub(crate) fn parse_position(toks: &[Token]) -> Option<SpecPoint> {
     match toks.len() {
         1 | 2 => {
             let item = |t: &Token| -> Option<AxisItem> {
@@ -569,7 +574,7 @@ pub(crate) fn parse_gradient_call(toks: &[Token], i: usize) -> Option<(SpecGradi
 }
 
 /// `background-image`: `[none | <gradient>]#`. `none` layers are dropped.
-pub(crate) fn parse_background_image(toks: &[Token]) -> Option<Vec<SpecGradient>> {
+pub(crate) fn parse_background_image(toks: &[Token]) -> Option<Vec<Option<SpecGradient>>> {
     let layers = split_commas(toks);
     if layers.len() > MAX_BACKGROUND_LAYERS {
         return None;
@@ -577,13 +582,13 @@ pub(crate) fn parse_background_image(toks: &[Token]) -> Option<Vec<SpecGradient>
     let mut out = Vec::new();
     for layer in layers {
         match layer {
-            [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => {}
+            [Token::Ident(i)] if i.eq_ignore_ascii_case("none") => out.push(None),
             _ => {
                 let (g, end) = parse_gradient_call(layer, 0)?;
                 if end != layer.len() {
                     return None;
                 }
-                out.push(g);
+                out.push(Some(g));
             }
         }
     }

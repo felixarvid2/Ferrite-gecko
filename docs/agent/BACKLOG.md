@@ -410,9 +410,22 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
 - [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
-- [ ] (claimed: claude) `background-size`, `background-position`, `background-repeat`,
+- [x] `background-size`, `background-position`, `background-repeat`,
   `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
   gradient layers (CSS Backgrounds 3 §3).
+  Done: all five longhands plus `background-position-x` / `-y`, per layer, in `lode-css`
+  (`background.rs`; sizes and positions are lengths and percentages, no `calc()`; the position reuses
+  the gradient `at <position>` parser). `ComputedStyle::background_layers` has one entry per image layer
+  (`none` and `url()` layers included) with the other lists repeated or truncated to the image count;
+  `background_color_clip` is the last layer's clip. The `background` shorthand takes `<position> / <size>`,
+  repeat styles and one or two box keywords (origin, then clip) and resets what it omits. Paint:
+  `lode_paint::background::place` sizes the image (gradients: `auto`, `cover` and `contain` are the
+  positioning area), positions it per origin box and applies `repeat | no-repeat | space | round`;
+  `DisplayItem::Gradient` gained a `Tiling` (step and per-axis repeat), is clipped to the clip box and
+  the conic gradient is now drawn per tile. `background-color` and the layers use the matching inner
+  `border-radius` radii (outer minus border, minus padding for the content box). Caps: still 64 tiles
+  per item (then only the first tile paints), image size at most 10^7 px, zero size paints nothing,
+  at most 16 layers per list. `background-attachment` and `background-clip: text` stay unsupported.
 - [ ] (claimed: claude) `filter`: `blur()`, `brightness()`, `contrast()`, `grayscale()`,
   `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `opacity()` and `drop-shadow()` (Filter
   Effects 1); a filtered box is a stacking context painted through an offscreen group.
