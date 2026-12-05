@@ -18,15 +18,17 @@
 //!   (markers, Noah's Ark clause, reconstruction), the adoption agency
 //!   algorithm, foster parenting with text merging, quirks-mode detection
 //!   from the DOCTYPE, ruby implied end tags and the current `select` parsing
-//!   (in body, no "in select" modes). Scripting is disabled, so `noscript`
-//!   contents are parsed as markup. `selectedcontent` elements are filled with
-//!   a copy of the selected option after parsing.
+//!   (in body, no "in select" modes). The scripting flag is a
+//!   [`ParserOptions`] field, off by default: when it is off, `noscript`
+//!   contents are parsed as markup; when it is on, they are raw text.
+//!   `selectedcontent` elements are filled with a copy of the selected option
+//!   after parsing.
 //!
 //! # Not supported (yet)
 //! * `template` contents and the "in template" mode: a `template` element's
 //!   children are parsed in body mode and appended to it directly.
 //! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
-//!   elements), fragment parsing, encoding sniffing, scripting.
+//!   elements), fragment parsing, encoding sniffing.
 //!
 //! # Robustness
 //! Parsing never panics and does bounded work: the stack of open elements is
@@ -67,6 +69,16 @@ impl fmt::Display for ParseError {
     }
 }
 
+/// Parser options (section 13.2.3).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParserOptions {
+    /// The scripting flag. The HTML spec sets it when the user agent is
+    /// script-enabled. It only changes how `noscript` is parsed: when set,
+    /// the contents of a `noscript` element are raw text; when not set, they
+    /// are parsed as markup.
+    pub scripting: bool,
+}
+
 /// The result of [`parse_document`].
 #[derive(Debug)]
 pub struct ParseOutput {
@@ -74,12 +86,24 @@ pub struct ParseOutput {
     pub errors: Vec<ParseError>,
 }
 
-/// Parses a complete HTML document.
+/// Parses a complete HTML document with the default options (scripting off).
 pub fn parse_document(input: &str) -> ParseOutput {
-    tree_builder::TreeBuilder::new(input).run()
+    parse_document_with_options(input, ParserOptions::default())
 }
 
-/// Parses a complete HTML document, discarding the parse errors.
+/// Parses a complete HTML document with the given [`ParserOptions`].
+pub fn parse_document_with_options(input: &str, options: ParserOptions) -> ParseOutput {
+    tree_builder::TreeBuilder::new(input, options).run()
+}
+
+/// Parses a complete HTML document, discarding the parse errors. Scripting is
+/// off.
 pub fn parse(input: &str) -> Document {
     parse_document(input).document
+}
+
+/// Parses a complete HTML document with the given [`ParserOptions`],
+/// discarding the parse errors.
+pub fn parse_with_options(input: &str, options: ParserOptions) -> Document {
+    parse_document_with_options(input, options).document
 }

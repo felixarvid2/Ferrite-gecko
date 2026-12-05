@@ -1,7 +1,9 @@
 //! Behaviour tests for the tree builder plus no-panic / bounded-work checks.
 
 use lode_dom::{Document, NodeData};
-use lode_html::{MAX_OPEN_ELEMENTS, parse, parse_document, serialize_html5lib};
+use lode_html::{
+    MAX_OPEN_ELEMENTS, ParserOptions, parse, parse_document, parse_with_options, serialize_html5lib,
+};
 
 fn dump(s: &str) -> String {
     serialize_html5lib(&parse(s))
@@ -393,4 +395,50 @@ fn table_and_formatting_markup_at_the_stack_cap() {
         .unwrap();
     assert!(max_depth <= MAX_OPEN_ELEMENTS + 16, "depth {max_depth}");
     assert!(body_text(&d).contains('z'));
+}
+
+#[test]
+fn noscript_is_raw_text_when_scripting_is_enabled() {
+    let on = ParserOptions { scripting: true };
+    // In head and in body: the markup inside `noscript` is text, not elements.
+    assert_eq!(
+        serialize_html5lib(&parse_with_options("<noscript><b>x</b></noscript>", on)),
+        "| <html>\n|   <head>\n|     <noscript>\n|       \"<b>x</b>\"\n|   <body>"
+    );
+    assert_eq!(
+        serialize_html5lib(&parse_with_options("<p><noscript><b>x</b></noscript>", on)),
+        "| <html>\n|   <head>\n|   <body>\n|     <p>\n|       <noscript>\n|         \"<b>x</b>\""
+    );
+    // The end tag matches ASCII case-insensitively, as the spec requires.
+    assert_eq!(
+        serialize_html5lib(&parse_with_options("<noscript><b>x</NOSCRIPT>y", on)),
+        "| <html>\n|   <head>\n|     <noscript>\n|       \"<b>x\"\n|   <body>\n|     \"y\""
+    );
+    // With scripting off the same input is markup; the flag is the only difference.
+    assert_eq!(
+        dump("<noscript><b>x</b></noscript>"),
+        // Off: `b` is not allowed in head noscript, so the body starts.
+        "| <html>\n|   <head>\n|     <noscript>\n|   <body>\n|     <b>\n|       \"x\""
+    );
+    assert_ne!(
+        serialize_html5lib(&parse("<noscript><b>x</b></noscript>")),
+        serialize_html5lib(&parse_with_options("<noscript><b>x</b></noscript>", on))
+    );
+}
+
+#[test]
+fn noscript_raw_text_is_bounded() {
+    let on = ParserOptions { scripting: true };
+    // A long unterminated run is one text node: its markup creates no elements.
+    let d = parse_with_options(&format!("<noscript>{}", "<b>".repeat(100_000)), on);
+    assert_eq!(d.elements_by_tag_name(d.root(), "b").count(), 0);
+    let noscript = d.elements_by_tag_name(d.root(), "noscript").next().unwrap();
+    assert_eq!(d.text_content(noscript).len(), 300_000);
+
+    // Many raw-text elements stay shallow and parse in linear time.
+    let start = std::time::Instant::now();
+    let d = parse_with_options(&"<noscript><b>x</b></noscript>".repeat(10_000), on);
+    assert_eq!(d.elements_by_tag_name(d.root(), "noscript").count(), 10_000);
+    assert_eq!(d.elements_by_tag_name(d.root(), "b").count(), 0);
+    assert!(start.elapsed().as_secs() < 5);
 }
