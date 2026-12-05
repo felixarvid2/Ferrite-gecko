@@ -41,6 +41,22 @@ fix PRs where needed.
 2. Settings → Actions → General → Workflow permissions: "Read and write permissions", and tick
    "Allow GitHub Actions to create and approve pull requests".
 
+## Progress page
+
+Live progress: <https://felixarvid2.github.io/Lodestone/>
+
+The page shows backlog progress (overall and per section), the next five tasks the agent will pick,
+completed tasks with their "Done:" notes, the roadmap phases, test results from a real
+`cargo test --workspace` run (totals, per crate, html5lib conformance; failures in red), the last 10
+agent runs, merged and open PRs, and lines of Rust per crate.
+
+`.github/workflows/pages.yml` rebuilds it on every push to `main`, after every DeepSeek agent run
+(`workflow_run`, because the agent's merges use `GITHUB_TOKEN` and do not trigger `push`
+workflows), hourly, and by hand. `.github/pages/build.py` builds it; test it with
+`python3 -m unittest discover -s .github/pages -p 'test_*.py'`.
+
+One-time setup (repository owner): Settings → Pages → Build and deployment → Source: GitHub Actions.
+
 ## Pause or stop
 
 - Pause: Settings → Secrets and variables → Actions → Variables → `DEEPSEEK_AGENT_PAUSED` =
