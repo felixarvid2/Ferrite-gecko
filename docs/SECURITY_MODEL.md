@@ -7,6 +7,8 @@ Last updated: 2026-12-05
 - Current state: **not safe for general web browsing**.
 - Single process, no sandbox: **Implemented** (by design today)
 - No network access, no JavaScript: **Implemented** (by design today)
+- `file:` access gating (off by default, delegate consulted before any read, regular files only,
+  size limit): **Implemented**
 - Controls listed under "Controls" below: status per item, see that section
 - Security review checklist: **Planned**
 - Fuzzing: **Planned**
@@ -14,8 +16,8 @@ Last updated: 2026-12-05
 ## Scope today
 
 The engine currently loads only local files and strings that the embedder passes in. It does not
-fetch resources, run scripts, or load plugins. Its only inputs are HTML, CSS, font files bundled
-with the repository, and image data the embedder supplies.
+fetch resources, run scripts, or load plugins. Its inputs are HTML and CSS (from strings or from
+`file:` URLs when enabled), and font files bundled with the repository.
 
 Because the content is trusted in the current scope, the main risks are crashes, unbounded
 resource use and memory-safety bugs in parsers.
@@ -24,11 +26,12 @@ resource use and memory-safety bugs in parsers.
 
 | Asset / risk | Source | Status of mitigation |
 |---|---|---|
-| Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded (see Controls); fuzzing **Planned** |
+| Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded for HTML and CSS parsing (see Controls); fuzzing **Planned** |
 | Memory corruption | Parser or renderer code | No `unsafe` code: **Implemented** (`unsafe_code = "forbid"`) |
-| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal: **In progress** |
-| Huge image allocation | Image input | Size clamp: **In progress** |
-| Dependency supply chain | Crates | cargo-deny bans, licences and sources: **Planned** (CI) |
+| Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal: **Implemented** |
+| Unbounded layout or style cost | Adversarial HTML or CSS | Budgets and fixes (see Controls): **Implemented** |
+| Reading unexpected files | `file:` URLs | Gated: **Implemented** (see Controls) |
+| Dependency supply chain | Crates | cargo-deny bans, licences and sources: **Implemented** (CI) |
 
 ## Out of scope today
 
@@ -38,7 +41,7 @@ Not handled, because the features do not exist yet:
 - Network protocols and TLS
 - Cookies, storage, private browsing
 - Script execution and its isolation
-- Filesystem access beyond what the embedder passes in
+- Filesystem access beyond `file:` URLs that the configuration and the delegate allow
 - Process isolation and sandboxing
 
 ## Controls
@@ -46,17 +49,49 @@ Not handled, because the features do not exist yet:
 In place or being built:
 
 - No `unsafe` code in the workspace (`unsafe_code = "forbid"`). **Implemented**
-- Parsers do not panic on malformed input. **In progress**
-- Bounded parsing: open-element stack cap, depth caps, non-recursive CSS block parsing,
-  image size clamp. **In progress**
-- DOM iterators are iterative. **Implemented** in `gecko-dom` (verify with tests before relying on it)
+- Parsers do not panic on malformed input (random and malformed input tests). **Implemented** for
+  the tested inputs; fuzzing is **Planned**.
+- Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
+  (1000), non-recursive CSS block parsing, and iterative DOM traversal. **Implemented**
+- Bounded style and layout:
+  - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
+  - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
+    need an ancestor walk stop matching. This is a deliberate deviation that affects only
+    adversarial pages.
+  - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
+    ±1e9.
+  - Boxes deeper than 256 levels are dropped.
+  - Frame size clamped to 1..=16384 px per side.
+- `file:` access (**Implemented**):
+  - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
+    test host.
+  - Even when enabled, the delegate's `navigation_request` is consulted before any read. It is
+    checked again on back, forward and reload.
+  - Only regular files are read. Directories, devices and FIFOs fail with `not a regular file`
+    without being opened.
+  - The size limit (`max_document_bytes`, default 16 MiB) uses saturating arithmetic. An earlier
+    version overflowed with `u64::MAX`.
+  - Review found no way around this gating.
+- Architecture review (2026-12-05) fixes, with measured results in release builds:
+  - Root background: the canvas is opaque, and the propagated background is not painted twice.
+  - Output frames are never non-opaque because of the root background.
+  - Huge lengths no longer produce NaN or infinite geometry.
+  - Quadratic style, layout and class-matching cases are fixed (see ENGINE_TESTING).
+
+Known limits of these controls:
+
+- A display list is still linear in its size per frame. A spatial index is a follow-up.
+- An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
+- Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
+  uses about 12 bytes of memory per input byte.
 
 Planned, for the phases that need them:
 
 - URL validation and an origin model with same-origin foundations (phase 6)
 - TLS verification using rustls with the platform verifier, when networking arrives (phase 6)
 - Redirect, size and time limits (phase 6)
-- `file:` access only when the embedder allows it (phase 6)
+- Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
+  (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
 - Cookie and storage isolation per origin and per embedder-chosen context, including private
   browsing (phase 6)
@@ -75,5 +110,7 @@ Before a change is merged, a reviewer checks:
 5. Are new dependencies allowed by the policy in [DECISIONS.md](DECISIONS.md) (D9) and by
    `cargo deny`?
 
-TODO: add the review process owner and the procedure for reporting vulnerabilities. There is no
-contact address in the repository yet.
+## Reporting vulnerabilities
+
+Report security issues privately to the repository owner via GitHub (private vulnerability
+reporting / security advisories). There is no bug bounty.

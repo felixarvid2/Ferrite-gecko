@@ -1,0 +1,521 @@
+//! Grammar-aware generators and a byte mutator.
+
+use crate::rng::Rng;
+
+const TAGS: &[&str] = &[
+    "html",
+    "head",
+    "body",
+    "div",
+    "span",
+    "p",
+    "a",
+    "b",
+    "i",
+    "em",
+    "strong",
+    "u",
+    "s",
+    "code",
+    "pre",
+    "h1",
+    "h2",
+    "h3",
+    "ul",
+    "ol",
+    "li",
+    "dl",
+    "dt",
+    "dd",
+    "table",
+    "caption",
+    "colgroup",
+    "col",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+    "select",
+    "option",
+    "optgroup",
+    "form",
+    "input",
+    "button",
+    "textarea",
+    "label",
+    "br",
+    "hr",
+    "img",
+    "center",
+    "font",
+    "nobr",
+    "big",
+    "small",
+    "tt",
+    "blockquote",
+    "section",
+    "article",
+    "svg",
+    "math",
+    "template",
+    "frameset",
+    "noscript",
+    "title",
+    "base",
+    "link",
+    "meta",
+    "script",
+    "style",
+    "iframe",
+    "xmp",
+    "plaintext",
+    "noembed",
+    "noframes",
+    "unknown-el",
+    "x",
+];
+const VOID: &[&str] = &["br", "hr", "img", "input", "col", "meta", "link", "base"];
+const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe"];
+const ATTRS: &[&str] = &[
+    "class", "id", "style", "href", "src", "title", "lang", "dir", "hidden", "colspan", "rowspan",
+    "name", "value", "type", "onclick", "data-x", "xmlns", "width", "height", "align",
+];
+const ENTITIES: &[&str] = &[
+    "&amp;",
+    "&lt;",
+    "&gt;",
+    "&quot;",
+    "&nbsp;",
+    "&copy;",
+    "&#65;",
+    "&#x1F600;",
+    "&#0;",
+    "&#xD800;",
+    "&#x110000;",
+    "&#99999999999;",
+    "&bogus;",
+    "&amp",
+    "&",
+    "&#",
+    "&#x",
+    "&notit;",
+    "&AElig;",
+    "&ouml",
+];
+const WORDS: &[&str] = &[
+    "hello",
+    "world",
+    "lorem",
+    "ipsum",
+    "dolor",
+    "a",
+    "Zażółć",
+    "日本語",
+    "😀",
+    "x",
+    "  ",
+    "\n",
+    "\t",
+    "supercalifragilisticexpialidocious",
+];
+
+fn gen_text(rng: &mut Rng, out: &mut String) {
+    for _ in 0..1 + rng.below(4) {
+        if rng.chance(20) {
+            out.push_str(rng.pick(ENTITIES));
+        } else {
+            out.push_str(rng.pick(WORDS));
+        }
+        out.push(' ');
+    }
+}
+
+fn gen_attrs(rng: &mut Rng, out: &mut String) {
+    for _ in 0..rng.below(4) {
+        let name = rng.pick(ATTRS);
+        out.push(' ');
+        out.push_str(name);
+        if rng.chance(80) {
+            let q = *rng.pick(&["\"", "'", ""]);
+            out.push('=');
+            out.push_str(q);
+            if *name == "style" {
+                out.push_str(&declarations_str(rng, 3));
+            } else if rng.chance(30) {
+                out.push_str(rng.pick(ENTITIES));
+            } else {
+                out.push_str(rng.pick(&[
+                    "a",
+                    "b c",
+                    "x y z",
+                    "1",
+                    "#frag",
+                    "http://e.com/?a=1&b=2",
+                ]));
+            }
+            if rng.chance(95) {
+                out.push_str(q);
+            }
+        }
+    }
+    if rng.chance(3) {
+        out.push_str(" / ");
+    }
+}
+
+/// A random HTML document, roughly up to `max_len` bytes.
+pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
+    let mut s = String::new();
+    if rng.chance(50) {
+        s.push_str(rng.pick(&[
+            "<!DOCTYPE html>",
+            "<!doctype html>",
+            "<!DOCTYPE>",
+            "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"x\">",
+            "<!DOCTYPE html SYSTEM",
+        ]));
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    while s.len() < max_len {
+        match rng.below(100) {
+            0..=34 => {
+                let t = *rng.pick(TAGS);
+                s.push('<');
+                s.push_str(t);
+                gen_attrs(rng, &mut s);
+                s.push('>');
+                if RAW.contains(&t) && rng.chance(80) {
+                    let body = if t == "style" {
+                        String::from_utf8_lossy(&css(rng, 200)).into_owned()
+                    } else {
+                        let mut b = String::new();
+                        gen_text(rng, &mut b);
+                        if rng.chance(20) {
+                            b.push_str("</sc");
+                        }
+                        b
+                    };
+                    s.push_str(&body);
+                    if rng.chance(85) {
+                        s.push_str("</");
+                        s.push_str(t);
+                        s.push('>');
+                    }
+                } else if !VOID.contains(&t) {
+                    stack.push(t);
+                }
+            }
+            35..=54 => {
+                // Mostly a correct close; sometimes misnested or stray.
+                let t = if !stack.is_empty() && rng.chance(70) {
+                    stack.pop().unwrap_or("div")
+                } else {
+                    *rng.pick(TAGS)
+                };
+                s.push_str("</");
+                s.push_str(t);
+                if rng.chance(5) {
+                    gen_attrs(rng, &mut s);
+                }
+                s.push('>');
+            }
+            55..=84 => gen_text(rng, &mut s),
+            85..=90 => {
+                s.push_str("<!--");
+                s.push_str(rng.pick(&["c", "-", "--", "> x", "x --!", "<!--"]));
+                if rng.chance(80) {
+                    s.push_str("-->");
+                }
+            }
+            91..=93 => s.push_str(rng.pick(&[
+                "<![CDATA[x]]>",
+                "<?php x ?>",
+                "<!",
+                "<",
+                "</",
+                "<>",
+                "</>",
+                "<a",
+                "<a b='",
+            ])),
+            _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
+        }
+    }
+    s.into_bytes()
+}
+
+const SELECTORS: &[&str] = &[
+    "p",
+    "div",
+    "*",
+    ".a",
+    "#id",
+    "a:hover",
+    "p:first-child",
+    ":root",
+    "div > p",
+    "div p",
+    "div + p",
+    "div ~ p",
+    "[href]",
+    "[type=text]",
+    "[a~=b]",
+    "[a|=b]",
+    "[a^=b]",
+    "[a$=b]",
+    "[a*=b]",
+    "p::before",
+    "li:nth-child(2n+1)",
+    "p:not(.a)",
+    ":is(a, b)",
+    ":where(p)",
+    "a:visited",
+    "html body",
+    "ul li li li",
+    "p, div, span",
+    "::selection",
+    ":",
+    "[",
+    ">",
+    ".",
+    "#",
+    "p >",
+    ", p",
+    "p:nth-child(",
+    "@",
+    "&",
+    "\\31 23",
+    "a\\:b",
+    "*|*",
+    "ns|p",
+];
+const PROPS: &[&str] = &[
+    "background",
+    "background-color",
+    "border",
+    "border-top",
+    "border-right",
+    "border-bottom",
+    "border-left",
+    "border-color",
+    "border-style",
+    "border-width",
+    "border-top-color",
+    "border-top-style",
+    "border-top-width",
+    "color",
+    "display",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "height",
+    "width",
+    "line-height",
+    "margin",
+    "margin-top",
+    "margin-left",
+    "padding",
+    "padding-bottom",
+    "text-align",
+    "white-space",
+    "float",
+    "position",
+    "z-index",
+    "overflow",
+    "--custom",
+    "unknown-prop",
+];
+const VALUES: &[&str] = &[
+    "red",
+    "#fff",
+    "#12345678",
+    "#f",
+    "rgb(1,2,3)",
+    "rgba(255 0 0 / 50%)",
+    "hsl(120, 50%, 50%)",
+    "transparent",
+    "currentcolor",
+    "inherit",
+    "initial",
+    "unset",
+    "0",
+    "-1px",
+    "1e3px",
+    "10em",
+    "2.5rem",
+    "50%",
+    "auto",
+    "none",
+    "block",
+    "inline",
+    "inline-block",
+    "list-item",
+    "table",
+    "flex",
+    "grid",
+    "center",
+    "left",
+    "justify",
+    "bold",
+    "900",
+    "italic",
+    "oblique 10deg",
+    "serif",
+    "monospace",
+    "'Arial', sans-serif",
+    "nowrap",
+    "pre",
+    "pre-wrap",
+    "solid",
+    "dashed",
+    "1px solid red",
+    "2px dotted #00f",
+    "1px 2px 3px 4px",
+    "1px 2px 3px 4px 5px",
+    "calc(1px + 2em)",
+    "var(--x)",
+    "url(x.png)",
+    "999999999999999999999999px",
+    "-999999999999999999999999",
+    "1e999",
+    "1e-999",
+    "NaN",
+    "infinity",
+    "0.0000000000000001px",
+    "10000000px",
+    "red !important",
+    "!important",
+    "\\72 ed",
+    "\"unterminated",
+    "url(",
+    "(((",
+    ")))",
+    "{}",
+    "[",
+    ";;",
+    "1px/2px",
+    "x-large",
+    "larger",
+    "120%",
+    "1.5",
+    "0 auto",
+    "inherit !important",
+];
+
+fn declarations_str(rng: &mut Rng, n: u32) -> String {
+    let mut s = String::new();
+    for _ in 0..rng.below(n + 1) {
+        s.push_str(rng.pick(PROPS));
+        if rng.chance(95) {
+            s.push_str(rng.pick(&[":", " : ", ":"]));
+        }
+        s.push_str(rng.pick(VALUES));
+        if rng.chance(90) {
+            s.push(';');
+        }
+    }
+    if rng.chance(5) {
+        s.push_str(rng.pick(&["}", "{", "/*", "\\", "\"", "'x"]));
+    }
+    s
+}
+
+/// A random declaration list (the content of a `style` attribute).
+pub fn declarations(rng: &mut Rng, n: u32) -> Vec<u8> {
+    declarations_str(rng, n).into_bytes()
+}
+
+/// A random stylesheet, roughly up to `max_len` bytes.
+pub fn css(rng: &mut Rng, max_len: usize) -> Vec<u8> {
+    let mut s = String::new();
+    while s.len() < max_len {
+        match rng.below(100) {
+            0..=69 => {
+                s.push_str(rng.pick(SELECTORS));
+                if rng.chance(30) {
+                    s.push(' ');
+                    s.push_str(rng.pick(SELECTORS));
+                }
+                s.push_str(" { ");
+                s.push_str(&declarations_str(rng, 5));
+                if rng.chance(95) {
+                    s.push_str(" }");
+                }
+                s.push('\n');
+            }
+            70..=79 => {
+                s.push_str(rng.pick(&[
+                    "@media screen { p { color: red } }",
+                    "@media (min-width: 100px) {",
+                    "@import url(x.css);",
+                    "@charset \"utf-8\";",
+                    "@font-face { font-family: x; src: url(y) }",
+                    "@keyframes k { from { top: 0 } to { top: 1px } }",
+                    "@supports (display: grid) { div { display: grid } }",
+                    "@page { margin: 1in }",
+                    "@unknown foo bar;",
+                    "@",
+                    "@media",
+                ]));
+                s.push('\n');
+            }
+            80..=89 => s.push_str(rng.pick(&[
+                "/* c */", "/*", "<!--", "-->", "\\", "\"", "'", "}", "{", ")", "]", "(", "[", ";",
+                "\u{0}", "\\\n",
+            ])),
+            _ => {
+                // Deep or unbalanced nesting and long runs.
+                let ch = *rng.pick(&["(", "[", "{", ")", "}", "]", "a", "1"]);
+                for _ in 0..rng.below(300) {
+                    s.push_str(ch);
+                }
+            }
+        }
+    }
+    s.into_bytes()
+}
+
+/// Applies a few random byte-level edits (flip, insert, delete, splice, repeat).
+pub fn mutate(rng: &mut Rng, seed: &[u8], max_len: usize) -> Vec<u8> {
+    let mut v = seed.to_vec();
+    for _ in 0..1 + rng.below(8) {
+        if v.is_empty() {
+            v.push(rng.next_u32() as u8);
+            continue;
+        }
+        let i = rng.below(v.len() as u32) as usize;
+        match rng.below(7) {
+            0 => v[i] ^= 1 << rng.below(8),
+            1 => v[i] = rng.next_u32() as u8,
+            2 => v.insert(i, *rng.pick(b"<>&\"'/;:{}()[]\\!-=#% \n\0")),
+            3 => {
+                v.remove(i);
+            }
+            4 => {
+                let end = (i + rng.below(64) as usize).min(v.len());
+                v.drain(i..end);
+            }
+            5 => {
+                let end = (i + 1 + rng.below(64) as usize).min(v.len());
+                let chunk = v[i..end].to_vec();
+                let at = rng.below(v.len() as u32 + 1) as usize;
+                v.splice(at..at, chunk);
+            }
+            _ => {
+                let end = (i + 1 + rng.below(16) as usize).min(v.len());
+                let chunk = v[i..end].to_vec();
+                for _ in 0..rng.below(200) {
+                    if v.len() >= max_len {
+                        break;
+                    }
+                    v.splice(i..i, chunk.iter().copied());
+                }
+            }
+        }
+    }
+    v.truncate(max_len);
+    v
+}

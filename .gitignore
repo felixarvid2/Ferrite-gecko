@@ -1,2 +1,6 @@
 /target
 *.png.actual
+tests/reftests/*.actual.png
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus

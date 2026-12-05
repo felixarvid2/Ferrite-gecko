@@ -1,0 +1,208 @@
+//! Window mode: winit window + softbuffer blit of `View::render()`.
+
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
+use lodestone::{InputEvent, View, ViewConfig};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{Window, WindowId};
+
+/// Pixels scrolled per mouse-wheel line and per arrow-key press (CSS px).
+const LINE_PX: f32 = 40.0;
+
+pub fn run(view: View, print_events: bool) -> Result<(), String> {
+    let event_loop = EventLoop::new().map_err(|e| format!("cannot create event loop: {e}"))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        view,
+        print_events,
+        gfx: None,
+        modifiers: ModifiersState::empty(),
+        error: None,
+    };
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("event loop error: {e}"))?;
+    app.error.map_or(Ok(()), Err)
+}
+
+struct Gfx {
+    window: Rc<Window>,
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+}
+
+struct App {
+    view: View,
+    print_events: bool,
+    gfx: Option<Gfx>,
+    modifiers: ModifiersState,
+    error: Option<String>,
+}
+
+impl App {
+    fn sync_events(&mut self) {
+        if let Err(e) = crate::report_events(&mut self.view, self.print_events) {
+            // Keep the window open on a failed navigation; just report it.
+            eprintln!("lode-shell: {e}");
+        }
+        if let Some(gfx) = &self.gfx {
+            let title = self.view.title().unwrap_or_default();
+            gfx.window.set_title(&format!("{title} \u{2014} Lodestone"));
+            gfx.window.request_redraw();
+        }
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let scale = self
+            .gfx
+            .as_ref()
+            .map_or(1.0, |g| g.window.scale_factor() as f32);
+        self.view.resize(ViewConfig {
+            width: size.width,
+            height: size.height,
+            scale_factor: scale,
+        });
+        self.sync_events();
+    }
+
+    fn scroll(&mut self, dy: f32) {
+        self.view.send_input(InputEvent::Wheel { delta_y: dy });
+        self.sync_events();
+    }
+
+    fn redraw(&mut self) {
+        let Some(gfx) = &mut self.gfx else { return };
+        let size = gfx.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+        let frame = self.view.render();
+        if gfx.surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = gfx.surface.buffer_mut() else {
+            return;
+        };
+        let (fw, fh) = (frame.width as usize, frame.height as usize);
+        let width = w.get() as usize;
+        for (y, row) in buffer.chunks_mut(width).enumerate() {
+            for (x, px) in row.iter_mut().enumerate() {
+                *px = if x < fw && y < fh {
+                    let i = (y * fw + x) * 4;
+                    u32::from(frame.rgba[i]) << 16
+                        | u32::from(frame.rgba[i + 1]) << 8
+                        | u32::from(frame.rgba[i + 2])
+                } else {
+                    0x00FF_FFFF
+                };
+            }
+        }
+        let _ = buffer.present();
+    }
+
+    fn key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        let ctrl = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let page = self.view.viewport().height as f32 / self.view.viewport().scale_factor * 0.9;
+        match key {
+            Key::Named(NamedKey::Escape) => event_loop.exit(),
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
+            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("r") => self.reload(),
+            Key::Named(NamedKey::F5) => self.reload(),
+            Key::Named(NamedKey::ArrowLeft) if alt => {
+                self.view.go_back();
+                self.sync_events();
+            }
+            Key::Named(NamedKey::ArrowRight) if alt => {
+                self.view.go_forward();
+                self.sync_events();
+            }
+            Key::Named(NamedKey::ArrowDown) => self.scroll(LINE_PX),
+            Key::Named(NamedKey::ArrowUp) => self.scroll(-LINE_PX),
+            Key::Named(NamedKey::PageDown) => self.scroll(page),
+            Key::Named(NamedKey::PageUp) => self.scroll(-page),
+            Key::Named(NamedKey::Home) => self.scroll(f32::MIN / 2.0),
+            Key::Named(NamedKey::End) => self.scroll(f32::MAX / 2.0),
+            _ => {}
+        }
+    }
+
+    fn reload(&mut self) {
+        self.view.reload();
+        self.sync_events();
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let vp = self.view.viewport();
+        let attrs = Window::default_attributes()
+            .with_title("Lodestone")
+            .with_inner_size(winit::dpi::LogicalSize::new(
+                f64::from(vp.width) / f64::from(vp.scale_factor),
+                f64::from(vp.height) / f64::from(vp.scale_factor),
+            ));
+        let setup = event_loop
+            .create_window(attrs)
+            .map_err(|e| format!("cannot create window: {e}"))
+            .map(Rc::new)
+            .and_then(|window| {
+                let context = softbuffer::Context::new(Rc::clone(&window))
+                    .map_err(|e| format!("cannot create graphics context: {e}"))?;
+                let surface = softbuffer::Surface::new(&context, Rc::clone(&window))
+                    .map_err(|e| format!("cannot create surface: {e}"))?;
+                Ok(Gfx { window, surface })
+            });
+        match setup {
+            Ok(gfx) => {
+                let size = gfx.window.inner_size();
+                self.gfx = Some(gfx);
+                self.resize(size);
+                self.sync_events();
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => self.resize(size),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(size) = self.gfx.as_ref().map(|g| g.window.inner_size()) {
+                    self.resize(size);
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self
+                    .gfx
+                    .as_ref()
+                    .map_or(1.0, |g| g.window.scale_factor() as f32);
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * LINE_PX,
+                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
+                };
+                self.scroll(dy);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(&event.logical_key, event_loop);
+            }
+            _ => {}
+        }
+    }
+}

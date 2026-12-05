@@ -1,8 +1,16 @@
 [workspace]
+exclude = ["fuzz"]
 resolver = "3"
 members = [
-    "crates/gecko-dom",
-    "crates/gecko-text",
+    "crates/lode-dom",
+    "crates/lode-html",
+    "crates/lode-css",
+    "crates/lode-text",
+    "crates/lode-layout",
+    "crates/lode-paint",
+    "crates/lodestone",
+    "crates/lode-fuzz",
+    "shell",
 ]
 
 [workspace.package]
@@ -10,20 +18,20 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/felixarvid2/Ferrite-gecko"
+repository = "https://github.com/felixarvid2/Lodestone"
 
 [workspace.dependencies]
-gecko-dom = { path = "crates/gecko-dom" }
-gecko-html = { path = "crates/gecko-html" }
-gecko-css = { path = "crates/gecko-css" }
-gecko-text = { path = "crates/gecko-text" }
-gecko-layout = { path = "crates/gecko-layout" }
-gecko-paint = { path = "crates/gecko-paint" }
-gecko = { path = "crates/gecko" }
+lode-dom = { path = "crates/lode-dom" }
+lode-html = { path = "crates/lode-html" }
+lode-css = { path = "crates/lode-css" }
+lode-text = { path = "crates/lode-text" }
+lode-layout = { path = "crates/lode-layout" }
+lode-paint = { path = "crates/lode-paint" }
+lodestone = { path = "crates/lodestone" }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 png = "0.18"
-ttf-parser = "0.25"
-rustybuzz = "0.20"
+skrifa = "0.50"
+harfrust = "0.16"
 unicode-linebreak = "0.1"
 url = "2.5"
 

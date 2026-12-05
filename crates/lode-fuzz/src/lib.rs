@@ -1,0 +1,144 @@
+//! Fuzzing entry points for Lodestone, shared by the libFuzzer targets in `fuzz/` and the
+//! stable-toolchain driver (`cargo run --release -p lode-fuzz`).
+//!
+//! Each `fuzz_*` function must never panic, whatever the input.
+
+pub mod generate;
+pub mod rng;
+
+use lode_css::Origin;
+use lodestone::{AllowAll, Engine, EngineConfig, InputEvent, Url, ViewConfig};
+
+/// A fuzz target: bytes in, must not panic.
+pub type FuzzFn = fn(&[u8]);
+
+/// The fuzz targets, by name.
+pub const TARGETS: &[(&str, FuzzFn)] = &[
+    ("html", fuzz_html),
+    ("css", fuzz_css),
+    ("style_attr", fuzz_style_attr),
+    ("pipeline", fuzz_pipeline),
+];
+
+/// Looks a target up by name.
+pub fn target(name: &str) -> Option<FuzzFn> {
+    TARGETS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)
+}
+
+pub fn fuzz_html(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let _ = lode_html::parse_document(&text);
+}
+
+pub fn fuzz_css(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let _ = lode_css::parse_stylesheet(&text, Origin::Author);
+}
+
+pub fn fuzz_style_attr(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let _ = lode_css::parse_declaration_list(&text);
+}
+
+/// Whole pipeline: load, resize, scroll, render, with cheap invariant checks.
+/// The first bytes pick the resize and scroll; the rest is the document.
+pub fn fuzz_pipeline(data: &[u8]) {
+    let (ctl, rest) = data.split_at(data.len().min(6));
+    let byte = |i: usize| ctl.get(i).copied().unwrap_or(0);
+    let html = String::from_utf8_lossy(rest);
+
+    let (w, h) = (64u32, 64u32);
+    let engine = Engine::new(EngineConfig::default());
+    let mut view = engine.create_view(
+        ViewConfig {
+            width: w,
+            height: h,
+            scale_factor: 1.0,
+        },
+        Box::new(AllowAll),
+    );
+    view.load_html(&html, Url::parse("https://fuzz.test/").expect("static url"));
+    let _ = view.drain_events();
+
+    let (mut w, mut h) = (w, h);
+    if byte(0) & 1 == 1 {
+        w = 16 + u32::from(byte(1)) % 112;
+        h = 16 + u32::from(byte(2)) % 112;
+        view.resize(ViewConfig {
+            width: w,
+            height: h,
+            scale_factor: 1.0,
+        });
+    }
+    // Delta spans well past both ends of any document.
+    let delta = (f32::from(byte(3)) - 96.0) * (1.0 + f32::from(byte(4)) * 8.0);
+    view.send_input(InputEvent::Wheel { delta_y: delta });
+
+    let frame = view.render();
+    assert_eq!(
+        (frame.width, frame.height),
+        (w, h),
+        "frame size != viewport"
+    );
+    assert_eq!(frame.rgba.len(), (w * h * 4) as usize, "frame buffer size");
+    assert!(
+        frame.rgba.chunks_exact(4).all(|p| p[3] == 255),
+        "frame not fully opaque"
+    );
+    let doc_h = view.document_height();
+    assert!(doc_h.is_finite() && doc_h >= 0.0, "document_height {doc_h}");
+    let sy = view.scroll_y();
+    assert!(sy.is_finite() && sy >= 0.0, "scroll_y {sy}");
+    assert!(
+        sy <= (doc_h - h as f32).max(0.0) + 1.0,
+        "scroll_y {sy} beyond document_height {doc_h} (viewport {h})"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Rng;
+
+    #[test]
+    fn targets_survive_generated_inputs() {
+        for (name, f) in TARGETS {
+            let mut rng = Rng::new(0x5eed);
+            for _ in 0..300 {
+                let input = match *name {
+                    "css" => generate::css(&mut rng, 2000),
+                    "style_attr" => generate::declarations(&mut rng, 8),
+                    "pipeline" => {
+                        let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
+                        v.extend(generate::html(&mut rng, 2000));
+                        v
+                    }
+                    _ => generate::html(&mut rng, 2000),
+                };
+                f(&input);
+            }
+        }
+    }
+
+    #[test]
+    fn targets_survive_random_bytes() {
+        for (_, f) in TARGETS {
+            let mut rng = Rng::new(7);
+            for _ in 0..200 {
+                let len = rng.below(300) as usize;
+                let v: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
+                f(&v);
+            }
+        }
+    }
+
+    #[test]
+    fn mutation_keeps_working() {
+        let mut rng = Rng::new(3);
+        let seed = b"<p class=a>hello <b>world</p><style>p{color:red}</style>".to_vec();
+        for _ in 0..200 {
+            let m = generate::mutate(&mut rng, &seed, 4096);
+            fuzz_pipeline(&m);
+        }
+    }
+}

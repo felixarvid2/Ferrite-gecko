@@ -1,0 +1,84 @@
+//! Lodestone HTML parser: a WHATWG tokenizer and tree builder
+//! producing a [`lode_dom::Document`].
+//!
+//! # Supported
+//! * The full tokenizer state machine including the script-data escape states,
+//!   except comment nesting errors and CDATA sections (bogus comments, as
+//!   outside foreign content).
+//! * Character references: all numeric forms with the spec replacement rules
+//!   and the C1 table; all 2231 named references (WHATWG
+//!   table, longest match) with the legacy no-semicolon forms and the
+//!   attribute-value exception.
+//! * Tree construction per the current WHATWG spec for HTML content: all
+//!   insertion modes except "in template" (initial through after after
+//!   frameset, including the table modes, in head noscript and the frameset
+//!   modes with the frameset-ok flag), the list of active formatting elements
+//!   (markers, Noah's Ark clause, reconstruction), the adoption agency
+//!   algorithm, foster parenting with text merging, quirks-mode detection
+//!   from the DOCTYPE, ruby implied end tags and the current `select` parsing
+//!   (in body, no "in select" modes). Scripting is disabled, so `noscript`
+//!   contents are parsed as markup. `selectedcontent` elements are filled with
+//!   a copy of the selected option after parsing.
+//!
+//! # Not supported (yet)
+//! * `template` contents and the "in template" mode: a `template` element's
+//!   children are parsed in body mode and appended to it directly.
+//! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
+//!   elements), processing instructions (`<?...>` is a bogus comment),
+//!   fragment parsing, encoding sniffing, scripting.
+//!
+//! # Robustness
+//! Parsing never panics and does bounded work: the stack of open elements is
+//! capped at [`MAX_OPEN_ELEMENTS`] (further elements are appended to the
+//! current node without being pushed; table structure elements may exceed it
+//! by a few entries), the list of active formatting elements holds at most
+//! [`MAX_ACTIVE_FORMATTING`] elements (so reconstruction creates a bounded
+//! number of elements per token), the adoption agency algorithm keeps the
+//! spec's 8/3 loop limits, at most 512 attributes are kept per tag, and at
+//! most 1000 parse errors are recorded. No algorithm recurses on input depth.
+
+mod entities;
+mod entities_table;
+mod selectedcontent;
+mod serialize;
+mod tokenizer;
+mod tree_builder;
+
+pub use lode_dom::Document;
+pub use serialize::serialize_html5lib;
+pub use tokenizer::{TextState, Token, Tokenizer};
+pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
+
+use std::fmt;
+
+/// A recoverable parse error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    /// Byte offset in the input near where the error was detected.
+    pub offset: usize,
+    /// Spec-style error code, e.g. `"missing-end-tag-name"`.
+    pub message: &'static str,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at byte {}", self.message, self.offset)
+    }
+}
+
+/// The result of [`parse_document`].
+#[derive(Debug)]
+pub struct ParseOutput {
+    pub document: Document,
+    pub errors: Vec<ParseError>,
+}
+
+/// Parses a complete HTML document.
+pub fn parse_document(input: &str) -> ParseOutput {
+    tree_builder::TreeBuilder::new(input).run()
+}
+
+/// Parses a complete HTML document, discarding the parse errors.
+pub fn parse(input: &str) -> Document {
+    parse_document(input).document
+}

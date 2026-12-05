@@ -4,9 +4,11 @@
 
 Last updated: 2026-12-05
 
-- Crate layout and data flow: **In progress** (crates are being written)
-- Embedding API (`gecko` crate): **Planned**
-- Resource loading, navigation, input: **Planned** (phase 6)
+- Crate layout and data flow: **Implemented** (minimal scope, milestone 1)
+- Embedding API (`lodestone` crate): **Implemented** (minimal scope: synchronous loads of local
+  files and HTML strings, no networking, no input other than wheel scrolling)
+- Resource loading, navigation, input: navigation (history) **Implemented**; networking, subresources
+  and pointer or keyboard input **Planned** (phase 6)
 - JavaScript: **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, requires explicit approval)
 
@@ -21,66 +23,122 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 
 | Crate | Role | Status |
 |---|---|---|
-| `gecko-dom` | Arena DOM. `Document` owns nodes; `NodeId` is an index. No `Rc`/`RefCell`. Detached nodes stay in the arena. | **Implemented** |
-| `gecko-html` | WHATWG-style tokenizer state machine and a simplified tree builder that writes into `gecko-dom`. | **In progress** |
-| `gecko-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **In progress** |
-| `gecko-text` | Bundled DejaVu faces, font selection, shaping (rustybuzz), metrics and glyph outlines (ttf-parser), UAX #14 line-break opportunities (unicode-linebreak). | **In progress** |
-| `gecko-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **In progress** |
-| `gecko-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **In progress** |
-| `gecko` | Public embedding API: `Engine`, `View`, `load_html` / `load_file`, `resize`, `render` returning a `Frame`, event queue, `EmbedderDelegate`. | **Planned** |
-| `gecko-shell` (in `shell/`) | Test host: render an HTML file to PNG, optionally to a window. | **Planned** |
+| `lode-dom` | Arena DOM. `Document` owns nodes; `NodeId` is an index. No `Rc`/`RefCell`. Detached nodes stay in the arena. | **Implemented** |
+| `lode-html` | WHATWG-style tokenizer state machine and a simplified tree builder that writes into `lode-dom`. | **Implemented** (minimal scope) |
+| `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
+| `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak). | **Implemented** (minimal scope) |
+| `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
+| `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
+| `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
+| `lode-shell` (in `shell/`) | Test host: render a file to PNG, or show it in a window (winit and softbuffer). | **Implemented** (minimal scope) |
 
-Crates intentionally not created yet: `gecko-net` (networking), `gecko-platform` (windowing and
-platform glue), `gecko-js` (JavaScript). They are added when phases 6 and 7 need them.
+Crates intentionally not created yet: `lode-net` (networking), `lode-platform` (windowing and
+platform glue; the shell currently holds the window code), `lode-js` (JavaScript). They are added
+when phases 6 and 7 need them.
 
 ## Pipeline
 
 ```
 HTML text
-  -> gecko-html        tokenizer + tree builder
-  -> Document          gecko-dom arena
-  -> gecko-css         UA sheet + <style> sheets -> cascade -> StyledDocument
-  -> gecko-layout      box tree, block and inline layout (uses gecko-text for shaping and metrics)
+  -> lode-html        tokenizer + tree builder
+  -> Document          lode-dom arena
+  -> lode-css         UA sheet + <style> sheets -> cascade -> StyledDocument
+  -> lode-layout      box tree, block and inline layout (uses lode-text for shaping and metrics)
   -> LayoutTree
-  -> gecko-paint       display list -> CPU rasterization
-  -> DisplayList -> Image (RGBA, optionally PNG)
+  -> lode-paint       display list -> CPU rasterization
+  -> DisplayList -> Frame (RGBA, optionally PNG)
 ```
 
 ## Dependency graph
 
-- `gecko-dom` <- `gecko-html`
-- `gecko-dom` <- `gecko-css`
-- `gecko-text` (standalone)
-- `gecko-dom`, `gecko-css`, `gecko-text` <- `gecko-layout`
-- `gecko-layout`, `gecko-css`, `gecko-text` <- `gecko-paint`
-- all engine crates <- `gecko`
-- `gecko` <- `gecko-shell`
+- `lode-dom` <- `lode-html`
+- `lode-dom` <- `lode-css`
+- `lode-text` (standalone)
+- `lode-dom`, `lode-css`, `lode-text` <- `lode-layout`
+- `lode-layout`, `lode-css`, `lode-text` <- `lode-paint`
+- all engine crates <- `lodestone`
+- `lodestone` <- `lode-shell`
 
-Internal types (DOM, style and layout structures) are not part of the public API.
+Internal types (DOM, style and layout structures) are not part of the public API. The public
+API is in `crates/lodestone/src/lib.rs`.
 
-## Embedding API (planned)
+## Embedding API
 
-Principles, taken from the engine plan:
+Principles:
 
-- `Engine` and `View` are `!Send`. They are used on the embedder's thread.
-- Internal I/O will run on internal threads once networking exists (phase 6).
+- `Engine` and `View` are `!Send`. They are used on the embedder's thread. `FontContext` is shared
+  between views through an `Arc` and is itself thread-safe.
+- Loading is synchronous in this milestone. Internal I/O will run on internal threads once
+  networking exists (phase 6).
 - Events are queued. The embedder drains them with `view.drain_events()`.
 - No re-entrant callbacks into the embedder while a view is borrowed.
-- The exception is the decision methods of `EmbedderDelegate` (`navigation_request`,
-  `resource_request`, `permission_request`). These must not call back into the view.
+- The exception is the decision method of `EmbedderDelegate`. It must not call back into the view.
+
+Usage surface (as implemented):
+
+```
+Engine::new(EngineConfig { allow_file_urls, max_document_bytes })
+  .create_view(ViewConfig { width, height, scale_factor }, Box<dyn EmbedderDelegate>) -> View
+
+View::load_url(&str), View::load_html(html, base_url: Url)
+View::go_back(), go_forward(), can_go_back(), can_go_forward(), reload()
+View::stop()            // no-op: loads are synchronous
+View::resize(ViewConfig)
+View::send_input(InputEvent::Wheel { delta_y })
+View::render() -> Frame // straight-alpha RGBA8; Frame::to_png()
+View::drain_events() -> Vec<ViewEvent>
+View::title(), url(), scroll_y(), document_height(), html_source()
+```
+
+Defaults: `allow_file_urls` is `false`; `max_document_bytes` is 16 MiB. `AllowAll` is a delegate
+that allows every navigation the configuration permits.
+
+Supported URLs: `about:blank`, and `file:` when enabled in the configuration and allowed by the
+delegate. The delegate is consulted again on back, forward and reload. Other schemes (`http`,
+`https`, `data`, ...) fail with `LoadError::UnsupportedScheme`.
+
+Events for a successful load, in order: `NavigationStarted`, `UrlChanged`, `TitleChanged` (only if
+the title changed), `Diagnostics` (only if there were HTML or CSS errors), `FrameInvalidated`,
+`LoadFinished`. A failed load emits `LoadFailed { url, error }`.
+
+Errors (`LoadError`): `InvalidUrl`, `UnsupportedScheme`, `FileAccessDisabled`, `Denied` (the
+delegate refused), `TooLarge`, `Io` (includes `not a regular file` for directories, devices and
+FIFOs).
+
+Back, forward and reload reset the scroll position to the top.
+
+Only one decision method exists so far: `EmbedderDelegate::navigation_request`. Resource and
+permission decisions come with subresource loading and permission-gated APIs (phase 6).
 
 This matches how Ferrite handles CEF callbacks: thread-local state on the UI thread and deferred
 closures.
+
+## Known design risks
+
+These are open problems. They are not decisions.
+
+- Events carry no navigation id. This is needed once loads are async (phase 6).
+- `navigation_request` is synchronous.
+- Inline element boxes are flattened. Links and focus rings need inline fragments for hit testing.
+- The display list uses absolute document coordinates with no scroll or clip nodes.
+- Any `load_html` base URL, including `file:`, becomes the document origin. Subresource `file:`
+  access must therefore be gated by configuration and the delegate, not by the document's scheme.
+- The tokenizer uses about 12 bytes of memory per input byte.
+- `NodeId` has no generation counter, and arena slots are never reused. A garbage collector that
+  reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).
+- No dirty tracking: every change means a full restyle and relayout. A resize of a 5.4 MB page
+  measured 6.9 s.
+- Node data is publicly mutable with no invalidation hook.
 
 ## Future integration with Ferrite
 
 Notes for phase 8. These are open questions, not decisions.
 
-- Ferrite's own UI (tab strip, toolbar) is HTML/CSS/JS rendered by CEF. Ferrite Gecko would serve
+- Ferrite's own UI (tab strip, toolbar) is HTML/CSS/JS rendered by CEF. Lodestone would serve
   content tabs only at first.
-- Ferrite's ad blocking needs a resource-request hook. The planned `EmbedderDelegate::resource_request`
-  is intended to provide it.
-- Ferrite's AI control uses the Chrome DevTools protocol. Ferrite Gecko does not implement it. It
+- Ferrite's ad blocking needs a resource-request hook. The planned resource decision in
+  `EmbedderDelegate` (phase 6) is intended to provide it. It does not exist yet.
+- Ferrite's AI control uses the Chrome DevTools protocol. Lodestone does not implement it. It
   would need a dedicated automation interface.
 - Ferrite windows are CEF Views. Presenting a non-CEF surface inside them is an open integration
   problem.

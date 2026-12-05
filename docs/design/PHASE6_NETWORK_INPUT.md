@@ -1,0 +1,262 @@
+# Phase 6 design: networking, navigation, input, hit testing
+
+Status: **Proposal** (2026-12-05), nothing implemented. Decisions become accepted when recorded in
+[../DECISIONS.md](../DECISIONS.md). Changes to the CONTRACT types of `lode-layout`, `lode-paint` and
+`lode-css` need the architect's agreement; this document is that proposal.
+
+## Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| N1 | Crate | Add `lode-net`: URL policy, origins, request/response types, `Fetcher` trait, redirect driver, limits, MIME sniffing subset, `data:`/`file:` loaders. No cookies, no HTTP cache. |
+| N2 | Boundary | The embedder supplies transport: `Arc<dyn Fetcher>` per view (one fetcher = one network context). A built-in `ureq` fetcher sits behind cargo feature `http-client`. |
+| N3 | TLS | rustls + `rustls-platform-verifier`. No API to disable verification, now or later. |
+| N4 | Async | Internal worker threads, `mpsc` results applied in a new `View::pump()`, embedder-supplied waker. No async runtime. |
+| N5 | Delegate | `navigation_request` stays sync on the embedder thread (also per redirect hop). New `Send + Sync` `ResourcePolicy` decides subresources on workers (ad-block hook). Permissions: request objects answered later. |
+| N6 | Identity | `NavigationId` on navigation events; stale results dropped; `stop()` cancels for real. |
+| N7 | Origins | Tuple for http(s); opaque for `data:`, `file:`, embedder `about:blank`, and by default `load_html`. |
+| N8 | Subresources | `<link rel=stylesheet>`, `<img>` (PNG/JPEG/GIF via `image`, no default features), decoded off-thread under limits; relayout on arrival. |
+| N9 | Hit testing | On the layout tree; contract adds `InlineFragment { node, rect }` per inline element per line and `LayoutBox.overflow`. |
+| N10 | Input | Pointer move/down/up, link activation (`LinkClick`), cursor/hover events, Tab focus over links, keyboard scroll. Selection and scroll containers deferred. |
+| N11 | Display list | Flat list + `Image` items + vertical bin index. Clip/scroll tables designed, not built. CPU raster stays. |
+
+## 1. Crate structure and embedder boundary
+
+Options:
+
+1. **Built-in client owning cookies, cache, proxies.** Rejected. Ferrite already owns cookies per
+   request context (normal, private, AI: `State::context_for_kind` in Ferrite's
+   `app/src/browser/mod.rs`), DNT/GPC headers and an ad blocker; the engine would duplicate them and
+   still need hooks for each.
+2. **hyper + tokio** (or `reqwest::blocking`, which hides tokio). Rejected: Ferrite's architecture
+   says the browser "must not link an async runtime" (Ferrite `docs/ARCHITECTURE.md`, MCP section).
+3. **Embedder fetcher trait with a built-in default** (chosen). The engine owns *policy* (what may
+   be requested, by whom, with which limits; redirects; MIME handling). The fetcher owns *transport*
+   (DNS, TLS, connections, cookies, cache, proxy).
+
+`lode-net` owns: scheme allowlist per destination; the Fetch "bad ports" list; mixed-content
+blocking (an https document never loads http subresources, no auto-upgrade); `file:` gating;
+`Origin` (newtype over `url::Origin`) and site computation; the `Fetcher` trait; the redirect driver
+(20 hops, policy re-run per hop); size/time limits; cancel tokens; MIME sniffing; `data:` decoding;
+the `file:` loader moved from `read_file` in `crates/lodestone/src/lib.rs` (keeping the
+regular-file check and saturating limit). Navigation, history and pool integration stay in
+`lodestone`.
+
+```rust
+pub trait Fetcher: Send + Sync {
+    /// Must not follow redirects: 3xx responses go back to the engine.
+    fn fetch(&self, req: &FetchRequest, cancel: &CancelToken) -> Result<FetchResponse, FetchError>;
+}
+#[non_exhaustive] pub struct FetchRequest {
+    pub url: Url, pub method: Method /* GET only */, pub destination: Destination,
+    pub initiator: Option<Origin>, pub top_level_url: Option<Url>, pub referrer: Option<Url>,
+    pub headers: Vec<(String, String)>,   // Accept, User-Agent from EngineConfig
+}
+pub struct FetchResponse { pub status: u16, pub headers: Vec<(String, String)>,
+                           pub body: Box<dyn std::io::Read + Send> }
+#[non_exhaustive] pub enum Destination { Document, Style, Image }
+```
+
+`Engine::create_view` takes `ViewServices { delegate, fetcher, policy }`; a missing fetcher means
+the built-in client (or `UnsupportedScheme` without `http-client`), a missing policy allows all.
+The engine follows redirects, so each hop passes URL policy, `ResourcePolicy` and (for documents)
+`navigation_request`: a redirect to `file:` or to a tracker is caught by the same code as a direct
+request. Bodies are read through `take(limit + 1)` with a deadline and cancel check every 16 KiB.
+`Referer` uses `strict-origin-when-cross-origin`, computed by the engine.
+
+**Built-in client** (`http-client`): `ureq` 3 with rustls and `rustls-platform-verifier`, the stack
+Ferrite already uses for filter lists (Ferrite `core/Cargo.toml`). ureq and rustls are MIT OR
+Apache-2.0 and maintained. The crypto provider (ring: Apache-2.0 AND ISC, contains C/asm) must pass
+`cargo deny`; the platform verifier avoids `webpki-roots` (CDLA-Permissive-2.0, not on our
+allowlist). Our `unsafe_code = "forbid"` is unaffected; dependency C code is accepted under D9 with
+this reason. Costs: HTTP/1.1 only, no cookies, no cache, and a blocking read cannot be interrupted,
+so cancellation waits for the next chunk or a timeout (connect 30 s, read 30 s, total 120 s). The
+shell gets `--allow-network`, off by default.
+
+## 2. Async model and delegate
+
+- `Engine` owns a pool: `network_threads` (default 4) plus one decode thread (images; HTML parsing
+  later). Workers never touch a `View`; they send `LoadResult { nav, payload }` on the view's
+  `mpsc::Sender`.
+- `Engine::set_waker(Arc<dyn Fn() + Send + Sync>)` is called when a result is queued, coalesced by
+  an `AtomicBool` that `pump()` clears. The shell uses winit's `EventLoopProxy`; Ferrite would post
+  a UI-thread task that calls `pump()`.
+- `View::pump() -> PumpStatus` (non-blocking): drains results, commits navigations, parses,
+  attaches sheets and images, runs at most one coalesced restyle/relayout, queues `ViewEvent`s.
+  Dropping a `View` sets all its cancel tokens; dropping the `Engine` sets a shutdown flag and does
+  not join (a worker blocked in a read would hang the embedder).
+- The document is fetched whole (up to `max_document_bytes`) before parsing; the tokenizer is not
+  resumable, so streaming parsing is deferred.
+
+**Ids and cancellation.** `load_*`, `go_back`, `go_forward`, `reload` return `NavigationId(u64)`.
+`NavigationStarted`, `Redirected { from, to }`, `UrlChanged` (commit), `LoadFinished` and
+`LoadFailed` carry `nav`. Results for a `nav` that is neither pending nor committed are dropped. A
+new navigation cancels the pending one (`LoadFailed { error: Aborted }`). `stop()` cancels the
+pending navigation and the current document's in-flight subresources; the document stays.
+`LoadFinished` fires once the document and all subresources finished, failed or were blocked.
+
+| Decision | Thread | Shape | Ferrite analogue |
+|---|---|---|---|
+| Navigation, incl. document redirect hops | Embedder, inside `pump()`/`load_*` | sync `navigation_request(&NavigationRequest) -> NavigationDecision` | `on_before_browse` (UI thread, sync, `is_redirect`) |
+| Subresource, per hop | Worker | `ResourcePolicy: Send + Sync`, sync `resource_request(&ResourceRequest) -> ResourceDecision` | `on_before_resource_load` (IO thread, `Arc<Blocker>` behind an `RwLock`) |
+| Permission | Embedder | `ViewEvent::PermissionRequested { id, origin, kind }` + `View::answer_permission(id, d)`; dropped = deny | `permissions.rs` stores the CEF callback and answers later |
+
+`NavigationRequest` becomes `#[non_exhaustive]` and gains `initiator`, `redirect_chain`,
+`user_gesture` and causes `LinkClick`, `Redirect`. `ResourceRequest { url, destination,
+document_url, initiator }` is the `(url, source_url, request_type)` triple of Ferrite's
+`Blocker::should_block` (`core/src/blocker.rs`). Blocks emit `ResourceBlocked { nav, url,
+destination }`. Documents never go through `ResourcePolicy` (Ferrite never blocks top-level loads
+either).
+
+Why two traits: `EmbedderDelegate` is `!Send` UI state, and subresource checks must not round-trip
+to the UI thread per request. Deferred answers for navigations were rejected: CEF's own hook is
+synchronous, deferral complicates ordering against `stop()`, and nothing needs it yet. Permissions
+wait on a human, so they are deferred; no permission-gated API exists before phase 7.
+
+Re-entrancy: decision methods run while the view is borrowed and must not call into it. In Ferrite a
+delegate invoked from inside `with_state` must not call `with_state` again ("browser state
+re-entered"), so its inputs must come from data the delegate owns.
+
+## 3. Navigation, history, origins
+
+- **Schemes.** `http`, `https`, `about:blank`, `file:` (config + delegate, unchanged), and `data:`
+  only for cause `Embedder`. Everything else, including `javascript:`, is `UnsupportedScheme`.
+- **Responses.** `text/html` renders; `text/plain` renders as a synthesized `<pre>` document; other
+  types fail with `NotRenderable { mime }` (the embedder may download). Without `Content-Type`,
+  sniff per WHATWG MIME Sniffing (subset: HTML signatures, else text if no binary bytes);
+  `nosniff` disables it. Stylesheets require `text/css`; images are sniffed by signature. Encoding
+  stays UTF-8 (`encoding_rs` later).
+- **Redirects.** Max 20, else `TooManyRedirects`. History stores the final URL.
+- **Errors.** The current document stays on `LoadFailed`. The embedder may call
+  `View::load_error_page(html, failed_url)`: it commits an entry showing `failed_url` with an opaque
+  origin; reload retries the real URL. The engine ships no error page.
+- **History.** `HistoryEntry { url, source, document: DocumentSeq, scroll }`. Back/forward restore
+  scroll (today `go_back` resets it). Traversal within one document only scrolls. No bfcache or
+  HTTP cache: traversal refetches.
+- **Fragments.** A URL differing only in fragment: new entry, no fetch, scroll to `id` (else
+  `a[name]`), `UrlChanged` with a new `nav`, no `LoadFinished`.
+- **Origins.** URL Standard tuple for http(s). Opaque for `data:`, each `file:` document, and
+  embedder `about:blank` (a link to `about:blank` inherits the initiator's origin).
+- **`load_html(html, base_url)`** (closes the known risk in ENGINE_ARCHITECTURE.md): `base_url`
+  serves URL resolution and display; the origin is **opaque**. Internal pages that need privileges
+  use `load_html_with(LoadHtml { origin: DocumentOrigin::FromBaseUrl, .. })`.
+  `file:` subresources need `allow_file_urls` and a `ResourcePolicy` allow, and are never loaded by a
+  non-`file:` document, whatever the policy says.
+
+## 4. Subresources
+
+- **Stylesheets.** Replace `lode_css::author_stylesheets` with `author_stylesheet_sources(doc) ->
+  Vec<SheetSource>` (`Inline(String)` / `External(Url)`, tree order, `<base href>` honoured). One
+  slot per source keeps cascade order independent of arrival order. Sheets known at parse time block
+  rendering for up to 2 s. Arrival triggers a full restyle and relayout, coalesced per `pump()`.
+  No `@import`.
+- **Images.** `image` with features `png`, `jpeg` (zune-jpeg), `gif` (first frame). `jpeg-decoder`
+  alone was rejected (maintenance mode; `image` gives one `Limits` API). Decoded on the decode thread
+  to premultiplied RGBA in `Arc<DecodedImage>`.
+- **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
+  input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
+  0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.
+- **Paint.** `DisplayItem::Image { rect, image: ImageKey }`; rasterize takes `&dyn ImageStore` and
+  uses tiny-skia `draw_pixmap`, bilinear.
+
+| Limit (per document unless noted) | Value |
+|---|---|
+| Document / stylesheet / encoded image bytes | 16 MiB (existing) / 4 MiB / 16 MiB each |
+| Subresource bytes total; requests | 128 MiB; 1024 |
+| Concurrent fetches | 6 per view; `network_threads` per engine |
+| Decoded image | ≤ 16384 px per side and ≤ 2^25 px, checked from the header before allocating |
+| Decoded images total | 512 MiB; then new images fail (no eviction yet) |
+| Redirects; time | 20; connect 30 s, read 30 s, total 120 s |
+
+## 5. Input and hit testing
+
+**Contract change.** Inline elements are flattened today (`Builder::collect` in
+`crates/lode-layout/src/box_gen.rs`). `TextFragment.node` alone would let a link be found by walking
+DOM ancestors of a hit text node, but misses inline geometry (padding, `<img>` in `<a>`), focus rings
+and inline backgrounds. Proposal:
+
+```rust
+pub struct InlineFragment { pub node: NodeId, pub rect: Rect } // per inline element per line
+pub struct LineBox   { /* existing */ pub inline_boxes: Vec<InlineFragment> }
+pub struct LayoutBox { /* existing */ pub overflow: Rect }      // border box ∪ descendants
+```
+
+`box_gen` records per inline formatting context a table of inline elements (parent link, style);
+each `InlineItem` stores its nearest inline ancestor's index. `finish_line` (`inline.rs`) unions the
+x-ranges of each element's descendant fragments on the line; height is the element's content area
+(ascent + descent around the baseline). Empty inline elements get no fragment. `overflow` is needed
+because children overflow parents (negative margins, long lines), so border boxes cannot prune.
+
+**Hit test.** `lode_layout::hit_test(&LayoutTree, Point) -> Option<Hit { node, inline_ancestor }>`:
+iterative, reverse painting order, pruned by `overflow`; inside a box, the line containing y, then the
+innermost inline or text fragment containing x, else the box's node. Hit testing on the display list
+was rejected for now (items carry no node ids; without clipping the layout tree is exact). With
+overflow clipping it moves to a hit-test list built beside the display list.
+
+```rust
+InputEvent::PointerMove { x, y }                        // viewport CSS px
+InputEvent::PointerDown { x, y, button, modifiers } / PointerUp { .. }
+InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, PageUp/Down, Home, End, Space, Char
+```
+
+- **Move**: hit test at `(x, y + scroll_y)`, nearest `a[href]` ancestor; emit
+  `CursorChanged { Default | Pointer | Text }` and `HoveredLinkChanged { url }` on change only.
+- **Activation**: primary down and up on the same link; `href` resolved against the base URL.
+  Ctrl/Meta, middle button or `target=_blank` emit `OpenInNewViewRequested { url, disposition }`
+  (cf. Ferrite's `on_open_urlfrom_tab`); otherwise navigate with `LinkClick`, initiator = document
+  origin, through `navigation_request` (where Ferrite's `scheme::navigation_allowed` applies).
+- **Focus**: `focused: Option<NodeId>`; Tab/Shift-Tab cycle `a[href]` in tree order and scroll into
+  view; Enter activates; the ring is an engine overlay over the `InlineFragment`s (`:focus` is not in
+  the selector subset).
+- **Scroll keys**: arrows 40 px, PageUp/PageDown/Space a viewport minus 10%, Home/End.
+- **Deferred**: selection, scroll containers, drag, touch, IME, context menus (the embedder can call
+  `View::hit_test_link(x, y)`).
+
+## 6. Display list
+
+- **Culling index**: items bucketed in 512 px vertical bins (sorted index lists); rasterization
+  visits bins overlapping the viewport and merges indices to keep painting order. Cost follows
+  visible items instead of document size (today linear, `rasterize_viewport` in
+  `crates/lode-paint/src/lib.rs`). An R-tree was rejected: pages are tall and narrow.
+- **Clip/scroll nodes**, built together with `overflow`: tables `clips`, `scrolls`; each item gets
+  `clip: u16, scroll: u16`. Scrolling a container then updates a table instead of rebuilding.
+- **CPU raster stays** (D4, reftest determinism). Every scroll re-rasterizes the viewport; M3.11
+  measures this at 1920×1080 and decides on a tall backing buffer or wgpu from that number.
+
+## 7. Milestones
+
+| Task | Content | Tests |
+|---|---|---|
+| M3.0 | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped |
+| M3.1 | `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
+| M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
+| M3.3 | Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
+| M3.4 | `ureq` fetcher, shell `--allow-network` | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
+| M3.5 | History scroll restore, fragments, error pages, `load_html` origin | Fragment nav does not fetch; back restores scroll; error-page reload retries |
+| M3.6 | Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
+| M3.7 | Images, limits, replaced inline layout, `Image` item (M3.7b block images) | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
+| M3.8 | `InlineFragment`, `overflow`, `hit_test` | Links, nested spans, multi-line links, overflowing children |
+| M3.9 | Pointer input, cursor/hover, activation, new-view requests | Click → `LinkClick`; down/up on different links; Ctrl-click |
+| M3.10 | Focus, Enter, scroll keys, ring | Tab order and wraparound; ring reftest |
+| M3.11 | Bin index, raster timing | Identical pixels with/without index (random lists); timing recorded |
+| M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
+
+## 8. Ferrite integration needs (phase 8, only with approval)
+
+A `Fetcher` per request context on Ferrite's own HTTP stack (it relies on CEF for cookies today,
+so it needs its own cookie store: the largest piece); a `ResourcePolicy` wrapping
+`Blocker::should_block`, `is_excepted` and `count_blocked`; a delegate mapping to
+`scheme::navigation_allowed` and `mcp::navigation_ok`; a waker posting to the CEF UI thread and
+pumping from a `later` closure; and presenting `Frame`s inside CEF Views (already an open problem).
+
+## Open questions for the project owner
+
+1. Should `http-client` be a default feature, or enabled only by the shell?
+2. Is HTTP/1.1-only acceptable for phase 6, given HTTP/2 implies hyper and an async runtime?
+3. Will Lodestone ever own a cookie store? `document.cookie` (phase 7) needs at least an embedder
+   `CookieStore` trait.
+4. Is blocking (not upgrading) mixed-content images acceptable?
+5. Should the engine ship a default error page instead of leaving it to the embedder?
+6. Are the limits acceptable, especially 512 MiB of decoded images with no eviction?
+7. May embedder-initiated top-level `data:` navigations stay allowed?
+8. Is process isolation out of scope for phase 6 (assumed here)?

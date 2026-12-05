@@ -4,14 +4,25 @@
 
 Last updated: 2026-12-05
 
-- Unit tests: `gecko-dom` **Implemented** (6 tests). Other crates **In progress**.
-- html5lib-tests subset (tree construction): **Planned** (M1.4)
-- Reftests (rendered PNG vs committed reference): **Planned** (M1.9)
-- Robustness tests (random input, 100 000-deep nesting): **Planned**
-- Fuzzing (cargo-fuzz) of parsers: **Planned**
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 223 passed,
+  0 failed, 0 ignored.
+  - lode-css 54 (14 unit, 40 in `tests/css.rs`), lode-dom 6, lode-fuzz 3, lode-html 41 (23 unit,
+    17 robustness, 1 html5lib conformance harness), lode-layout 50, lode-paint 15, lode-text 8,
+    lode-shell 8 (3 unit, 5 CLI), lodestone 38 (37 API tests and 1 reftest harness over 5 pages).
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo deny check bans licenses sources` pass on the same date.
+- html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
+  web-platform-tests, plus 40 hand-written cases. Result: 1319 passed, 4 failed, 546 skipped.
+- Reftests (rendered PNG vs committed reference): **Implemented** (5 pages)
+- Robustness tests (random and malformed input, deep nesting): **Implemented** (17 tests in
+  `lode-html`; see Robustness below)
+- Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
+  (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
 - Focused WPT subset: **Planned**, only for supported areas
-- CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence): **Planned**
-- Last recorded run: none. A result is recorded here only after the command has actually run.
+- CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
+  **Implemented**
+- Last recorded run: 2026-12-05, command above. Results are recorded here only after the command
+  has actually run.
 
 ## Test types
 
@@ -21,35 +32,72 @@ Each crate has unit tests for its own behaviour. Run with `cargo test --workspac
 
 ### html5lib-tests (tree construction)
 
-A subset of html5lib-tests is vendored in `gecko-html`. The tree builder is checked against it
-with a pass-count floor: the number of passing cases must not drop below the recorded value.
-The floor is raised when the count rises. This is a non-regression check, not a claim of
-conformance.
+The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
+`tests/conformance/` and `tests/html5lib/`. The upstream tree-construction files (55 `.dat` files from web-platform-tests
+`html/syntax/parsing/resources/`) are vendored in `crates/lode-html/tests/html5lib/` (see its
+README), with 40 hand-written cases in `crates/lode-html/tests/conformance/`.
+
+Result: 1319 passed, 4 failed, 546 skipped. Skipped cases are those using `#script-on`,
+`#document-fragment`, or an expected tree that contains `template`, SVG or MathML. The 4 failures
+are processing instructions (`<?...?>`), listed in `crates/lode-html/tests/html5lib/FAILURES.md`.
+
+The tree builder is checked with a pass-count floor (`BASELINE = 1319`): the number of passing cases
+must not drop below the recorded value. The floor is raised when the count rises. History: 951, then
+1017, then 1319. This is a non-regression check, not a claim of conformance. No other WPT tests are
+run yet.
 
 ### Reftests
 
-The engine renders a test page to RGBA and compares it with a committed PNG reference. The
-comparison uses a small per-pixel tolerance. Rendering is CPU-only (tiny-skia), so output is
-deterministic on the same platform and the bundled DejaVu fonts are used. Image diff tools live in
-`gecko-paint`.
-
-TODO: record the tolerance value once the reftest harness exists.
+The engine renders a test page to RGBA and compares it with a committed PNG reference. Reference
+images and pages are in `tests/reftests/` (`blocks`, `margin-collapse`, `text-wrap`, `pre`,
+`cascade`). They are rendered at 400x300. The comparison uses a per-channel tolerance of 2, and at
+most 0.1% of pixels may differ. Rendering is CPU-only (tiny-skia), so output is deterministic on the
+same platform and the bundled DejaVu fonts are used. `LODE_UPDATE_REFTESTS=1` regenerates the
+references. The references are Lodestone's own reviewed output, so these tests are regression
+tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 
 ### Robustness
 
 - Random and malformed input must not panic. Parsers are fed random bytes and strings.
-- Deep nesting (100 000 levels) must not overflow the stack. The DOM iterators are iterative, and
-  CSS block parsing is non-recursive.
+- Deep nesting must not overflow the stack. The DOM iterators are iterative, and CSS block
+  parsing is non-recursive.
+- Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
+  1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
+- Regressions found and fixed in the review, each with a measured before and after:
+  - Inline layout was quadratic: 2.4 MB of spans took 90 s; 100 000 spans now render in 0.92 s.
+  - Duplicate classes made selector matching quadratic: 80 KB took 2.9 s; now 0.02 s.
+  - Selector matching cost rules times depth per element: 241 KB took 47 s; now 0.51 s, using an
+    ancestor counting Bloom filter and budgets (see [SECURITY_MODEL.md](SECURITY_MODEL.md)).
+  - Each frame cost as much as the whole document. Rendering now translates and culls; it is still
+    linear in the number of display items per frame.
+- Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
+  stop matching. This is a deliberate deviation that affects only such pages.
+
+### Fuzzing
+
+Two layers, both calling the same entry points in `crates/lode-fuzz` (`fuzz_html`, `fuzz_css`,
+`fuzz_style_attr`, `fuzz_pipeline`). None may panic on any input. The pipeline target loads the
+bytes at 64x64, applies a byte-chosen resize and scroll, renders, and asserts: frame size equals
+viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within bounds.
+
+- Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
+  `tests/reftests`; catches panics; flags inputs slower than 2 s):
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|all> --iterations 20000 --seed 1`
+  (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
+  `fuzz/artifacts/<target>/` and the exit code is non-zero. CI runs this as `fuzz-smoke`.
+- libFuzzer (coverage-guided, needs nightly and `cargo install cargo-fuzz --locked`). The root
+  `rust-toolchain.toml` pins stable, so name nightly explicitly:
+  `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,
+  `style_attr`, `pipeline`). CI runs this as `fuzz-libfuzzer`.
+- Confirmed bugs found this way get an `#[ignore = "BUG: ..."]` test in
+  `crates/lode-fuzz/tests/regressions.rs` until fixed.
+
+The image decoder path does not exist yet, because there is no image input.
 
 ### WPT (later)
 
-Selected web-platform-tests will be run only for areas the engine claims to support. Passing
-rates are not reported for unsupported areas.
-
-### Fuzzing (planned)
-
-`cargo-fuzz` targets for the HTML tokenizer and tree builder, the CSS parser, and the image
-decoder path.
+Selected web-platform-tests will be run only for areas the engine claims to support. No WPT tests
+are run yet. Passing rates are not reported for unsupported areas.
 
 ## Commands
 
@@ -58,11 +106,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check bans licenses sources
-cargo run -p gecko-shell -- <file.html> --png out.png   # Planned: gecko-shell is not implemented yet
+cargo run -p lode-shell -- <file.html> --png out.png
 ```
 
-Independence check (planned, M1.11): `cargo tree` must not contain any browser engine or WebView
-crate. `cargo-deny` bans enforce the same list (see [DECISIONS.md](DECISIONS.md), D8).
+Independence check (CI job, M1.11): `cargo tree` must not contain any browser engine or WebView
+crate. The CI step fails if one is listed. `cargo-deny` bans enforce the same list (see
+[DECISIONS.md](DECISIONS.md), D8).
 
 ## Reporting rules
 

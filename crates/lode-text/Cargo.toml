@@ -1,0 +1,16 @@
+[package]
+name = "lode-text"
+description = "Lodestone: fonts, text shaping, metrics, glyph outlines and line-break opportunities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+skrifa.workspace = true
+harfrust.workspace = true
+unicode-linebreak.workspace = true

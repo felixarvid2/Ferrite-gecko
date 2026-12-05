@@ -1,0 +1,455 @@
+//! Lodestone text: bundled fonts, font selection, shaping, metrics, glyph
+//! outlines and line-break opportunities.
+//!
+//! CONTRACT (shared with lode-layout / lode-paint): the public types and
+//! function signatures in this file must not change without the architect's
+//! agreement. All units are CSS px; outlines are y-down with the origin on the
+//! baseline at the glyph's pen position.
+//!
+//! Limitations (by design for now):
+//! - Text is shaped as left-to-right only; there is no bidi reordering.
+//! - There is no glyph fallback across faces: characters missing from the
+//!   selected face render as that face's `.notdef` glyph. DejaVu covers
+//!   Latin, Greek and Cyrillic.
+//! - There is no bundled italic, and no bold for serif/monospace; those
+//!   queries fall back to the regular face (no synthetic bold or oblique).
+
+/// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    SansSerif,
+    Serif,
+    Monospace,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FontQuery {
+    pub family: Family,
+    /// 100..=900; >= 600 selects a bold face when one is bundled.
+    pub weight: u16,
+    pub italic: bool,
+}
+
+/// A face inside a [`FontContext`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FontId(pub u16);
+
+/// Vertical metrics scaled to a font size, in px. `descent` is positive (below the baseline).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    pub glyph_id: u16,
+    /// Byte offset into the shaped text of the cluster this glyph belongs to.
+    pub cluster: u32,
+    pub x_advance: f32,
+    pub x_offset: f32,
+    /// Vertical offset in px as produced by the shaper: y-UP, i.e. positive
+    /// moves the glyph up (opposite of the y-down outline/layout space).
+    pub y_offset: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedRun {
+    pub glyphs: Vec<ShapedGlyph>,
+    /// Sum of advances, px.
+    pub width: f32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum PathCmd {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    QuadTo(f32, f32, f32, f32),
+    CurveTo(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+/// A glyph outline at a given size (px, y-down, origin at pen position on the baseline).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphOutline {
+    pub commands: Vec<PathCmd>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BreakOpportunity {
+    /// Byte offset: a line may break before this offset.
+    pub offset: usize,
+    /// A forced break (e.g. after `\n`).
+    pub mandatory: bool,
+}
+
+const SANS: &[u8] = include_bytes!("../fonts/DejaVuSans.ttf");
+const SANS_BOLD: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
+const SERIF: &[u8] = include_bytes!("../fonts/DejaVuSerif.ttf");
+const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
+
+struct Face {
+    font: skrifa::Font,
+    units_per_em: f32,
+}
+
+impl Face {
+    fn parse(data: &'static [u8]) -> Option<Face> {
+        let font = skrifa::Font::new(data, 0)?;
+        let upem = f32::from(font.units_per_em());
+        Some(Face {
+            font,
+            units_per_em: if upem > 0.0 { upem } else { 1000.0 },
+        })
+    }
+}
+
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Face")
+            .field("units_per_em", &self.units_per_em)
+            .finish()
+    }
+}
+
+/// Non-finite or negative sizes are treated as 0.
+fn sanitize_size(size_px: f32) -> f32 {
+    if size_px.is_finite() && size_px > 0.0 {
+        size_px
+    } else {
+        0.0
+    }
+}
+
+/// The set of loaded faces. Must be `Send + Sync` (faces are parsed from `'static` bytes).
+///
+/// Face indices: 0 sans, 1 sans bold, 2 serif, 3 monospace.
+#[derive(Debug)]
+pub struct FontContext {
+    faces: Vec<Face>,
+}
+
+impl FontContext {
+    /// Loads the bundled DejaVu faces (`fonts/`, embedded with `include_bytes!`).
+    pub fn with_bundled_fonts() -> FontContext {
+        // The bundled fonts are fixed at compile time and verified by tests; a
+        // face that failed to parse is skipped so that we never panic.
+        let faces: Vec<Face> = [SANS, SANS_BOLD, SERIF, MONO]
+            .into_iter()
+            .filter_map(Face::parse)
+            .collect();
+        FontContext { faces }
+    }
+
+    /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
+    fn face(&self, font: FontId) -> Option<&Face> {
+        self.faces
+            .get(usize::from(font.0))
+            .or_else(|| self.faces.first())
+    }
+
+    /// Best face for the query; never fails (falls back to the regular sans face).
+    ///
+    /// Only DejaVu Sans has a bold face; serif and monospace bold, and every
+    /// italic request, use the regular face (no synthetic bold/oblique).
+    pub fn select(&self, query: &FontQuery) -> FontId {
+        let bold = query.weight >= 600;
+        let id = match query.family {
+            Family::SansSerif if bold => 1,
+            Family::SansSerif => 0,
+            Family::Serif => 2,
+            Family::Monospace => 3,
+        };
+        if usize::from(id) < self.faces.len() {
+            FontId(id)
+        } else {
+            FontId(0)
+        }
+    }
+
+    pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
+        let size = sanitize_size(size_px);
+        let Some(face) = self.face(font) else {
+            return FontMetrics {
+                ascent: 0.0,
+                descent: 0.0,
+                line_gap: 0.0,
+            };
+        };
+        let scale = size / face.units_per_em;
+        // hhea ascender/descender/line gap, in font units.
+        let Some(line) = face.font.metrics().hhea_line else {
+            return FontMetrics {
+                ascent: 0.0,
+                descent: 0.0,
+                line_gap: 0.0,
+            };
+        };
+        FontMetrics {
+            ascent: line.ascender.to_f32() * scale,
+            descent: -line.descender.to_f32() * scale,
+            line_gap: line.line_gap.to_f32() * scale,
+        }
+    }
+
+    /// Shapes `text` (one line, no line breaking) at `size_px`. Left-to-right only.
+    pub fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
+        let empty = ShapedRun {
+            glyphs: Vec::new(),
+            width: 0.0,
+        };
+        if text.is_empty() {
+            return empty;
+        }
+        let Some(face) = self.face(font) else {
+            return empty;
+        };
+        let scale = sanitize_size(size_px) / face.units_per_em;
+        let mut buffer = harfrust::Buffer::new();
+        buffer.push_str(text);
+        buffer.guess_segment_properties();
+        buffer.set_direction(harfrust::Direction::LeftToRight);
+        // Shaping runs in font units; advances and offsets are scaled below.
+        let shaper_font = harfrust::ShaperFont::new(&face.font);
+        if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
+            return empty;
+        }
+        let mut width = 0.0;
+        let glyphs: Vec<ShapedGlyph> = buffer
+            .glyph_infos()
+            .iter()
+            .zip(buffer.glyph_positions())
+            .map(|(info, pos)| {
+                let x_advance = pos.x_advance as f32 * scale;
+                width += x_advance;
+                ShapedGlyph {
+                    // Glyph ids are 16-bit in TrueType fonts.
+                    glyph_id: u16::try_from(info.glyph_id).unwrap_or(0),
+                    cluster: info.cluster,
+                    x_advance,
+                    x_offset: pos.x_offset as f32 * scale,
+                    y_offset: pos.y_offset as f32 * scale,
+                }
+            })
+            .collect();
+        ShapedRun { glyphs, width }
+    }
+
+    /// Outline of a glyph at `size_px`; `None` for empty glyphs (e.g. space).
+    pub fn glyph_outline(&self, font: FontId, glyph_id: u16, size_px: f32) -> Option<GlyphOutline> {
+        let face = self.face(font)?;
+        let scale = sanitize_size(size_px) / face.units_per_em;
+        let mut builder = OutlineSink {
+            scale,
+            commands: Vec::new(),
+        };
+        // Unscaled (font unit) outline; OutlineSink scales to px and flips y.
+        let scaler = skrifa::ScalerFont::unhinted(face.font.clone(), None);
+        let outline = scaler.outline(skrifa::GlyphId::new(u32::from(glyph_id)))?;
+        outline
+            .draw(skrifa::DrawMemory::Scratch, &mut builder)
+            .ok()?;
+        if builder.commands.is_empty() {
+            return None;
+        }
+        Some(GlyphOutline {
+            commands: builder.commands,
+        })
+    }
+}
+
+/// Scales font units to px and flips y (font space is y-up, output is y-down).
+struct OutlineSink {
+    scale: f32,
+    commands: Vec<PathCmd>,
+}
+
+impl OutlineSink {
+    fn x(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+    fn y(&self, v: f32) -> f32 {
+        -v * self.scale
+    }
+}
+
+impl skrifa::PathSink for OutlineSink {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.commands.push(PathCmd::MoveTo(self.x(x), self.y(y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.commands.push(PathCmd::LineTo(self.x(x), self.y(y)));
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.commands.push(PathCmd::QuadTo(
+            self.x(x1),
+            self.y(y1),
+            self.x(x),
+            self.y(y),
+        ));
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.commands.push(PathCmd::CurveTo(
+            self.x(x1),
+            self.y(y1),
+            self.x(x2),
+            self.y(y2),
+            self.x(x),
+            self.y(y),
+        ));
+    }
+    fn close(&mut self) {
+        self.commands.push(PathCmd::Close);
+    }
+}
+
+/// Line-break opportunities per UAX #14, in increasing offset order.
+///
+/// Offset 0 and the end of the text are not reported (end of text is implicit).
+pub fn break_opportunities(text: &str) -> Vec<BreakOpportunity> {
+    unicode_linebreak::linebreaks(text)
+        .filter(|&(offset, _)| offset > 0 && offset < text.len())
+        .map(|(offset, op)| BreakOpportunity {
+            offset,
+            mandatory: op == unicode_linebreak::BreakOpportunity::Mandatory,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(family: Family, weight: u16, italic: bool) -> FontQuery {
+        FontQuery {
+            family,
+            weight,
+            italic,
+        }
+    }
+
+    #[test]
+    fn send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<FontContext>();
+    }
+
+    #[test]
+    fn faces_load_and_select() {
+        let ctx = FontContext::with_bundled_fonts();
+        assert_eq!(ctx.faces.len(), 4);
+        assert_eq!(ctx.select(&q(Family::SansSerif, 400, false)), FontId(0));
+        assert_eq!(ctx.select(&q(Family::SansSerif, 700, false)), FontId(1));
+        assert_eq!(ctx.select(&q(Family::SansSerif, 600, false)), FontId(1));
+        assert_eq!(ctx.select(&q(Family::SansSerif, 599, false)), FontId(0));
+        assert_eq!(ctx.select(&q(Family::Serif, 400, false)), FontId(2));
+        assert_eq!(ctx.select(&q(Family::Serif, 700, true)), FontId(2));
+        assert_eq!(ctx.select(&q(Family::Monospace, 900, false)), FontId(3));
+        assert_eq!(ctx.select(&q(Family::SansSerif, 400, true)), FontId(0));
+    }
+
+    #[test]
+    fn metrics_sane_and_linear() {
+        let ctx = FontContext::with_bundled_fonts();
+        let m16 = ctx.metrics(FontId(0), 16.0);
+        let m32 = ctx.metrics(FontId(0), 32.0);
+        assert!(m16.ascent > 0.0 && m16.descent > 0.0);
+        assert!((m32.ascent - 2.0 * m16.ascent).abs() < 1e-3);
+        assert!((m32.descent - 2.0 * m16.descent).abs() < 1e-3);
+        assert!(m16.ascent + m16.descent > 10.0 && m16.ascent + m16.descent < 30.0);
+    }
+
+    #[test]
+    fn shape_hello() {
+        let ctx = FontContext::with_bundled_fonts();
+        let a = ctx.shape(FontId(0), 16.0, "Hello");
+        let b = ctx.shape(FontId(0), 32.0, "Hello");
+        assert_eq!(a.glyphs.len(), 5);
+        assert!(a.width > 0.0);
+        assert!((b.width - 2.0 * a.width).abs() < 1e-3);
+        let sum: f32 = a.glyphs.iter().map(|g| g.x_advance).sum();
+        assert!((sum - a.width).abs() < 1e-4);
+    }
+
+    #[test]
+    fn clusters_are_byte_offsets() {
+        let ctx = FontContext::with_bundled_fonts();
+        let run = ctx.shape(FontId(0), 16.0, "Grüße");
+        let clusters: Vec<u32> = run.glyphs.iter().map(|g| g.cluster).collect();
+        // G r ü(2 bytes) ß(2 bytes) e
+        assert_eq!(clusters, vec![0, 1, 2, 4, 6]);
+    }
+
+    #[test]
+    fn outlines() {
+        let ctx = FontContext::with_bundled_fonts();
+        let id = ctx.shape(FontId(0), 100.0, "A").glyphs[0].glyph_id;
+        let o = ctx
+            .glyph_outline(FontId(0), id, 100.0)
+            .expect("A has an outline");
+        assert!(!o.commands.is_empty());
+        let (mut min_y, mut max_y, mut max_x) = (f32::MAX, f32::MIN, f32::MIN);
+        for c in &o.commands {
+            let pts: Vec<(f32, f32)> = match *c {
+                PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => vec![(x, y)],
+                PathCmd::QuadTo(a, b, x, y) => vec![(a, b), (x, y)],
+                PathCmd::CurveTo(a, b, c2, d, x, y) => vec![(a, b), (c2, d), (x, y)],
+                PathCmd::Close => vec![],
+            };
+            for (x, y) in pts {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                max_x = max_x.max(x);
+            }
+        }
+        assert!(
+            min_y < -50.0 && min_y > -120.0,
+            "top above baseline: {min_y}"
+        );
+        assert!(max_y <= 1.0, "no descent below baseline: {max_y}");
+        assert!(max_x > 30.0 && max_x < 120.0);
+
+        let space = ctx.shape(FontId(0), 16.0, " ").glyphs[0].glyph_id;
+        assert!(ctx.glyph_outline(FontId(0), space, 16.0).is_none());
+    }
+
+    #[test]
+    fn breaks() {
+        let offs =
+            |t: &str| -> Vec<usize> { break_opportunities(t).iter().map(|b| b.offset).collect() };
+        assert_eq!(offs("hello world"), vec![6]);
+        let nl = break_opportunities("a\nb");
+        assert_eq!(
+            nl,
+            vec![BreakOpportunity {
+                offset: 2,
+                mandatory: true
+            }]
+        );
+        assert!(offs("foo-bar").contains(&4));
+        assert!(break_opportunities("").is_empty());
+        for t in ["hello world", "a\nb", "foo-bar", "x"] {
+            for o in offs(t) {
+                assert!(o > 0 && o < t.len());
+            }
+        }
+    }
+
+    #[test]
+    fn no_panics_on_odd_input() {
+        let ctx = FontContext::with_bundled_fonts();
+        assert!(ctx.shape(FontId(0), 16.0, "").glyphs.is_empty());
+        let bad = FontId(999);
+        assert!(ctx.shape(bad, 16.0, "abc").width > 0.0);
+        assert!(ctx.metrics(bad, 16.0).ascent > 0.0);
+        let _ = ctx.glyph_outline(bad, 5, 16.0);
+        let _ = ctx.glyph_outline(FontId(0), u16::MAX, 16.0);
+        assert_eq!(ctx.shape(FontId(0), f32::NAN, "abc").width, 0.0);
+        assert_eq!(ctx.metrics(FontId(0), f32::NAN,).ascent, 0.0);
+        let _ = ctx.shape(FontId(0), 1e30, "abc");
+        let _ = ctx.shape(FontId(0), f32::INFINITY, "a\u{0}\u{200d}\u{1F600}\r\n");
+        let _ = ctx.glyph_outline(FontId(0), 5, f32::NAN);
+        let _ = break_opportunities("\u{1F600}\r\n\u{0}");
+    }
+}
