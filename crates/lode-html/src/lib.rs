@@ -2,14 +2,13 @@
 //! producing a [`lode_dom::Document`].
 //!
 //! # Supported
-//! * The full tokenizer state machine except the script-data escape states
-//!   (script data is raw text up to `</script`), comment nesting errors and
-//!   CDATA sections (bogus comments, as outside foreign content).
+//! * The full tokenizer state machine including the script-data escape states,
+//!   except comment nesting errors and CDATA sections (bogus comments, as
+//!   outside foreign content).
 //! * Character references: all numeric forms with the spec replacement rules
-//!   and the C1 table; named references from an embedded subset (about 190
-//!   names: Latin-1, markup, punctuation, arrows, Greek, a few symbols) with
-//!   the legacy no-semicolon forms and the attribute-value exception. The full
-//!   2231-entry table is not yet included.
+//!   and the C1 table; all 2231 named references (WHATWG
+//!   table, longest match) with the legacy no-semicolon forms and the
+//!   attribute-value exception.
 //! * Tree builder modes: initial, before html, before head, in head, after
 //!   head, in body, text, after body, after after body, with implied
 //!   `html`/`head`/`body`, void elements, implied `p`/`li`/`dd`/`dt`/`option`/
@@ -32,6 +31,7 @@
 //! and at most 1000 parse errors are recorded.
 
 mod entities;
+mod entities_table;
 mod serialize;
 mod tokenizer;
 mod tree_builder;

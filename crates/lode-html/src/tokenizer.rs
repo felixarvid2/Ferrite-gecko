@@ -1,8 +1,8 @@
 //! The HTML tokenizer (WHATWG HTML section 13.2.5) as a pull-based state machine.
 //!
 //! Differences from the spec, all deliberate simplifications:
-//! * Script data has no escaped/double-escaped states: it is raw text up to
-//!   `</script` followed by whitespace, `/` or `>`.
+//! * The script data end tag open/name states are folded into one lookahead
+//!   ([`Tokenizer::raw_less_than`]); the observable tokens are the same.
 //! * The comment `<!--` nesting states only affect parse errors and are omitted.
 //! * `<![CDATA[` is always a bogus comment (there is no foreign content).
 //! * Character tokens are coalesced into one [`Token::Character`] per run.
@@ -53,6 +53,16 @@ enum St {
     Rcdata,
     Rawtext,
     Script,
+    ScriptEscapeStart,
+    ScriptEscapeStartDash,
+    ScriptEscaped,
+    ScriptEscapedDash,
+    ScriptEscapedDashDash,
+    ScriptDoubleEscapeStart,
+    ScriptDoubleEscaped,
+    ScriptDoubleEscapedDash,
+    ScriptDoubleEscapedDashDash,
+    ScriptDoubleEscapeEnd,
     Plaintext,
     TagOpen,
     EndTagOpen,
@@ -133,6 +143,8 @@ pub struct Tokenizer {
     attr_value: String,
     attr_active: bool,
     comment: String,
+    /// The "temporary buffer" of the script double-escape states.
+    temp: String,
     doctype: DoctypeBuilder,
     errors: Vec<ParseError>,
 }
@@ -185,6 +197,7 @@ impl Tokenizer {
             attr_value: String::new(),
             attr_active: false,
             comment: String::new(),
+            temp: String::new(),
             doctype: DoctypeBuilder::default(),
             errors: Vec::new(),
         }
@@ -434,39 +447,202 @@ impl Tokenizer {
     }
 
     fn named_ref(&mut self, in_attr: bool) -> String {
-        let mut len = 0;
-        while len <= entities::MAX_NAME_LEN
-            && self
-                .chars
-                .get(self.pos + len)
-                .is_some_and(|c| c.is_ascii_alphanumeric())
+        // The candidate is the alphanumeric run (capped at the longest table
+        // name) plus a `;` directly after it; the longest table key that is a
+        // prefix of it wins, as in the spec's "longest match" rule.
+        let mut cand = String::new();
+        while cand.len() < entities::MAX_NAME_LEN
+            && let Some(c) = self.chars.get(self.pos + cand.len()).copied()
+            && c.is_ascii_alphanumeric()
         {
-            len += 1;
+            cand.push(c);
         }
-        let name: String = self.chars[self.pos..self.pos + len].iter().collect();
-        let has_semi =
-            len <= entities::MAX_NAME_LEN && self.chars.get(self.pos + len) == Some(&';');
-        if has_semi && let Some(v) = entities::lookup(&name, true) {
-            self.pos += len + 1;
-            return v.into_owned();
+        let run = cand.len();
+        if run < entities::MAX_NAME_LEN && self.chars.get(self.pos + run) == Some(&';') {
+            cand.push(';');
         }
-        // Longest legacy prefix that is valid without a semicolon.
-        for l in (2..=len.min(entities::MAX_NAME_LEN)).rev() {
-            let prefix = &name[..l];
-            if let Some(v) = entities::lookup(prefix, false) {
+        for l in (2..=cand.len()).rev() {
+            let Some(v) = entities::lookup(&cand[..l]) else {
+                continue;
+            };
+            if cand.as_bytes()[l - 1] != b';' {
                 let after = self.chars.get(self.pos + l).copied();
                 if in_attr && after.is_some_and(|c| c == '=' || c.is_ascii_alphanumeric()) {
                     return "&".to_string();
                 }
                 self.err("missing-semicolon-after-character-reference");
-                self.pos += l;
-                return v.into_owned();
             }
+            self.pos += l;
+            return v.to_string();
         }
-        if has_semi {
+        if cand.ends_with(';') {
             self.err("unknown-named-character-reference");
         }
         "&".to_string()
+    }
+
+    // ---- script data states ----
+
+    /// `<` consumed in an escaped state: a letter starts the double-escape
+    /// check, anything else may be the appropriate end tag.
+    fn escaped_less_than(&mut self) {
+        if self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            self.emit_char('<');
+            self.temp.clear();
+            self.state = St::ScriptDoubleEscapeStart;
+        } else {
+            self.state = St::ScriptEscaped;
+            self.raw_less_than();
+        }
+    }
+
+    /// `<` consumed in a double-escaped state.
+    fn double_escaped_less_than(&mut self) {
+        self.emit_char('<');
+        if self.peek() == Some('/') {
+            self.pos += 1;
+            self.emit_char('/');
+            self.temp.clear();
+            self.state = St::ScriptDoubleEscapeEnd;
+        }
+    }
+
+    fn eof_in_script(&mut self) {
+        self.err("eof-in-script-html-comment-like-text");
+        self.eof();
+    }
+
+    fn step_script(&mut self) {
+        let c = self.next();
+        match self.state {
+            St::Script => match c {
+                Some('<') => {
+                    if self.peek() == Some('!') {
+                        self.pos += 1;
+                        self.text.push_str("<!");
+                        self.state = St::ScriptEscapeStart;
+                    } else {
+                        self.raw_less_than();
+                    }
+                }
+                Some('\0') => self.emit_char('\u{fffd}'),
+                Some(c) => self.emit_char(c),
+                None => self.eof(),
+            },
+            St::ScriptEscapeStart | St::ScriptEscapeStartDash => match c {
+                Some('-') => {
+                    self.emit_char('-');
+                    self.state = if self.state == St::ScriptEscapeStart {
+                        St::ScriptEscapeStartDash
+                    } else {
+                        St::ScriptEscapedDashDash
+                    };
+                }
+                _ => {
+                    self.back(c);
+                    self.state = St::Script;
+                }
+            },
+            St::ScriptEscaped => match c {
+                Some('-') => {
+                    self.emit_char('-');
+                    self.state = St::ScriptEscapedDash;
+                }
+                Some('<') => self.escaped_less_than(),
+                Some('\0') => self.emit_char('\u{fffd}'),
+                Some(c) => self.emit_char(c),
+                None => self.eof_in_script(),
+            },
+            St::ScriptEscapedDash | St::ScriptEscapedDashDash => {
+                let dash_dash = self.state == St::ScriptEscapedDashDash;
+                match c {
+                    Some('-') => {
+                        self.emit_char('-');
+                        self.state = St::ScriptEscapedDashDash;
+                    }
+                    Some('<') => self.escaped_less_than(),
+                    Some('>') if dash_dash => {
+                        self.emit_char('>');
+                        self.state = St::Script;
+                    }
+                    Some('\0') => {
+                        self.emit_char('\u{fffd}');
+                        self.state = St::ScriptEscaped;
+                    }
+                    Some(c) => {
+                        self.emit_char(c);
+                        self.state = St::ScriptEscaped;
+                    }
+                    None => self.eof_in_script(),
+                }
+            }
+            St::ScriptDoubleEscapeStart | St::ScriptDoubleEscapeEnd => {
+                let start = self.state == St::ScriptDoubleEscapeStart;
+                match c {
+                    Some(ch) if is_ws(ch) || ch == '/' || ch == '>' => {
+                        let is_script = self.temp == "script";
+                        // start: "script" -> double escaped, else escaped.
+                        // end: "script" -> escaped, else double escaped.
+                        self.state = match (start, is_script) {
+                            (true, true) | (false, false) => St::ScriptDoubleEscaped,
+                            _ => St::ScriptEscaped,
+                        };
+                        self.emit_char(ch);
+                    }
+                    Some(ch) if ch.is_ascii_alphabetic() => {
+                        if self.temp.len() < 16 {
+                            self.temp.push(ch.to_ascii_lowercase());
+                        }
+                        self.emit_char(ch);
+                    }
+                    _ => {
+                        self.back(c);
+                        self.state = if start {
+                            St::ScriptEscaped
+                        } else {
+                            St::ScriptDoubleEscaped
+                        };
+                    }
+                }
+            }
+            St::ScriptDoubleEscaped => match c {
+                Some('-') => {
+                    self.emit_char('-');
+                    self.state = St::ScriptDoubleEscapedDash;
+                }
+                Some('<') => self.double_escaped_less_than(),
+                Some('\0') => self.emit_char('\u{fffd}'),
+                Some(c) => self.emit_char(c),
+                None => self.eof_in_script(),
+            },
+            _ => {
+                // ScriptDoubleEscapedDash / ScriptDoubleEscapedDashDash
+                let dash_dash = self.state == St::ScriptDoubleEscapedDashDash;
+                match c {
+                    Some('-') => {
+                        self.emit_char('-');
+                        self.state = St::ScriptDoubleEscapedDashDash;
+                    }
+                    Some('<') => {
+                        self.state = St::ScriptDoubleEscaped;
+                        self.double_escaped_less_than();
+                    }
+                    Some('>') if dash_dash => {
+                        self.emit_char('>');
+                        self.state = St::Script;
+                    }
+                    Some('\0') => {
+                        self.emit_char('\u{fffd}');
+                        self.state = St::ScriptDoubleEscaped;
+                    }
+                    Some(c) => {
+                        self.emit_char(c);
+                        self.state = St::ScriptDoubleEscaped;
+                    }
+                    None => self.eof_in_script(),
+                }
+            }
+        }
     }
 
     // ---- the state machine ----
@@ -492,12 +668,23 @@ impl Tokenizer {
                 Some(c) => self.emit_char(c),
                 None => self.eof(),
             },
-            St::Rawtext | St::Script => match self.next() {
+            St::Rawtext => match self.next() {
                 Some('<') => self.raw_less_than(),
                 Some('\0') => self.emit_char('\u{fffd}'),
                 Some(c) => self.emit_char(c),
                 None => self.eof(),
             },
+            St::Script
+            | St::ScriptEscapeStart
+            | St::ScriptEscapeStartDash
+            | St::ScriptEscaped
+            | St::ScriptEscapedDash
+            | St::ScriptEscapedDashDash
+            | St::ScriptDoubleEscapeStart
+            | St::ScriptDoubleEscaped
+            | St::ScriptDoubleEscapedDash
+            | St::ScriptDoubleEscapedDashDash
+            | St::ScriptDoubleEscapeEnd => self.step_script(),
             St::Plaintext => match self.next() {
                 Some('\0') => self.emit_char('\u{fffd}'),
                 Some(c) => self.emit_char(c),
@@ -1240,5 +1427,163 @@ mod tests {
         let e = t.take_errors();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].offset, 3);
+    }
+
+    /// Tokenizes `s` as script data after a `<script>` start tag.
+    fn script(s: &str) -> Vec<Token> {
+        let mut t = Tokenizer::new(s);
+        t.last_start_tag = "script".into();
+        t.set_state(TextState::Script);
+        t.collect()
+    }
+
+    fn end(name: &str) -> Token {
+        Token::EndTag { name: name.into() }
+    }
+
+    #[test]
+    fn script_plain_and_less_than() {
+        assert_eq!(script("a<b</script>"), vec![text("a<b"), end("script")]);
+        assert_eq!(
+            script("a</scriptx></SCRIPT >"),
+            vec![text("a</scriptx>"), end("script")]
+        );
+        assert_eq!(script("<!x</script>"), vec![text("<!x"), end("script")]);
+        assert_eq!(script("<!-x</script>"), vec![text("<!-x"), end("script")]);
+    }
+
+    #[test]
+    fn script_escaped_ends_at_end_tag() {
+        // Escaped (not double escaped): the end tag still closes the script.
+        assert_eq!(
+            script("<!--x</script>y"),
+            vec![text("<!--x"), end("script"), text("y")]
+        );
+        assert_eq!(
+            script("<!---x</script>"),
+            vec![text("<!---x"), end("script")]
+        );
+        assert_eq!(
+            script("<!----x</script>"),
+            vec![text("<!----x"), end("script")]
+        );
+        assert_eq!(
+            script("<!-- a < b </script>"),
+            vec![text("<!-- a < b "), end("script")]
+        );
+    }
+
+    #[test]
+    fn script_double_escaped_swallows_end_tag() {
+        assert_eq!(
+            script("<!--<script></script>-->x</script>"),
+            vec![text("<!--<script></script>-->x"), end("script")]
+        );
+        assert_eq!(
+            script("<!--<script </script>-->x"),
+            vec![text("<!--<script </script>-->x")]
+        );
+        // Closing the inner script returns to the escaped state, where the end tag counts.
+        assert_eq!(
+            script("<!--<script>--></script>x"),
+            vec![text("<!--<script>-->"), end("script"), text("x")]
+        );
+        assert_eq!(
+            script("<!--<script>a-<b--</script>-x</script>y"),
+            vec![
+                text("<!--<script>a-<b--</script>-x"),
+                end("script"),
+                text("y")
+            ]
+        );
+        // Not "script": the double-escape start does not trigger.
+        assert_eq!(
+            script("<!--<scripty></script>"),
+            vec![text("<!--<scripty>"), end("script")]
+        );
+        assert_eq!(
+            script("<!--<SCRIPT/>x</script>"),
+            vec![text("<!--<SCRIPT/>x</script>")]
+        );
+    }
+
+    #[test]
+    fn script_dash_dash_gt_leaves_escape() {
+        assert_eq!(
+            script("<!--x--><!--y</script>"),
+            vec![text("<!--x--><!--y"), end("script")]
+        );
+        assert_eq!(
+            script("<!--x-->a<b</script>"),
+            vec![text("<!--x-->a<b"), end("script")]
+        );
+        assert_eq!(
+            script("<!--<script>x--></script></script>"),
+            vec![text("<!--<script>x-->"), end("script"), end("script")]
+        );
+    }
+
+    #[test]
+    fn script_nul_and_eof() {
+        assert_eq!(
+            script("<!--\0-\0--\0<script>\0-\0--\0"),
+            vec![text(
+                "<!--\u{fffd}-\u{fffd}--\u{fffd}<script>\u{fffd}-\u{fffd}--\u{fffd}"
+            )]
+        );
+        assert_eq!(script("<!--<script>"), vec![text("<!--<script>")]);
+        assert_eq!(script("<!--"), vec![text("<!--")]);
+        assert_eq!(script("<!-"), vec![text("<!-")]);
+        assert_eq!(script("<"), vec![text("<")]);
+    }
+
+    #[test]
+    fn named_reference_edge_cases() {
+        assert_eq!(toks("&notit;"), vec![text("\u{ac}it;")]);
+        assert_eq!(toks("&notin;"), vec![text("\u{2209}")]);
+        assert_eq!(toks("&ampx"), vec![text("&x")]);
+        assert_eq!(toks("&amp;"), vec![text("&")]);
+        assert_eq!(toks("&NotEqualTilde;"), vec![text("\u{2242}\u{338}")]);
+        assert_eq!(
+            toks("&CounterClockwiseContourIntegral;"),
+            vec![text("\u{2233}")]
+        );
+        assert_eq!(toks("&lang;&rang;"), vec![text("\u{27e8}\u{27e9}")]);
+        assert_eq!(toks("&fjlig;"), vec![text("fj")]);
+        assert_eq!(toks("&notit"), vec![text("\u{ac}it")]);
+        assert_eq!(toks("&Notit;&zzz;&;&a"), vec![text("&Notit;&zzz;&;&a")]);
+        assert_eq!(toks("&amp"), vec![text("&")]);
+        // Very long runs stay linear and are left alone.
+        let long = format!("&{}", "a".repeat(10_000));
+        assert_eq!(toks(&long), vec![text(&long)]);
+    }
+
+    #[test]
+    fn attribute_reference_exception_cases() {
+        assert_eq!(
+            toks("<a href=\"?a=1&copy=2\" b='&notit;' c=&copyx d=&copy e=\"&not\">"),
+            vec![start(
+                "a",
+                &[
+                    ("href", "?a=1&copy=2"),
+                    ("b", "&notit;"),
+                    ("c", "&copyx"),
+                    ("d", "\u{a9}"),
+                    ("e", "\u{ac}")
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn bogus_comments() {
+        assert_eq!(toks("<?x>"), vec![Token::Comment("?x".into())]);
+        assert_eq!(
+            toks("<![CDATA[x]]>"),
+            vec![Token::Comment("[CDATA[x]]".into())]
+        );
+        assert_eq!(toks("<!x"), vec![Token::Comment("x".into())]);
+        assert_eq!(toks("</ x>"), vec![Token::Comment(" x".into())]);
+        assert_eq!(toks("<!"), vec![Token::Comment(String::new())]);
     }
 }
