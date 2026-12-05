@@ -10,7 +10,8 @@ and `docs/ENGINE_TESTING.md` before you change anything.
 
 ## Your task this run
 
-1. Open `docs/agent/BACKLOG.md` and take the **first unchecked task** (`- [ ]`). Skip a task only if
+1. Open `docs/agent/BACKLOG.md` and take the **first unchecked task** (`- [ ]`) that is not marked
+   `(claimed: claude)` (a Claude session is working on those; never take or edit them). Skip a task only if
    the file `$AGENT_CONTEXT/recent-failures.md` shows that it failed at least twice in the last
    runs (a task that failed twice is normally escalated to Claude). In that case, either take the
    next task, or split the failed task into smaller tasks and do the first. If it failed once, try

@@ -37,6 +37,10 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(choose.task_key("- [ ]  " + TASK + "  "), choose.task_key(TASK))
         self.assertEqual(len(choose.task_key(TASK)), 16)
 
+    def test_claimed_tasks_are_skipped(self):
+        backlog = BACKLOG.replace("- [ ] `template`", "- [ ] (claimed: claude) `template`")
+        self.assertEqual(choose.first_open_task(backlog), "Fragment parsing.")
+
     def test_two_deepseek_failures_escalate(self):
         self.assertEqual(self.decide([pr("CLOSED"), pr("CLOSED")]), ("claude", TASK))
 

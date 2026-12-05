@@ -98,6 +98,8 @@ One-time setup (repository owner): Settings → Pages → Build and deployment �
 
 ## Steering
 
-Edit `docs/agent/BACKLOG.md`: reorder, add or remove tasks. The agent works from the top. Logs of
+Edit `docs/agent/BACKLOG.md`: reorder, add or remove tasks. The agent works from the top. A task
+marked `(claimed: claude)` is reserved for a Claude session; the agent (and the escalation logic)
+skips it. Remove the mark to hand the task back. Logs of
 every run (the full agent transcript, the check report and the patch) are in the run's `agent-out`
 artifact for 14 days.
