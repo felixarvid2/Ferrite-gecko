@@ -5,10 +5,10 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 507 passed,
-  0 failed, 0 ignored. Per crate: lode-css 192, lode-dom 7,
-  lode-fuzz 3, lode-html 43, lode-layout 126, lode-paint 71,
-  lode-text 10, lodestone 47, lode-shell 8.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 562 passed,
+  0 failed, 0 ignored. Per crate: lode-css 196, lode-dom 7,
+  lode-fuzz 17, lode-html 43, lode-layout 150, lode-paint 81,
+  lode-text 10, lodestone 50, lode-shell 8.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -187,8 +187,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: `absolute`, `fixed` and `sticky` compute to `static`
-  (**Planned**); no `z-index` or stacking contexts; a relatively positioned inline element offsets its
-  text, but a relatively positioned `inline-block` itself is not offset.
+  (**Planned**); no `z-index` or stacking contexts; only block-level boxes are offset (a relatively
+  positioned inline element or `inline-block` is not offset itself; it moves with a relatively
+  positioned block ancestor).
 - Tables: **Planned**
 - Replaced elements (images): **Planned**
 

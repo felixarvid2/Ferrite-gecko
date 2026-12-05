@@ -179,7 +179,8 @@ demo = "inline-block"
 
 [[category.feature]]
 name = "Inline elements' own background, border and padding"
-status = "planned"
+status = "supported"
+note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius` on inline fragments)"
 
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
@@ -190,7 +191,7 @@ demo = "lists"
 [[category.feature]]
 name = "`position: relative`"
 status = "supported"
-note = "A relatively positioned `inline-block` itself is not offset"
+note = "Block-level boxes only; relatively positioned inline elements and `inline-block`s are not offset themselves"
 demo = "effects"
 
 [[category.feature]]

@@ -125,13 +125,25 @@ def crate_from_binary(path):
     return re.sub(r"-[0-9a-f]{8,}$", "", base)
 
 
+def package_name(crate_dir):
+    """The `[package] name` from a crate's Cargo.toml, or the directory name if unreadable."""
+    try:
+        with open(os.path.join(crate_dir, "Cargo.toml"), "rb") as f:
+            name = tomllib.load(f).get("package", {}).get("name")
+        if isinstance(name, str) and name:
+            return name
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        pass
+    return os.path.basename(crate_dir)
+
+
 def test_index(repo):
-    """Map integration-test file stem -> crate directory name (cargo does not print the crate)."""
+    """Map integration-test file stem -> crate package name (cargo does not print the crate)."""
     idx = {}
     for pattern_dir in glob.glob(os.path.join(repo, "crates", "*")) + [os.path.join(repo, "shell")]:
+        name = package_name(pattern_dir)
         for f in glob.glob(os.path.join(pattern_dir, "tests", "*.rs")):
-            idx[os.path.splitext(os.path.basename(f))[0].replace("-", "_")] = os.path.basename(
-                pattern_dir)
+            idx[os.path.splitext(os.path.basename(f))[0].replace("-", "_")] = name
     return idx
 
 
@@ -225,7 +237,7 @@ def rust_lines(repo):
             out.append({"name": name, "lines": total})
     shell = os.path.join(repo, "shell")
     if os.path.isdir(shell):
-        out.append({"name": "shell", "lines": walk_rs(shell)})
+        out.append({"name": package_name(shell), "lines": walk_rs(shell)})
     return out
 
 
