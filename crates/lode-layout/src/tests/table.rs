@@ -533,7 +533,9 @@ fn generated_content_in_tables() {
     let (table, cells) = grid(&mut d, body, table_style(0.0), &[&["b"]]);
     let gen_style = |display: Display, text: &str| ComputedStyle {
         display,
-        content: Some(std::sync::Arc::from(text)),
+        content: Some(std::sync::Arc::from([lode_css::ContentItem::Text(
+            std::sync::Arc::from(text),
+        )])),
         ..ComputedStyle::default()
     };
     d.styles.set_pseudo(

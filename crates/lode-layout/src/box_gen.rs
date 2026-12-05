@@ -233,8 +233,7 @@ impl Builder<'_> {
         level: Level,
     ) -> BoxNode {
         let mut children = Vec::new();
-        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
-        self.collect(el, style, 1.0, depth, &mut children, &mut counter);
+        self.collect(el, style, 1.0, depth, &mut children);
         let (mut boxes, abs) = fix_children(level, children, style, self.doc);
         if level == Level::Table {
             order_table_children(&mut boxes);
