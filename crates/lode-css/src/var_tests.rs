@@ -26,7 +26,7 @@ fn skeleton() -> (Document, NodeId) {
 
 fn run(d: &Document, css: &str) -> (StyledDocument, Budget) {
     let s = parse_stylesheet(css, Origin::Author);
-    run_with_stats(d, &[&s])
+    run_with_stats(d, &[&s], crate::Viewport::default())
 }
 
 fn doc_budget(d: &Document) -> u64 {

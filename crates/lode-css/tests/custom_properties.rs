@@ -594,3 +594,74 @@ fn malformed_var_input_does_not_panic() {
     let parens = format!("p {{ --a: {}; color: var(--a) }}", "(".repeat(100_000));
     let _ = p_style(&parens);
 }
+
+// ---------- var() and math functions ----------
+
+#[test]
+fn var_inside_calc_min_max_clamp() {
+    let s = p_style(
+        ":root { --a: 10px; --two: calc(1px + 2px); --n: 3; --op: + } \
+         p { font-size: 10px; width: calc(var(--a) + 5px); height: calc(var(--two) * 2); \
+             margin-top: calc(var(--n) * 1em); margin-left: min(var(--a), 4px); \
+             margin-right: clamp(1px, var(--a), var(--undefined, 8px)); \
+             padding-top: calc(1px var(--op) 2px) }",
+    );
+    assert_eq!(s.width, px(15.0));
+    assert_eq!(s.height, px(6.0));
+    assert_eq!(s.margin.top, px(30.0));
+    assert_eq!(s.margin.left, px(4.0));
+    assert_eq!(s.margin.right, px(8.0));
+    // Substitution is token-level, so even an operator can come from a variable.
+    assert_eq!(s.padding.top, LengthPercentage::Px(3.0));
+}
+
+#[test]
+fn var_with_viewport_units() {
+    let (mut d, _, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let s = parse_stylesheet(
+        ":root { --v: 10vw; --h: calc(var(--v) + 10vh) } p { width: var(--v); height: var(--h) }",
+        Origin::Author,
+    );
+    let st = compute_styles_with_viewport(
+        &d,
+        &[&s],
+        Viewport {
+            width: 1000.0,
+            height: 500.0,
+        },
+    );
+    assert_eq!(st.get(p).unwrap().width, px(100.0));
+    assert_eq!(st.get(p).unwrap().height, px(150.0));
+}
+
+#[test]
+fn invalid_calc_after_substitution_is_invalid_at_computed_value_time() {
+    let s = p_style(":root { --c: red } p { width: 3px; width: calc(var(--c) + 1px) }");
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn doubling_calc_expressions_through_variables_are_bounded() {
+    // Each level doubles the expression: the calc operand/depth caps reject it long before
+    // the token cap, and the token cap stops the custom properties themselves.
+    let start = Instant::now();
+    let mut css = String::from(":root { --c0: calc(1px + 1px);");
+    for i in 1..30 {
+        css.push_str(&format!("--c{i}: calc(var(--c{0}) + var(--c{0}));", i - 1));
+    }
+    css.push_str(
+        "} p { width: var(--c2); height: var(--c12); margin-top: var(--c29, 9px); \
+         margin-left: calc(var(--c29, 1px) * 2) }",
+    );
+    let s = p_style(&css);
+    assert_eq!(s.width, px(8.0));
+    assert_eq!(s.height, LengthPercentageAuto::Auto, "over the calc limits");
+    assert_eq!(
+        s.margin.top,
+        px(9.0),
+        "over the token cap: guaranteed-invalid"
+    );
+    assert_eq!(s.margin.left, px(2.0));
+    assert_fast(start, Duration::from_secs(10));
+}

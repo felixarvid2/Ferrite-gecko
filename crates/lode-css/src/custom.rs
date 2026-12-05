@@ -60,8 +60,11 @@
 //!
 //! - `@property` registration (the at-rule is skipped like other unsupported at-rules), so
 //!   every custom property is unregistered: untyped, inherited, guaranteed-invalid initially.
-//! - `env()`, `attr()` and other substitution functions, `calc()` (a substituted value still
-//!   has to match the property's grammar without math functions).
+//! - `env()`, `attr()` and other substitution functions.
+//!
+//! `var()` works anywhere in a value, including inside `calc()`, `min()`, `max()` and
+//! `clamp()`: substitution happens on tokens first, then the property parser (with its math
+//! function parser and that parser's own depth and operand caps) reads the result.
 //! - Reading custom property values from outside the crate (there is no script or
 //!   `getComputedStyle`); they only feed `var()`.
 
@@ -713,7 +716,7 @@ pub(crate) fn resolve_pending(
         .get(pos)
         .and_then(|(_, parsed)| parsed.as_ref())
         .and_then(|longhands| longhands.iter().find(|(p, _)| *p == prop))
-        .map_or(DeclValue::Unset, |&(_, v)| v)
+        .map_or(DeclValue::Unset, |(_, v)| v.clone())
 }
 
 fn substitute_and_parse(

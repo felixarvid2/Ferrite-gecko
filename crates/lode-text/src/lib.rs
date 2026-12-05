@@ -42,6 +42,29 @@ pub struct FontMetrics {
     pub line_gap: f32,
 }
 
+/// Where and how thick text decoration lines are for a font at a size, in px. Offsets are
+/// distances of the line's TOP edge below the baseline (y-down; negative means above it).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DecorationMetrics {
+    pub underline_offset: f32,
+    pub underline_thickness: f32,
+    pub strikeout_offset: f32,
+    pub strikeout_thickness: f32,
+}
+
+impl DecorationMetrics {
+    /// Em-based values used when a font has no (usable) `post` / `OS/2` data.
+    pub fn fallback(size_px: f32) -> DecorationMetrics {
+        let size = sanitize_size(size_px);
+        DecorationMetrics {
+            underline_offset: 0.1 * size,
+            underline_thickness: 0.05 * size,
+            strikeout_offset: -0.3 * size,
+            strikeout_thickness: 0.05 * size,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ShapedGlyph {
     pub glyph_id: u16,
@@ -193,6 +216,41 @@ impl FontContext {
         }
     }
 
+    /// Underline and strikeout position and thickness from the font's `post` and `OS/2`
+    /// tables, scaled to `size_px`. Missing, zero or implausible values (thickness outside
+    /// `0..=0.5 em`, positions outside `+-2 em`) fall back to em-based defaults per line.
+    pub fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics {
+        let size = sanitize_size(size_px);
+        let fallback = DecorationMetrics::fallback(size);
+        let Some(face) = self.face(font) else {
+            return fallback;
+        };
+        let style = face.font.style_metrics();
+        let style = style.scaled_f32(size);
+        let sane = |pos: f32, thick: f32| {
+            pos.is_finite()
+                && thick.is_finite()
+                && thick > 0.0
+                && thick <= 0.5 * size
+                && pos.abs() <= 2.0 * size
+        };
+        let (underline_offset, underline_thickness) = match style.underline() {
+            // Font positions are y-up; ours are y-down.
+            Some(d) if sane(d.position, d.thickness) => (-d.position, d.thickness),
+            _ => (fallback.underline_offset, fallback.underline_thickness),
+        };
+        let (strikeout_offset, strikeout_thickness) = match style.strike_through() {
+            Some(d) if sane(d.position, d.thickness) => (-d.position, d.thickness),
+            _ => (fallback.strikeout_offset, fallback.strikeout_thickness),
+        };
+        DecorationMetrics {
+            underline_offset,
+            underline_thickness,
+            strikeout_offset,
+            strikeout_thickness,
+        }
+    }
+
     /// Shapes `text` (one line, no line breaking) at `size_px`. Left-to-right only.
     pub fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         let empty = ShapedRun {
@@ -327,6 +385,44 @@ mod tests {
             weight,
             italic,
         }
+    }
+
+    #[test]
+    fn decoration_metrics_are_sane_for_every_bundled_face() {
+        let ctx = FontContext::with_bundled_fonts();
+        for id in 0..4 {
+            let m = ctx.decoration_metrics(FontId(id), 100.0);
+            // Underline below the baseline, strikeout above it, both thin.
+            assert!(
+                m.underline_offset > 0.0 && m.underline_offset < 30.0,
+                "{m:?}"
+            );
+            assert!(
+                m.strikeout_offset < 0.0 && m.strikeout_offset > -60.0,
+                "{m:?}"
+            );
+            for t in [m.underline_thickness, m.strikeout_thickness] {
+                assert!(t > 0.5 && t < 15.0, "{m:?}");
+            }
+            // Scales linearly.
+            let half = ctx.decoration_metrics(FontId(id), 50.0);
+            assert!((half.underline_thickness * 2.0 - m.underline_thickness).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn decoration_metrics_degenerate_inputs() {
+        let ctx = FontContext::with_bundled_fonts();
+        for size in [0.0, -5.0, f32::NAN, f32::INFINITY] {
+            let m = ctx.decoration_metrics(FontId(0), size);
+            assert!(m.underline_offset.is_finite() && m.underline_thickness.is_finite());
+            assert!(m.strikeout_offset.is_finite() && m.strikeout_thickness.is_finite());
+        }
+        let f = DecorationMetrics::fallback(20.0);
+        assert_eq!((f.underline_offset, f.strikeout_offset), (2.0, -6.0));
+        // Unknown font id falls back to face 0.
+        let m = ctx.decoration_metrics(FontId(99), 16.0);
+        assert_eq!(m, ctx.decoration_metrics(FontId(0), 16.0));
     }
 
     #[test]
