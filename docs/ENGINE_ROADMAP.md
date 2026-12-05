@@ -430,10 +430,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   stop pattern (first to last stop) repeats outward (conic: around); a period shorter than 0.01 px
   (1e-4 turn), such as equal first and last stops, paints the average colour. Colours interpolate in
   sRGB for all kinds. Not supported (invalid): `url()` and `calc()` in stop positions, `in <colorspace>`
-  interpolation. `background-origin`, `-clip`, `-size`,
-  `-repeat`, `-position`, `-attachment` and the `background-blend-mode` are not properties; in the
-  `background` shorthand those components and `url()` still parse
-  and are ignored (the layer paints no image). Painted for block-level boxes and `inline-block`s,
+  interpolation. `background-size` (`auto | cover | contain |
+  <length-percentage>{1,2}`; a gradient has no intrinsic size, so `auto`, `cover` and `contain` are
+  the positioning area), `background-position` (the one to four value syntax, plus `-x` / `-y`),
+  `background-repeat` (`repeat-x | repeat-y` and the two-value form of `repeat | no-repeat | space |
+  round`), `background-origin` and `background-clip` (`border-box | padding-box | content-box`;
+  the clip also clips `background-color`, with the matching inner `border-radius` radii) are
+  per layer, and the `background` shorthand takes `<position> / <size>` and one or two box keywords
+  (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
+  lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
+  and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
+  ignored); `url()` in the shorthand parses and the layer paints no image. A size that would need more
+  than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.

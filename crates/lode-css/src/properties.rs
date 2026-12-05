@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
+use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
-use crate::gradient::{
-    SpecGradient, is_gradient_function, parse_background_image, parse_gradient_call,
-};
+use crate::gradient::{SpecAxis, SpecGradient, parse_background_image};
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
@@ -15,10 +14,10 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS,
-    Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderStyle, BoxSizing, Display,
+    FlexDirection, FlexWrap, FontStyle, GenericFamily, JustifyContent, ListStylePosition,
+    ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine,
+    TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -119,9 +118,15 @@ pub(crate) enum Prop {
     TransformOrigin,
     TextOverflow,
     TextShadow,
+    BackgroundSize,
+    BackgroundRepeat,
+    BackgroundOrigin,
+    BackgroundClip,
+    BackgroundPositionX,
+    BackgroundPositionY,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextShadow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BackgroundPositionY as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -279,8 +284,17 @@ pub(crate) enum Value {
     AlignItems(AlignItems),
     /// `align-self`: `None` is `auto`.
     AlignSelf(Option<AlignItems>),
-    /// `background-image` layers, top-most first.
-    BackgroundImage(Vec<SpecGradient>),
+    /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
+    /// that is not supported in the shorthand's `url()`, which paints nothing).
+    BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `background-size` layers.
+    BgSize(Vec<SpecBgSize>),
+    /// `background-repeat` layers.
+    BgRepeat(Vec<BackgroundRepeat>),
+    /// `background-origin` / `background-clip` layers.
+    BgBox(Vec<BackgroundBox>),
+    /// One axis of `background-position`, per layer.
+    BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
     /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
@@ -371,7 +385,23 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "content" => vec![Prop::Content],
         "text-overflow" => vec![Prop::TextOverflow],
         "background-image" => vec![Prop::BackgroundImage],
-        "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
+        "background-size" => vec![Prop::BackgroundSize],
+        "background-repeat" => vec![Prop::BackgroundRepeat],
+        "background-origin" => vec![Prop::BackgroundOrigin],
+        "background-clip" => vec![Prop::BackgroundClip],
+        "background-position-x" => vec![Prop::BackgroundPositionX],
+        "background-position-y" => vec![Prop::BackgroundPositionY],
+        "background-position" => vec![Prop::BackgroundPositionX, Prop::BackgroundPositionY],
+        "background" => vec![
+            Prop::BackgroundColor,
+            Prop::BackgroundImage,
+            Prop::BackgroundSize,
+            Prop::BackgroundRepeat,
+            Prop::BackgroundOrigin,
+            Prop::BackgroundClip,
+            Prop::BackgroundPositionX,
+            Prop::BackgroundPositionY,
+        ],
         "margin" => all(Prop::margin),
         "margin-top" => vec![Prop::MarginTop],
         "margin-right" => vec![Prop::MarginRight],
@@ -755,109 +785,6 @@ fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
         s.unwrap_or(BorderStyle::None),
         c.unwrap_or(ColorValue::CurrentColor),
     ))
-}
-
-const BG_KEYWORDS: &[&str] = &[
-    "repeat",
-    "repeat-x",
-    "repeat-y",
-    "no-repeat",
-    "space",
-    "round",
-    "scroll",
-    "fixed",
-    "local",
-    "border-box",
-    "padding-box",
-    "content-box",
-    "left",
-    "right",
-    "top",
-    "bottom",
-    "center",
-    "auto",
-    "cover",
-    "contain",
-];
-
-/// `background`: the colour and the gradient layers (top-most first) are honoured.
-/// Other components (`url()`, position, size, repeat, attachment, origin and clip) must parse
-/// but are ignored; a layer with such an image paints no image. Each layer has at most one image.
-fn parse_background(toks: &[Token]) -> Option<(ColorValue, Vec<SpecGradient>)> {
-    let mut color = None;
-    let mut layers = 1;
-    let mut i = 0;
-    let mut layer_has_tokens = false;
-    let mut images: Vec<SpecGradient> = Vec::new();
-    // Whether the current layer has its image: `Some(true)` for a gradient we keep.
-    let mut layer_image: Option<bool> = None;
-    while i < toks.len() {
-        let t = &toks[i];
-        match t {
-            Token::Comma => {
-                if !layer_has_tokens {
-                    return None;
-                }
-                layers += 1;
-                if layers > MAX_BACKGROUND_LAYERS {
-                    return None;
-                }
-                layer_has_tokens = false;
-                layer_image = None;
-                i += 1;
-                continue;
-            }
-            Token::Function(name) if is_gradient_function(name) => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                let (g, end) = parse_gradient_call(toks, i)?;
-                images.push(g);
-                layer_image = Some(true);
-                i = end;
-            }
-            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                layer_image = Some(false);
-                i = crate::parser::skip_block(toks, i).0;
-            }
-            Token::Url(_) => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                layer_image = Some(false);
-                i += 1;
-            }
-            Token::Ident(k) if k.eq_ignore_ascii_case("none") => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                layer_image = Some(false);
-                i += 1;
-            }
-            Token::Ident(k) if BG_KEYWORDS.contains(&k.to_ascii_lowercase().as_str()) => i += 1,
-            Token::Percentage(_) | Token::Delim('/') => i += 1,
-            Token::Number { value, .. } if *value == 0.0 => i += 1,
-            Token::Dimension { .. } if parse_length(t).is_some() => i += 1,
-            _ => {
-                let (c, n) = parse_color(&toks[i..])?;
-                color = Some((c, layers));
-                i += n;
-            }
-        }
-        layer_has_tokens = true;
-    }
-    if !layer_has_tokens {
-        return None;
-    }
-    match color {
-        // A colour is only allowed in the final layer.
-        Some((c, l)) if l == layers => Some((c, images)),
-        Some(_) => None,
-        None => Some((ColorValue::Color(crate::Color::TRANSPARENT), images)),
-    }
 }
 
 fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
@@ -1521,10 +1448,88 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::BackgroundImage,
             Value::BackgroundImage(parse_background_image(toks)?),
         ),
+        "background-size" => spec(
+            out,
+            Prop::BackgroundSize,
+            Value::BgSize(background::parse_size(toks)?),
+        ),
+        "background-repeat" => spec(
+            out,
+            Prop::BackgroundRepeat,
+            Value::BgRepeat(background::parse_repeat(toks)?),
+        ),
+        "background-origin" => spec(
+            out,
+            Prop::BackgroundOrigin,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "background-clip" => spec(
+            out,
+            Prop::BackgroundClip,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "background-position-x" => spec(
+            out,
+            Prop::BackgroundPositionX,
+            Value::BgPosAxis(background::parse_position_axis(toks, true)?),
+        ),
+        "background-position-y" => spec(
+            out,
+            Prop::BackgroundPositionY,
+            Value::BgPosAxis(background::parse_position_axis(toks, false)?),
+        ),
+        "background-position" => {
+            let v = background::parse_position_list(toks)?;
+            spec(
+                out,
+                Prop::BackgroundPositionX,
+                Value::BgPosAxis(v.iter().map(|p| p.x).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionY,
+                Value::BgPosAxis(v.iter().map(|p| p.y).collect()),
+            );
+        }
         "background" => {
-            let (color, images) = parse_background(toks)?;
-            spec(out, Prop::BackgroundColor, Value::Color(color));
-            spec(out, Prop::BackgroundImage, Value::BackgroundImage(images));
+            let b = background::parse_shorthand(toks)?;
+            let l = &b.layers;
+            spec(out, Prop::BackgroundColor, Value::Color(b.color));
+            spec(
+                out,
+                Prop::BackgroundImage,
+                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundSize,
+                Value::BgSize(l.iter().map(|x| x.size).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundRepeat,
+                Value::BgRepeat(l.iter().map(|x| x.repeat).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundOrigin,
+                Value::BgBox(l.iter().map(|x| x.origin).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundClip,
+                Value::BgBox(l.iter().map(|x| x.clip).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionX,
+                Value::BgPosAxis(l.iter().map(|x| x.position.x).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionY,
+                Value::BgPosAxis(l.iter().map(|x| x.position.y).collect()),
+            );
         }
         "margin" => {
             let v = box_values(toks, |t| parse_lpa(t, true))?;
