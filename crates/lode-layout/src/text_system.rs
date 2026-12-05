@@ -44,12 +44,24 @@ pub(crate) fn font_size(style: &ComputedStyle) -> f32 {
     non_negative(style.font_size)
 }
 
-/// `v` if it is finite and positive, else 0.
+/// Largest magnitude any layout coordinate or length may take (px). Keeps sums
+/// of many such values far from `f32::MAX`, so they never overflow to infinity.
+pub(crate) const MAX_COORD: f32 = 1e9;
+
+/// `v` if it is finite and positive, clamped to `MAX_COORD`, else 0.
 pub(crate) fn non_negative(v: f32) -> f32 {
-    if v.is_finite() && v > 0.0 { v } else { 0.0 }
+    if v.is_finite() && v > 0.0 {
+        v.min(MAX_COORD)
+    } else {
+        0.0
+    }
 }
 
-/// `v` if it is finite, else 0 (negative values allowed, e.g. margins).
+/// `v` clamped to ±`MAX_COORD`, or 0 if not finite (negative values allowed, e.g. margins).
 pub(crate) fn finite(v: f32) -> f32 {
-    if v.is_finite() { v } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(-MAX_COORD, MAX_COORD)
+    } else {
+        0.0
+    }
 }

@@ -82,17 +82,17 @@ fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont 
     let font = text.select(&font_query(style));
     let m = text.metrics(font, size);
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
-    let content = ascent + descent;
+    let content = finite(ascent + descent);
     let line_height = match style.line_height {
-        LineHeight::Normal => content + finite(m.line_gap),
+        LineHeight::Normal => finite(content + finite(m.line_gap)),
         LineHeight::Px(v) => non_negative(v),
     };
-    let half_leading = (line_height - content) / 2.0;
+    let half_leading = finite((line_height - content) / 2.0);
     ItemFont {
         font,
         size,
-        above: ascent + half_leading,
-        below: descent + half_leading,
+        above: finite(ascent + half_leading),
+        below: finite(descent + half_leading),
     }
 }
 
@@ -199,7 +199,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
             if part.is_empty() {
                 continue;
             }
-            for run in &p.runs {
+            // Runs are sorted and disjoint: start at the first one reaching `part`.
+            let first = p.runs.partition_point(|r| r.range.end <= part.start);
+            for run in p.runs[first..]
+                .iter()
+                .take_while(|r| r.range.start < part.end)
+            {
                 let lo = part.start.max(run.range.start);
                 let hi = part.end.min(run.range.end);
                 if lo >= hi {
@@ -245,16 +250,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 _ => runs.push((piece.item, piece_text, piece.glyphs, piece.width)),
             }
         }
-        let content_width: f32 = runs.iter().map(|r| r.3).sum();
-        let slack = (self.width - content_width).max(0.0);
+        let content_width = finite(runs.iter().map(|r| r.3).sum());
+        let slack = non_negative(self.width - content_width);
         let shift = match self.align {
             TextAlign::Left => 0.0,
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
         };
-        let height = above + below;
-        let baseline = self.y + above;
-        let mut pen = self.x + shift;
+        let (above, below) = (finite(above), finite(below));
+        let height = finite(above + below);
+        let baseline = finite(self.y + above);
+        let mut pen = finite(self.x + shift);
         let mut fragments = Vec::with_capacity(runs.len());
         for (item, text, glyphs, width) in runs {
             let Some(InlineItem::Text { node, style }) = self.items.get(item) else {
@@ -274,7 +280,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 glyphs,
                 width,
             });
-            pen += width;
+            pen = finite(pen + width);
         }
         self.lines.push(LineBox {
             rect: Rect {
@@ -286,7 +292,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             baseline,
             fragments,
         });
-        self.y += height;
+        self.y = finite(self.y + height);
     }
 }
 

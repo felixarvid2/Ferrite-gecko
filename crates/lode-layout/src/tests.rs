@@ -1082,6 +1082,174 @@ fn canvas_background_propagates() {
 }
 
 #[test]
+fn propagated_root_background_is_not_painted_twice() {
+    let blue = Color::rgb(0, 0, 255);
+    let green = Color::rgb(0, 255, 0);
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    d.styles.set(
+        html,
+        ComputedStyle {
+            background_color: blue,
+            ..block()
+        },
+    );
+    d.styles.set(
+        body,
+        ComputedStyle {
+            background_color: green,
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(t.canvas_background, blue);
+    assert_eq!(get(&t, html).style.background_color, Color::TRANSPARENT);
+    assert_eq!(
+        get(&t, body).style.background_color,
+        green,
+        "body paints its own"
+    );
+}
+
+#[test]
+fn propagated_body_background_is_not_painted_twice() {
+    let green = Color::rgb(0, 255, 0);
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    d.styles.set(
+        body,
+        ComputedStyle {
+            background_color: green,
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(t.canvas_background, green);
+    assert_eq!(get(&t, body).style.background_color, Color::TRANSPARENT);
+    assert_eq!(get(&t, html).style.background_color, Color::TRANSPARENT);
+}
+
+#[test]
+fn hidden_root_propagates_nothing() {
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    d.styles.set(
+        html,
+        ComputedStyle {
+            display: Display::None,
+            ..block()
+        },
+    );
+    d.styles.set(
+        body,
+        ComputedStyle {
+            background_color: Color::rgb(0, 255, 0),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert!(t.root.is_none());
+    assert_eq!(t.canvas_background, Color::WHITE);
+}
+
+#[test]
+fn many_inline_elements_lay_out_in_linear_time() {
+    const N: usize = 20_000;
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", block());
+    for _ in 0..N {
+        let s = d.el(p, "span", inline());
+        d.text(s, "x ");
+    }
+    let t = d.layout();
+    let pb = get(&t, p);
+    let chars: usize = pb
+        .lines
+        .iter()
+        .flat_map(|l| &l.fragments)
+        .map(|f| f.text.matches('x').count())
+        .sum();
+    assert_eq!(chars, N, "every word is placed exactly once");
+    // 16px font: 8px per char, 800px wide: 100 chars ("x " is 2 chars) -> 50 words/line.
+    assert_eq!(pb.lines.len(), N / 50);
+}
+
+fn assert_finite_box(b: &LayoutBox) {
+    let d = &b.dimensions;
+    for r in [d.content, d.padding_box(), d.border_box(), d.margin_box()] {
+        for v in [r.x, r.y, r.width, r.height] {
+            assert!(v.is_finite(), "rect {r:?}");
+        }
+    }
+    for e in [d.padding, d.border, d.margin] {
+        for v in [e.top, e.right, e.bottom, e.left] {
+            assert!(v.is_finite(), "edge {e:?}");
+        }
+    }
+    for l in &b.lines {
+        for v in [l.rect.x, l.rect.y, l.rect.width, l.rect.height, l.baseline] {
+            assert!(v.is_finite(), "line {l:?}");
+        }
+        for f in &l.fragments {
+            for v in [f.origin.x, f.origin.y, f.width, f.font_size] {
+                assert!(v.is_finite(), "fragment {f:?}");
+            }
+        }
+    }
+    for c in &b.children {
+        assert_finite_box(c);
+    }
+}
+
+#[test]
+fn huge_geometry_stays_finite() {
+    const HUGE: f32 = 3e38;
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    let style = |extra: fn(&mut ComputedStyle)| {
+        let mut s = ComputedStyle {
+            margin: Edges::all(LPA::Px(HUGE)),
+            padding: Edges::all(LP::Px(HUGE)),
+            width: LPA::Px(HUGE),
+            height: LPA::Px(HUGE),
+            line_height: LineHeight::Px(HUGE),
+            ..block()
+        };
+        extra(&mut s);
+        s
+    };
+    d.styles.set(html, style(|_| {}));
+    d.styles.set(body, style(|_| {}));
+    let a = d.el(body, "div", style(|_| {}));
+    d.text(a, "some words that wrap around");
+    let b = d.el(body, "div", style(|s| s.width = LPA::Auto));
+    d.text(b, "more text here");
+    let c = d.el(
+        body,
+        "div",
+        style(|s| {
+            s.margin = Edges::all(LPA::Px(-HUGE));
+            s.font_size = HUGE;
+        }),
+    );
+    d.text(c, "huge font");
+    d.el(body, "div", style(|s| s.height = LPA::Auto));
+    for vp in [
+        VIEWPORT,
+        Size {
+            width: HUGE,
+            height: HUGE,
+        },
+    ] {
+        let t = d.layout_at(vp);
+        assert_finite_box(t.root.as_ref().unwrap());
+        assert!(t.document_height.is_finite());
+        assert!(t.viewport.width.is_finite() && t.viewport.height.is_finite());
+    }
+}
+
+#[test]
 fn very_deep_nesting_does_not_overflow() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();

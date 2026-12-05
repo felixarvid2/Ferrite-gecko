@@ -146,7 +146,7 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
         None => {
             let l = ml.unwrap_or(0.0);
             let r = mr.unwrap_or(0.0);
-            let w = cbw - edges - l - r;
+            let w = finite(cbw - edges - l - r);
             ml = Some(l);
             if w < 0.0 {
                 // Width cannot be negative; the right margin absorbs the overflow.
@@ -161,7 +161,7 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
     let ml = ml.unwrap_or(0.0);
     let mr = mr.unwrap_or(0.0);
     Horizontal {
-        content_x: cb.x + ml + bl + pl,
+        content_x: finite(cb.x + ml + bl + pl),
         width,
         padding: (pl, pr),
         border: (bl, br),
@@ -204,7 +204,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut children = Vec::new();
         let mut lines = Vec::new();
         // Where the content box starts, once known.
-        let mut content_y = separated_top.then(|| y + top_set.resolve() + bt + pt);
+        let mut content_y = separated_top.then(|| finite(y + top_set.resolve() + bt + pt));
         // Bottom of the in-flow content (border-box bottom of the last resolved child or last line).
         let mut cursor = content_y.unwrap_or(y);
         // Margins pending after the last in-flow content.
@@ -224,7 +224,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         if content_y.is_none() {
                             content_y = Some(border_box.y);
                         }
-                        cursor = border_box.y + border_box.height;
+                        cursor = finite(border_box.y + border_box.height);
                         has_content = true;
                     }
                     pending = r.margin_out;
@@ -232,7 +232,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
             BoxContent::Inline(items) => {
-                let start = content_y.unwrap_or_else(|| y + top_set.resolve());
+                let start = content_y.unwrap_or_else(|| finite(y + top_set.resolve()));
                 lines = layout_inline(
                     items,
                     style,
@@ -244,7 +244,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 );
                 if let Some(last) = lines.last() {
                     content_y = Some(start);
-                    cursor = last.rect.y + last.rect.height;
+                    cursor = finite(last.rect.y + last.rect.height);
                     pending = CollapsedMargin::default();
                     has_content = true;
                 }
@@ -255,7 +255,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !has_content && !separated_top && !separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
             // children) all adjoin.
-            let border_y = y + top_set.resolve();
+            let border_y = finite(y + top_set.resolve());
             let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
             let layout = LayoutBox {
                 kind: b.kind,
@@ -277,7 +277,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             None => {
                 // Not collapsing through but nothing resolved the top margins yet:
                 // they (including empty children's) resolve above this box.
-                let cy = y + pending.resolve();
+                let cy = finite(y + pending.resolve());
                 cursor = cy;
                 pending = CollapsedMargin::default();
                 cy
@@ -294,12 +294,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 )
             }
             None => (
-                cursor + pending.resolve() - content_y,
+                finite(cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(mb),
             ),
         };
-        let height = height.max(0.0);
-        let border_y = content_y - bt - pt;
+        let height = non_negative(height);
+        let border_y = finite(content_y - bt - pt);
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
         BlockResult {
             layout: LayoutBox {

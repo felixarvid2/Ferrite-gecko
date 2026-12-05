@@ -154,7 +154,11 @@ pub struct LayoutTree {
     /// Height of the laid-out content (at least the viewport height).
     pub document_height: f32,
     /// Canvas background, propagated from the root element or `<body>` per CSS
-    /// (white when neither sets one).
+    /// Backgrounds 3 §2.11.2 (white when neither sets one, or when the root
+    /// generates no box). The box whose background was propagated (the root box,
+    /// or the `<body>` box when the root is a transparent `html`) has its
+    /// `style.background_color` set to transparent in this tree, so painting
+    /// the canvas and then the boxes never paints that colour twice.
     pub canvas_background: Color,
 }
 
@@ -179,7 +183,7 @@ pub(crate) fn layout_with<T: TextSystem>(
         width: non_negative(viewport.width),
         height: non_negative(viewport.height),
     };
-    let root = box_gen::build_root(doc, styles).map(|root_box| {
+    let mut root = box_gen::build_root(doc, styles).map(|root_box| {
         let cb = ContainingBlock {
             x: 0.0,
             width: viewport.width,
@@ -190,6 +194,10 @@ pub(crate) fn layout_with<T: TextSystem>(
             .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), true)
             .layout
     });
+    let canvas_background = match root.as_mut() {
+        Some(r) => propagate_background(doc, styles, r),
+        None => Color::WHITE,
+    };
     let content_bottom = root.as_ref().map_or(0.0, |r| {
         let m = r.dimensions.margin_box();
         m.y + m.height
@@ -199,29 +207,39 @@ pub(crate) fn layout_with<T: TextSystem>(
         root,
         viewport,
         document_height,
-        canvas_background: canvas_background(doc, styles),
+        canvas_background,
     }
 }
 
-/// CSS Backgrounds 3 §2.11.2: the root's background, else (for an HTML root)
-/// the `<body>`'s, else white.
-fn canvas_background(doc: &lode_dom::Document, styles: &lode_css::StyledDocument) -> Color {
-    let Some(root) = doc.document_element() else {
-        return Color::WHITE;
-    };
-    let visible = |n: NodeId| {
+/// CSS Backgrounds 3 §2.11.2: picks the canvas background (the root's, else for
+/// an HTML root the `<body>`'s, else white) and makes the box that supplied it
+/// transparent so it is not painted a second time.
+fn propagate_background(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    root_box: &mut LayoutBox,
+) -> Color {
+    let colour = |n: NodeId| {
         styles
             .get(n)
             .filter(|s| s.display != lode_css::Display::None)
             .map(|s| s.background_color)
             .filter(|c| !c.is_transparent())
     };
-    if let Some(c) = visible(root) {
+    let Some(root) = doc.document_element() else {
+        return Color::WHITE;
+    };
+    if let Some(c) = colour(root) {
+        root_box.style.background_color = Color::TRANSPARENT;
         return c;
     }
     if doc.is_element(root, "html")
-        && let Some(c) = doc.body().and_then(visible)
+        && let Some(body) = doc.body()
+        && let Some(c) = colour(body)
     {
+        if let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body)) {
+            b.style.background_color = Color::TRANSPARENT;
+        }
         return c;
     }
     Color::WHITE
