@@ -348,7 +348,7 @@ pub enum FontStyle {
     Normal,
     /// `italic`, and `oblique` without an angle (which means 14deg).
     Italic,
-    /// `oblique <angle>`: the angle in degrees, clamped to -90..=90 by the parser.
+    /// `oblique <angle>`: the angle in degrees, within -90..=90 (the parser rejects others).
     Oblique(f32),
 }
 

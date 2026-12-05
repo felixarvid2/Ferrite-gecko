@@ -171,11 +171,14 @@ fn oblique_angles() {
         lean_of("font-style:oblique 0.25turn"),
         lean_of("font-style:oblique 30deg")
     );
-    // Synthesis is limited to 30deg, so 45deg and the clamped 90deg look like 30deg.
+    // Synthesis is limited to 30deg, so 45deg and 90deg look like 30deg.
     assert_eq!(lean_of("font-style:oblique 45deg"), l30);
-    assert_eq!(lean_of("font-style:oblique 500deg"), l30);
+    assert_eq!(lean_of("font-style:oblique 90deg"), l30);
     // An invalid angle (unitless, missing, junk) invalidates the declaration: upright.
     for bad in [
+        "font-style:oblique 500deg",
+        "font-style:oblique -91deg",
+        "font:oblique 91deg 60px/80px sans-serif",
         "font-style:oblique 10",
         "font-style:oblique foo",
         "font-style:oblique 10deg 20deg",

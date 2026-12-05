@@ -366,7 +366,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
   layout, paint and hit testing.
   Done: `FontStyle` gained `Oblique(angle)`; `font-style: oblique <angle>` (and `font: oblique <angle> ...`)
-  parse the angle (deg/grad/rad/turn, clamped to +-90deg; unitless or extra values invalid), bare `oblique`
+  parse the angle (deg/grad/rad/turn, angles outside +-90deg, unitless or extra values are invalid), bare `oblique`
   and `italic` mean 14deg. `FontStyle::skew()` gives tan of the angle clamped to +-30deg (synthesis limit,
   like browsers' smaller range). `TextFragment` and `DisplayItem::Text` carry `skew`; layout is untouched
   (advances, widths, boxes, ellipsis, `::before`/`::after`, inline boxes all identical to upright text).

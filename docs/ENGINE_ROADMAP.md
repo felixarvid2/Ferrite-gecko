@@ -217,7 +217,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   is lost across break points.
 - `font-style: italic | oblique [<angle>]`: **Implemented** as a synthetic oblique: the glyph outlines
   are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
-  for `oblique <angle>` clamped to +-90deg by the parser and to +-30deg for synthesis); advances,
+  for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
   face (no italic glyph shapes).
 - No synthesized bold for the serif and mono families, no bidi (LTR only), and no fallback across

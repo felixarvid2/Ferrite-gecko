@@ -3794,15 +3794,17 @@ fn font_style_oblique_angle_and_skew() {
         style("font-style: oblique 0.25turn"),
         FontStyle::Oblique(90.0)
     );
-    // The specified angle is clamped to -90..=90.
     assert_eq!(
-        style("font-style: oblique 200deg"),
-        FontStyle::Oblique(90.0)
-    );
-    assert_eq!(
-        style("font-style: oblique -1turn"),
+        style("font-style: oblique -90deg"),
         FontStyle::Oblique(-90.0)
     );
+    // Angles outside -90..=90 are invalid, also in the shorthand.
+    for bad in ["oblique 200deg", "oblique -1turn", "oblique 90.5deg"] {
+        assert_eq!(style(&format!("font-style: {bad}")), FontStyle::Normal);
+        let s = font_of(&format!("font: italic 20px serif; font: {bad} 12px serif"));
+        assert_eq!(s.font_style, FontStyle::Italic, "{bad}");
+        assert_eq!(s.font_size, 20.0, "{bad}");
+    }
     // Invalid forms leave the initial value.
     for bad in [
         "font-style: oblique 10",

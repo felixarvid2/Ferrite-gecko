@@ -950,11 +950,11 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
     }
 }
 
-/// The angle of `oblique <angle>` in degrees, clamped to -90..=90. It must carry a unit (a
-/// unitless `0` is not accepted).
+/// The angle of `oblique <angle>` in degrees. It must carry a unit (a unitless `0` is not
+/// accepted) and lie within -90..=90 (CSS Fonts 4 §2.3); anything else is invalid.
 fn oblique_angle(tok: &Token) -> Option<f32> {
     match tok {
-        Token::Dimension { .. } => crate::gradient::parse_angle(tok).map(|a| a.clamp(-90.0, 90.0)),
+        Token::Dimension { .. } => crate::gradient::parse_angle(tok).filter(|a| (-90.0..=90.0).contains(a)),
         _ => None,
     }
 }
