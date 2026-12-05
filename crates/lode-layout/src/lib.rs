@@ -10,7 +10,8 @@
 //! simplifications.
 //!
 //! Conventions: all coordinates are absolute document px (y down);
-//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%).
+//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%);
+//! `Calc` resolves against the same basis as a percentage would.
 //! The root's containing block is the viewport (initial containing block).
 //!
 //! Not supported in milestone 1: floats, positioning, `inline-block`, tables,

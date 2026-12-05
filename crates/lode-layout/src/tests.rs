@@ -1496,3 +1496,127 @@ mod real_fonts {
         }
     }
 }
+
+// ---- calc() ----
+
+fn calc_lp(px: f32, percent: f32) -> lode_css::Calc {
+    lode_css::Calc {
+        value: lode_css::Linear { px, percent },
+        ..lode_css::Calc::default()
+    }
+}
+
+#[test]
+fn calc_percent_plus_px_resolves_against_containing_block() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let outer = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            // 50% - 100px of the 800px viewport.
+            width: LPA::Calc(calc_lp(-100.0, 50.0)),
+            ..block()
+        },
+    );
+    let inner = d.el(
+        outer,
+        "div",
+        ComputedStyle {
+            // 100% - 20px of the 300px parent content width.
+            width: LPA::Calc(calc_lp(-20.0, 100.0)),
+            padding: Edges {
+                left: LP::Calc(calc_lp(5.0, 10.0)),
+                ..Edges::all(LP::Px(0.0))
+            },
+            margin: Edges {
+                left: LPA::Calc(calc_lp(-10.0, 10.0)),
+                ..Edges::all(LPA::Px(0.0))
+            },
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, outer).dimensions.content.width, 300.0);
+    let dims = get(&t, inner).dimensions;
+    assert_eq!(dims.content.width, 280.0);
+    assert_eq!(dims.padding.left, 35.0);
+    assert_eq!(dims.margin.left, 20.0);
+}
+
+#[test]
+fn calc_min_max_clamp_use_the_layout_basis() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let lin = |px, percent| lode_css::Linear { px, percent };
+    // min(100%, 500px) on an 800px basis, then on a 300px one.
+    let min = lode_css::Calc {
+        value: lin(0.0, 100.0),
+        hi: [Some(lin(500.0, 0.0)), None],
+        ..lode_css::Calc::default()
+    };
+    let wide = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let narrow_parent = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Px(300.0),
+            ..block()
+        },
+    );
+    let narrow = d.el(
+        narrow_parent,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(min),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, wide).dimensions.content.width, 500.0);
+    assert_eq!(get(&t, narrow).dimensions.content.width, 300.0);
+}
+
+#[test]
+fn calc_height_with_percent_is_auto_when_the_basis_is_unknown() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let auto_parent = d.el(body, "div", block());
+    let child = d.el(
+        auto_parent,
+        "div",
+        ComputedStyle {
+            height: LPA::Calc(calc_lp(10.0, 50.0)),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    assert_eq!(get(&t, child).dimensions.content.height, 0.0);
+}
+
+#[test]
+fn calc_extremes_never_produce_non_finite_boxes() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let huge = d.el(
+        body,
+        "div",
+        ComputedStyle {
+            width: LPA::Calc(calc_lp(f32::MAX, f32::MAX)),
+            margin: Edges::all(LPA::Calc(calc_lp(f32::NAN, f32::INFINITY))),
+            padding: Edges::all(LP::Calc(calc_lp(-1e30, 1e30))),
+            ..block()
+        },
+    );
+    let t = d.layout();
+    let dims = get(&t, huge).dimensions;
+    assert!(dims.content.width.is_finite() && dims.content.x.is_finite());
+    assert!(dims.padding.left.is_finite() && dims.margin.top.is_finite());
+}

@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod calc;
 mod cascade;
 mod parser;
 mod properties;
@@ -77,18 +78,66 @@ impl<T: Copy> Edges<T> {
 }
 
 /// A computed length that may still be a percentage (resolved against the
-/// containing block during layout). `em`, `rem` etc. are already resolved to px.
+/// containing block during layout). `em`, `rem`, `vw` etc. are already resolved to px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
+    /// A `calc()` / `min()` / `max()` / `clamp()` mixing px and percentages.
+    Calc(Calc),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LengthPercentageAuto {
     Px(f32),
     Percent(f32),
+    /// See [`LengthPercentage::Calc`].
+    Calc(Calc),
     Auto,
+}
+
+/// `px + percent% of the basis`, the computed form of a `calc()` without a function.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Linear {
+    pub px: f32,
+    /// In percent: `50.0` is 50%.
+    pub percent: f32,
+}
+
+impl Linear {
+    fn at(&self, base: f32) -> f32 {
+        self.px + self.percent / 100.0 * base
+    }
+}
+
+/// A computed `calc()` that depends on the percentage basis, which is only known at layout
+/// time: `max(lo..., min(value, hi...))` where `value`, `lo` and `hi` are [`Linear`]. Plain
+/// sums have no bounds; `min(a, b)` is `value: a, hi: [b]`; `max(a, b)` is `value: a,
+/// lo: [b]`; `clamp(l, v, h)` has one of each. Use [`Calc::resolve`]; style computation only
+/// produces this when a percentage is involved (otherwise the result is a plain `Px`).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Calc {
+    pub value: Linear,
+    pub lo: [Option<Linear>; 2],
+    pub hi: [Option<Linear>; 2],
+}
+
+impl Calc {
+    /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
+    pub fn resolve(&self, base: f32) -> f32 {
+        let mut v = self.value.at(base);
+        for h in self.hi.iter().flatten() {
+            v = v.min(h.at(base));
+        }
+        for l in self.lo.iter().flatten() {
+            v = v.max(l.at(base));
+        }
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-cascade::MAX_LENGTH, cascade::MAX_LENGTH)
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -325,6 +374,36 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// Runs selector matching, the cascade (including `style` attributes) and
 /// inheritance for every element in the tree. `sheets` normally is
 /// `[user_agent_stylesheet(), author sheets...]`.
+///
+/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) resolve against [`Viewport::default`]; use
+/// [`compute_styles_with_viewport`] to pass the real size (and recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
-    cascade::run(doc, sheets)
+    cascade::run(doc, sheets, Viewport::default())
+}
+
+/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin` and `vmax` resolve against.
+pub fn compute_styles_with_viewport(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+) -> StyledDocument {
+    cascade::run(doc, sheets, viewport)
+}
+
+/// The size in CSS px that viewport units resolve against. Non-finite or negative components
+/// count as 0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Viewport {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for Viewport {
+    /// 800 x 600, the default size of a Lodestone view.
+    fn default() -> Self {
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+        }
+    }
 }

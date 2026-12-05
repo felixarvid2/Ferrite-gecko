@@ -612,11 +612,8 @@ fn units() {
     let s = one("width: 2.54cm; height: 101.6q");
     assert_eq!(s.width, px(96.0));
     assert_eq!(s.height, px(96.0));
-    // Unsupported: invalid declaration, so the initial value remains.
+    // Invalid: the declaration is dropped, so the initial value remains.
     for bad in [
-        "width: 10vw",
-        "width: calc(1px + 2px)",
-        "width: 5ex",
         "width: 5",
         "padding-top: -1px",
         "border-width: -2px",

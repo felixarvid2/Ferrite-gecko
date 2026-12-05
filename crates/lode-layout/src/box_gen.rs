@@ -44,6 +44,8 @@ pub(crate) enum BoxContent {
 }
 
 /// One item of an inline formatting context.
+// `ComputedStyle` holds inline `calc()` data; boxing it would only move the allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum InlineItem {
     /// A text node; `style` carries the inherited properties of its nearest element.
@@ -52,6 +54,7 @@ pub(crate) enum InlineItem {
     LineBreak,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Child {
     Inline(InlineItem),
     Block(BoxNode),
