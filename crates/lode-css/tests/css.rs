@@ -1324,6 +1324,183 @@ fn font_shorthand_invalid_forms_are_dropped() {
     assert_eq!(s.font_weight, 700);
 }
 
+// ---------- border-radius ----------
+
+fn lpx(v: f32) -> LengthPercentage {
+    LengthPercentage::Px(v)
+}
+
+fn corner(h: LengthPercentage, v: LengthPercentage) -> CornerRadius {
+    CornerRadius {
+        horizontal: h,
+        vertical: v,
+    }
+}
+
+fn radii_of(decl: &str) -> [CornerRadius; 4] {
+    let r = one(decl).border_radius;
+    [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+}
+
+#[test]
+fn border_radius_initial_is_zero() {
+    assert_eq!(one("color: red").border_radius, BorderRadius::ZERO);
+    assert_eq!(ComputedStyle::default().border_radius, BorderRadius::ZERO);
+}
+
+#[test]
+fn border_radius_longhands() {
+    let r = one("border-top-left-radius: 4px").border_radius;
+    assert_eq!(r.top_left, corner(lpx(4.0), lpx(4.0)));
+    assert_eq!(r.top_right, CornerRadius::ZERO);
+    let r = one("border-bottom-right-radius: 4px 8px").border_radius;
+    assert_eq!(r.bottom_right, corner(lpx(4.0), lpx(8.0)));
+    let r = one("border-top-right-radius: 10% 50%").border_radius;
+    assert_eq!(
+        r.top_right,
+        corner(
+            LengthPercentage::Percent(10.0),
+            LengthPercentage::Percent(50.0)
+        )
+    );
+    let r = one("border-bottom-left-radius: 1em; font-size: 10px").border_radius;
+    assert_eq!(r.bottom_left, corner(lpx(10.0), lpx(10.0)));
+}
+
+#[test]
+fn border_radius_shorthand_expansion() {
+    let c = |v: f32| corner(lpx(v), lpx(v));
+    assert_eq!(
+        radii_of("border-radius: 1px"),
+        [c(1.0), c(1.0), c(1.0), c(1.0)]
+    );
+    // TL+BR, TR+BL.
+    assert_eq!(
+        radii_of("border-radius: 1px 2px"),
+        [c(1.0), c(2.0), c(1.0), c(2.0)]
+    );
+    // TL, TR+BL, BR.
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px"),
+        [c(1.0), c(2.0), c(3.0), c(2.0)]
+    );
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px 4px"),
+        [c(1.0), c(2.0), c(3.0), c(4.0)]
+    );
+}
+
+#[test]
+fn border_radius_slash_syntax() {
+    assert_eq!(
+        radii_of("border-radius: 10px / 20px"),
+        [corner(lpx(10.0), lpx(20.0)); 4]
+    );
+    assert_eq!(
+        radii_of("border-radius: 1px 2px 3px 4px / 5px 6px"),
+        [
+            corner(lpx(1.0), lpx(5.0)),
+            corner(lpx(2.0), lpx(6.0)),
+            corner(lpx(3.0), lpx(5.0)),
+            corner(lpx(4.0), lpx(6.0)),
+        ]
+    );
+    // No spaces around the slash, percentages and 0.
+    let pct = LengthPercentage::Percent(50.0);
+    assert_eq!(
+        radii_of("border-radius: 50%/10px 0"),
+        [
+            corner(pct, lpx(10.0)),
+            corner(pct, lpx(0.0)),
+            corner(pct, lpx(10.0)),
+            corner(pct, lpx(0.0)),
+        ]
+    );
+}
+
+#[test]
+fn border_radius_invalid_values_are_dropped() {
+    for bad in [
+        "border-radius: -1px",
+        "border-radius: 1px 2px 3px 4px 5px",
+        "border-radius: 1px /",
+        "border-radius: / 1px",
+        "border-radius: 1px / 2px / 3px",
+        "border-radius: 1px / 2px 3px 4px 5px 6px",
+        "border-radius: red",
+        "border-radius: 5",
+        "border-radius: auto",
+        "border-radius: calc(1px + 2px) calc(1 + 2)",
+        "border-top-left-radius: 1px 2px 3px",
+        "border-top-left-radius: -5%",
+        "border-top-left-radius: 1px / 2px",
+    ] {
+        assert_eq!(one(bad).border_radius, BorderRadius::ZERO, "{bad}");
+    }
+    // An invalid declaration does not discard an earlier valid one.
+    assert_eq!(
+        one("border-radius: 3px; border-radius: -1px")
+            .border_radius
+            .top_left,
+        corner(lpx(3.0), lpx(3.0))
+    );
+}
+
+#[test]
+fn border_radius_cascade_keywords_and_not_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let parent = el(&mut d, body, "div", &[("style", "border-radius: 7px")]);
+    let plain = el(&mut d, parent, "div", &[]);
+    let inherit = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-radius: inherit")],
+    );
+    let initial = el(
+        &mut d,
+        parent,
+        "div",
+        &[("style", "border-radius: initial")],
+    );
+    let mixed = el(
+        &mut d,
+        parent,
+        "div",
+        &[(
+            "style",
+            "border-radius: 9px; border-top-left-radius: inherit; border-top-right-radius: 1px 2px",
+        )],
+    );
+    let st = styled_only_style(&d);
+    let seven = corner(lpx(7.0), lpx(7.0));
+    assert_eq!(st.get(parent).unwrap().border_radius.top_left, seven);
+    assert_eq!(st.get(plain).unwrap().border_radius, BorderRadius::ZERO);
+    assert_eq!(
+        st.get(inherit).unwrap().border_radius,
+        st.get(parent).unwrap().border_radius
+    );
+    assert_eq!(st.get(initial).unwrap().border_radius, BorderRadius::ZERO);
+    let m = st.get(mixed).unwrap().border_radius;
+    assert_eq!(m.top_left, seven);
+    assert_eq!(m.top_right, corner(lpx(1.0), lpx(2.0)));
+    assert_eq!(m.bottom_right, corner(lpx(9.0), lpx(9.0)));
+}
+
+#[test]
+fn border_radius_huge_values_stay_finite() {
+    let r = one("border-radius: 3e38in 1e300px / 1e9% 1e10em").border_radius;
+    for c in [r.top_left, r.top_right, r.bottom_right, r.bottom_left] {
+        for v in [c.horizontal, c.vertical] {
+            match v {
+                LengthPercentage::Px(p) | LengthPercentage::Percent(p) => {
+                    assert!(p.is_finite() && p >= 0.0, "{p}");
+                }
+                LengthPercentage::Calc(_) => {}
+            }
+        }
+    }
+}
 // ---------- min/max sizes and box-sizing ----------
 
 #[test]
