@@ -210,6 +210,12 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
         "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px",
         "display:inline-flex;flex-direction:row-reverse;justify-content:space-around",
+        "display:table;border-spacing:1e30px 5px;width:1e30px;border:3px solid red",
+        "display:table-cell;width:50%;padding:1e9px;height:1e30px",
+        "display:inline-table;border-spacing:3px;position:relative;top:1e30px",
+        "display:table-row;height:1e30px;opacity:.5",
+        "display:table-row-group;overflow:hidden;position:absolute",
+        "display:table-caption;width:1e30px",
         "display:flex;flex-wrap:wrap;gap:1e30px 5%;align-content:space-evenly;height:1e7px",
         "display:inline-flex;flex-flow:column wrap-reverse;row-gap:3px;column-gap:1e9px;max-height:50px",
         "display:flex;flex-wrap:wrap;order:-2147483648;flex:1 0 1e9px;align-content:center",
@@ -237,6 +243,76 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
             out.push_str(tag);
             out.push('>');
         }
+    }
+}
+
+/// A table with hostile geometry: row and column counts around the layout caps (cells are
+/// empty, so the document stays small), spacing, widths and heights at the extremes, stray
+/// cells and rows outside groups, captions and header / footer groups in any order.
+fn gen_table(rng: &mut Rng, out: &mut String) {
+    let style = *rng.pick(&[
+        "border-spacing:1e30px",
+        "border-spacing:3px 0",
+        "width:1px;border-spacing:2px",
+        "width:1e30px;height:1e30px",
+        "display:inline-table;width:50%",
+        "border:5px solid red;padding:1e9px",
+        "position:absolute;width:calc(100% - 1px)",
+        "height:100px;table-layout:fixed;border-collapse:collapse",
+    ]);
+    let cell = *rng.pick(&[
+        "",
+        " style=\"width:1e30px\"",
+        " style=\"width:50%;padding:1e9px\"",
+        " style=\"height:1e30px;border:1px solid\"",
+        " style=\"display:block\"",
+        " colspan=1000 rowspan=70000",
+        " style=\"position:absolute;left:1px\"",
+    ]);
+    let cols = *rng.pick(&[1u32, 4, 30, 1100]);
+    // Keep the document small: many columns only with one row per group.
+    let rows = if cols > 30 {
+        1
+    } else {
+        *rng.pick(&[1u32, 3, 20])
+    };
+    out.push_str("<table style=\"");
+    out.push_str(style);
+    out.push_str("\">");
+    if rng.chance(40) {
+        out.push_str("<caption>c</caption>");
+    }
+    for part in ["tfoot", "thead", "tbody", ""] {
+        if !part.is_empty() && rng.chance(40) {
+            continue;
+        }
+        if !part.is_empty() {
+            out.push('<');
+            out.push_str(part);
+            out.push('>');
+        }
+        for _ in 0..rows {
+            out.push_str("<tr>");
+            for c in 0..cols {
+                out.push_str("<td");
+                out.push_str(cell);
+                out.push('>');
+                if c % 7 == 0 {
+                    gen_text(rng, out);
+                }
+            }
+            if rng.chance(50) {
+                out.push_str("</tr>");
+            }
+        }
+        if !part.is_empty() && rng.chance(60) {
+            out.push_str("</");
+            out.push_str(part);
+            out.push('>');
+        }
+    }
+    if rng.chance(70) {
+        out.push_str("</table>");
     }
 }
 
@@ -321,6 +397,7 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
                 }
             }
             94..=95 => gen_nested(rng, &mut s),
+            96..=97 => gen_table(rng, &mut s),
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }
     }
@@ -399,6 +476,7 @@ const PROPS: &[&str] = &[
     "border-top-width",
     "color",
     "display",
+    "border-spacing",
     "font-family",
     "font-size",
     "font-style",
@@ -489,6 +567,13 @@ const VALUES: &[&str] = &[
     "inline-block",
     "list-item",
     "table",
+    "inline-table",
+    "table-cell",
+    "table-row",
+    "table-row-group",
+    "table-header-group",
+    "table-caption",
+    "2px 3px",
     "flex",
     "inline-flex",
     "grid",

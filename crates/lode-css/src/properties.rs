@@ -119,9 +119,10 @@ pub(crate) enum Prop {
     TransformOrigin,
     TextOverflow,
     TextShadow,
+    BorderSpacing,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextShadow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BorderSpacing as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -194,6 +195,7 @@ impl Prop {
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::TextShadow
+                | Prop::BorderSpacing
         )
     }
 }
@@ -234,6 +236,8 @@ pub(crate) enum Value {
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
+    /// Horizontal and vertical `border-spacing`; lengths only, never negative.
+    Spacing(Lp, Lp),
     /// A length; percentages are not allowed.
     BorderWidth(Lp),
     BorderStyle(BorderStyle),
@@ -434,6 +438,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
+        "border-spacing" => vec![Prop::BorderSpacing],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
@@ -1407,23 +1412,7 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables) and `outline-style: auto`.
-const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[(
-    "display",
-    &[
-        "grid",
-        "inline-grid",
-        "table",
-        "inline-table",
-        "table-row",
-        "table-cell",
-        "table-row-group",
-        "table-header-group",
-        "table-footer-group",
-        "table-column",
-        "table-column-group",
-        "table-caption",
-    ],
-)];
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[("display", &["grid", "inline-grid"])];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
 /// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
@@ -1497,12 +1486,20 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
-                "block" | "grid" | "table" | "table-row" | "table-cell" | "table-row-group"
-                | "table-header-group" | "table-footer-group" | "table-column"
-                | "table-column-group" | "table-caption" | "flow-root" => Display::Block,
+                "block" | "grid" | "flow-root" => Display::Block,
+                "table" => Display::Table,
+                "inline-table" => Display::InlineTable,
+                "table-row-group" => Display::TableRowGroup,
+                "table-header-group" => Display::TableHeaderGroup,
+                "table-footer-group" => Display::TableFooterGroup,
+                "table-row" => Display::TableRow,
+                "table-column-group" => Display::TableColumnGroup,
+                "table-column" => Display::TableColumn,
+                "table-cell" => Display::TableCell,
+                "table-caption" => Display::TableCaption,
                 "flex" => Display::Flex,
                 "inline-flex" => Display::InlineFlex,
-                "inline" | "inline-grid" | "inline-table" => Display::Inline,
+                "inline" | "inline-grid" => Display::Inline,
                 "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
@@ -1764,6 +1761,21 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "border-spacing" => {
+            // One or two non-negative lengths (CSS 2.1 §17.6.1); a single value is both axes.
+            let parts = components(toks)?;
+            let length = |t: &[Token]| match t {
+                [Token::Percentage(_)] => None,
+                [_] => parse_lp(t, false),
+                _ => parse_calc_lp(t, false),
+            };
+            let (h, v) = match parts.as_slice() {
+                [a] => (length(a)?, length(a)?),
+                [a, b] => (length(a)?, length(b)?),
+                _ => return None,
+            };
+            spec(out, Prop::BorderSpacing, Value::Spacing(h, v));
         }
         "word-break" => {
             let w = match kw(one()?)?.as_str() {

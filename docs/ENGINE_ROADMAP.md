@@ -115,8 +115,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
-    inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
+  - `display: grid` computes as `block`; `inline-block`, `inline-flex` and `inline-table` are atomic
+    inlines (see Layout); `inline-grid` computes as `inline`. `table`, `inline-table` and the
+    `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
+    their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
+    inherited) is computed.
   - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
@@ -174,7 +177,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -255,7 +258,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
-  fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+  fresh list counter. `inline-grid` still computes as inline.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
@@ -291,8 +294,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
   parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
-  extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
-  supported (no tables).
+  extra height from a `top` / `bottom` box is added below the baseline, and `vertical-align` has no
+  effect in table cells (cells are top aligned).
 - Not supported: floats.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
@@ -334,7 +337,34 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
   floats' paint step.
-- Tables: **Planned**
+- Tables, part 1 (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+  table-header-group | table-footer-group | table-row | table-column-group | table-column |
+  table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
+  `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`. Anonymous table objects follow
+  §17.2.1 (all three stages: orphan cells and rows get anonymous rows, row groups and tables;
+  table-internal boxes under a non-table get an anonymous table; whitespace between table parts
+  generates nothing). Widths use the automatic table layout algorithm of §17.5.2.2: column
+  minimum / maximum from the cells, table width from `width` (never below the minimum) or
+  shrink-to-fit, extra width shared among the auto columns (the fixed ones when there are none)
+  in proportion to their maximum widths, in-between widths in proportion to `max - min`. Cells
+  are block formatting context roots, rows are as tall as their tallest cell (a cell, row or
+  table `height` is a minimum; extra table height is shared among the rows), `border-spacing`
+  separates the cells and surrounds the grid, captions sit above the grid, and the first
+  `thead` / `tfoot` come first / last. Integration: stacking and `z-index`, `overflow` clips,
+  `position: relative | absolute` on tables, rows and cells, `::before` / `::after` (a generated
+  cell or caption is a table part, other generated tables / rows / groups are blocks), hit
+  testing, and intrinsic sizing (tables in `inline-block`, `inline-table`, flex items and
+  shrink-to-fit abspos boxes). Caps: 1000 cells per row and 65 534 rows per table (later ones
+  generate no layout box); a table counts towards `MAX_DEPTH`. Limits: the `colspan` and `rowspan`
+  attributes are ignored (every cell spans one row and one column), percentage cell widths act as
+  `auto`, `min-width` / `max-width` on cells and `<col>` / `<colgroup>` widths and backgrounds
+  have no effect (column elements generate no box), all cells are top aligned, borders and
+  padding on rows and row groups are ignored, a row group without rows generates no box, one box
+  carries the table's border and padding and also contains the captions (no table wrapper box),
+  a block-level table's `width` honours `box-sizing` (the UA style sheet sets `border-box` on
+  `table`), and anonymous tables inherit `border-spacing` from their parent. Part 2 covers
+  `colspan` / `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells and
+  `table-layout: fixed`.
 - Replaced elements (images): **Planned**
 
 ### Paint

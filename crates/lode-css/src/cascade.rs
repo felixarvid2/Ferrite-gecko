@@ -649,6 +649,19 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.letter_spacing,
     };
+    s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
+        Act::Inherit => parent.border_spacing,
+        Act::Initial => (0.0, 0.0),
+        Act::Value(Value::Spacing(h, v)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => clamp_non_negative(l.resolve(&ctx)),
+                Lp::Calc(c) => clamp_non_negative(calc_px(c, &ctx, 0.0)),
+                Lp::Percent(_) => 0.0,
+            };
+            (px(h), px(v))
+        }
+        Act::Value(_) => parent.border_spacing,
+    };
     s.text_indent = match act(cascaded, Prop::TextIndent) {
         Act::Inherit => parent.text_indent,
         Act::Initial => LengthPercentage::Px(0.0),
@@ -712,6 +725,8 @@ fn compute_element(
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,
+            Display::InlineTable => s.display = Display::Table,
+            d if d.is_table_internal() => s.display = Display::Block,
             _ => {}
         }
     }
@@ -1273,6 +1288,8 @@ fn run_with_budget(
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
                 Display::InlineFlex => style.display = Display::Flex,
+                Display::InlineTable => style.display = Display::Table,
+                d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}
             }
             rem = style.font_size;
