@@ -231,6 +231,26 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+/// `position`. `absolute`, `fixed` and `sticky` are parsed but compute to `Static` (documented
+/// deviation: out-of-flow positioning is not implemented, so such boxes stay in normal flow).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+}
+
+/// `overflow`. `scroll` and `auto` compute to `Hidden` (there are no scrollbars). The
+/// `overflow-x` / `overflow-y` pair is not supported: the shorthand's two-value form is
+/// `Visible` only when both values are, `Clip` when both are `clip`, else `Hidden`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -348,6 +368,12 @@ pub struct ComputedStyle {
     pub text_decorations: Vec<TextDecoration>,
     /// `0.0..=1.0` (not inherited).
     pub opacity: f32,
+    /// `static` or `relative` (not inherited).
+    pub position: Position,
+    /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
+    pub inset: Edges<LengthPercentageAuto>,
+    /// Boxes with a non-`Visible` value clip their descendants to the padding box.
+    pub overflow: Overflow,
 }
 
 /// `parent`'s decorations plus `own`, merged by colour and capped.
@@ -399,6 +425,9 @@ impl Default for ComputedStyle {
             text_decoration_color: Color::BLACK,
             text_decorations: Vec::new(),
             opacity: 1.0,
+            position: Position::Static,
+            inset: Edges::all(LengthPercentageAuto::Auto),
+            overflow: Overflow::Visible,
         }
     }
 }

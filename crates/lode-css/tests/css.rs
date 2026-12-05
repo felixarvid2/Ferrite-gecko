@@ -1852,3 +1852,79 @@ fn ua_list_styles_by_nesting() {
     assert_eq!(ty(oul), ListStyleType::Circle);
     assert!(user_agent_stylesheet().diagnostics().is_empty());
 }
+
+// ---------- position, offsets, overflow ----------
+
+fn one_div_style(css: &str) -> ComputedStyle {
+    let (mut d, _, _, body) = skeleton("");
+    let div = el(&mut d, body, "div", &[]);
+    let st = only(&d, css);
+    st.get(div).unwrap().clone()
+}
+
+#[test]
+fn position_relative_and_offsets_parse() {
+    let s = one_div_style(
+        "div { position: relative; top: 5px; right: -10%; bottom: auto; left: calc(10px + 5%) }",
+    );
+    assert_eq!(s.position, Position::Relative);
+    assert_eq!(s.inset.top, px(5.0));
+    assert_eq!(s.inset.right, LengthPercentageAuto::Percent(-10.0));
+    assert_eq!(s.inset.bottom, LengthPercentageAuto::Auto);
+    assert!(matches!(s.inset.left, LengthPercentageAuto::Calc(_)));
+}
+
+#[test]
+fn out_of_flow_positions_compute_to_static_without_diagnostics() {
+    for v in ["absolute", "fixed", "sticky", "static"] {
+        let css = format!("div {{ position: relative }} div {{ position: {v} }}");
+        let sheet = author(&css);
+        assert!(sheet.diagnostics().is_empty(), "{v}");
+        assert_eq!(one_div_style(&css).position, Position::Static, "{v}");
+    }
+    assert!(!author("div { position: bogus }").diagnostics().is_empty());
+}
+
+#[test]
+fn position_and_offsets_are_not_inherited_but_can_be_forced() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = only(&d, "div { position: relative; top: 4px }");
+    assert_eq!(st.get(inner).unwrap().position, Position::Static);
+    assert_eq!(st.get(inner).unwrap().inset.top, LengthPercentageAuto::Auto);
+    let st = only(
+        &d,
+        "div { position: relative; top: 4px } span { position: inherit; top: inherit }",
+    );
+    assert_eq!(st.get(inner).unwrap().position, Position::Relative);
+    assert_eq!(st.get(inner).unwrap().inset.top, px(4.0));
+}
+
+#[test]
+fn overflow_keywords() {
+    for (v, want) in [
+        ("visible", Overflow::Visible),
+        ("hidden", Overflow::Hidden),
+        ("clip", Overflow::Clip),
+        ("scroll", Overflow::Hidden),
+        ("auto", Overflow::Hidden),
+        ("visible visible", Overflow::Visible),
+        ("clip clip", Overflow::Clip),
+        ("hidden visible", Overflow::Hidden),
+        ("visible auto", Overflow::Hidden),
+    ] {
+        assert_eq!(
+            one_div_style(&format!("div {{ overflow: {v} }}")).overflow,
+            want,
+            "{v}"
+        );
+    }
+    assert!(!author("div { overflow: bogus }").diagnostics().is_empty());
+    assert!(
+        !author("div { overflow: hidden hidden hidden }")
+            .diagnostics()
+            .is_empty()
+    );
+    assert_eq!(one_div_style("div { }").overflow, Overflow::Visible);
+}

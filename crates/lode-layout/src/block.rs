@@ -19,14 +19,14 @@
 //! children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 
-use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto};
+use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto, Position};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::list::place_marker;
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
-use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect};
+use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect, translate};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative margin seen so far.
@@ -342,11 +342,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             BoxContent::Blocks(boxes) => {
                 for child in boxes {
                     let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
+                    let mut child_box = r.layout;
                     if r.baseline.is_some() {
                         baseline = r.baseline;
                     }
                     if !r.collapsed_through {
-                        let border_box = r.layout.dimensions.border_box();
+                        let border_box = child_box.dimensions.border_box();
                         if content_y.is_none() {
                             content_y = Some(border_box.y);
                         }
@@ -355,7 +356,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     }
                     pending = r.margin_out;
                     first_baseline = first_baseline.or(r.first_baseline);
-                    children.push(r.layout);
+                    // After the flow position was taken: siblings and the parent's height
+                    // do not see the offset.
+                    apply_relative(&mut child_box, child_cb);
+                    children.push(child_box);
                 }
             }
             BoxContent::Inline(items) => {
@@ -465,6 +469,47 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
         });
         place_marker(self.text, b.node, &b.style, spec, dims.content.x, baseline)
+    }
+}
+
+/// An inset (`top`/`right`/`bottom`/`left`) in px; `None` for `auto`, and for a percentage
+/// (or `calc()` with one) of an indefinite basis, which computes to `auto`.
+fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+    match v {
+        LengthPercentageAuto::Px(px) => Some(finite(px)),
+        LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),
+        LengthPercentageAuto::Calc(c) => base.map(|b| finite(c.resolve(b))),
+        LengthPercentageAuto::Auto => None,
+    }
+}
+
+/// The offset of a relatively positioned box (CSS 2.1 §9.4.3). `left` and `right` resolve
+/// against the containing block's width, `top` and `bottom` against its height (`auto` when
+/// that is indefinite). Both set: `left` wins (`direction` is always `ltr`) and `top` wins.
+/// Only one set: `right` moves the box by `-right`, `bottom` by `-bottom`.
+fn relative_offset(style: &ComputedStyle, cb: ContainingBlock) -> (f32, f32) {
+    let axis = |start: LengthPercentageAuto, end: LengthPercentageAuto, base: Option<f32>| match (
+        resolve_inset(start, base),
+        resolve_inset(end, base),
+    ) {
+        (Some(s), _) => s,
+        (None, Some(e)) => -e,
+        (None, None) => 0.0,
+    };
+    (
+        axis(style.inset.left, style.inset.right, Some(cb.width)),
+        axis(style.inset.top, style.inset.bottom, cb.height),
+    )
+}
+
+/// Moves a `position: relative` box with its whole subtree by its offset. A no-op otherwise.
+#[inline(never)]
+pub(crate) fn apply_relative(b: &mut LayoutBox, cb: ContainingBlock) {
+    if b.style.position == Position::Relative {
+        let (dx, dy) = relative_offset(&b.style, cb);
+        if dx != 0.0 || dy != 0.0 {
+            translate(b, dx, dy);
+        }
     }
 }
 

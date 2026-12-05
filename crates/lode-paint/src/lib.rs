@@ -3,10 +3,21 @@
 //! CONTRACT (shared with lodestone): the public types and the signatures of
 //! `build_display_list`, `rasterize`, `rasterize_viewport` and `encode_png` must not change without
 //! the architect's agreement.
+//!
+//! Clipping: `PushClip`/`PopClip` clip rects, borders, text, decorations and composited opacity
+//! layers to a rectangle (nested clips intersect, at most [`MAX_CLIP_DEPTH`] stack entries per
+//! layer). Clip edges snap to device pixels. Rects and borders are clipped geometrically; text
+//! crossing a clip edge goes through a scratch pixmap the size of its visible extent. A layer
+//! opened inside a clip is allocated and composited only within it; a clip opened inside a
+//! layer applies to that layer's content. Display-list building also drops items wholly
+//! outside the open clips.
+//!
+//! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
+//! no z-index stacking (a deviation from CSS 2.1 Appendix E).
 
 use std::collections::HashMap;
 
-use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
 use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
@@ -208,6 +219,16 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushLayer`]. An unmatched pop is ignored and
     /// layers still open at the end of the list are closed there.
     PopLayer,
+    /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
+    /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
+    /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
+    /// everything inside. See [`MAX_CLIP_DEPTH`] for the nesting bound.
+    PushClip {
+        rect: Rect,
+    },
+    /// Ends the innermost open [`DisplayItem::PushClip`] of the same layer; an unmatched pop is
+    /// ignored. A clip must be closed inside the layer it was opened in.
+    PopClip,
 }
 
 /// Paint commands in painting order, in document coordinates (px).
@@ -262,6 +283,16 @@ impl Extent {
     fn of_rect(r: Rect) -> Option<Extent> {
         Extent::of(r.x, r.y, r.x + r.width, r.y + r.height)
     }
+    /// The overlap, or `None` when it has no area.
+    fn intersect(self, o: Extent) -> Option<Extent> {
+        let r = Extent {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        };
+        (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
     fn union(self, o: Extent) -> Extent {
         Extent {
             x0: self.x0.min(o.x0),
@@ -311,14 +342,55 @@ struct ListBuilder {
     items: Vec<DisplayItem>,
     /// Open layers: index of the `PushLayer` item and the extent of what it contains so far.
     open: Vec<(usize, Option<Extent>)>,
+    /// Open clips: index of the `PushClip` item and the intersection of all open clips so far
+    /// (a zero-area extent when nothing can be visible).
+    clips: Vec<(usize, Extent)>,
 }
 
 impl ListBuilder {
+    /// Adds an item. Items wholly outside the open clips are dropped, and the extent that
+    /// grows the open layers is limited to the clip.
     fn push(&mut self, item: DisplayItem, extent: Option<Extent>) {
+        let extent = match (extent, self.clips.last()) {
+            (Some(e), Some(&(_, clip))) => match e.intersect(clip) {
+                Some(visible) => Some(visible),
+                None => return,
+            },
+            (e, _) => e,
+        };
         if let (Some(e), Some(top)) = (extent, self.open.last_mut()) {
             top.1 = Some(top.1.map_or(e, |t| t.union(e)));
         }
         self.items.push(item);
+    }
+
+    fn push_clip(&mut self, rect: Rect) {
+        // An empty (or non-finite) clip is stored as a zero-area extent, which culls everything.
+        let empty = Extent {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 0.0,
+            y1: 0.0,
+        };
+        let eff = match (Extent::of_rect(rect), self.clips.last()) {
+            (Some(own), Some(&(_, outer))) => outer.intersect(own),
+            (Some(own), None) => Some(own),
+            (None, _) => None,
+        };
+        self.clips.push((self.items.len(), eff.unwrap_or(empty)));
+        self.items.push(DisplayItem::PushClip { rect });
+    }
+
+    /// Closes the innermost clip; one that contains nothing is removed.
+    fn pop_clip(&mut self) {
+        let Some((idx, _)) = self.clips.pop() else {
+            return;
+        };
+        if self.items.len() == idx + 1 {
+            self.items.truncate(idx);
+        } else {
+            self.items.push(DisplayItem::PopClip);
+        }
     }
 
     fn push_layer(&mut self, opacity: f32) {
@@ -353,6 +425,7 @@ enum Work<'a> {
     Box(&'a lode_layout::LayoutBox),
     Text(&'a lode_layout::TextFragment),
     PopLayer,
+    PopClip,
 }
 
 /// Builds the display list from a layout tree (CSS painting order, simplified:
@@ -362,6 +435,10 @@ enum Work<'a> {
 /// own opacity layer) where it sits.
 /// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
 /// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
+/// A box with `overflow` other than `visible` clips everything its descendants paint (their
+/// text, backgrounds, borders, decorations and layers) to its padding box with
+/// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
+/// outside the open clips are not emitted, and layer bounds are limited to the clip.
 /// Text decorations: underline and overline lines precede the fragment's text, line-through
 /// follows it. Inline opacity (`TextFragment::opacity`) is applied to the fragment's own
 /// colours rather than as a group.
@@ -370,6 +447,7 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     let mut out = ListBuilder {
         items: Vec::new(),
         open: Vec::new(),
+        clips: Vec::new(),
     };
     let mut stack: Vec<Work> = tree.root.iter().map(Work::Box).collect();
     while let Some(work) = stack.pop() {
@@ -381,6 +459,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             }
             Work::PopLayer => {
                 out.pop_layer();
+                continue;
+            }
+            Work::PopClip => {
+                out.pop_clip();
                 continue;
             }
         };
@@ -441,6 +523,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 Extent::of_rect(rect),
             );
         }
+        if b.style.overflow != Overflow::Visible {
+            out.push_clip(b.dimensions.padding_box());
+            stack.push(Work::PopClip);
+        }
         match &b.marker {
             Some(ListMarker::Bullet { shape, rect, color }) => {
                 out.push(
@@ -467,6 +553,9 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             }
             stack.extend(atomics.map(|a| Work::Box(&a.layout)));
         }
+    }
+    while !out.clips.is_empty() {
+        out.pop_clip();
     }
     while !out.open.is_empty() {
         out.pop_layer();
@@ -547,6 +636,9 @@ fn paint_for(c: Color) -> Paint<'static> {
 }
 
 fn polygon(pts: &[(f32, f32)]) -> Option<Path> {
+    if pts.len() < 3 {
+        return None;
+    }
     let mut pb = PathBuilder::new();
     pb.move_to(pts[0].0, pts[0].1);
     for p in &pts[1..] {
@@ -630,6 +722,41 @@ fn glyph_path(fonts: &lode_text::FontContext, font: FontId, glyph: u16, size: f3
     pb.finish()
 }
 
+/// Sutherland-Hodgman clipping of a polygon to the rectangle `[x0, y0, x1, y1]`.
+fn clip_polygon(pts: &[(f32, f32)], c: [f32; 4]) -> Vec<(f32, f32)> {
+    // One pass per side; the distance is >= 0 on the inside of that side.
+    type Dist = fn(&(f32, f32), &[f32; 4]) -> f32;
+    let sides: [Dist; 4] = [
+        |p, c| p.0 - c[0],
+        |p, c| c[2] - p.0,
+        |p, c| p.1 - c[1],
+        |p, c| c[3] - p.1,
+    ];
+    let mut cur = pts.to_vec();
+    for dist in sides {
+        let input = std::mem::take(&mut cur);
+        for (i, a) in input.iter().enumerate() {
+            let b = &input[(i + 1) % input.len()];
+            let (da, db) = (dist(a, &c), dist(b, &c));
+            if da >= 0.0 {
+                cur.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                cur.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+            }
+        }
+        if cur.is_empty() {
+            break;
+        }
+    }
+    cur
+}
+
+/// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
+/// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
+/// scratch pixmap).
+#[allow(clippy::too_many_arguments)]
 fn draw_border(
     pm: &mut Pixmap,
     ts: Transform,
@@ -638,6 +765,7 @@ fn draw_border(
     colors: Edges<Color>,
     styles: Edges<BorderStyle>,
     radii: &CornerRadii,
+    clip: Option<[f32; 4]>,
 ) {
     // NaN or infinite geometry would reach tiny-skia's scan converter, which can panic on it.
     if ![rect.x, rect.y, rect.width, rect.height]
@@ -721,10 +849,20 @@ fn draw_border(
         // Allocation failure: fall through to the straight-sided drawing.
     }
     for (width, color, style, pts) in sides {
-        if drawn(width, color, style)
-            && let Some(path) = polygon(&pts)
-        {
-            pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, None);
+        if drawn(width, color, style) {
+            let (path, fill_ts) = match clip {
+                None => (polygon(&pts), ts),
+                Some(c) => {
+                    let dev: Vec<(f32, f32)> = pts
+                        .iter()
+                        .map(|p| (p.0 * ts.sx + ts.tx, p.1 * ts.sy + ts.ty))
+                        .collect();
+                    (polygon(&clip_polygon(&dev, c)), Transform::identity())
+                }
+            };
+            if let Some(path) = path {
+                pm.fill_path(&path, &paint_for(color), FillRule::Winding, fill_ts, None);
+            }
         }
     }
 }
@@ -740,6 +878,175 @@ pub const MAX_LAYER_DEPTH: usize = 32;
 /// Upper bound on the pixels of all live offscreen layers (about 512 MiB); a group that would
 /// exceed it is flattened like one nested too deeply.
 const MAX_LAYER_PIXELS: u64 = 1 << 27;
+
+/// Clips nested deeper than this (per offscreen layer) get no stack entry of their own: they
+/// narrow the innermost entry and stay narrowed until that entry is popped (so a very deep
+/// pile of clips can hide slightly more than it should, never more memory).
+pub const MAX_CLIP_DEPTH: usize = 256;
+
+/// An integer device-pixel rectangle in main-frame coordinates; empty when `x1 <= x0` or
+/// `y1 <= y0`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct IRect {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl IRect {
+    const EMPTY: IRect = IRect {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+    };
+
+    /// `rect` (document px) snapped to the nearest device pixels; empty if not finite.
+    fn from_doc(rect: Rect, scale: f32, scroll: (f32, f32)) -> IRect {
+        if ![rect.x, rect.y, rect.width, rect.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return IRect::EMPTY;
+        }
+        let snap = |v: f32, s: f32| ((v - s) * scale).round().clamp(-1e9, 1e9) as i32;
+        IRect {
+            x0: snap(rect.x, scroll.0),
+            y0: snap(rect.y, scroll.1),
+            x1: snap(rect.x + rect.width, scroll.0),
+            y1: snap(rect.y + rect.height, scroll.1),
+        }
+    }
+
+    fn intersect(self, o: IRect) -> IRect {
+        IRect {
+            x0: self.x0.max(o.x0),
+            y0: self.y0.max(o.y0),
+            x1: self.x1.min(o.x1),
+            y1: self.y1.min(o.y1),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+}
+
+/// A float rectangle in main-frame device px.
+#[derive(Copy, Clone)]
+struct DRect {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl DRect {
+    /// `[x0, x1] x [y0, y1]` document px to device px; coordinates are clamped finite.
+    fn from_doc(x0: f32, y0: f32, x1: f32, y1: f32, scale: f32, scroll: (f32, f32)) -> DRect {
+        let f = |v: f32, s: f32| {
+            let d = (v - s) * scale;
+            if d.is_nan() { 0.0 } else { d.clamp(-1e9, 1e9) }
+        };
+        DRect {
+            x0: f(x0, scroll.0),
+            y0: f(y0, scroll.1),
+            x1: f(x1, scroll.0),
+            y1: f(y1, scroll.1),
+        }
+    }
+
+    fn within(self, c: IRect) -> bool {
+        self.x0 >= c.x0 as f32
+            && self.y0 >= c.y0 as f32
+            && self.x1 <= c.x1 as f32
+            && self.y1 <= c.y1 as f32
+    }
+
+    /// The part inside `c`, if it has any area.
+    fn clipped(self, c: IRect) -> Option<DRect> {
+        let r = DRect {
+            x0: self.x0.max(c.x0 as f32),
+            y0: self.y0.max(c.y0 as f32),
+            x1: self.x1.min(c.x1 as f32),
+            y1: self.y1.min(c.y1 as f32),
+        };
+        (r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
+    }
+}
+
+struct ClipEntry {
+    /// Intersection of this clip and the open clips below it in the same layer.
+    rect: IRect,
+    /// Number of offscreen surfaces open when it was pushed.
+    depth: usize,
+    /// Entries of the same depth up to and including this one.
+    level: usize,
+    /// Deeper clips folded into this entry (see [`MAX_CLIP_DEPTH`]).
+    extra: usize,
+}
+
+/// The open clips. A clip applies to what is painted into the surface that was current when
+/// it was pushed; a layer is clipped as a whole when composited (it is only allocated inside
+/// the clip), so clips of outer surfaces are not applied again to a layer's own content.
+#[derive(Default)]
+struct ClipStack {
+    entries: Vec<ClipEntry>,
+}
+
+impl ClipStack {
+    fn push(&mut self, rect: IRect, depth: usize) {
+        match self.entries.last_mut() {
+            Some(top) if top.depth == depth && top.level >= MAX_CLIP_DEPTH => {
+                top.rect = top.rect.intersect(rect);
+                top.extra += 1;
+            }
+            Some(top) if top.depth == depth => {
+                let entry = ClipEntry {
+                    rect: top.rect.intersect(rect),
+                    depth,
+                    level: top.level + 1,
+                    extra: 0,
+                };
+                self.entries.push(entry);
+            }
+            _ => self.entries.push(ClipEntry {
+                rect,
+                depth,
+                level: 1,
+                extra: 0,
+            }),
+        }
+    }
+
+    fn pop(&mut self, depth: usize) {
+        if let Some(top) = self.entries.last_mut()
+            && top.depth == depth
+        {
+            if top.extra > 0 {
+                top.extra -= 1;
+            } else {
+                self.entries.pop();
+            }
+        }
+    }
+
+    /// The clip for painting into the surface at `depth`.
+    fn current(&self, depth: usize) -> Option<IRect> {
+        self.entries
+            .last()
+            .filter(|e| e.depth == depth)
+            .map(|e| e.rect)
+    }
+
+    /// Drops clips left open inside layers deeper than `depth`.
+    fn close_to(&mut self, depth: usize) {
+        while self.entries.last().is_some_and(|e| e.depth > depth) {
+            self.entries.pop();
+        }
+    }
+}
 
 /// An offscreen layer: `ox`, `oy` are its top-left in main-frame device px.
 struct Surface {
@@ -787,7 +1094,15 @@ impl LayerStack {
         }
     }
 
-    fn push(&mut self, main: &Pixmap, bounds: Rect, opacity: f32, scale: f32, scroll: (f32, f32)) {
+    fn push(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        opacity: f32,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
         let opacity = sane_opacity(opacity);
         if self.skipping > 0 || opacity <= 0.0 {
             self.skipping += 1;
@@ -807,6 +1122,11 @@ impl LayerStack {
                 s.oy.saturating_add(s.pm.height() as i32),
             ),
             None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        // A layer inside a clip is only allocated (and later composited) within it.
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
         };
         let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
             .iter()
@@ -882,6 +1202,106 @@ impl LayerStack {
                 }
                 true
             }
+        }
+    }
+}
+
+/// How to paint an item with device bounds `d` under an optional clip.
+enum Place {
+    /// Wholly outside the clip (or the surface): nothing to paint.
+    Skip,
+    /// Wholly inside: paint straight onto the target.
+    Direct,
+    /// Straddles a clip edge: paint onto a scratch pixmap covering this device region (inside
+    /// the clip and the surface) and composite it.
+    Scratch(IRect),
+}
+
+fn place(clip: Option<IRect>, d: DRect, surface: IRect) -> Place {
+    let Some(c) = clip else {
+        return Place::Direct;
+    };
+    if d.within(c) {
+        return Place::Direct;
+    }
+    let Some(v) = d.clipped(c) else {
+        return Place::Skip;
+    };
+    let region = IRect {
+        x0: v.x0.floor() as i32,
+        y0: v.y0.floor() as i32,
+        x1: v.x1.ceil() as i32,
+        y1: v.y1.ceil() as i32,
+    }
+    .intersect(c)
+    .intersect(surface);
+    if region.is_empty() {
+        Place::Skip
+    } else {
+        Place::Scratch(region)
+    }
+}
+
+/// Paints with `draw` (given the document-to-scratch transform) onto a scratch pixmap covering
+/// `region` (main-frame device px) and composites it onto `target`, whose origin is (`ox`,
+/// `oy`). Skipped if the scratch cannot be allocated.
+fn scratch(
+    target: &mut Pixmap,
+    ox: i32,
+    oy: i32,
+    region: IRect,
+    base_ts: Transform,
+    draw: impl FnOnce(&mut Pixmap, Transform),
+) {
+    let Some(mut pm) = Pixmap::new(
+        (region.x1 - region.x0) as u32,
+        (region.y1 - region.y0) as u32,
+    ) else {
+        return;
+    };
+    draw(
+        &mut pm,
+        base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32)),
+    );
+    target.draw_pixmap(
+        region.x0 - ox,
+        region.y0 - oy,
+        pm.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+/// A shaped run to draw.
+struct GlyphRun<'a> {
+    origin: Point,
+    font: FontId,
+    size: f32,
+    glyphs: &'a [ShapedGlyph],
+}
+
+impl GlyphRun<'_> {
+    fn draw(
+        &self,
+        target: &mut Pixmap,
+        ts: Transform,
+        paint: &Paint<'_>,
+        cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+        fonts: &lode_text::FontContext,
+    ) {
+        let mut pen = 0.0f32;
+        for g in self.glyphs {
+            let key = (self.font, g.glyph_id, self.size.to_bits());
+            let path = cache
+                .entry(key)
+                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size));
+            if let Some(path) = path {
+                let x = self.origin.x + pen + g.x_offset;
+                let y = self.origin.y - g.y_offset;
+                target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
+            }
+            pen += g.x_advance;
         }
     }
 }
@@ -998,15 +1418,33 @@ pub fn rasterize_viewport(
     let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
     let base_ts = ts;
     let mut layers = LayerStack::default();
+    let mut clips = ClipStack::default();
 
     for item in &list.items {
         match item {
             DisplayItem::PushLayer { bounds, opacity } => {
-                layers.push(&pm, *bounds, *opacity, scale, (sx, sy));
+                let clip = clips.current(layers.surfaces.len());
+                layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
                 continue;
             }
             DisplayItem::PopLayer => {
                 layers.pop(&mut pm);
+                clips.close_to(layers.surfaces.len());
+                continue;
+            }
+            DisplayItem::PushClip { rect } => {
+                if layers.skipping == 0 {
+                    clips.push(
+                        IRect::from_doc(*rect, scale, (sx, sy)),
+                        layers.surfaces.len(),
+                    );
+                }
+                continue;
+            }
+            DisplayItem::PopClip => {
+                if layers.skipping == 0 {
+                    clips.pop(layers.surfaces.len());
+                }
                 continue;
             }
             _ => {}
@@ -1015,10 +1453,25 @@ pub fn rasterize_viewport(
             continue;
         }
         let flat = layers.flat;
+        let clip = clips.current(layers.surfaces.len());
+        if clip.is_some_and(IRect::is_empty) {
+            continue;
+        }
         let (target, ox, oy) = layers.target(&mut pm);
         let ts = base_ts.post_translate(-(ox as f32), -(oy as f32));
+        let surface = IRect {
+            x0: ox,
+            y0: oy,
+            x1: ox.saturating_add(target.width() as i32),
+            y1: oy.saturating_add(target.height() as i32),
+        };
+        let to_dev =
+            |x0: f32, y0: f32, x1: f32, y1: f32| DRect::from_doc(x0, y0, x1, y1, scale, (sx, sy));
         match item {
-            DisplayItem::PushLayer { .. } | DisplayItem::PopLayer => {}
+            DisplayItem::PushLayer { .. }
+            | DisplayItem::PopLayer
+            | DisplayItem::PushClip { .. }
+            | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
             | DisplayItem::Decoration { rect, color, .. } => {
                 let color = fade(*color, flat);
@@ -1028,9 +1481,28 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
-                {
-                    target.fill_rect(r, &paint_for(color), ts, None);
+                match clip {
+                    None => {
+                        if let Some(r) =
+                            tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height)
+                        {
+                            target.fill_rect(r, &paint_for(color), ts, None);
+                        }
+                    }
+                    Some(c) => {
+                        // Rectangles are clipped exactly by intersecting them with the clip.
+                        let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                        if let Some(d) = d.clipped(c)
+                            && let Some(r) = tiny_skia::Rect::from_ltrb(
+                                d.x0 - ox as f32,
+                                d.y0 - oy as f32,
+                                d.x1 - ox as f32,
+                                d.y1 - oy as f32,
+                            )
+                        {
+                            target.fill_rect(r, &paint_for(color), Transform::identity(), None);
+                        }
+                    }
                 }
             }
             DisplayItem::Bullet { shape, rect, color } => {
@@ -1041,7 +1513,14 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                draw_bullet(target, ts, *shape, *rect, color);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => draw_bullet(target, ts, *shape, *rect, color),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_bullet(pm, ts, *shape, *rect, color);
+                    }),
+                }
             }
             DisplayItem::Border {
                 rect,
@@ -1055,6 +1534,21 @@ pub fn rasterize_viewport(
                     continue;
                 }
                 let faded = fade_edges(*colors, flat);
+                let mut local_clip = None;
+                if let Some(c) = clip {
+                    let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                    if d.clipped(c).is_none() {
+                        continue;
+                    }
+                    if !d.within(c) {
+                        local_clip = Some([
+                            (c.x0 - ox) as f32,
+                            (c.y0 - oy) as f32,
+                            (c.x1 - ox) as f32,
+                            (c.y1 - oy) as f32,
+                        ]);
+                    }
+                }
                 draw_border(
                     target,
                     ts,
@@ -1063,6 +1557,7 @@ pub fn rasterize_viewport(
                     faded,
                     *styles,
                     &CornerRadii::ZERO,
+                    local_clip,
                 );
             }
             DisplayItem::RoundedRect { rect, color, radii } => {
@@ -1073,8 +1568,19 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                if let Some(path) = rounded_rect_path(*rect, radii) {
-                    target.fill_path(&path, &paint_for(color), FillRule::Winding, ts, None);
+                let Some(path) = rounded_rect_path(*rect, radii) else {
+                    continue;
+                };
+                let paint = paint_for(color);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        target.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        pm.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }),
                 }
             }
             DisplayItem::RoundedBorder {
@@ -1090,7 +1596,16 @@ pub fn rasterize_viewport(
                     continue;
                 }
                 let faded = fade_edges(*colors, flat);
-                draw_border(target, ts, *rect, *widths, faded, *styles, radii);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        draw_border(target, ts, *rect, *widths, faded, *styles, radii, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_border(pm, ts, *rect, *widths, faded, *styles, radii, None);
+                    }),
+                }
             }
             DisplayItem::Text {
                 origin,
@@ -1110,24 +1625,25 @@ pub fn rasterize_viewport(
                     continue;
                 }
                 let paint = paint_for(color);
-                let mut pen = 0.0f32;
-                for g in glyphs {
-                    let key = (*font, g.glyph_id, font_size.to_bits());
-                    let path = cache
-                        .entry(key)
-                        .or_insert_with(|| glyph_path(fonts, *font, g.glyph_id, *font_size));
-                    if let Some(path) = path {
-                        let x = origin.x + pen + g.x_offset;
-                        let y = origin.y - g.y_offset;
-                        target.fill_path(
-                            path,
-                            &paint,
-                            FillRule::Winding,
-                            ts.pre_translate(x, y),
-                            None,
-                        );
-                    }
-                    pen += g.x_advance;
+                let run = GlyphRun {
+                    origin: *origin,
+                    font: *font,
+                    size: *font_size,
+                    glyphs,
+                };
+                // The same generous extent the display list uses.
+                let d = to_dev(
+                    origin.x - 0.5 * font_size,
+                    origin.y - 1.5 * font_size,
+                    origin.x + advance + 0.5 * font_size,
+                    origin.y + 0.75 * font_size,
+                );
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => run.draw(target, ts, &paint, &mut cache, fonts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        run.draw(pm, ts, &paint, &mut cache, fonts);
+                    }),
                 }
             }
         }
@@ -1248,7 +1764,7 @@ pub fn image_diff(a: &Image, b: &Image, per_channel_tolerance: u8) -> ImageDiff 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lode_css::ComputedStyle;
+    use lode_css::{ComputedStyle, Overflow};
     use lode_layout::{
         AtomicInline, BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment,
     };
@@ -1353,6 +1869,8 @@ mod tests {
                 DisplayItem::Decoration { .. } => "decoration".into(),
                 DisplayItem::PushLayer { .. } => "push".into(),
                 DisplayItem::PopLayer => "pop".into(),
+                DisplayItem::PushClip { .. } => "pushclip".into(),
+                DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
             })
             .collect();
@@ -2790,5 +3308,562 @@ mod tests {
             .filter(|&(x, y)| img.pixel(x, y) != [255, 255, 255, 255])
             .count();
         assert!(marker_ink > 10, "marker ink {marker_ink}");
+    }
+
+    // ---------------------------------------------------------------- clipping
+
+    fn clipping(mut b: LayoutBox) -> LayoutBox {
+        b.style.overflow = Overflow::Hidden;
+        b
+    }
+
+    fn push_clip(r: Rect) -> DisplayItem {
+        DisplayItem::PushClip { rect: r }
+    }
+
+    fn solid(r: Rect, c: Color) -> DisplayItem {
+        DisplayItem::SolidRect { rect: r, color: c }
+    }
+
+    fn white_at(img: &Image, x: u32, y: u32) -> bool {
+        img.pixel(x, y) == [255, 255, 255, 255]
+    }
+
+    #[test]
+    fn overflow_hidden_emits_a_padding_box_clip_around_descendants() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(20.0, 20.0, 40.0, 40.0), Color::rgb(1, 1, 1)));
+        b.dimensions.padding = EdgeSizes {
+            top: 3.0,
+            right: 3.0,
+            bottom: 3.0,
+            left: 3.0,
+        };
+        b.dimensions.border = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        b.style.border_width = Edges::all(2.0);
+        b.style.border_style = Edges::all(BorderStyle::Solid);
+        b.lines = vec![LineBox {
+            rect: rect(20.0, 20.0, 10.0, 10.0),
+            baseline: 30.0,
+            fragments: vec![{
+                let mut f = fragment("a");
+                f.origin = Point { x: 22.0, y: 30.0 };
+                f
+            }],
+            atomics: vec![],
+        }];
+        b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        let padding_box = rect(17.0, 17.0, 46.0, 46.0);
+        assert_eq!(l.items.len(), 6, "{:?}", l.items);
+        // Own background and border sit outside the clip; text and the child inside it.
+        assert!(matches!(l.items[0], DisplayItem::SolidRect { .. }));
+        assert!(matches!(l.items[1], DisplayItem::Border { .. }));
+        assert_eq!(l.items[2], push_clip(padding_box));
+        assert!(matches!(l.items[3], DisplayItem::Text { .. }));
+        assert!(matches!(l.items[4], DisplayItem::SolidRect { .. }));
+        assert_eq!(l.items[5], DisplayItem::PopClip);
+    }
+
+    #[test]
+    fn visible_overflow_and_clip_keyword_emit_the_right_items() {
+        let build = |o: Overflow| {
+            let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+            let mut b = lbox(rect(0.0, 0.0, 50.0, 50.0), RED);
+            b.style.overflow = o;
+            b.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), BLUE)];
+            root.children = vec![b];
+            build_display_list(&tree(root)).items
+        };
+        assert_eq!(build(Overflow::Visible).len(), 2);
+        assert_eq!(build(Overflow::Hidden).len(), 4);
+        assert_eq!(build(Overflow::Clip), build(Overflow::Hidden));
+    }
+
+    #[test]
+    fn items_outside_clips_are_culled_and_empty_clips_removed() {
+        let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        b.children = vec![
+            lbox(rect(100.0, 100.0, 10.0, 10.0), RED), // wholly outside
+            lbox(rect(40.0, 40.0, 30.0, 30.0), GREEN), // straddles
+        ];
+        // A clip with only invisible content disappears entirely.
+        let mut empty = clipping(lbox(rect(100.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        empty.children = vec![lbox(rect(0.0, 0.0, 10.0, 10.0), BLUE)];
+        // A zero-height clip hides its content.
+        let mut zero = clipping(lbox(rect(0.0, 100.0, 50.0, 0.0), Color::TRANSPARENT));
+        zero.children = vec![lbox(rect(0.0, 100.0, 50.0, 50.0), BLUE)];
+        root.children = vec![b, empty, zero];
+        let l = build_display_list(&tree(root));
+        assert_eq!(
+            l.items,
+            vec![
+                push_clip(rect(0.0, 0.0, 50.0, 50.0)),
+                solid(rect(40.0, 40.0, 30.0, 30.0), GREEN),
+                DisplayItem::PopClip,
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_clips_cull_against_their_intersection() {
+        let mut root = lbox(rect(0.0, 0.0, 200.0, 200.0), Color::TRANSPARENT);
+        let mut outer = clipping(lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT));
+        let mut inner = clipping(lbox(rect(50.0, 50.0, 100.0, 100.0), Color::TRANSPARENT));
+        inner.children = vec![
+            lbox(rect(10.0, 10.0, 10.0, 10.0), RED), // inside inner only
+            lbox(rect(120.0, 120.0, 10.0, 10.0), BLUE), // inside inner only, outside outer
+            lbox(rect(60.0, 60.0, 10.0, 10.0), GREEN), // inside both
+        ];
+        outer.children = vec![inner];
+        root.children = vec![outer];
+        let l = build_display_list(&tree(root));
+        assert_eq!(
+            l.items,
+            vec![
+                push_clip(rect(0.0, 0.0, 100.0, 100.0)),
+                push_clip(rect(50.0, 50.0, 100.0, 100.0)),
+                solid(rect(60.0, 60.0, 10.0, 10.0), GREEN),
+                DisplayItem::PopClip,
+                DisplayItem::PopClip,
+            ]
+        );
+    }
+
+    #[test]
+    fn layer_bounds_are_limited_to_the_clip() {
+        let mut root = lbox(rect(0.0, 0.0, 400.0, 400.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 50.0, 50.0), Color::TRANSPARENT));
+        b.children = vec![with_opacity(lbox(rect(10.0, 10.0, 300.0, 300.0), RED), 0.5)];
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        match &l.items[1] {
+            DisplayItem::PushLayer { bounds, .. } => {
+                assert_eq!(*bounds, rect(10.0, 10.0, 40.0, 40.0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn clipped_content_is_cut_at_the_padding_edge() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(10.0, 10.0, 30.0, 30.0), Color::rgb(255, 255, 0)));
+        b.dimensions.padding = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        b.dimensions.border = EdgeSizes {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        };
+        b.style.border_width = Edges::all(4.0);
+        b.style.border_style = Edges::all(BorderStyle::Solid);
+        b.style.border_color = Edges::all(Color::BLACK);
+        // Border box: 4..=46 (x and y); padding box: 8..=42.
+        b.children = vec![lbox(rect(20.0, 20.0, 100.0, 10.0), GREEN)];
+        root.children = vec![b];
+        let img = rasterize(&build_display_list(&tree(root)), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(41, 25), [0, 255, 0, 255]);
+        // The border (outside the padding box) is not painted over by the child.
+        assert_eq!(img.pixel(42, 25), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(45, 25), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(30, 35), [255, 255, 0, 255]);
+        assert!(white_at(&img, 60, 25));
+        assert!(white_at(&img, 90, 25));
+    }
+
+    #[test]
+    fn nested_clips_intersect_when_rasterized() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 60.0, 60.0)),
+            push_clip(rect(30.0, 30.0, 60.0, 60.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            solid(rect(0.0, 0.0, 10.0, 10.0), BLUE),
+            DisplayItem::PopClip,
+            solid(rect(90.0, 90.0, 5.0, 5.0), GREEN),
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(45, 45), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(59, 59), [255, 0, 0, 255]);
+        assert!(white_at(&img, 60, 59));
+        assert!(white_at(&img, 59, 60));
+        assert!(white_at(&img, 29, 29));
+        assert!(white_at(&img, 70, 70));
+        // After the inner pop the outer clip is still active, after both none is.
+        assert_eq!(img.pixel(5, 5), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(92, 92), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn clip_respects_scale_and_scroll() {
+        let items = vec![
+            push_clip(rect(10.0, 110.0, 10.0, 10.0)),
+            solid(rect(0.0, 100.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize_viewport(
+            &list(items),
+            &fonts(),
+            50,
+            50,
+            2.0,
+            Point { x: 5.0, y: 100.0 },
+        );
+        // Clip in device px: x 10..30, y 20..40.
+        assert_eq!(img.pixel(10, 20), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(29, 39), [255, 0, 0, 255]);
+        assert!(white_at(&img, 9, 30));
+        assert!(white_at(&img, 30, 30));
+        assert!(white_at(&img, 20, 19));
+        assert!(white_at(&img, 20, 40));
+    }
+
+    #[test]
+    fn text_is_cut_at_the_clip_edge() {
+        let f = fonts();
+        let font = f.select(&FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        });
+        let run = f.shape(font, 40.0, "HHHH");
+        let text = DisplayItem::Text {
+            origin: Point { x: 5.0, y: 50.0 },
+            font,
+            font_size: 40.0,
+            color: Color::BLACK,
+            glyphs: run.glyphs,
+        };
+        let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
+        let clipped = rasterize(
+            &list(vec![
+                push_clip(rect(0.0, 0.0, 40.0, 80.0)),
+                text,
+                DisplayItem::PopClip,
+            ]),
+            &f,
+            120,
+            80,
+            1.0,
+        );
+        let mut ink_inside = 0;
+        for y in 0..80 {
+            for x in 0..120 {
+                if x < 40 {
+                    assert!(
+                        pixel_diff(clipped.pixel(x, y), plain.pixel(x, y)) <= 1,
+                        "inside at {x},{y}"
+                    );
+                    ink_inside += u32::from(!white_at(&clipped, x, y));
+                } else {
+                    assert!(white_at(&clipped, x, y), "outside at {x},{y}");
+                }
+            }
+        }
+        assert!(ink_inside > 50);
+        // The unclipped run really extends past the clip.
+        assert!((40..120).any(|x| (0..80).any(|y| !white_at(&plain, x, y))));
+    }
+
+    #[test]
+    fn borders_and_decorations_are_cut_at_the_clip_edge() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 30.0, 100.0)),
+            DisplayItem::Border {
+                rect: rect(10.0, 10.0, 60.0, 40.0),
+                widths: EdgeSizes {
+                    top: 5.0,
+                    right: 5.0,
+                    bottom: 5.0,
+                    left: 5.0,
+                },
+                colors: Edges::all(RED),
+                styles: Edges::all(BorderStyle::Solid),
+            },
+            DisplayItem::Decoration {
+                kind: DecorationKind::Underline,
+                rect: rect(0.0, 70.0, 100.0, 3.0),
+                color: BLUE,
+            },
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(12, 30), [255, 0, 0, 255]); // left edge
+        assert_eq!(img.pixel(25, 12), [255, 0, 0, 255]); // top edge, inside clip
+        assert_eq!(img.pixel(25, 47), [255, 0, 0, 255]); // bottom edge, inside clip
+        assert!(white_at(&img, 30, 12));
+        assert!(white_at(&img, 40, 47));
+        assert!(white_at(&img, 67, 30)); // right edge is outside the clip
+        assert_eq!(img.pixel(29, 71), [0, 0, 255, 255]);
+        assert!(white_at(&img, 30, 71));
+    }
+
+    #[test]
+    fn a_layer_inside_a_clip_is_cut_when_composited() {
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 30.0, 30.0)),
+            DisplayItem::PushLayer {
+                bounds: rect(10.0, 10.0, 60.0, 60.0),
+                opacity: 0.5,
+            },
+            solid(rect(10.0, 10.0, 60.0, 60.0), RED),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(20, 20);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        let p = img.pixel(29, 29);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 30, 20));
+        assert!(white_at(&img, 20, 30));
+        assert!(white_at(&img, 50, 50));
+    }
+
+    #[test]
+    fn a_clip_inside_a_layer_applies_within_the_layer() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            solid(rect(0.0, 0.0, 100.0, 10.0), BLUE),
+            push_clip(rect(20.0, 20.0, 30.0, 30.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+            solid(rect(80.0, 80.0, 10.0, 10.0), GREEN),
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(30, 30);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 60, 30));
+        assert!(white_at(&img, 10, 30));
+        let p = img.pixel(60, 5);
+        assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        // The clip ended with the layer: later content is not clipped.
+        assert_eq!(img.pixel(85, 85), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn clip_layer_clip_nesting_intersects_across_layers_correctly() {
+        // Outer clip, a layer, an inner clip in the layer, then opacity group content.
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 50.0, 100.0)),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            push_clip(rect(0.0, 40.0, 100.0, 20.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopClip,
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        let p = img.pixel(25, 50);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+        assert!(white_at(&img, 25, 30));
+        assert!(white_at(&img, 25, 61));
+        assert!(white_at(&img, 60, 50));
+    }
+
+    #[test]
+    fn an_empty_clip_hides_everything_including_layers() {
+        let items = vec![
+            push_clip(rect(10.0, 10.0, 0.0, 50.0)),
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 100.0, 100.0),
+                opacity: 0.5,
+            },
+            solid(rect(0.0, 0.0, 100.0, 100.0), RED),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert!(img.rgba.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn clips_inside_skipped_groups_do_not_leak() {
+        let items = vec![
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 10.0, 10.0),
+                opacity: 0.0,
+            },
+            push_clip(rect(0.0, 0.0, 1.0, 1.0)),
+            DisplayItem::PopLayer,
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+        ];
+        let img = rasterize(&list(items), &fonts(), 30, 30, 1.0);
+        assert_eq!(img.pixel(15, 15), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn unbalanced_and_non_finite_clips_do_not_panic() {
+        let items = vec![
+            DisplayItem::PopClip,
+            push_clip(rect(f32::NAN, 0.0, 10.0, 10.0)),
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+            DisplayItem::PopClip,
+            push_clip(rect(f32::NEG_INFINITY, f32::INFINITY, f32::MAX, f32::MAX)),
+            solid(rect(0.0, 0.0, 20.0, 20.0), RED),
+            push_clip(rect(-1e30, -1e30, 2e30, 2e30)),
+            solid(rect(0.0, 0.0, 5.0, 5.0), BLUE),
+            DisplayItem::PushLayer {
+                bounds: rect(0.0, 0.0, 10.0, 10.0),
+                opacity: 0.5,
+            },
+            push_clip(rect(0.0, 0.0, 4.0, 4.0)),
+            DisplayItem::PopLayer,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 30, 30, 1.0);
+        assert_eq!((img.width, img.height), (30, 30));
+    }
+
+    #[test]
+    fn clip_nesting_is_bounded_but_still_clips() {
+        // 10_000 nested clips, each covering the same area.
+        let n = 10_000;
+        let mut items = Vec::new();
+        for _ in 0..n {
+            items.push(push_clip(rect(10.0, 10.0, 30.0, 30.0)));
+        }
+        items.push(solid(rect(0.0, 0.0, 100.0, 100.0), RED));
+        items.extend(std::iter::repeat_n(DisplayItem::PopClip, n));
+        items.push(solid(rect(60.0, 60.0, 10.0, 10.0), BLUE));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(20, 20), [255, 0, 0, 255]);
+        assert!(white_at(&img, 9, 20));
+        assert!(white_at(&img, 40, 20));
+        // Every pop was matched, so the clip is gone afterwards.
+        assert_eq!(img.pixel(65, 65), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn deeper_clips_than_the_bound_narrow_the_last_entry() {
+        let mut items = Vec::new();
+        for _ in 0..MAX_CLIP_DEPTH {
+            items.push(push_clip(rect(0.0, 0.0, 100.0, 100.0)));
+        }
+        // Beyond the bound: still intersected.
+        items.push(push_clip(rect(0.0, 0.0, 20.0, 20.0)));
+        items.push(solid(rect(0.0, 0.0, 100.0, 100.0), RED));
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(10, 10), [255, 0, 0, 255]);
+        assert!(white_at(&img, 30, 30));
+    }
+
+    #[test]
+    fn deeply_nested_overflow_boxes_build_and_rasterize() {
+        let mut b = lbox(rect(0.0, 0.0, 100.0, 100.0), RED);
+        b.style.overflow = Overflow::Hidden;
+        for _ in 0..20_000 {
+            let mut p = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+            p.style.overflow = Overflow::Hidden;
+            p.children = vec![b];
+            b = p;
+        }
+        let t = tree(b);
+        let l = build_display_list(&t);
+        let img = rasterize(&l, &fonts(), 50, 50, 1.0);
+        assert_eq!(img.pixel(10, 10), [255, 0, 0, 255]);
+        std::mem::forget(t);
+    }
+
+    #[test]
+    fn huge_clipped_content_stays_cheap_and_finite() {
+        let mut root = lbox(rect(0.0, 0.0, 1000.0, 1e9), Color::TRANSPARENT);
+        let mut b = clipping(lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT));
+        b.children = (0..5_000)
+            .map(|i| lbox(rect(0.0, i as f32 * 1e5, 1e9, 50.0), BLUE))
+            .collect();
+        b.children
+            .push(lbox(rect(-1e9, -1e9, 2e9, 2e9), Color::rgb(0, 128, 0)));
+        root.children = vec![b];
+        let l = build_display_list(&tree(root));
+        // Only the items that intersect the clip were kept.
+        assert!(l.items.len() < 10, "{}", l.items.len());
+        let img = rasterize(&l, &fonts(), 120, 120, 1.0);
+        assert_eq!(img.pixel(50, 50), [0, 128, 0, 255]);
+        assert!(white_at(&img, 110, 110));
+    }
+
+    #[test]
+    fn clips_apply_to_rounded_items_and_bullets() {
+        let radii = CornerRadii {
+            top_left: Radius { x: 10.0, y: 10.0 },
+            top_right: Radius { x: 10.0, y: 10.0 },
+            bottom_right: Radius { x: 10.0, y: 10.0 },
+            bottom_left: Radius { x: 10.0, y: 10.0 },
+        };
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 50.0, 100.0)),
+            DisplayItem::RoundedRect {
+                rect: rect(20.0, 10.0, 60.0, 30.0),
+                color: RED,
+                radii,
+            },
+            DisplayItem::RoundedBorder {
+                rect: rect(20.0, 50.0, 60.0, 30.0),
+                widths: EdgeSizes {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                },
+                colors: Edges::all(BLUE),
+                styles: Edges::all(BorderStyle::Solid),
+                radii,
+            },
+            DisplayItem::Bullet {
+                shape: BulletShape::Square,
+                rect: rect(46.0, 90.0, 10.0, 8.0),
+                color: GREEN,
+            },
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 25), [255, 0, 0, 255]);
+        assert!(white_at(&img, 50, 25));
+        assert!(white_at(&img, 70, 25));
+        assert_eq!(img.pixel(30, 52), [0, 0, 255, 255]);
+        assert!(white_at(&img, 50, 52));
+        assert!(white_at(&img, 70, 52));
+        assert_eq!(img.pixel(48, 94), [0, 255, 0, 255]);
+        assert!(white_at(&img, 50, 94));
+    }
+
+    #[test]
+    fn box_clip_covers_list_markers() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut li = clipping(lbox(rect(40.0, 10.0, 50.0, 30.0), Color::TRANSPARENT));
+        li.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Square,
+            rect: rect(30.0, 20.0, 6.0, 6.0),
+            color: BLUE,
+        });
+        root.children = vec![li];
+        // The marker sits outside the item's padding box, so the clip hides it.
+        let l = build_display_list(&tree(root));
+        assert!(l.items.is_empty(), "{:?}", l.items);
     }
 }
