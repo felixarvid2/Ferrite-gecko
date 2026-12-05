@@ -16,8 +16,7 @@
 //! Not supported in milestone 1: floats, positioning, `inline-block`, tables,
 //! list markers, overflow and clipping, replaced elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored), `vertical-align` other than baseline, `min-*`/`max-*`
-//! sizes, `box-sizing` other than `content-box`, bidi and vertical writing modes.
+//! elements are ignored), `vertical-align` other than baseline, bidi and vertical writing modes.
 
 mod block;
 mod box_gen;

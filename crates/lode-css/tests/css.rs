@@ -1010,3 +1010,35 @@ fn hr_ua_style() {
     assert_eq!(s.margin.left, LengthPercentageAuto::Auto);
     assert_eq!(s.margin.top, px(8.0));
 }
+
+// ---------- min/max sizes and box-sizing ----------
+
+#[test]
+fn min_max_and_box_sizing_parse_and_do_not_inherit() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("id", "o")]);
+    let inner = el(&mut d, outer, "div", &[("id", "i")]);
+    let forced = el(&mut d, outer, "div", &[("id", "f")]);
+    let st = only(
+        &d,
+        "#o { min-width: 10px; max-width: 50%; min-height: 2em; max-height: none; box-sizing: border-box } \
+         #f { min-width: inherit; box-sizing: inherit; max-width: auto; min-height: -1px }",
+    );
+    let o = st.get(outer).unwrap();
+    assert_eq!(o.min_width, px(10.0));
+    assert_eq!(o.max_width, LengthPercentageAuto::Percent(50.0));
+    assert_eq!(o.min_height, px(32.0));
+    assert_eq!(o.max_height, LengthPercentageAuto::Auto);
+    assert_eq!(o.box_sizing, BoxSizing::BorderBox);
+    // Not inherited by default.
+    let i = st.get(inner).unwrap();
+    assert_eq!(i.min_width, LengthPercentageAuto::Auto);
+    assert_eq!(i.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(i.box_sizing, BoxSizing::ContentBox);
+    // Explicit inherit works; invalid declarations (`max-width: auto`, negative) are dropped.
+    let f = st.get(forced).unwrap();
+    assert_eq!(f.min_width, px(10.0));
+    assert_eq!(f.box_sizing, BoxSizing::BorderBox);
+    assert_eq!(f.max_width, LengthPercentageAuto::Auto);
+    assert_eq!(f.min_height, LengthPercentageAuto::Auto);
+}

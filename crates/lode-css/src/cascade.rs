@@ -11,7 +11,7 @@ use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specif
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
 use crate::{
-    BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
+    BorderStyle, BoxSizing, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
     LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
 };
 use lode_dom::Document;
@@ -378,6 +378,37 @@ fn compute_element(
         Act::Initial => LengthPercentageAuto::Auto,
         Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
         Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+
+    s.min_width = match act(cascaded, Prop::MinWidth) {
+        Act::Inherit => parent.min_width,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.max_width = match act(cascaded, Prop::MaxWidth) {
+        Act::Inherit => parent.max_width,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.min_height = match act(cascaded, Prop::MinHeight) {
+        Act::Inherit => parent.min_height,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.max_height = match act(cascaded, Prop::MaxHeight) {
+        Act::Inherit => parent.max_height,
+        Act::Initial => LengthPercentageAuto::Auto,
+        Act::Value(Value::Lpa(v)) => resolve_lpa(*v, fs, rem),
+        Act::Value(_) => LengthPercentageAuto::Auto,
+    };
+    s.box_sizing = match act(cascaded, Prop::BoxSizing) {
+        Act::Inherit => parent.box_sizing,
+        Act::Initial => BoxSizing::ContentBox,
+        Act::Value(Value::BoxSizing(v)) => *v,
+        Act::Value(_) => BoxSizing::ContentBox,
     };
 
     for side in SIDES {
