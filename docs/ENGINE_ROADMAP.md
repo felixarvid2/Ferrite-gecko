@@ -75,7 +75,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### CSS
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
-- Selectors: type, universal, id, class, `[attr]`, `[attr=v]`, `[attr~=v]`, with descendant, child,
+- Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
+  `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
+  names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
   `+` and `~` combinators. **Implemented**.
   - Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
     `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
@@ -83,8 +85,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     arguments (Selectors 4 specificity). **Implemented**.
   - Caps: nesting 8; 512 compounds per selector; 512 sibling steps per match. Consequence: `a ~ b`
     does not match when the nearest `a` is more than 512 siblings back (documented deviation).
-  - Not supported: the `of S` clause, complex selectors inside `:not()`, `:is()` and `:where()`,
-    `:has`, other pseudo-classes and pseudo-elements.
+  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of compound selectors (as
+    in `:is()`); a complex selector in S invalidates the rule. Specificity: the pseudo-class plus
+    the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
+    as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
+    **Implemented** (partial: no `of S` on `*-of-type`).
+  - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
+    pseudo-classes and pseudo-elements.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.

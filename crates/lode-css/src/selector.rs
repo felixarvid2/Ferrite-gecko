@@ -1,14 +1,21 @@
 //! Selectors: parsing and right-to-left matching.
 //!
-//! Supported: type, `*`, `#id`, `.class`, `[attr]`, `[attr=v]`, `[attr~=v]`, `:root`,
+//! Supported: type, `*`, `#id`, `.class`, `[attr]`, `[attr=v]`, `[attr~=v]`, `[attr|=v]`,
+//! `[attr^=v]`, `[attr$=v]`, `[attr*=v]` (each with an optional `i`/`s` flag), `:root`,
 //! compounds, descendant (` `), child (`>`), next-sibling (`+`) and subsequent-sibling (`~`)
 //! combinators, selector lists, and these pseudo-classes:
 //!
 //! - structural: `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
 //!   `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`,
 //!   `:nth-of-type()`, `:nth-last-of-type()` with the CSS Syntax `an+b` microsyntax
-//!   (`odd`, `even`, `-n+3`, `+5`, `2n - 1`, ...). The `of S` clause is NOT supported (the
-//!   selector is invalid). Coefficients are saturated to `i64` and evaluated in `i128`, so no
+//!   (`odd`, `even`, `-n+3`, `+5`, `2n - 1`, ...). `:nth-child()` and `:nth-last-child()`
+//!   also take `of S`, where S is a comma-separated list of *compound* selectors, exactly
+//!   like the arguments of `:is()` (a complex selector in S, e.g. `of .a > .b`, makes the
+//!   whole selector invalid, and so drops the rule); `of S` on the `-of-type` forms is
+//!   invalid. The element must match S itself, and its position counts only the siblings
+//!   matching S. Specificity is the pseudo-class `(0,1,0)` plus the most specific compound
+//!   of S. S counts against [`MAX_NESTING`] and [`MAX_SELECTOR_NODES`] like `:is()`.
+//!   Coefficients are saturated to `i64` and evaluated in `i128`, so no
 //!   input overflows. A positive integer after whitespace needs an explicit `+` sign
 //!   (`2n + 3` or `2n+3`, not `2n 3`); the tokenizer does not keep the sign of a number, so
 //!   `2n +3` (sign attached, whitespace before it) is rejected as well.
@@ -17,8 +24,17 @@
 //!   Selectors 4: `:where` is zero, `:is` and `:not` take their most specific argument.
 //!   Nesting is limited to [`MAX_NESTING`] levels; deeper selectors are invalid.
 //!
-//! Everything else (other pseudo-classes, pseudo-elements, namespaces, attribute operators
-//! other than `=`/`~=`, attribute flags) makes the selector invalid, and an invalid selector
+//! Attribute selectors: values are identifiers or strings. `[a|=v]` matches `v` or `v-...`;
+//! `[a^=v]`, `[a$=v]`, `[a*=v]` never match an empty `v`; `~=` never matches an empty `v` or
+//! one containing whitespace. The `i` flag compares values ASCII case-insensitively, `s` (and
+//! no flag) case-sensitively; other flags are invalid. Attribute NAMES are lower-cased in the
+//! selector and compared ASCII case-insensitively against the element's attributes for every
+//! element (HTML or not; the engine has no separate XML mode), so the HTML rule that only
+//! HTML elements get case-insensitive names is not distinguished. Namespaces (`ns|attr`) are
+//! unsupported.
+//!
+//! Everything else (other pseudo-classes, pseudo-elements, namespaces, other attribute
+//! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
 //! drops the whole rule (the parser records a diagnostic).
 //!
 //! Matching runs against an [`ElementInfo`] path (the element and its element ancestors,
@@ -47,12 +63,22 @@
 //! than [`MAX_SIBLING_STEPS`] element siblings before `b`. A sibling step visits only
 //! previous element siblings (text and comment nodes are skipped by the DOM walk).
 //!
+//! `:nth-child(An+B of S)` cannot use the precomputed positions: it walks the element's
+//! siblings (previous ones, or following ones for `:nth-last-child`), testing each against S.
+//! Each sibling visited is a sibling step in the same per-match budget as `+`/`~` (and the
+//! global [`MatchBudget`]), shared across all `of S` pseudo-classes, nested ones and the
+//! combinators of that match call. When the budget runs out the whole match call fails, even
+//! under `:not()` (so `:not(:nth-child(1 of .x))` cannot start matching on exhaustion).
+//! Consequence: an element more than [`MAX_SIBLING_STEPS`] element siblings away from the
+//! end it counts from does not match `of S` selectors.
+//!
 //! Structural pseudo-classes read precomputed positions ([`SiblingIndex`], built once per
 //! style computation in `O(n log n)` worst case), so they cost `O(1)` per test. Logical
 //! pseudo-classes cost at most [`MAX_SELECTOR_NODES`] compound tests per selector.
 
 use crate::tokenizer::Token;
 use lode_dom::{Document, ElementData, NodeId};
+use std::cell::Cell;
 
 /// Selectors with more compounds than this are rejected. This bounds the recursion depth
 /// of matching and the size of one selector; it does not bound the matching cost per
@@ -126,6 +152,12 @@ pub(crate) enum Logical {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pseudo {
     Nth(Nth),
+    /// `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)`: `nth.of_type` is false. `of` is
+    /// the non-empty list of compound selectors S.
+    NthOf {
+        nth: Nth,
+        of: Vec<Compound>,
+    },
     /// `:only-child` / `:only-of-type`.
     Only {
         of_type: bool,
@@ -137,14 +169,27 @@ pub(crate) enum Pseudo {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AttrOp {
     Exists,
+    /// `=`
     Equals(String),
+    /// `~=`
     Includes(String),
+    /// `|=`: exactly the value, or the value followed by `-`.
+    DashMatch(String),
+    /// `^=` (never matches an empty value)
+    Prefix(String),
+    /// `$=` (never matches an empty value)
+    Suffix(String),
+    /// `*=` (never matches an empty value)
+    Substring(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AttrSelector {
     pub name: String,
     pub op: AttrOp,
+    /// `i` flag: the value comparison is ASCII case-insensitive (the default and the `s`
+    /// flag compare case-sensitively).
+    pub case_insensitive: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -254,10 +299,10 @@ fn parse_compound(
                     let name = name.to_ascii_lowercase();
                     *pos += 2;
                     let pseudo = match name.as_str() {
-                        "nth-child" => parse_nth_arg(toks, pos, false, false)?,
-                        "nth-last-child" => parse_nth_arg(toks, pos, true, false)?,
-                        "nth-of-type" => parse_nth_arg(toks, pos, false, true)?,
-                        "nth-last-of-type" => parse_nth_arg(toks, pos, true, true)?,
+                        "nth-child" => parse_nth_arg(toks, pos, false, false, depth, nodes)?,
+                        "nth-last-child" => parse_nth_arg(toks, pos, true, false, depth, nodes)?,
+                        "nth-of-type" => parse_nth_arg(toks, pos, false, true, depth, nodes)?,
+                        "nth-last-of-type" => parse_nth_arg(toks, pos, true, true, depth, nodes)?,
                         "not" | "is" | "where" => {
                             if depth >= MAX_NESTING {
                                 return Err(format!(
@@ -326,29 +371,62 @@ fn parse_nth_arg(
     pos: &mut usize,
     from_end: bool,
     of_type: bool,
+    depth: usize,
+    nodes: &mut usize,
 ) -> Result<Pseudo, String> {
-    let mut depth = 0usize;
+    let mut paren = 0usize;
     let mut end = None;
     for (i, t) in toks.iter().enumerate().skip(*pos) {
         match t {
-            Token::LParen | Token::Function(_) => depth += 1,
-            Token::RParen if depth == 0 => {
+            Token::LParen | Token::Function(_) => paren += 1,
+            Token::RParen if paren == 0 => {
                 end = Some(i);
                 break;
             }
-            Token::RParen => depth -= 1,
+            Token::RParen => paren -= 1,
             _ => {}
         }
     }
     let end = end.ok_or_else(|| String::from("unclosed `(`"))?;
-    let arg = &toks[*pos..end];
-    *pos = end + 1;
-    if arg
+    let arg_start = *pos;
+    let of_at = toks[arg_start..end]
         .iter()
-        .any(|t| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case("of")))
-    {
-        return Err("`of S` in :nth-*() is not supported".into());
+        .position(|t| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case("of")))
+        .map(|i| arg_start + i);
+    if let Some(of_at) = of_at {
+        if of_type {
+            return Err("`of S` is only valid for :nth-child() and :nth-last-child()".into());
+        }
+        if depth >= MAX_NESTING {
+            return Err(format!("`of S` nested deeper than {MAX_NESTING} levels"));
+        }
+        let (a, b) = parse_an_plus_b(&toks[arg_start..of_at])
+            .ok_or_else(|| String::from("invalid an+b expression"))?;
+        // `of` must be followed by whitespace, then the selector list.
+        if toks.get(of_at + 1) != Some(&Token::Whitespace) {
+            return Err("expected whitespace after `of`".into());
+        }
+        let mut p = of_at + 1;
+        // Only compound selectors are supported in S, like `:is()`; a complex selector
+        // (combinators) makes the whole selector invalid. `parse_logical_args` stops at the
+        // closing `)` of the function, which must be the one at `end`.
+        let of = parse_logical_args(toks, &mut p, depth + 1, nodes)?;
+        if p != end + 1 {
+            return Err("unbalanced parentheses in `of S`".into());
+        }
+        *pos = p;
+        return Ok(Pseudo::NthOf {
+            nth: Nth {
+                a,
+                b,
+                from_end,
+                of_type: false,
+            },
+            of,
+        });
     }
+    let arg = &toks[arg_start..end];
+    *pos = end + 1;
     let (a, b) = parse_an_plus_b(arg).ok_or_else(|| String::from("invalid an+b expression"))?;
     Ok(Pseudo::Nth(Nth {
         a,
@@ -482,21 +560,31 @@ fn parse_attribute(toks: &[Token], pos: &mut usize) -> Result<AttrSelector, Stri
     };
     *pos += 1;
     skip_ws(toks, pos);
-    let includes = match toks.get(*pos) {
+    let wrap: fn(String) -> AttrOp = match toks.get(*pos) {
         Some(Token::RBracket) => {
             *pos += 1;
             return Ok(AttrSelector {
                 name,
                 op: AttrOp::Exists,
+                case_insensitive: false,
             });
         }
         Some(Token::Delim('=')) => {
             *pos += 1;
-            false
+            AttrOp::Equals
         }
-        Some(Token::Delim('~')) if toks.get(*pos + 1) == Some(&Token::Delim('=')) => {
+        Some(Token::Delim(c @ ('~' | '|' | '^' | '$' | '*')))
+            if toks.get(*pos + 1) == Some(&Token::Delim('=')) =>
+        {
+            let op = match c {
+                '~' => AttrOp::Includes,
+                '|' => AttrOp::DashMatch,
+                '^' => AttrOp::Prefix,
+                '$' => AttrOp::Suffix,
+                _ => AttrOp::Substring,
+            };
             *pos += 2;
-            true
+            op
         }
         _ => return Err("unsupported attribute selector operator".into()),
     };
@@ -507,16 +595,25 @@ fn parse_attribute(toks: &[Token], pos: &mut usize) -> Result<AttrSelector, Stri
     };
     *pos += 1;
     skip_ws(toks, pos);
+    let mut case_insensitive = false;
+    if let Some(Token::Ident(flag)) = toks.get(*pos) {
+        case_insensitive = match flag.as_str() {
+            "i" | "I" => true,
+            "s" | "S" => false,
+            _ => return Err(format!("unknown attribute selector flag `{flag}`")),
+        };
+        *pos += 1;
+        skip_ws(toks, pos);
+    }
     if toks.get(*pos) != Some(&Token::RBracket) {
-        return Err("unsupported attribute selector (flags or garbage)".into());
+        return Err("unsupported attribute selector (garbage after value)".into());
     }
     *pos += 1;
-    let op = if includes {
-        AttrOp::Includes(value)
-    } else {
-        AttrOp::Equals(value)
-    };
-    Ok(AttrSelector { name, op })
+    Ok(AttrSelector {
+        name,
+        op: wrap(value),
+        case_insensitive,
+    })
 }
 
 fn add_spec(a: Specificity, b: Specificity) -> Specificity {
@@ -536,6 +633,14 @@ fn compound_specificity(c: &Compound) -> Specificity {
     for p in &c.pseudos {
         let extra = match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } => (0, 1, 0),
+            // The pseudo-class itself plus the most specific selector of S (Selectors 4).
+            Pseudo::NthOf { of, .. } => add_spec(
+                (0, 1, 0),
+                of.iter()
+                    .map(compound_specificity)
+                    .max()
+                    .unwrap_or((0, 0, 0)),
+            ),
             Pseudo::Logical(Logical::Where, _) => (0, 0, 0),
             Pseudo::Logical(_, args) => args
                 .iter()
@@ -885,6 +990,17 @@ impl<'a> ElementInfo<'a> {
             self.classes.binary_search(&class).is_ok()
         }
     }
+    /// The nearest next sibling that is an element.
+    fn next_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
+        let mut cur = self.doc.node(self.node).next_sibling();
+        while let Some(c) = cur {
+            if let Some(d) = self.doc.element(c) {
+                return Some((c, d));
+            }
+            cur = self.doc.node(c).next_sibling();
+        }
+        None
+    }
     /// The nearest previous sibling that is an element.
     fn prev_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
         let n = self.doc.prev_element_sibling(self.node)?;
@@ -902,18 +1018,9 @@ impl MatchBudget {
     pub(crate) fn new(steps: u64) -> Self {
         MatchBudget { remaining: steps }
     }
-    fn spend(&mut self) -> bool {
-        match self.remaining.checked_sub(1) {
-            Some(r) => {
-                self.remaining = r;
-                true
-            }
-            None => false,
-        }
-    }
 }
 
-fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>) -> bool {
+fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
     match p {
         Pseudo::Nth(n) => {
             let e = el.sibling_index.get(el.node);
@@ -925,6 +1032,7 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>) -> bool {
             };
             n.matches_position(pos)
         }
+        Pseudo::NthOf { nth, of } => matches_nth_of(nth, of, el, m),
         Pseudo::Only { of_type } => {
             let e = el.sibling_index.get(el.node);
             if *of_type {
@@ -933,12 +1041,45 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>) -> bool {
                 e[0] == 1 && e[1] == 1
             }
         }
-        Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_compound(c, el)),
-        Pseudo::Logical(_, args) => args.iter().any(|c| matches_compound(c, el)),
+        Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_compound(c, el, m)),
+        Pseudo::Logical(_, args) => args.iter().any(|c| matches_compound(c, el, m)),
     }
 }
 
-fn matches_compound(c: &Compound, el: &ElementInfo<'_>) -> bool {
+/// `:nth-child(An+B of S)`: the element itself must match S; its position is 1 plus the number
+/// of preceding (following for `:nth-last-child`) element siblings matching S. Every sibling
+/// visited spends one sibling step of the enclosing match call and one unit of the global
+/// budget, exactly like a `+`/`~` step; when either is spent the whole match call fails
+/// (see [`Meter::exhausted`]), so a long sibling list cannot cost more than
+/// [`MAX_SIBLING_STEPS`] steps per match call, shared with all combinators and nested `of S`.
+fn matches_nth_of(nth: &Nth, of: &[Compound], el: &ElementInfo<'_>, m: &Meter) -> bool {
+    if !of.iter().any(|c| matches_compound(c, el, m)) {
+        return false;
+    }
+    let mut pos: u32 = 1;
+    let mut at = if nth.from_end {
+        el.next_sibling()
+    } else {
+        el.prev_sibling()
+    };
+    while let Some((n, data)) = at {
+        if !m.spend_sibling() {
+            return false;
+        }
+        let sib = el.light(n, data);
+        if of.iter().any(|c| matches_compound(c, &sib, m)) {
+            pos += 1;
+        }
+        at = if nth.from_end {
+            sib.next_sibling()
+        } else {
+            sib.prev_sibling()
+        };
+    }
+    nth.matches_position(pos)
+}
+
+fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
     let data = el.data;
     if let Some(tag) = &c.tag
         && !data.name.eq_ignore_ascii_case(tag)
@@ -955,13 +1096,48 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>) -> bool {
         let Some(v) = data.attr(&a.name) else {
             return false;
         };
+        let ci = a.case_insensitive;
+        let eq = |p: &str, q: &str| {
+            if ci {
+                p.eq_ignore_ascii_case(q)
+            } else {
+                p == q
+            }
+        };
         let ok = match &a.op {
             AttrOp::Exists => true,
-            AttrOp::Equals(x) => v == x,
+            AttrOp::Equals(x) => eq(v, x),
             AttrOp::Includes(x) => {
                 !x.is_empty()
                     && !x.contains(|c: char| c.is_ascii_whitespace())
-                    && v.split_ascii_whitespace().any(|w| w == x)
+                    && v.split_ascii_whitespace().any(|w| eq(w, x))
+            }
+            AttrOp::DashMatch(x) => {
+                eq(v, x)
+                    || (v.len() > x.len()
+                        && v.as_bytes()[x.len()] == b'-'
+                        && v.is_char_boundary(x.len())
+                        && eq(&v[..x.len()], x))
+            }
+            AttrOp::Prefix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(x.len())
+                    && eq(&v[..x.len()], x)
+            }
+            AttrOp::Suffix(x) => {
+                !x.is_empty()
+                    && v.len() >= x.len()
+                    && v.is_char_boundary(v.len() - x.len())
+                    && eq(&v[v.len() - x.len()..], x)
+            }
+            AttrOp::Substring(x) => {
+                !x.is_empty()
+                    && if ci {
+                        v.to_ascii_lowercase().contains(&x.to_ascii_lowercase())
+                    } else {
+                        v.contains(x.as_str())
+                    }
             }
         };
         if !ok {
@@ -971,7 +1147,7 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>) -> bool {
     if c.root && !el.is_root {
         return false;
     }
-    c.pseudos.iter().all(|p| matches_pseudo(p, el))
+    c.pseudos.iter().all(|p| matches_pseudo(p, el, m))
 }
 
 #[derive(PartialEq)]
@@ -982,24 +1158,54 @@ enum Outcome {
     FailAll,
 }
 
-/// Mutable state of one [`matches`] call.
-struct Walk<'p, 'a, 'b> {
-    path: &'p [ElementInfo<'a>],
-    budget: &'b mut MatchBudget,
+/// Work counters of one [`matches`] call. Interior mutability lets compound tests (which
+/// can walk siblings for `:nth-child(.. of S)`) spend from the same budget as the combinator
+/// walk. The global budget is copied in at the start and written back at the end.
+struct Meter {
+    /// Remaining global budget (a copy of [`MatchBudget`]).
+    global: Cell<u64>,
     /// Sibling steps still allowed for this match call ([`MAX_SIBLING_STEPS`] at the start).
-    sibling_steps: u32,
+    sibling_steps: Cell<u32>,
+    /// Set when a sibling walk inside a compound test ran out of budget; the match then fails
+    /// as a whole (also under `:not()`).
+    exhausted: Cell<bool>,
+}
+
+impl Meter {
+    /// Spends one unit of the global budget.
+    fn spend(&self) -> bool {
+        match self.global.get().checked_sub(1) {
+            Some(r) => {
+                self.global.set(r);
+                true
+            }
+            None => false,
+        }
+    }
+    /// Spends one unit of the global budget and one sibling step.
+    fn spend_sibling(&self) -> bool {
+        match self.sibling_steps.get().checked_sub(1) {
+            Some(r) if self.spend() => {
+                self.sibling_steps.set(r);
+                true
+            }
+            _ => {
+                self.exhausted.set(true);
+                false
+            }
+        }
+    }
+}
+
+/// Immutable path plus counters of one [`matches`] call.
+struct Walk<'p, 'a, 'm> {
+    path: &'p [ElementInfo<'a>],
+    m: &'m Meter,
 }
 
 impl Walk<'_, '_, '_> {
-    /// Spends one unit of the global budget and one sibling step.
-    fn spend_sibling(&mut self) -> bool {
-        match self.sibling_steps.checked_sub(1) {
-            Some(r) if self.budget.spend() => {
-                self.sibling_steps = r;
-                true
-            }
-            _ => false,
-        }
+    fn spend_sibling(&self) -> bool {
+        self.m.spend_sibling()
     }
 }
 
@@ -1012,7 +1218,7 @@ fn match_left(
     idx: usize,
     cur: &ElementInfo<'_>,
     pos: usize,
-    w: &mut Walk<'_, '_, '_>,
+    w: &Walk<'_, '_, '_>,
 ) -> Outcome {
     if idx == 0 {
         return Outcome::Match;
@@ -1020,22 +1226,22 @@ fn match_left(
     let left = &parts[idx - 1].compound;
     match parts[idx].combinator {
         Combinator::Child => {
-            if pos == 0 || !w.budget.spend() {
+            if pos == 0 || !w.m.spend() {
                 return Outcome::FailAll;
             }
             let parent = &w.path[pos - 1];
-            if !matches_compound(left, parent) {
+            if !matches_compound(left, parent, w.m) {
                 return Outcome::NoMatch;
             }
             match_left(parts, idx - 1, parent, pos - 1, w)
         }
         Combinator::Descendant => {
             for a in (0..pos).rev() {
-                if !w.budget.spend() {
+                if !w.m.spend() {
                     return Outcome::FailAll;
                 }
                 let anc = &w.path[a];
-                if !matches_compound(left, anc) {
+                if !matches_compound(left, anc, w.m) {
                     continue;
                 }
                 match match_left(parts, idx - 1, anc, a, w) {
@@ -1054,7 +1260,7 @@ fn match_left(
                 return Outcome::FailAll;
             }
             let sib = cur.light(n, data);
-            if !matches_compound(left, &sib) {
+            if !matches_compound(left, &sib, w.m) {
                 return Outcome::NoMatch;
             }
             match_left(parts, idx - 1, &sib, pos, w)
@@ -1066,7 +1272,7 @@ fn match_left(
                     return Outcome::FailAll;
                 }
                 let sib = cur.light(n, data);
-                if matches_compound(left, &sib) {
+                if matches_compound(left, &sib, w.m) {
                     match match_left(parts, idx - 1, &sib, pos, w) {
                         Outcome::Match => return Outcome::Match,
                         Outcome::FailAll => return Outcome::FailAll,
@@ -1093,7 +1299,25 @@ pub(crate) fn matches(
         return false;
     };
     let last = sel.parts.len() - 1;
-    if !matches_compound(&sel.parts[last].compound, &path[pos]) {
+    let meter = Meter {
+        global: Cell::new(budget.remaining),
+        sibling_steps: Cell::new(MAX_SIBLING_STEPS),
+        exhausted: Cell::new(false),
+    };
+    let result = matches_with(sel, path, filter, &meter, pos, last);
+    budget.remaining = meter.global.get();
+    result && !meter.exhausted.get()
+}
+
+fn matches_with(
+    sel: &Selector,
+    path: &[ElementInfo<'_>],
+    filter: &AncestorFilter,
+    meter: &Meter,
+    pos: usize,
+    last: usize,
+) -> bool {
+    if !matches_compound(&sel.parts[last].compound, &path[pos], meter) {
         return false;
     }
     if last == 0 {
@@ -1103,12 +1327,8 @@ pub(crate) fn matches(
     if !sel.ancestor_hashes.iter().all(|&h| filter.might_contain(h)) {
         return false;
     }
-    let mut walk = Walk {
-        path,
-        budget,
-        sibling_steps: MAX_SIBLING_STEPS,
-    };
-    match_left(&sel.parts, last, &path[pos], pos, &mut walk) == Outcome::Match
+    let walk = Walk { path, m: meter };
+    match_left(&sel.parts, last, &path[pos], pos, &walk) == Outcome::Match
 }
 
 #[cfg(test)]
@@ -1460,42 +1680,9 @@ mod tests {
     #[test]
     fn an_plus_b_rejects_garbage() {
         for arg in [
-            "",
-            " ",
-            "n+",
-            "n +",
-            "2n+-1",
-            "2n 3",
-            "1.5n",
-            "1.5",
-            "2e1n",
-            "+ n",
-            "- n",
-            "--n",
-            "nn",
-            "2n+1n",
-            "2n+1 3",
-            "foo",
-            "odd even",
-            "of",
-            "n of li",
-            "2n + 1 of .x",
-            "n-a",
-            "n--1",
-            "-+n",
-            "+-n",
-            "2 n",
-            "2n+",
-            "n3",
-            "2n+1.5",
-            "#a",
-            "\"x\"",
-            "n,1",
-            "2n(1)",
-            "n+(1)",
-            "n-1-1",
-            "-n+",
-            "odd+1",
+            "", " ", "n+", "n +", "2n+-1", "2n 3", "1.5n", "1.5", "2e1n", "+ n", "- n", "--n",
+            "nn", "2n+1n", "2n+1 3", "foo", "odd even", "of", "n-a", "n--1", "-+n", "+-n", "2 n",
+            "2n+", "n3", "2n+1.5", "#a", "\"x\"", "n,1", "2n(1)", "n+(1)", "n-1-1", "-n+", "odd+1",
             "3 4",
         ] {
             assert!(parse(&format!(":nth-child({arg})")).is_err(), "{arg:?}");
@@ -1625,13 +1812,13 @@ mod tests {
 
     #[test]
     fn unsupported_structural_syntax_is_rejected() {
-        assert!(parse(":nth-child(2 of .x)").is_err());
-        assert!(parse(":nth-last-child(odd of li)").is_err());
+        assert!(parse(":nth-of-type(2 of .x)").is_err());
+        assert!(parse(":nth-last-of-type(odd of li)").is_err());
         assert!(parse(":first-child(2)").is_err());
         assert!(parse(":nth-col(2)").is_err());
         assert!(parse(":nth-child(2n+1").is_err());
         assert!(parse(":nth-child(2n+1) > ").is_err());
-        let err = parse(":nth-child(2 of .x)").unwrap_err();
+        let err = parse(":nth-of-type(2 of .x)").unwrap_err();
         assert!(err.contains("of S"), "{err}");
     }
 
@@ -1753,5 +1940,353 @@ mod tests {
             &exact_filter(&p1),
             &mut b
         ));
+    }
+
+    /// Whether `selector` matches an element with the given attributes.
+    fn attr_match(attrs: &[(&str, &str)], selector: &str) -> bool {
+        let mut d = Document::new();
+        let root = d.root();
+        let attrs = attrs.iter().map(|(n, v)| Attribute::new(*n, *v)).collect();
+        let e = d.create_element("div", attrs);
+        d.append_child(root, e).unwrap();
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &[e], &ix);
+        let f = exact_filter(&p);
+        let mut b = MatchBudget::new(1_000);
+        matches(&sel(selector), &p, &f, &mut b)
+    }
+
+    fn attr_of(s: &str) -> AttrSelector {
+        sel(s).parts[0].compound.attrs[0].clone()
+    }
+
+    #[test]
+    fn attribute_operators_and_flags_parse() {
+        for (src, op, ci) in [
+            ("[a]", AttrOp::Exists, false),
+            ("[a=b]", AttrOp::Equals("b".into()), false),
+            ("[a~=b]", AttrOp::Includes("b".into()), false),
+            ("[a|=b]", AttrOp::DashMatch("b".into()), false),
+            ("[a^=b]", AttrOp::Prefix("b".into()), false),
+            ("[a$=b]", AttrOp::Suffix("b".into()), false),
+            ("[a*=b]", AttrOp::Substring("b".into()), false),
+            ("[a^=\"\"]", AttrOp::Prefix(String::new()), false),
+            ("[a$='x y']", AttrOp::Suffix("x y".into()), false),
+            ("[ a  |=  \"b\"  ]", AttrOp::DashMatch("b".into()), false),
+            ("[a=b i]", AttrOp::Equals("b".into()), true),
+            ("[a=b I]", AttrOp::Equals("b".into()), true),
+            ("[a=b s]", AttrOp::Equals("b".into()), false),
+            ("[a=b S]", AttrOp::Equals("b".into()), false),
+            ("[a=\"b\"i]", AttrOp::Equals("b".into()), true),
+            ("[a=\"b\"   s ]", AttrOp::Equals("b".into()), false),
+            ("[a*=b\ti]", AttrOp::Substring("b".into()), true),
+            ("[A=b]", AttrOp::Equals("b".into()), false),
+        ] {
+            let a = attr_of(src);
+            assert_eq!(a.op, op, "{src}");
+            assert_eq!(a.case_insensitive, ci, "{src}");
+            assert_eq!(a.name, "a", "{src}");
+        }
+        // The value `i` is a value, not a flag.
+        assert_eq!(attr_of("[a=i]").op, AttrOp::Equals("i".into()));
+        assert!(!attr_of("[a=i]").case_insensitive);
+    }
+
+    #[test]
+    fn invalid_attribute_selectors_are_rejected() {
+        for bad in [
+            "[a=b x]",
+            "[a=b ii]",
+            "[a=b i s]",
+            "[a=b i i]",
+            "[a=\"b\" 1]",
+            "[a i]",
+            "[a=]",
+            "[a^=]",
+            "[a^ =b]",
+            "[a| =b]",
+            "[a*b]",
+            "[a$b]",
+            "[a!=b]",
+            "[a=b",
+            "[a=b i",
+            "[=b]",
+            "[a=1]",
+            "[a=b i c]",
+            "[a|b=c]",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn attribute_operators_match() {
+        let m = |v: &str, s: &str| attr_match(&[("a", v)], s);
+        // |=
+        assert!(m("en", "[a|=en]"));
+        assert!(m("en-US", "[a|=en]"));
+        assert!(!m("english", "[a|=en]"));
+        assert!(!m("en_US", "[a|=en]"));
+        assert!(!m("e", "[a|=en]"));
+        assert!(!m("xen-US", "[a|=en]"));
+        assert!(m("", "[a|=\"\"]"), "empty equals empty for |=");
+        assert!(m("-x", "[a|=\"\"]"));
+        assert!(!m("x", "[a|=\"\"]"));
+        // ^=
+        assert!(m("foobar", "[a^=foo]"));
+        assert!(m("foo", "[a^=foo]"));
+        assert!(!m("fo", "[a^=foo]"));
+        assert!(!m("xfoo", "[a^=foo]"));
+        // $=
+        assert!(m("foobar", "[a$=bar]"));
+        assert!(m("bar", "[a$=bar]"));
+        assert!(!m("ba", "[a$=bar]"));
+        assert!(!m("barx", "[a$=bar]"));
+        // *=
+        assert!(m("foobarbaz", "[a*=bar]"));
+        assert!(!m("foobaz", "[a*=bar]"));
+        // Empty values never match ^= $= *=.
+        for v in ["", "x"] {
+            assert!(!m(v, "[a^=\"\"]"));
+            assert!(!m(v, "[a$=\"\"]"));
+            assert!(!m(v, "[a*=\"\"]"));
+        }
+        // Multi-byte values never slice inside a character.
+        assert!(m("h\u{e9}llo", "[a^=\"h\u{e9}\"]"));
+        assert!(m("h\u{e9}llo", "[a$=\"\u{e9}llo\"]"));
+        assert!(!m("\u{e9}", "[a^=e]"));
+        assert!(!m("\u{e9}x", "[a|=e]"));
+        // Missing attribute.
+        assert!(!attr_match(&[("b", "x")], "[a^=x]"));
+        // `=` and `~=` still behave.
+        assert!(m("a b", "[a~=b]"));
+        assert!(m("a b", "[a=\"a b\"]"));
+        assert!(!m("ab", "[a~=b]"));
+    }
+
+    #[test]
+    fn attribute_case_flags() {
+        let m = |v: &str, s: &str| attr_match(&[("a", v)], s);
+        assert!(!m("Foo", "[a=foo]"));
+        assert!(m("Foo", "[a=foo i]"));
+        assert!(m("Foo", "[a=FOO I]"));
+        assert!(!m("Foo", "[a=foo s]"));
+        assert!(m("Foo", "[a=Foo s]"));
+        assert!(m("a BAR c", "[a~=bar i]"));
+        assert!(!m("a BAR c", "[a~=bar]"));
+        assert!(m("EN-us", "[a|=en i]"));
+        assert!(!m("EN-us", "[a|=en]"));
+        assert!(m("FOObar", "[a^=foo i]"));
+        assert!(m("fooBAR", "[a$=bar i]"));
+        assert!(m("fooBARbaz", "[a*=bar i]"));
+        assert!(!m("fooBARbaz", "[a*=bar s]"));
+        // ASCII only: non-ASCII letters keep their case.
+        assert!(!m("\u{c9}", "[a=\"\u{e9}\" i]"));
+        // Attribute names match ASCII case-insensitively (all elements, like
+        // `ElementData::attr`); the selector name is lower-cased at parse time.
+        assert!(attr_match(&[("DATA-X", "v")], "[data-x=v]"));
+        assert!(attr_match(&[("data-x", "v")], "[DATA-X=v]"));
+        // Value case is independent of name case.
+        assert!(!attr_match(&[("data-x", "V")], "[DATA-X=v]"));
+    }
+
+    #[test]
+    fn attribute_specificity_is_one_class_each() {
+        assert_eq!(spec("[a|=b]"), (0, 1, 0));
+        assert_eq!(spec("[a^=b i][c$=d]"), (0, 2, 0));
+    }
+
+    /// `ul` with children, returning `[ul, c1, c2, ...]`; each child is `(tag, class)`.
+    fn kids(spec: &[(&str, &str)]) -> (Document, Vec<NodeId>) {
+        let mut d = Document::new();
+        let root = d.root();
+        let ul = d.create_element("ul", vec![]);
+        d.append_child(root, ul).unwrap();
+        let mut ids = vec![ul];
+        for (tag, class) in spec {
+            let attrs = if class.is_empty() {
+                vec![]
+            } else {
+                vec![Attribute::new("class", *class)]
+            };
+            let n = d.create_element(tag, attrs);
+            d.append_child(ul, n).unwrap();
+            ids.push(n);
+        }
+        (d, ids)
+    }
+
+    #[test]
+    fn nth_child_of_parses() {
+        let ok = |s: &str| {
+            let sl = sel(s);
+            match &sl.parts[0].compound.pseudos[..] {
+                [Pseudo::NthOf { nth, of }] => (nth.a, nth.b, nth.from_end, of.len()),
+                other => panic!("{s}: {other:?}"),
+            }
+        };
+        assert_eq!(ok(":nth-child(2n+1 of .x)"), (2, 1, false, 1));
+        assert_eq!(ok(":nth-child(odd of .x, li)"), (2, 1, false, 2));
+        assert_eq!(ok(":nth-last-child(1 of p)"), (0, 1, true, 1));
+        assert_eq!(
+            ok(":nth-child(  even   of   li.a  ,  p )"),
+            (2, 0, false, 2)
+        );
+        assert_eq!(ok(":NTH-CHILD(-n+3 OF *)"), (-1, 3, false, 1));
+        assert_eq!(ok(":nth-child(n of :not(.a))"), (1, 0, false, 1));
+        for bad in [
+            ":nth-child(of .x)",
+            ":nth-child(2n+1 of)",
+            ":nth-child(2n+1 of )",
+            ":nth-child(2n+1 of .x >)",
+            ":nth-child(2n+1 of .x > p)",
+            ":nth-child(2n+1 of .x p)",
+            ":nth-child(2n+1 of .x + p)",
+            ":nth-child(2n+1 of .x,)",
+            ":nth-child(2n+1 of ,.x)",
+            ":nth-child(2n+1 of .x of .y)",
+            ":nth-child(2n+1of .x)",
+            ":nth-child(foo of .x)",
+            ":nth-child(2n+1 of .x",
+            ":nth-of-type(2n+1 of .x)",
+            ":nth-last-of-type(1 of p)",
+            ":nth-child(2n+1 of ::before)",
+            ":nth-child(2n+1 of :hover)",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // Parentheses inside S are fine and the `)` after them closes the pseudo-class.
+        assert!(parse(":nth-child(1 of :is(.a, .b)):first-child").is_ok());
+        // Nesting depth is shared with :is() etc.
+        let mut deep = String::from(".x");
+        for _ in 0..MAX_NESTING {
+            deep = format!(":nth-child(1 of {deep})");
+        }
+        assert!(parse(&deep).is_ok());
+        assert!(parse(&format!(":nth-child(1 of {deep})")).is_err());
+        let mut mixed = String::from(".x");
+        for i in 0..=MAX_NESTING {
+            mixed = if i % 2 == 0 {
+                format!(":is({mixed})")
+            } else {
+                format!(":nth-child(1 of {mixed})")
+            };
+        }
+        assert!(parse(&mixed).is_err());
+    }
+
+    #[test]
+    fn nth_child_of_specificity() {
+        // Selectors 4 examples: the pseudo-class plus its most specific argument.
+        assert_eq!(spec(":nth-child(even of li.important)"), (0, 2, 1));
+        assert_eq!(spec(":nth-child(2n of #a, .b)"), (1, 1, 0));
+        assert_eq!(spec(":nth-last-child(1 of p, .a.b)"), (0, 3, 0));
+        assert_eq!(spec(":nth-child(1 of *)"), (0, 1, 0));
+        assert_eq!(spec("li:nth-child(1 of :where(#a))"), (0, 1, 1));
+        assert_eq!(spec(":nth-child(1 of :is(#a, .b))"), (1, 1, 0));
+        // Plain :nth-child() is unchanged.
+        assert_eq!(spec(":nth-child(2n+1)"), (0, 1, 0));
+    }
+
+    #[test]
+    fn nth_child_of_counts_only_matching_siblings() {
+        // idx:      1     2       3    4       5       6
+        let (d, ids) = kids(&[
+            ("li", ""),
+            ("li", "x"),
+            ("p", ""),
+            ("li", "x"),
+            ("li", "x"),
+            ("li", ""),
+        ]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2n+1 of .x)"), vec![2, 5]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of .x)"), vec![4]);
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of .x)"), vec![2]);
+        assert_eq!(hits(&d, &ids, ":nth-last-child(1 of .x)"), vec![5]);
+        assert_eq!(hits(&d, &ids, ":nth-last-child(2n+1 of .x)"), vec![2, 5]);
+        assert_eq!(hits(&d, &ids, ":nth-last-child(1 of p)"), vec![3]);
+        // The element itself must match S, whatever its position.
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of p)"), vec![3]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of p)"), Vec::<usize>::new());
+        assert_eq!(hits(&d, &ids, ":nth-child(n of .x)"), vec![2, 4, 5]);
+        assert_eq!(hits(&d, &ids, ":nth-child(-n+2 of .x)"), vec![2, 4]);
+        // A list S, `*` and negation.
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of .x, p)"), vec![3]);
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of li:not(.x))"), vec![1]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of li:not(.x))"), vec![6]);
+        assert_eq!(hits(&d, &ids, ":nth-child(3 of *)"), vec![3]);
+        // Combined with other compounds and as a negation.
+        assert_eq!(hits(&d, &ids, "li:nth-child(odd of .x).x"), vec![2, 5]);
+        assert_eq!(
+            hits(&d, &ids, ":not(:nth-child(1 of .x))"),
+            vec![1, 3, 4, 5, 6]
+        );
+        // Combinators to the left still work.
+        assert_eq!(hits(&d, &ids, "ul > :nth-child(2 of .x)"), vec![4]);
+        assert_eq!(hits(&d, &ids, "p + :nth-child(2 of .x)"), vec![4]);
+        // The root element has no siblings.
+        assert!(!matches_at(&d, &ids, 0, ":nth-child(1 of .x)"));
+        assert!(matches_at(&d, &ids, 0, ":nth-child(1 of ul)"));
+    }
+
+    #[test]
+    fn nth_child_of_skips_text_nodes() {
+        let (mut d, ids) = kids(&[("li", "x")]);
+        d.append_text(ids[0], "text");
+        let n = d.create_element("li", vec![Attribute::new("class", "x")]);
+        d.append_child(ids[0], n).unwrap();
+        let mut all = ids.clone();
+        all.push(n);
+        assert_eq!(hits(&d, &all, ":nth-child(2 of .x)"), vec![2]);
+        assert_eq!(hits(&d, &all, ":nth-last-child(2 of .x)"), vec![1]);
+    }
+
+    #[test]
+    fn nth_child_of_walk_is_capped() {
+        let max = MAX_SIBLING_STEPS as usize;
+        let n = max + 88;
+        let (d, ids) = kids(&vec![("li", "x"); n]);
+        let at = |i: usize, s: &str| matches_at(&d, &ids, i, s);
+        // Within the cap: element i visits i - 1 previous siblings.
+        assert!(at(100, ":nth-child(100 of .x)"));
+        assert!(at(max, ":nth-child(512 of .x)"), "511 steps");
+        assert!(at(max + 1, ":nth-child(513 of .x)"), "512 steps");
+        // Beyond it the match fails, also under :not() (exhaustion fails the whole match).
+        let far = max + 2;
+        assert!(!at(far, ":nth-child(514 of .x)"), "513 steps");
+        assert!(!at(far, ":not(:nth-child(1 of .x))"));
+        assert!(!at(far, ":nth-child(n of .x)"));
+        assert!(!at(1, ":nth-last-child(n of .x)"));
+        assert!(
+            at(n, ":nth-last-child(1 of .x)"),
+            "no steps needed at the end"
+        );
+    }
+
+    #[test]
+    fn nth_child_of_shares_the_per_match_budget_and_charges_the_global_one() {
+        let (d, ids) = kids(&vec![("li", "x"); 300]);
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &[ids[0], ids[300]], &ix);
+        let f = exact_filter(&p);
+        // 299 steps for the pseudo-class, charged to the global budget.
+        let mut b = MatchBudget::new(1_000);
+        assert!(matches(&sel(":nth-child(300 of .x)"), &p, &f, &mut b));
+        assert_eq!(b.remaining, 1_000 - 299);
+        // Not enough global budget: the match fails.
+        let mut b = MatchBudget::new(298);
+        assert!(!matches(&sel(":nth-child(300 of .x)"), &p, &f, &mut b));
+        // One match call has 512 sibling steps in total: two 299-step walks do not fit.
+        let mut b = MatchBudget::new(u64::MAX);
+        assert!(!matches(
+            &sel(":nth-child(300 of .x):nth-child(300 of li)"),
+            &p,
+            &f,
+            &mut b
+        ));
+        // Sibling combinators draw from the same 512: 299 for the pseudo-class, then `~`
+        // would need another 299.
+        assert!(!matches(&sel(".y ~ :nth-child(300 of .x)"), &p, &f, &mut b));
+        assert!(matches(&sel(".x ~ :nth-child(300 of .x)"), &p, &f, &mut b));
     }
 }

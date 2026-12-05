@@ -124,8 +124,11 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
 - [ ] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
   against what the cascade really supports (an unsupported value must evaluate to false).
-- [ ] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
-  per Selectors 4.
+- [x] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
+  per Selectors 4. Done: S is a list of compound selectors (like `:is()`; a complex selector in S
+  invalidates the rule); specificity is the pseudo-class plus the most specific compound of S; the
+  sibling walk spends the same 512-step per-match budget as `+`/`~` (exhaustion fails the match).
+  Also done: attribute operators `|=`, `^=`, `$=`, `*=` and the `i`/`s` flags.
 - [ ] Background propagation (CSS Backgrounds 3 §2.11.2): the root element's background, or
   `<body>`'s when the root has none, paints the whole canvas.
 
