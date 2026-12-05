@@ -404,3 +404,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
 - [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
+- [ ] (claimed: claude) `background-size`, `background-position`, `background-repeat`,
+  `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
+  gradient layers (CSS Backgrounds 3 §3).
+- [ ] (claimed: claude) `filter`: `blur()`, `brightness()`, `contrast()`, `grayscale()`,
+  `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `opacity()` and `drop-shadow()` (Filter
+  Effects 1); a filtered box is a stacking context painted through an offscreen group.
+- [ ] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+- [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+  reference box, applied at paint time and in hit testing.
+- [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+  widths and backgrounds, borders and padding on rows and row groups.
