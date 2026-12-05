@@ -23,8 +23,9 @@ use crate::varmap::VarMap;
 use crate::{
     BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
     FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextTransform, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
+    TextDecorationLine, TextTransform, VerticalAlign, Viewport, Visibility, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -86,10 +87,32 @@ struct Entry {
 /// Every selector is in exactly one bucket.
 struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
+    /// Selectors without a pseudo-element, and those ending in `::before` / `::after`.
+    normal: Buckets<'a>,
+    before: Buckets<'a>,
+    after: Buckets<'a>,
+}
+
+#[derive(Default)]
+struct Buckets<'a> {
     by_id: HashMap<&'a str, Vec<Entry>>,
     by_class: HashMap<&'a str, Vec<Entry>>,
     by_tag: HashMap<&'a str, Vec<Entry>>,
     universal: Vec<Entry>,
+}
+
+impl<'a> Buckets<'a> {
+    fn insert(&mut self, c: &'a crate::selector::Compound, e: Entry) {
+        if let Some(id) = c.ids.first() {
+            self.by_id.entry(id).or_default().push(e);
+        } else if let Some(cl) = c.classes.first() {
+            self.by_class.entry(cl).or_default().push(e);
+        } else if let Some(t) = &c.tag {
+            self.by_tag.entry(t).or_default().push(e);
+        } else {
+            self.universal.push(e);
+        }
+    }
 }
 
 impl<'a> RuleIndex<'a> {
@@ -97,10 +120,9 @@ impl<'a> RuleIndex<'a> {
     fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
-            by_id: HashMap::new(),
-            by_class: HashMap::new(),
-            by_tag: HashMap::new(),
-            universal: Vec::new(),
+            normal: Buckets::default(),
+            before: Buckets::default(),
+            after: Buckets::default(),
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
@@ -122,16 +144,12 @@ impl<'a> RuleIndex<'a> {
                         rule: ri,
                         sel: k,
                     };
-                    let c = sel.rightmost();
-                    if let Some(id) = c.ids.first() {
-                        ix.by_id.entry(id).or_default().push(e);
-                    } else if let Some(cl) = c.classes.first() {
-                        ix.by_class.entry(cl).or_default().push(e);
-                    } else if let Some(t) = &c.tag {
-                        ix.by_tag.entry(t).or_default().push(e);
-                    } else {
-                        ix.universal.push(e);
-                    }
+                    let buckets = match sel.pseudo_element {
+                        None => &mut ix.normal,
+                        Some(PseudoElement::Before) => &mut ix.before,
+                        Some(PseudoElement::After) => &mut ix.after,
+                    };
+                    buckets.insert(sel.rightmost(), e);
                 }
             }
         }
@@ -142,30 +160,37 @@ impl<'a> RuleIndex<'a> {
         &self.sheets[e.sheet].rules[e.rule].selectors[e.sel]
     }
 
-    /// Matching rules for the last element of `path` as `(sheet, rule, specificity)`, one per
-    /// rule, in source order. `filter` holds the features of the element's ancestors.
+    /// Matching rules for the last element of `path` (or for its `pseudo` generated box) as
+    /// `(sheet, rule, specificity)`, one per rule, in source order. `filter` holds the
+    /// features of the element's ancestors.
     fn matching_rules(
         &self,
         path: &[ElementInfo<'_>],
         filter: &AncestorFilter,
         budget: &mut MatchBudget,
+        pseudo: Option<PseudoElement>,
     ) -> Vec<(usize, usize, Specificity)> {
+        let b = match pseudo {
+            None => &self.normal,
+            Some(PseudoElement::Before) => &self.before,
+            Some(PseudoElement::After) => &self.after,
+        };
         let Some(el) = path.last() else {
             return Vec::new();
         };
         let data = el.data();
         // Candidates are unique: each selector sits in one bucket, and each bucket is
         // visited at most once (the class set has no duplicates).
-        let mut cands: Vec<Entry> = self.universal.clone();
-        if let Some(v) = el.id().and_then(|id| self.by_id.get(id)) {
+        let mut cands: Vec<Entry> = b.universal.clone();
+        if let Some(v) = el.id().and_then(|id| b.by_id.get(id)) {
             cands.extend_from_slice(v);
         }
         for c in el.classes() {
-            if let Some(v) = self.by_class.get(c) {
+            if let Some(v) = b.by_class.get(c) {
                 cands.extend_from_slice(v);
             }
         }
-        if let Some(v) = self.by_tag.get(data.name.to_ascii_lowercase().as_str()) {
+        if let Some(v) = b.by_tag.get(data.name.to_ascii_lowercase().as_str()) {
             cands.extend_from_slice(v);
         }
         let mut hits: Vec<(usize, usize, Specificity)> = cands
@@ -789,6 +814,11 @@ fn compute_element(
             _ => CornerRadius::ZERO,
         };
     }
+    s.content = match act(cascaded, Prop::Content) {
+        Act::Inherit => parent.content.clone(),
+        Act::Value(Value::Content(c)) => c.clone(),
+        Act::Initial | Act::Value(_) => None,
+    };
     (s, x)
 }
 
@@ -802,6 +832,79 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
         (Origin::Author, true) => 2,
         (Origin::UserAgent, true) => 3,
     }
+}
+
+/// Total bytes of generated `content` text over a document (each box is also capped at
+/// [`MAX_CONTENT_BYTES`](crate::MAX_CONTENT_BYTES)): pseudo-elements beyond it generate no box.
+/// Bounds the text layout has to process however many elements a page styles.
+pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
+
+/// Sorts the declarations that apply to one element (or generated box) by cascade order and
+/// returns the winning value of every longhand plus the computed custom properties.
+fn cascade_declarations(
+    sheets: &[&Stylesheet],
+    matched: &[(usize, usize, Specificity)],
+    attr_decls: &[Declaration],
+    parent_vars: &VarMap,
+    hasher: &RandomState,
+    var_budget: &mut Budget,
+) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
+    // (level, specificity, sheet, rule, declaration index) -> declaration
+    let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
+    for &(si, ri, spec) in matched {
+        let sheet = sheets[si];
+        for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
+            let level = importance_level(sheet.origin, d.important);
+            applicable.push(((level, spec, si, ri, di), d));
+        }
+    }
+    for (di, d) in attr_decls.iter().enumerate() {
+        let level = importance_level(Origin::Author, d.important);
+        let max = (u32::MAX, u32::MAX, u32::MAX);
+        applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
+    }
+    applicable.sort_by_key(|a| a.0);
+    let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
+    let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+    for (_, d) in &applicable {
+        match &d.kind {
+            DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
+                winners[*p as usize] = Some(&d.kind);
+            }
+            DeclKind::Custom(name, v) => custom.push((name, v)),
+        }
+    }
+    let vars = if custom.is_empty() {
+        parent_vars.clone()
+    } else {
+        compute_element_vars(parent_vars, &custom, hasher, var_budget)
+    };
+    let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+    let mut pending_cache: PendingCache = Vec::new();
+    let mut budget_started = !custom.is_empty();
+    // Only slots with a winning declaration are written (most elements set few).
+    for (slot, winner) in cascaded.iter_mut().zip(winners) {
+        let Some(winner) = winner else { continue };
+        *slot = match winner {
+            DeclKind::Custom(..) => continue,
+            DeclKind::Longhand(_, v) => Some(v.clone()),
+            DeclKind::Pending(p, pending) => {
+                if !budget_started {
+                    var_budget.start_element();
+                    budget_started = true;
+                }
+                Some(resolve_pending(
+                    *p,
+                    pending,
+                    &vars,
+                    hasher,
+                    var_budget,
+                    &mut pending_cache,
+                ))
+            }
+        };
+    }
+    (cascaded, vars)
 }
 
 pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> StyledDocument {
@@ -851,6 +954,7 @@ fn run_with_budget(
     let mut path: Vec<ElementInfo<'_>> = Vec::new();
     let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
+    let mut generated_bytes = 0usize;
 
     // Iterative pre-order walk: parents are always computed before their children, and
     // arbitrarily deep trees cannot overflow the call stack.
@@ -874,60 +978,15 @@ fn run_with_budget(
             None => Vec::new(),
         };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
-        for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
-            let sheet = sheets[si];
-            for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
-                let level = importance_level(sheet.origin, d.important);
-                applicable.push(((level, spec, si, ri, di), d));
-            }
-        }
-        for (di, d) in attr_decls.iter().enumerate() {
-            let level = importance_level(Origin::Author, d.important);
-            let max = (u32::MAX, u32::MAX, u32::MAX);
-            applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
-        }
-        applicable.sort_by_key(|a| a.0);
-        let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
-        let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
-        for (_, d) in &applicable {
-            match &d.kind {
-                DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
-                    winners[*p as usize] = Some(&d.kind);
-                }
-                DeclKind::Custom(name, v) => custom.push((name, v)),
-            }
-        }
-        let vars = if custom.is_empty() {
-            parent_vars.clone()
-        } else {
-            compute_element_vars(parent_vars, &custom, &hasher, &mut var_budget)
-        };
-        let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
-        let mut pending_cache: PendingCache = Vec::new();
-        let mut budget_started = !custom.is_empty();
-        // Only slots with a winning declaration are written (most elements set few).
-        for (slot, winner) in cascaded.iter_mut().zip(winners) {
-            let Some(winner) = winner else { continue };
-            *slot = match winner {
-                DeclKind::Custom(..) => continue,
-                DeclKind::Longhand(_, v) => Some(v.clone()),
-                DeclKind::Pending(p, pending) => {
-                    if !budget_started {
-                        var_budget.start_element();
-                        budget_started = true;
-                    }
-                    Some(resolve_pending(
-                        *p,
-                        pending,
-                        &vars,
-                        &hasher,
-                        &mut var_budget,
-                        &mut pending_cache,
-                    ))
-                }
-            };
-        }
+        let matched = index.matching_rules(&path, &filter, &mut budget, None);
+        let (cascaded, vars) = cascade_declarations(
+            sheets,
+            &matched,
+            &attr_decls,
+            parent_vars,
+            &hasher,
+            &mut var_budget,
+        );
 
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
@@ -942,6 +1001,24 @@ fn run_with_budget(
                 style.display = Display::Block;
             }
             rem = style.font_size;
+        }
+        // Generated boxes: `::before` and `::after` inherit from this element's style.
+        for which in [PseudoElement::Before, PseudoElement::After] {
+            let matched = index.matching_rules(&path, &filter, &mut budget, Some(which));
+            if matched.is_empty() {
+                continue;
+            }
+            let (pc, _) =
+                cascade_declarations(sheets, &matched, &[], &vars, &hasher, &mut var_budget);
+            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
+            let Some(text) = &ps.content else { continue };
+            if ps.display == Display::None
+                || generated_bytes.saturating_add(text.len()) > MAX_GENERATED_BYTES
+            {
+                continue;
+            }
+            generated_bytes += text.len();
+            out.set_pseudo(el, which, ps);
         }
         extras[el.index()] = extra;
         out.set(el, style);

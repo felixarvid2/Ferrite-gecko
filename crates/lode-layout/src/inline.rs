@@ -926,7 +926,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 _ => {}
             }
-            let Some(InlineItem::Text { node, style }) = self.items.get(item) else {
+            let Some(InlineItem::Text { node, style, .. }) = self.items.get(item) else {
                 if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
                     translate(&mut placed.layout, pen, finite(base - placed.above));
                     atomics.push(AtomicInline {

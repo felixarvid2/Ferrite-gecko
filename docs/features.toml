@@ -88,7 +88,8 @@ note = "No input handling yet"
 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
-status = "unsupported"
+status = "partial"
+note = "`::before` and `::after` with string `content` only (no counter(), attr(), images); no `::marker`, `::first-line`, `::first-letter`"
 
 [[category]]
 name = "CSS cascade and values"

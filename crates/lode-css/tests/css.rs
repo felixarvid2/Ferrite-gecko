@@ -341,7 +341,7 @@ fn root_and_first_child() {
 fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:hover { color: red }",
-        "p::before { color: red }",
+        "p::first-line { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",

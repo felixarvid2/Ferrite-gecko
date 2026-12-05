@@ -98,9 +98,10 @@ pub(crate) enum Prop {
     OverflowWrap,
     BackgroundImage,
     VerticalAlign,
+    Content,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::VerticalAlign as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Content as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -243,6 +244,9 @@ pub(crate) enum Value {
     BackgroundImage(Vec<SpecGradient>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
+    /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
+    /// [`MAX_CONTENT_BYTES`]).
+    Content(Option<Arc<str>>),
 }
 
 /// One specified `box-shadow` layer.
@@ -321,6 +325,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "display" => vec![Prop::Display],
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
+        "content" => vec![Prop::Content],
         "background-image" => vec![Prop::BackgroundImage],
         "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
         "margin" => all(Prop::margin),
@@ -1237,6 +1242,32 @@ const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
     ("position", &["absolute", "fixed", "sticky"]),
 ];
 
+/// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
+/// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
+pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
+
+/// `content` for pseudo-elements (CSS Generated Content 3 §2): `normal`, `none` or one or more
+/// strings, which concatenate. `counter()`, `attr()`, `url()`, quotes keywords and everything
+/// else make the declaration invalid. `None` means no box is generated.
+fn parse_content(toks: &[Token]) -> Option<Option<Arc<str>>> {
+    if let [t] = toks
+        && matches!(kw(t).as_deref(), Some("normal" | "none"))
+    {
+        return Some(None);
+    }
+    let mut text = String::new();
+    for t in toks {
+        let Token::String(s) = t else { return None };
+        let room = MAX_CONTENT_BYTES - text.len();
+        let mut cut = s.len().min(room);
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.push_str(&s[..cut]);
+    }
+    (!toks.is_empty()).then(|| Some(Arc::from(text)))
+}
+
 /// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
 /// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
 pub(crate) fn is_unimplemented_value(name: &str, value: &[Token]) -> bool {
@@ -1630,6 +1661,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Overflow(overflow_keyword(t)?));
         }
+        "content" => spec(out, Prop::Content, Value::Content(parse_content(toks)?)),
         _ => return None,
     }
     Some(())
