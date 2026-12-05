@@ -146,7 +146,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, absolute) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, flex, sticky) are false"
 
 [[category.feature]]
 name = "`@font-face`, `@property`, `@layer`, `@container`"
@@ -200,9 +200,14 @@ note = "Block-level boxes only; relatively positioned inline elements and `inlin
 demo = "effects"
 
 [[category.feature]]
-name = "`position: absolute`, `fixed`, `sticky`"
+name = "`position: absolute`, `fixed`"
+status = "partial"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow; `fixed` scrolls with the page; no z-index; an inline element is not a containing block"
+
+[[category.feature]]
+name = "`position: sticky`"
 status = "planned"
-note = "They compute to `static` for now"
+note = "Computes to `static`"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"

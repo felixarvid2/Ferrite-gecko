@@ -5023,3 +5023,601 @@ mod justify {
         assert_eq!(right_edge(&pb.lines[0]), 80.0);
     }
 }
+
+// ---------------------------------------------------------------- position: absolute | fixed
+
+mod absolute {
+    use super::*;
+    use crate::Rect;
+
+    const AUTO: LPA = LPA::Auto;
+
+    fn px(v: f32) -> LPA {
+        LPA::Px(v)
+    }
+
+    /// An out-of-flow box with the given offsets (top, right, bottom, left) and size.
+    fn abs(
+        position: Position,
+        (top, right, bottom, left): (LPA, LPA, LPA, LPA),
+        width: LPA,
+        height: LPA,
+    ) -> ComputedStyle {
+        ComputedStyle {
+            position,
+            width,
+            height,
+            inset: Edges {
+                top,
+                right,
+                bottom,
+                left,
+            },
+            ..block()
+        }
+    }
+
+    fn absolute(offsets: (LPA, LPA, LPA, LPA), width: LPA, height: LPA) -> ComputedStyle {
+        abs(Position::Absolute, offsets, width, height)
+    }
+
+    /// A relatively positioned box of the given size (a containing block).
+    fn container(width: f32, height: f32) -> ComputedStyle {
+        ComputedStyle {
+            position: Position::Relative,
+            width: px(width),
+            height: px(height),
+            ..block()
+        }
+    }
+
+    fn content(t: &LayoutTree, n: NodeId) -> Rect {
+        get(t, n).dimensions.content
+    }
+
+    fn xywh(r: Rect) -> (f32, f32, f32, f32) {
+        (r.x, r.y, r.width, r.height)
+    }
+
+    /// `<body>` with a 30 px spacer and a 200x100 container (at y = 30) holding one box.
+    fn in_container(style: ComputedStyle) -> (LayoutTree, NodeId, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(30.0));
+        let c = d.el(body, "div", container(200.0, 100.0));
+        let a = d.el(c, "div", style);
+        (d.layout(), c, a)
+    }
+
+    #[test]
+    fn leaves_normal_flow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(10.0));
+        let a = d.el(
+            body,
+            "div",
+            absolute((px(50.0), AUTO, AUTO, px(5.0)), px(30.0), px(40.0)),
+        );
+        let c = d.el(body, "div", sized(10.0));
+        let t = d.layout();
+        assert_eq!(content(&t, c).y, 10.0, "the next sibling ignores the box");
+        assert_eq!(content(&t, body).height, 20.0, "the parent ignores it too");
+        assert_eq!(xywh(content(&t, a)), (5.0, 50.0, 30.0, 40.0));
+    }
+
+    #[test]
+    fn without_positioned_ancestor_uses_the_initial_containing_block() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let wrap = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                padding: Edges {
+                    top: LP::Px(40.0),
+                    right: LP::Px(0.0),
+                    bottom: LP::Px(0.0),
+                    left: LP::Px(40.0),
+                },
+                ..sized(10.0)
+            },
+        );
+        let a = d.el(
+            wrap,
+            "div",
+            absolute((AUTO, px(10.0), px(20.0), px(30.0)), AUTO, AUTO),
+        );
+        let t = d.layout();
+        // 800x600 viewport: left 30, right 10 -> width 760; bottom 20 with an auto height of 0.
+        assert_eq!(xywh(content(&t, a)), (30.0, 580.0, 760.0, 0.0));
+    }
+
+    #[test]
+    fn containing_block_is_the_padding_box_of_the_nearest_positioned_ancestor() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(30.0));
+        let c = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                border_width: Edges {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                },
+                border_style: Edges {
+                    top: lode_css::BorderStyle::Solid,
+                    right: lode_css::BorderStyle::Solid,
+                    bottom: lode_css::BorderStyle::Solid,
+                    left: lode_css::BorderStyle::Solid,
+                },
+                padding: Edges {
+                    top: LP::Px(6.0),
+                    right: LP::Px(6.0),
+                    bottom: LP::Px(6.0),
+                    left: LP::Px(6.0),
+                },
+                ..container(100.0, 50.0)
+            },
+        );
+        // A non-positioned box in between does not matter.
+        let mid = d.el(c, "div", sized(5.0));
+        let a = d.el(
+            mid,
+            "div",
+            absolute((px(1.0), px(2.0), AUTO, px(3.0)), AUTO, px(7.0)),
+        );
+        let t = d.layout();
+        let cb = get(&t, c).dimensions.padding_box();
+        assert_eq!(xywh(cb), (4.0, 34.0, 112.0, 62.0));
+        // left 3, right 2 against the 112 px wide padding box.
+        assert_eq!(xywh(content(&t, a)), (7.0, 35.0, 107.0, 7.0));
+        // Attached to the containing block, not to the box in between.
+        assert!(get(&t, c).children.iter().any(|b| b.node == Some(a)));
+        assert!(get(&t, mid).children.is_empty());
+    }
+
+    #[test]
+    fn nested_positioned_ancestors_use_the_nearest() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let outer = d.el(body, "div", container(300.0, 200.0));
+        d.el(outer, "div", sized(20.0));
+        let inner = d.el(
+            outer,
+            "div",
+            absolute((px(50.0), AUTO, AUTO, px(60.0)), px(100.0), px(80.0)),
+        );
+        let deep = d.el(
+            inner,
+            "div",
+            absolute((px(5.0), AUTO, AUTO, px(6.0)), px(10.0), px(10.0)),
+        );
+        let far = d.el(
+            inner,
+            "div",
+            absolute((AUTO, px(0.0), px(0.0), AUTO), px(10.0), px(10.0)),
+        );
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, inner)), (60.0, 50.0, 100.0, 80.0));
+        assert_eq!(xywh(content(&t, deep)), (66.0, 55.0, 10.0, 10.0));
+        assert_eq!(xywh(content(&t, far)), (150.0, 120.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn horizontal_equations() {
+        // left + right, auto width: stretches.
+        let (t, _, a) = in_container(absolute((px(0.0), px(20.0), AUTO, px(10.0)), AUTO, px(5.0)));
+        assert_eq!(xywh(content(&t, a)), (10.0, 30.0, 170.0, 5.0));
+        // left + width.
+        let (t, _, a) = in_container(absolute((px(0.0), AUTO, AUTO, px(10.0)), px(50.0), px(5.0)));
+        assert_eq!(content(&t, a).x, 10.0);
+        // right + width: left is solved.
+        let (t, _, a) = in_container(absolute((px(0.0), px(10.0), AUTO, AUTO), px(50.0), px(5.0)));
+        assert_eq!(content(&t, a).x, 140.0);
+        // left only, width auto, no content: shrink-to-fit is 0.
+        let (t, _, a) = in_container(absolute((px(0.0), AUTO, AUTO, px(10.0)), AUTO, px(5.0)));
+        assert_eq!(xywh(content(&t, a)), (10.0, 30.0, 0.0, 5.0));
+        // percentages resolve against the containing block's width / height.
+        let (t, _, a) = in_container(absolute(
+            (LPA::Percent(10.0), AUTO, AUTO, LPA::Percent(25.0)),
+            LPA::Percent(50.0),
+            LPA::Percent(20.0),
+        ));
+        assert_eq!(xywh(content(&t, a)), (50.0, 40.0, 100.0, 20.0));
+    }
+
+    #[test]
+    fn auto_margins_center_a_fully_constrained_box() {
+        let mut s = absolute((px(0.0), px(0.0), px(0.0), px(0.0)), px(100.0), px(40.0));
+        s.margin = Edges {
+            top: LPA::Auto,
+            right: LPA::Auto,
+            bottom: LPA::Auto,
+            left: LPA::Auto,
+        };
+        let (t, _, a) = in_container(s);
+        // 200x100 container: (200-100)/2 and (100-40)/2.
+        assert_eq!(xywh(content(&t, a)), (50.0, 60.0, 100.0, 40.0));
+        assert_eq!(get(&t, a).dimensions.margin.left, 50.0);
+        assert_eq!(get(&t, a).dimensions.margin.top, 30.0);
+    }
+
+    #[test]
+    fn one_auto_margin_absorbs_and_over_constrained_ignores_right() {
+        let mut s = absolute((px(0.0), px(10.0), AUTO, px(10.0)), px(100.0), px(5.0));
+        s.margin.left = LPA::Auto;
+        let (t, _, a) = in_container(s);
+        // 200 = 10 + ml + 100 + 10: ml = 80.
+        assert_eq!(content(&t, a).x, 90.0);
+        let mut s = absolute((px(0.0), px(10.0), AUTO, px(10.0)), px(100.0), px(5.0));
+        s.margin.left = px(3.0);
+        s.margin.right = px(4.0);
+        let (t, _, a) = in_container(s);
+        let d = get(&t, a).dimensions;
+        assert_eq!((d.content.x, d.margin.right), (13.0, 4.0));
+    }
+
+    #[test]
+    fn shrink_to_fit_width_follows_the_content() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container(200.0, 100.0));
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(0.0), AUTO, AUTO, px(10.0)), AUTO, AUTO),
+        );
+        d.text(a, "aaaa bbbbbb");
+        let t = d.layout();
+        // Max-content: 11 chars (8 px each in the fake font) = 88 fits in 190.
+        assert_eq!(content(&t, a).width, 88.0);
+        assert_eq!(get(&t, a).lines.len(), 1);
+
+        // Right-anchored: left is solved from the shrunk width.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container(200.0, 100.0));
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(0.0), px(10.0), AUTO, AUTO), AUTO, AUTO),
+        );
+        d.text(a, "aaaa bbbbbb");
+        let t = d.layout();
+        assert_eq!((content(&t, a).x, content(&t, a).width), (102.0, 88.0));
+
+        // Not enough room: the available width, but not below min-content.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container(60.0, 100.0));
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(0.0), AUTO, AUTO, px(0.0)), AUTO, AUTO),
+        );
+        d.text(a, "aaaa bbbbbb");
+        let t = d.layout();
+        assert_eq!(content(&t, a).width, 60.0);
+        assert_eq!(get(&t, a).lines.len(), 2);
+    }
+
+    #[test]
+    fn min_and_max_width_apply() {
+        let mut s = absolute((px(0.0), px(0.0), AUTO, px(0.0)), AUTO, px(5.0));
+        s.max_width = px(120.0);
+        let (t, _, a) = in_container(s);
+        assert_eq!(content(&t, a).width, 120.0);
+        let mut s = absolute((px(0.0), AUTO, AUTO, px(0.0)), px(10.0), px(5.0));
+        s.min_width = px(40.0);
+        let (t, _, a) = in_container(s);
+        assert_eq!(content(&t, a).width, 40.0);
+    }
+
+    #[test]
+    fn vertical_equations() {
+        // top + bottom, auto height: stretches.
+        let (t, _, a) = in_container(absolute((px(10.0), AUTO, px(20.0), px(0.0)), px(5.0), AUTO));
+        assert_eq!(xywh(content(&t, a)), (0.0, 40.0, 5.0, 70.0));
+        // bottom + height: top is solved.
+        let (t, _, a) = in_container(absolute((AUTO, AUTO, px(10.0), px(0.0)), px(5.0), px(30.0)));
+        assert_eq!(content(&t, a).y, 30.0 + 100.0 - 10.0 - 30.0);
+        // top + height.
+        let (t, _, a) = in_container(absolute((px(15.0), AUTO, AUTO, px(0.0)), px(5.0), px(30.0)));
+        assert_eq!(content(&t, a).y, 45.0);
+        // percentage height of the containing block.
+        let (t, _, a) = in_container(absolute(
+            (px(0.0), AUTO, AUTO, px(0.0)),
+            px(5.0),
+            LPA::Percent(50.0),
+        ));
+        assert_eq!(content(&t, a).height, 50.0);
+    }
+
+    #[test]
+    fn bottom_with_auto_height_uses_the_content_height() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(30.0));
+        let c = d.el(body, "div", container(200.0, 100.0));
+        let a = d.el(
+            c,
+            "div",
+            absolute((AUTO, AUTO, px(10.0), px(0.0)), px(50.0), AUTO),
+        );
+        let inner = d.el(a, "div", sized(25.0));
+        let t = d.layout();
+        // Content height 25: top = 30 + 100 - 10 - 25.
+        assert_eq!(xywh(content(&t, a)), (0.0, 95.0, 50.0, 25.0));
+        assert_eq!(content(&t, inner).y, 95.0, "the content moved with the box");
+    }
+
+    #[test]
+    fn static_position_when_offsets_are_auto() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                padding: Edges {
+                    top: LP::Px(0.0),
+                    right: LP::Px(0.0),
+                    bottom: LP::Px(0.0),
+                    left: LP::Px(7.0),
+                },
+                ..block()
+            },
+        );
+        d.el(p, "div", sized(10.0));
+        let a = d.el(
+            p,
+            "div",
+            absolute((AUTO, AUTO, AUTO, AUTO), px(20.0), px(5.0)),
+        );
+        let c = d.el(p, "div", sized(10.0));
+        // Only `top` set: the horizontal static position still applies.
+        let b = d.el(
+            p,
+            "div",
+            absolute((px(100.0), AUTO, AUTO, AUTO), px(20.0), px(5.0)),
+        );
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, a)), (7.0, 10.0, 20.0, 5.0));
+        assert_eq!(content(&t, c).y, 10.0);
+        assert_eq!(content(&t, b).x, 7.0);
+        assert_eq!(content(&t, b).y, 100.0);
+        // Everything auto: shrink-to-fit from the static position.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(12.0));
+        let a = d.el(
+            body,
+            "div",
+            absolute((AUTO, AUTO, AUTO, AUTO), AUTO, px(5.0)),
+        );
+        d.text(a, "abc");
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, a)), (0.0, 12.0, 24.0, 5.0));
+    }
+
+    #[test]
+    fn out_of_flow_box_among_inline_content_does_not_split_the_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "div", block());
+        d.text(p, "ab");
+        let a = d.el(
+            p,
+            "div",
+            absolute((AUTO, AUTO, AUTO, AUTO), px(5.0), px(5.0)),
+        );
+        d.text(p, "cd");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(line_texts(pb), ["abcd"]);
+        // Static position: below the lines.
+        assert_eq!(
+            content(&t, a).y,
+            pb.lines[0].rect.y + pb.lines[0].rect.height
+        );
+    }
+
+    #[test]
+    fn inline_level_box_with_absolute_position_is_out_of_flow() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "div", block());
+        d.text(p, "ab");
+        // The cascade blockifies `display: inline` boxes that are positioned.
+        let a = d.el(
+            p,
+            "span",
+            absolute((px(3.0), AUTO, AUTO, px(4.0)), px(9.0), px(9.0)),
+        );
+        d.text(p, "cd");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), ["abcd"]);
+        assert_eq!(xywh(content(&t, a)), (4.0, 3.0, 9.0, 9.0));
+    }
+
+    #[test]
+    fn fixed_uses_the_initial_containing_block() {
+        let (t, c, a) = in_container(abs(
+            Position::Fixed,
+            (px(10.0), px(20.0), AUTO, AUTO),
+            px(50.0),
+            px(5.0),
+        ));
+        // Not the 200x100 container at y = 30: the 800x600 viewport.
+        assert_eq!(xywh(content(&t, a)), (730.0, 10.0, 50.0, 5.0));
+        assert!(!get(&t, c).children.iter().any(|b| b.node == Some(a)));
+        let (t, _, a) = in_container(abs(
+            Position::Fixed,
+            (AUTO, AUTO, px(0.0), px(0.0)),
+            px(50.0),
+            px(5.0),
+        ));
+        assert_eq!(content(&t, a).y, 595.0);
+    }
+
+    #[test]
+    fn out_of_flow_children_of_a_fixed_box_use_it_as_containing_block() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let f = d.el(
+            body,
+            "div",
+            abs(
+                Position::Fixed,
+                (px(100.0), AUTO, AUTO, px(100.0)),
+                px(50.0),
+                px(50.0),
+            ),
+        );
+        let a = d.el(
+            f,
+            "div",
+            absolute((px(1.0), AUTO, AUTO, px(2.0)), px(5.0), px(5.0)),
+        );
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, a)), (102.0, 101.0, 5.0, 5.0));
+        assert!(get(&t, f).children.iter().any(|b| b.node == Some(a)));
+    }
+
+    #[test]
+    fn moves_with_a_relatively_offset_containing_block() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut cs = container(100.0, 100.0);
+        cs.inset.top = px(10.0);
+        cs.inset.left = px(20.0);
+        let c = d.el(body, "div", cs);
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(1.0), AUTO, AUTO, px(2.0)), px(5.0), px(5.0)),
+        );
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, c)), (20.0, 10.0, 100.0, 100.0));
+        assert_eq!(xywh(content(&t, a)), (22.0, 11.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn empty_positioned_box_still_contains_its_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        d.el(body, "div", sized(10.0));
+        let c = d.el(
+            body,
+            "div",
+            ComputedStyle {
+                position: Position::Relative,
+                ..block()
+            },
+        );
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(2.0), AUTO, AUTO, px(3.0)), px(5.0), px(5.0)),
+        );
+        let t = d.layout();
+        assert_eq!(xywh(content(&t, a)), (3.0, 12.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn inline_block_contains_its_out_of_flow_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "div", block());
+        let ib = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                width: px(50.0),
+                height: px(20.0),
+                ..ComputedStyle::default()
+            },
+        );
+        let a = d.el(
+            ib,
+            "div",
+            absolute((px(1.0), AUTO, AUTO, px(2.0)), px(5.0), px(5.0)),
+        );
+        let t = d.layout();
+        let line = &get(&t, p).lines[0];
+        let ibb = line.atomics[0].layout.dimensions.content;
+        let ab = &line.atomics[0].layout.children[0];
+        assert_eq!(ab.node, Some(a));
+        assert_eq!(
+            xywh(ab.dimensions.content),
+            (ibb.x + 2.0, ibb.y + 1.0, 5.0, 5.0),
+            "placed with the inline-block"
+        );
+    }
+
+    #[test]
+    fn positioned_descendants_paint_after_in_flow_content() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container(100.0, 100.0));
+        let a = d.el(
+            c,
+            "div",
+            absolute((px(0.0), AUTO, AUTO, px(0.0)), px(5.0), px(5.0)),
+        );
+        let later = d.el(c, "div", sized(10.0));
+        let t = d.layout();
+        let kids: Vec<_> = get(&t, c).children.iter().map(|b| b.node).collect();
+        assert_eq!(kids, [Some(later), Some(a)]);
+    }
+
+    #[test]
+    fn the_number_of_out_of_flow_boxes_is_capped() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", container(100.0, 100.0));
+        for _ in 0..crate::block::MAX_ABS_BOXES + 50 {
+            d.el(
+                c,
+                "div",
+                absolute((px(0.0), AUTO, AUTO, px(0.0)), px(1.0), px(1.0)),
+            );
+        }
+        let t = d.layout();
+        assert_eq!(get(&t, c).children.len(), crate::block::MAX_ABS_BOXES);
+    }
+
+    #[test]
+    fn deeply_nested_out_of_flow_boxes_do_not_panic() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut parent = body;
+        for _ in 0..200 {
+            parent = d.el(
+                parent,
+                "div",
+                absolute((px(1.0), AUTO, AUTO, px(1.0)), AUTO, AUTO),
+            );
+        }
+        d.text(parent, "x");
+        let t = d.layout();
+        assert!(t.root.is_some());
+    }
+
+    #[test]
+    fn hostile_values_stay_finite() {
+        let big = px(f32::MAX);
+        let (t, _, a) = in_container(absolute((big, big, big, big), big, big));
+        let r = content(&t, a);
+        assert!(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite());
+        let nan = px(f32::NAN);
+        let (t, _, a) = in_container(absolute((nan, nan, nan, nan), nan, nan));
+        let r = content(&t, a);
+        assert!(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite());
+    }
+}

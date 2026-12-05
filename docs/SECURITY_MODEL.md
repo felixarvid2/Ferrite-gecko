@@ -119,6 +119,12 @@ In place or being built:
   most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
   paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
 
+- Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
+  out per document (later ones generate no box); each is laid out once, so the work stays linear
+  in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
+  Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
+  and results are clamped finite.
+
 Known limits of these controls:
 
 - The display-list spatial index (`lode_paint::DisplayIndex`) takes O(items) memory: four 4-byte

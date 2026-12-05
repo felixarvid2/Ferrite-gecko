@@ -29,7 +29,8 @@
 use std::cell::Cell;
 
 use lode_css::{
-    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, StyledDocument, WhiteSpace,
+    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position, StyledDocument,
+    WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
@@ -51,6 +52,19 @@ pub(crate) struct BoxNode {
     pub content: BoxContent,
     /// The outside list marker of a `list-item`, if any.
     pub marker: Option<MarkerSpec>,
+    /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
+    /// in `content`, so normal flow and intrinsic sizing never see them.
+    pub abs: Vec<AbsChild>,
+}
+
+/// An out-of-flow box and where it would have been in flow (its static position).
+#[derive(Debug)]
+pub(crate) struct AbsChild {
+    /// For block content: the number of in-flow child blocks before the box (the static
+    /// position is where the next block would start). For inline content: 0 before any inline
+    /// item, 1 after some (the static position is then below the lines).
+    pub anchor: usize,
+    pub node: BoxNode,
 }
 
 #[derive(Debug)]
@@ -105,6 +119,12 @@ pub(crate) struct AtomicItem {
 enum Child {
     Inline(InlineItem),
     Block(BoxNode),
+    /// An out-of-flow box (`position: absolute | fixed`).
+    Abs(BoxNode),
+}
+
+fn is_out_of_flow(s: &ComputedStyle) -> bool {
+    matches!(s.position, Position::Absolute | Position::Fixed)
 }
 
 /// Builds the box of the root element, or `None` when it generates no box.
@@ -132,12 +152,14 @@ impl Builder<'_> {
         let mut children = Vec::new();
         let mut counter = ListCounter::for_element(self.doc, self.styles, el);
         self.collect(el, style, 1.0, depth, &mut children, &mut counter);
+        let (content, abs) = group(children, style, self.doc);
         BoxNode {
             kind,
             node: Some(el),
             style: boxed_clone(style),
-            content: group(children, style, self.doc),
+            content,
             marker: None,
+            abs,
         }
     }
 
@@ -188,7 +210,12 @@ impl Builder<'_> {
                     match cs.display {
                         Display::None => {}
                         Display::Block => {
-                            out.push(Child::Block(self.block(c, cs, depth + 1)));
+                            let b = self.block(c, cs, depth + 1);
+                            out.push(if is_out_of_flow(cs) {
+                                Child::Abs(b)
+                            } else {
+                                Child::Block(b)
+                            });
                         }
                         Display::ListItem => {
                             let value = (e.name == "li")
@@ -197,7 +224,11 @@ impl Builder<'_> {
                             let n = counter.next_value(value);
                             let mut b = self.block(c, cs, depth + 1);
                             b.marker = marker_spec(cs.list_style_type, n);
-                            out.push(Child::Block(b));
+                            out.push(if is_out_of_flow(cs) {
+                                Child::Abs(b)
+                            } else {
+                                Child::Block(b)
+                            });
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
@@ -281,20 +312,36 @@ fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> Box<ComputedStyle> {
 /// anonymous blocks when there are block siblings. Out of line to keep the
 /// recursive frames small.
 #[inline(never)]
-fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxContent {
+fn group(
+    children: Vec<Child>,
+    style: &ComputedStyle,
+    doc: &Document,
+) -> (BoxContent, Vec<AbsChild>) {
+    let mut abs: Vec<AbsChild> = Vec::new();
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
-        let items = children
-            .into_iter()
-            .filter_map(|c| match c {
-                Child::Inline(i) => Some(i),
-                Child::Block(_) => None,
-            })
-            .collect();
-        return BoxContent::Inline(items);
+        let mut items = Vec::new();
+        for c in children {
+            match c {
+                Child::Inline(i) => items.push(i),
+                Child::Abs(node) => abs.push(AbsChild {
+                    anchor: usize::from(!items.is_empty()),
+                    node,
+                }),
+                Child::Block(_) => {}
+            }
+        }
+        return (BoxContent::Inline(items), abs);
     }
     let mut blocks = Vec::new();
     let mut run: Vec<InlineItem> = Vec::new();
-    let flush = |run: &mut Vec<InlineItem>, blocks: &mut Vec<BoxNode>| {
+    // Out-of-flow boxes recorded while an inline run was pending: they sit after the
+    // anonymous block that run becomes (if it becomes one).
+    let mut after_run: Vec<usize> = Vec::new();
+    let flush = |run: &mut Vec<InlineItem>,
+                 blocks: &mut Vec<BoxNode>,
+                 abs: &mut Vec<AbsChild>,
+                 after_run: &mut Vec<usize>| {
+        let pending = std::mem::take(after_run);
         if run.is_empty() {
             return;
         }
@@ -308,19 +355,35 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
             style: boxed_inherit(style),
             content: BoxContent::Inline(items),
             marker: None,
+            abs: Vec::new(),
         });
+        for i in pending {
+            if let Some(a) = abs.get_mut(i) {
+                a.anchor += 1;
+            }
+        }
     };
     for c in children {
         match c {
             Child::Inline(i) => run.push(i),
             Child::Block(b) => {
-                flush(&mut run, &mut blocks);
+                flush(&mut run, &mut blocks, &mut abs, &mut after_run);
                 blocks.push(b);
+            }
+            Child::Abs(node) => {
+                // Does not split the inline run.
+                abs.push(AbsChild {
+                    anchor: blocks.len(),
+                    node,
+                });
+                if !run.is_empty() {
+                    after_run.push(abs.len() - 1);
+                }
             }
         }
     }
-    flush(&mut run, &mut blocks);
-    BoxContent::Blocks(blocks)
+    flush(&mut run, &mut blocks, &mut abs, &mut after_run);
+    (BoxContent::Blocks(blocks), abs)
 }
 
 fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {

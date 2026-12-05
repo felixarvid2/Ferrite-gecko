@@ -255,13 +255,17 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `position`. `absolute`, `fixed` and `sticky` are parsed but compute to `Static` (documented
-/// deviation: out-of-flow positioning is not implemented, so such boxes stay in normal flow).
+/// `position`. `sticky` is parsed but computes to `Static` (documented deviation: sticky
+/// positioning is not implemented, so such boxes stay in normal flow). `absolute` and `fixed`
+/// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
+/// like `absolute` against the initial containing block and scrolls with the page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Position {
     #[default]
     Static,
     Relative,
+    Absolute,
+    Fixed,
 }
 
 /// `overflow`. `scroll` and `auto` compute to `Hidden` (there are no scrollbars). The

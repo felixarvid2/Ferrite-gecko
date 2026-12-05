@@ -180,7 +180,9 @@ mod tests {
         assert!(f("(display: grid)"));
         assert!(f("(display: inline-flex)"));
         assert!(f("(display: table-cell)"));
-        assert!(f("(position: absolute)"));
+        assert!(t("(position: absolute)"));
+        assert!(t("(position: fixed)"));
+        assert!(f("(position: sticky)"));
         assert!(f("(position: sticky !important)"));
         assert!(t("(text-align: justify)"));
         assert!(t("(display: block)"));

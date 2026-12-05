@@ -29,7 +29,7 @@ Last updated: 2026-12-05
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (59 tests: 24 unit, 34 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 217 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 10 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative` | **Implemented** (minimal scope; 165 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed` | **Implemented** (minimal scope; 165 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 96 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 74 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 8 tests) |
@@ -96,8 +96,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
   `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
-  `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no
+- Layout: no floats, no `sticky` positioning (it computes to `static`; `relative`, `absolute` and
+  `fixed` are implemented, `fixed` scrolls with the page), no `z-index`, no `vertical-align` other than `baseline`, no
   tables and no replaced elements (images). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.

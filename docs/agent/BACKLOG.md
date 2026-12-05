@@ -87,7 +87,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `InlineBoxFragment` per line painted before the element's text; `border-radius` ignored.
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
-- [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
+- [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; sticky computes to static.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
@@ -165,10 +165,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
   `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and `<percentage>` (CSS 2.1
   §10.8), with the line-box height computed from the aligned boxes.
-- [ ] (claimed: claude) `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
+- [x] `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block
-  (no scrolling exists yet); document this.
+  (no scrolling exists yet); document this. Done: `Position::Absolute | Fixed` (blockified display,
+  §9.7); out-of-flow boxes are kept apart from flow in box generation and laid out by the nearest
+  positioned ancestor (or `inline-block`) once its padding box is known, all auto combinations of
+  offsets/size/margins, shrink-to-fit width, static position (below the preceding in-flow siblings
+  or inline lines), min/max sizes; appended to the containing block's `children` (paint after its
+  in-flow content, clipped by its `overflow` and its ancestors' only, §11.1.1). `fixed` is
+  absolute against the initial containing block and scrolls with the page; at most 10 000
+  out-of-flow boxes per document; `sticky` unchanged. `@supports (position: absolute | fixed)` is
+  true now.
 - [ ] (claimed: claude) `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates.
 - [ ] (claimed: claude) `overflow-x` and `overflow-y` as separate longhands (CSS Overflow 3 §3.1, with the

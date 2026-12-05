@@ -1214,7 +1214,7 @@ const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[
             "table-caption",
         ],
     ),
-    ("position", &["absolute", "fixed", "sticky"]),
+    ("position", &["sticky"]),
 ];
 
 /// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
@@ -1571,8 +1571,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
         "position" => {
             let v = match kw(one()?)?.as_str() {
-                "static" | "absolute" | "fixed" | "sticky" => Position::Static,
+                "static" | "sticky" => Position::Static,
                 "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
