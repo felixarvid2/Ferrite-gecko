@@ -24,7 +24,7 @@ use crate::{
     BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
     StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
-    accumulate_decorations,
+    Visibility, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -443,6 +443,12 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().text_align,
         Act::Value(Value::TextAlign(v)) => *v,
         Act::Value(_) => parent.text_align,
+    };
+    s.visibility = match act(cascaded, Prop::Visibility) {
+        Act::Inherit => parent.visibility,
+        Act::Initial => Visibility::Visible,
+        Act::Value(Value::Visibility(v)) => *v,
+        Act::Value(_) => parent.visibility,
     };
     s.white_space = match act(cascaded, Prop::WhiteSpace) {
         Act::Inherit => parent.white_space,

@@ -120,8 +120,10 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   deviation: hanging before a forced break is unconditional.
 - [ ] `overflow-wrap: break-word | anywhere` and `word-break: break-all | keep-all`: break inside
   words that would overflow the line, and include the `anywhere` effect in min-content width.
-- [ ] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
+- [x] `visibility: visible | hidden | collapse` (`collapse` acts as `hidden` outside tables):
   hidden boxes take space but paint nothing; a visible child of a hidden parent still paints.
+  Done: `Visibility` (inherited) in lode-css; `TextFragment` / `InlineBoxFragment` carry `visible`;
+  the painter skips a hidden box's own items but keeps its layer and clip.
 - [ ] `@supports` with property declarations, `not`, `and`, `or` and `selector()`, evaluated
   against what the cascade really supports (an unsupported value must evaluate to false).
 - [x] `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)` selector lists, with specificity
@@ -129,8 +131,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   invalidates the rule); specificity is the pseudo-class plus the most specific compound of S; the
   sibling walk spends the same 512-step per-match budget as `+`/`~` (exhaustion fails the match).
   Also done: attribute operators `|=`, `^=`, `$=`, `*=` and the `i`/`s` flags.
-- [ ] Background propagation (CSS Backgrounds 3 §2.11.2): the root element's background, or
+- [x] Background propagation (CSS Backgrounds 3 §2.11.2): the root element's background, or
   `<body>`'s when the root has none, paints the whole canvas.
+  Done: the propagation itself already existed (`propagate_background` in lode-layout sets
+  `canvas_background`, which `rasterize_inner` uses as the frame clear colour, so culling is
+  unaffected); this change added end-to-end tests (`crates/lodestone/tests/visibility_canvas.rs`)
+  covering full-frame fill, scrolling and no double paint.
 
 ## Layout, part 2
 

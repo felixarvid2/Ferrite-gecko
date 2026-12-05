@@ -310,6 +310,16 @@ status = "supported"
 demo = "effects"
 
 [[category.feature]]
+name = "`visibility` (`visible`, `hidden`, `collapse`)"
+status = "supported"
+note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"
+
+[[category.feature]]
+name = "Canvas background propagation"
+status = "supported"
+note = "Root (or body) background-color fills the whole frame at any scroll position; colors only, no background images"
+
+[[category.feature]]
 name = "`outline` (width, style, color, offset)"
 status = "supported"
 note = "Rectangular even with border-radius; not painted for inline elements"

@@ -12,7 +12,7 @@ use crate::values::{
 };
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
-    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, WhiteSpace,
+    Overflow, Position, TextAlign, TextDecorationLine, TextTransform, Visibility, WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -87,9 +87,10 @@ pub(crate) enum Prop {
     TextTransform,
     LetterSpacing,
     TextIndent,
+    Visibility,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextIndent as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Visibility as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -157,6 +158,7 @@ impl Prop {
                 | Prop::TextIndent
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
+                | Prop::Visibility
         )
     }
 }
@@ -207,6 +209,7 @@ pub(crate) enum Value {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    Visibility(Visibility),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
@@ -338,6 +341,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
+        "visibility" => vec![Prop::Visibility],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
@@ -1272,6 +1276,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+        }
+        "visibility" => {
+            // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
+            let v = match kw(one()?)?.as_str() {
+                "visible" => Visibility::Visible,
+                "hidden" | "collapse" => Visibility::Hidden,
+                _ => return None,
+            };
+            spec(out, Prop::Visibility, Value::Visibility(v));
         }
         "text-transform" => {
             let t = match kw(one()?)?.as_str() {

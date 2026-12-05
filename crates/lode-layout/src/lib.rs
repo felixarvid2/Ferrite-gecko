@@ -164,6 +164,8 @@ pub struct TextFragment {
     /// Product of the `opacity` of the inline elements around this text (1 outside any); the
     /// opacity of block-level boxes is applied by the painter as a group.
     pub opacity: f32,
+    /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
+    pub visible: bool,
 }
 
 /// One line box of an inline formatting context.
@@ -202,6 +204,8 @@ pub struct InlineBoxFragment {
     /// Product of the `opacity` of the element and the inline elements around it, applied to the
     /// background and border like [`TextFragment::opacity`].
     pub opacity: f32,
+    /// The element's `visibility` is `visible`.
+    pub visible: bool,
 }
 
 /// An atomic inline-level box placed on a line.

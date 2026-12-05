@@ -558,6 +558,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             border_color: s.border_color,
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
+            visible: s.visibility == lode_css::Visibility::Visible,
         })
     }
 
@@ -697,6 +698,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 width,
                 decorations,
                 opacity: style.opacity.clamp(0.0, 1.0),
+                visible: style.visibility == lode_css::Visibility::Visible,
             });
             pen = finite(pen + width);
         }

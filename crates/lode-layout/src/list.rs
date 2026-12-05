@@ -254,6 +254,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 width,
                 decorations: Vec::new(),
                 opacity: 1.0,
+                visible: style.visibility == lode_css::Visibility::Visible,
             }))
         }
     }
