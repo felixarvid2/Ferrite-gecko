@@ -162,9 +162,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 2
 
-- [ ] (claimed: claude) `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
+- [x] `vertical-align` for inline content and `inline-block`: `baseline`, `sub`, `super`,
   `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and `<percentage>` (CSS 2.1
-  §10.8), with the line-box height computed from the aligned boxes.
+  §10.8), with the line-box height computed from the aligned boxes. Done: per-line frames
+  (baseline plus one per `top`/`bottom` box) in `inline.rs`; nested elements add offsets; sub/super
+  are 0.2em/0.34em of the parent font, `middle` uses 0.25em; inline-blocks with `overflow` other
+  than `visible` now sit on their bottom margin edge; no tables, no new caps.
 - [ ] (claimed: claude) `position: absolute` part 1: containing block from the nearest positioned ancestor (or the
   initial containing block), the CSS 2.1 §10.3.7 and §10.6.4 width/height/offset equations, and
   removal from normal flow. `fixed` behaves as `absolute` against the initial containing block

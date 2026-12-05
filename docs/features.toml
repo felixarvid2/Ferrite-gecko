@@ -220,8 +220,8 @@ status = "planned"
 
 [[category.feature]]
 name = "`vertical-align`"
-status = "planned"
-note = "Only `baseline` today"
+status = "supported"
+note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; no table cells"
 
 [[category.feature]]
 name = "Flexbox"

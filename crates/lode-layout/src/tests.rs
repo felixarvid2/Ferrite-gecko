@@ -5023,3 +5023,379 @@ mod justify {
         assert_eq!(right_edge(&pb.lines[0]), 80.0);
     }
 }
+
+// ---------------------------------------------------------------- vertical-align
+//
+// Fake metrics at 16px: ascent 12.8, descent 3.2, normal line height 19.2, i.e. 14.4 above and
+// 4.8 below the baseline. `sub` is 0.2em (3.2px at 16px) down, `super` 0.34em (5.44px) up.
+
+mod vertical_align {
+    use super::*;
+    use lode_css::VerticalAlign as VA;
+
+    fn span(va: VA) -> ComputedStyle {
+        ComputedStyle {
+            vertical_align: va,
+            ..inline()
+        }
+    }
+
+    /// `<p>x<span va>y</span></p>`; returns (tree, p, span).
+    fn build(style: ComputedStyle) -> (LayoutTree, NodeId, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x");
+        let s = d.el(p, "span", style);
+        d.text(s, "y");
+        (d.layout(), p, s)
+    }
+
+    /// (line height, baseline - line top, baseline of the span's text - line baseline).
+    fn measure(style: ComputedStyle) -> (f32, f32, f32) {
+        let (t, p, _) = build(style);
+        let pb = get(&t, p);
+        assert_eq!(pb.lines.len(), 1);
+        let l = &pb.lines[0];
+        let (x, y) = (&l.fragments[0], &l.fragments[1]);
+        assert_eq!(
+            x.origin.y, l.baseline,
+            "the plain text stays on the baseline"
+        );
+        (
+            l.rect.height,
+            l.baseline - l.rect.y,
+            y.origin.y - l.baseline,
+        )
+    }
+
+    #[test]
+    fn baseline_is_the_default_and_changes_nothing() {
+        let (h, above, off) = measure(span(VA::Baseline));
+        assert!(approx(h, 19.2) && approx(above, 14.4) && approx(off, 0.0));
+        assert_eq!(ComputedStyle::default().vertical_align, VA::Baseline);
+    }
+
+    #[test]
+    fn sub_lowers_and_grows_the_line_below() {
+        let (h, above, off) = measure(span(VA::Sub));
+        assert!(approx(off, 3.2), "{off}");
+        assert!(approx(above, 14.4));
+        assert!(approx(h, 14.4 + 4.8 + 3.2), "{h}");
+    }
+
+    #[test]
+    fn super_raises_and_grows_the_line_above() {
+        let (h, above, off) = measure(span(VA::Super));
+        assert!(approx(off, -5.44), "{off}");
+        assert!(approx(above, 14.4 + 5.44), "{above}");
+        assert!(approx(h, 14.4 + 5.44 + 4.8), "{h}");
+    }
+
+    #[test]
+    fn sub_and_super_use_the_parents_font_size() {
+        // The span is 32px, the paragraph 16px: the offset is 0.34 * 16, not * 32.
+        let mut s = span(VA::Super);
+        s.font_size = 32.0;
+        let (_, _, off) = measure(s);
+        assert!(approx(off, -5.44), "{off}");
+    }
+
+    #[test]
+    fn lengths_raise_and_negative_lengths_lower() {
+        let (h, above, off) = measure(span(VA::Length(LP::Px(10.0))));
+        assert!(approx(off, -10.0));
+        assert!(approx(above, 24.4) && approx(h, 29.2), "{above} {h}");
+        let (h, above, off) = measure(span(VA::Length(LP::Px(-4.0))));
+        assert!(approx(off, 4.0));
+        assert!(approx(above, 14.4) && approx(h, 19.2 + 4.0), "{above} {h}");
+    }
+
+    #[test]
+    fn zero_length_is_baseline() {
+        let (h, _, off) = measure(span(VA::Length(LP::Px(0.0))));
+        assert!(approx(off, 0.0) && approx(h, 19.2));
+    }
+
+    #[test]
+    fn percentages_are_of_the_elements_own_line_height() {
+        // Normal line height at 16px: 19.2.
+        let (_, _, off) = measure(span(VA::Length(LP::Percent(50.0))));
+        assert!(approx(off, -9.6), "{off}");
+        let mut s = span(VA::Length(LP::Percent(50.0)));
+        s.line_height = LineHeight::Px(40.0);
+        let (_, _, off) = measure(s);
+        assert!(approx(off, -20.0), "{off}");
+        let (_, _, off) = measure(span(VA::Length(LP::Percent(-100.0))));
+        assert!(approx(off, 19.2), "{off}");
+    }
+
+    #[test]
+    fn middle_centres_on_baseline_plus_half_the_x_height() {
+        // Box midpoint (leading included) at baseline - 0.25em: the box is 14.4 above and 4.8
+        // below its own baseline, so that baseline is -4 + 4.8 = 0.8px below the parent's.
+        let (h, _, off) = measure(span(VA::Middle));
+        assert!(approx(off, 0.8), "{off}");
+        assert!(approx(h, 14.4 + 4.8 + 0.8), "{h}");
+    }
+
+    #[test]
+    fn text_top_and_text_bottom_align_content_areas() {
+        let mut s = span(VA::TextTop);
+        s.font_size = 8.0; // ascent 6.4, descent 1.6
+        let (_, _, off) = measure(s);
+        assert!(approx(off, 6.4 - 12.8), "{off}");
+        let mut s = span(VA::TextBottom);
+        s.font_size = 8.0;
+        let (_, _, off) = measure(s);
+        assert!(approx(off, 3.2 - 1.6), "{off}");
+        // Same font as the parent: nothing moves.
+        let (_, _, off) = measure(span(VA::TextTop));
+        assert!(approx(off, 0.0));
+    }
+
+    #[test]
+    fn top_and_bottom_align_with_the_line_box_edges() {
+        let mut s = span(VA::Top);
+        s.font_size = 8.0; // 7.2 above, 2.4 below the baseline
+        let (h, above, off) = measure(s);
+        assert!(approx(h, 19.2) && approx(above, 14.4), "fits: no growth");
+        assert!(approx(off, 7.2 - 14.4), "top at the line top: {off}");
+        let mut s = span(VA::Bottom);
+        s.font_size = 8.0;
+        let (_, _, off) = measure(s);
+        assert!(
+            approx(off, 19.2 - 2.4 - 14.4),
+            "bottom at the line bottom: {off}"
+        );
+    }
+
+    #[test]
+    fn a_tall_top_aligned_box_grows_the_line() {
+        // 32px: 28.8 above + 9.6 below = 38.4 tall; the baseline of the rest stays.
+        let mut s = span(VA::Top);
+        s.font_size = 32.0;
+        let (h, above, off) = measure(s);
+        assert!(approx(h, 38.4), "{h}");
+        assert!(approx(above, 14.4), "{above}");
+        assert!(approx(off, 28.8 - 14.4), "{off}");
+        let mut s = span(VA::Bottom);
+        s.font_size = 32.0;
+        let (h, _, off) = measure(s);
+        assert!(approx(h, 38.4), "{h}");
+        assert!(approx(off, 38.4 - 9.6 - 14.4), "{off}");
+    }
+
+    #[test]
+    fn aligned_boxes_are_resolved_after_the_others() {
+        // A raised box grows the line first; the bottom box then sits at the resulting bottom.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x");
+        let a = d.el(p, "span", span(VA::Length(LP::Px(20.0))));
+        d.text(a, "y");
+        let mut s = span(VA::Bottom);
+        s.font_size = 8.0;
+        let b = d.el(p, "span", s);
+        d.text(b, "z");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        // Root frame: 14.4 + 20 above, 4.8 below.
+        assert!(approx(l.rect.height, 34.4 + 4.8), "{}", l.rect.height);
+        let z = &l.fragments[2];
+        assert!(approx(z.origin.y, l.rect.y + l.rect.height - 2.4));
+    }
+
+    #[test]
+    fn nested_elements_add_their_offsets() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x");
+        let mut outer = span(VA::Super);
+        outer.font_size = 32.0;
+        let o = d.el(p, "span", outer);
+        d.text(o, "o");
+        let i = d.el(o, "span", span(VA::Sub));
+        d.text(i, "i");
+        // Back at the outer level after the inner element.
+        d.text(o, "q");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        let ys: Vec<f32> = l
+            .fragments
+            .iter()
+            .map(|f| f.origin.y - l.baseline)
+            .collect();
+        // Outer: 0.34 * 16 up. Inner: its parent is 32px, so 0.2 * 32 down from the outer.
+        assert!(approx(ys[0], 0.0));
+        assert!(approx(ys[1], -5.44), "{ys:?}");
+        assert!(approx(ys[2], -5.44 + 6.4), "{ys:?}");
+        assert!(approx(ys[3], -5.44), "{ys:?}");
+    }
+
+    #[test]
+    fn backgrounds_and_borders_move_with_the_element() {
+        let mut s = span(VA::Length(LP::Px(6.0)));
+        s.background_color = Color::rgb(255, 0, 0);
+        let (t, p, _) = build(s);
+        let l = &get(&t, p).lines[0];
+        assert_eq!(l.inline_boxes.len(), 1);
+        let b = &l.inline_boxes[0];
+        // Content area: ascent above the shifted baseline.
+        assert!(approx(b.rect.y, l.baseline - 6.0 - 12.8), "{}", b.rect.y);
+        assert!(approx(b.rect.height, 16.0));
+    }
+
+    #[test]
+    fn an_element_shifts_every_line_it_spans() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                width: LPA::Px(40.0),
+                ..block()
+            },
+        );
+        let s = d.el(p, "span", span(VA::Super));
+        d.text(s, "aaaa bbbb");
+        let t = d.layout();
+        let pb = get(&t, p);
+        assert_eq!(pb.lines.len(), 2);
+        for l in &pb.lines {
+            assert!(approx(l.fragments[0].origin.y - l.baseline, -5.44));
+        }
+    }
+
+    #[test]
+    fn vertical_align_applies_once_to_nested_text() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        let s = d.el(p, "span", span(VA::Super));
+        let inner = d.el(s, "em", inline());
+        d.text(inner, "z");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        // Only the outer element shifts: the inner one is `baseline` relative to it.
+        assert!(approx(l.fragments[0].origin.y - l.baseline, -5.44));
+    }
+
+    fn ibox(va: VA, f: impl FnOnce(&mut ComputedStyle)) -> (LayoutTree, NodeId, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        d.text(p, "x");
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.vertical_align = va;
+                f(s);
+            }),
+        );
+        d.text(b, "hi");
+        (d.layout(), p, b)
+    }
+
+    #[test]
+    fn inline_block_baseline_aligns_by_default() {
+        let (t, p, b) = ibox(VA::Baseline, |_| {});
+        let l = &get(&t, p).lines[0];
+        let bx = get_any(&t, b);
+        // Its text baseline is on the line's baseline.
+        assert!(approx(bx.lines[0].baseline, l.baseline));
+        assert!(approx(l.rect.height, 19.2));
+    }
+
+    #[test]
+    fn inline_block_with_a_length_grows_the_line() {
+        let (t, p, b) = ibox(VA::Length(LP::Px(5.0)), |_| {});
+        let l = &get(&t, p).lines[0];
+        let bx = get_any(&t, b);
+        assert!(approx(l.rect.height, 24.2), "{}", l.rect.height);
+        assert!(approx(bx.lines[0].baseline, l.baseline - 5.0));
+        assert!(approx(bx.dimensions.content.y, l.rect.y), "top of the line");
+        // Its contents moved with it.
+        assert!(approx(bx.lines[0].fragments[0].origin.y, l.baseline - 5.0));
+    }
+
+    #[test]
+    fn inline_block_top_and_bottom() {
+        let (t, p, b) = ibox(VA::Top, |s| s.height = LPA::Px(50.0));
+        let l = &get(&t, p).lines[0];
+        let bx = get_any(&t, b);
+        assert!(approx(l.rect.height, 50.0), "{}", l.rect.height);
+        assert!(approx(bx.dimensions.content.y, l.rect.y));
+        assert!(
+            approx(l.baseline - l.rect.y, 14.4),
+            "baseline stays with the strut"
+        );
+        let (t, p, b) = ibox(VA::Bottom, |s| s.height = LPA::Px(50.0));
+        let l = &get(&t, p).lines[0];
+        let bx = get_any(&t, b);
+        assert!(approx(l.rect.height, 50.0));
+        let c = bx.dimensions.content;
+        assert!(approx(c.y + c.height, l.rect.y + l.rect.height));
+    }
+
+    #[test]
+    fn inline_block_middle_and_text_top() {
+        // 19.2 tall, 14.4 above its baseline: middle puts its midpoint 4px above the baseline.
+        let (t, p, b) = ibox(VA::Middle, |_| {});
+        let l = &get(&t, p).lines[0];
+        let c = get_any(&t, b).dimensions.content;
+        assert!(approx(c.y + c.height / 2.0, l.baseline - 4.0), "{c:?}");
+        let (t, p, b) = ibox(VA::TextTop, |s| s.height = LPA::Px(30.0));
+        let l = &get(&t, p).lines[0];
+        let bx = get_any(&t, b);
+        // Top of the margin box at the parent's content top: baseline - 12.8.
+        assert!(approx(bx.dimensions.content.y, l.baseline - 12.8));
+    }
+
+    #[test]
+    fn inline_block_with_overflow_hidden_sits_on_its_bottom_edge() {
+        let (t, p, b) = ibox(VA::Baseline, |s| s.overflow = Overflow::Hidden);
+        let l = &get(&t, p).lines[0];
+        let c = get_any(&t, b).dimensions.content;
+        assert!(approx(c.y + c.height, l.baseline), "{c:?} {}", l.baseline);
+    }
+
+    #[test]
+    fn empty_inline_block_sits_on_its_bottom_edge() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.width = LPA::Px(10.0);
+                s.height = LPA::Px(30.0);
+            }),
+        );
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        let c = get_any(&t, b).dimensions.content;
+        assert!(approx(c.y + c.height, l.baseline));
+        assert!(approx(l.rect.height, 30.0 + 4.8));
+    }
+
+    #[test]
+    fn many_aligned_elements_stay_linear() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", block());
+        for i in 0..2000 {
+            let va = [VA::Top, VA::Bottom, VA::Super, VA::Middle][i % 4];
+            let s = d.el(p, "span", span(va));
+            d.text(s, "a ");
+        }
+        let t = d.layout();
+        assert!(!get(&t, p).lines.is_empty());
+        assert_finite_box(get(&t, p));
+    }
+}

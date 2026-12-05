@@ -14,7 +14,7 @@ use crate::values::{
 use crate::{
     BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
     MAX_BACKGROUND_LAYERS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
-    TextDecorationLine, TextTransform, Visibility, WhiteSpace, WordBreak,
+    TextDecorationLine, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -95,9 +95,10 @@ pub(crate) enum Prop {
     WordBreak,
     OverflowWrap,
     BackgroundImage,
+    VerticalAlign,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::BackgroundImage as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::VerticalAlign as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -236,6 +237,8 @@ pub(crate) enum Value {
     OverflowWrap(OverflowWrap),
     /// `background-image` layers, top-most first.
     BackgroundImage(Vec<SpecGradient>),
+    /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
+    VerticalAlign(VerticalAlign),
 }
 
 /// One specified `box-shadow` layer.
@@ -378,6 +381,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
+        "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
@@ -1536,6 +1540,24 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
         }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
+        "vertical-align" => {
+            let v = match toks {
+                [t] if ident(t).is_some() => Value::VerticalAlign(match kw(t)?.as_str() {
+                    "baseline" => VerticalAlign::Baseline,
+                    "sub" => VerticalAlign::Sub,
+                    "super" => VerticalAlign::Super,
+                    "text-top" => VerticalAlign::TextTop,
+                    "text-bottom" => VerticalAlign::TextBottom,
+                    "middle" => VerticalAlign::Middle,
+                    "top" => VerticalAlign::Top,
+                    "bottom" => VerticalAlign::Bottom,
+                    _ => return None,
+                }),
+                [_] => Value::Lp(lp_one(true)?),
+                _ => Value::Lp(parse_calc_lp(toks, true)?),
+            };
+            spec(out, Prop::VerticalAlign, v);
+        }
         "list-style-type" => {
             let t = list_style_type_kw(&kw(one()?)?)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));

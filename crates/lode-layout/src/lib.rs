@@ -36,8 +36,7 @@
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored; `inline-block` boxes are painted), `vertical-align`
-//! other than baseline, bidi and vertical writing modes. `min-*` / `max-*`
+//! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod block;

@@ -211,7 +211,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
   styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
   the line when it has no text, a block inside an inline element ends the element's box (it is not
-  re-opened after the block), and there is no `vertical-align`.
+  re-opened after the block). See
+  `vertical-align` below.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
@@ -220,11 +221,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
-  min-content and max-content sizes (memoized, linear). Baseline alignment only. The content gets a
+  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
   fresh list counter. `inline-flex`, `inline-grid` and `inline-table` still compute as inline.
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
-- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`, `vertical-align` other
-  than `baseline`.
+- `vertical-align` (CSS 2.1 §10.8.1): **Implemented** for inline elements and `inline-block`:
+  `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
+  `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
+  to their parent inline box. The line box grows to fit the aligned boxes, then to the tallest
+  `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
+  parent's font size (no font subscript metrics), `middle` uses an x-height of 0.5em like `ex`,
+  `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
+  extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
+  supported (no tables).
+- Not supported: floats, `absolute`/`fixed`/`sticky` positioning, `z-index`.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after

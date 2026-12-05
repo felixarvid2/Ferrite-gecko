@@ -29,7 +29,8 @@
 use std::cell::Cell;
 
 use lode_css::{
-    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, StyledDocument, WhiteSpace,
+    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, StyledDocument, VerticalAlign,
+    WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
@@ -226,8 +227,9 @@ impl Builder<'_> {
 }
 
 /// Whether an inline element needs its own box in the item list: it paints a background or
-/// border, or takes horizontal space with padding or margin (vertical padding and margin alone
-/// have no effect on an inline box).
+/// border, takes horizontal space with padding or margin (vertical padding and margin alone
+/// have no effect on an inline box), or has a `vertical-align` other than `baseline` (the
+/// content in it is shifted relative to the element's baseline).
 fn has_inline_box(s: &ComputedStyle) -> bool {
     let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
     let zero_m = |v: LengthPercentageAuto| {
@@ -235,7 +237,8 @@ fn has_inline_box(s: &ComputedStyle) -> bool {
             || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
     };
     let b = s.border_width;
-    !s.background_color.is_transparent()
+    s.vertical_align != VerticalAlign::Baseline
+        || !s.background_color.is_transparent()
         || b.top > 0.0
         || b.right > 0.0
         || b.bottom > 0.0

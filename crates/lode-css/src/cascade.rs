@@ -24,7 +24,7 @@ use crate::{
     BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
     FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
     OverflowWrap, Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextTransform, Viewport, Visibility, WordBreak, accumulate_decorations,
+    TextTransform, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -492,6 +492,13 @@ fn compute_element(
         Act::Initial => LengthPercentage::Px(0.0),
         Act::Value(Value::Lp(v)) => resolve_lp(v, &ctx),
         Act::Value(_) => parent.text_indent,
+    };
+    s.vertical_align = match act(cascaded, Prop::VerticalAlign) {
+        Act::Inherit => parent.vertical_align,
+        Act::Initial => VerticalAlign::Baseline,
+        Act::Value(Value::VerticalAlign(v)) => *v,
+        Act::Value(Value::Lp(v)) => VerticalAlign::Length(resolve_lp(v, &ctx)),
+        Act::Value(_) => VerticalAlign::Baseline,
     };
     s.list_style_type = match act(cascaded, Prop::ListStyleType) {
         Act::Inherit => parent.list_style_type,

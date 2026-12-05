@@ -2911,3 +2911,83 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.word_break, WordBreak::BreakAll);
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
+
+// ---------- vertical-align ----------
+
+#[test]
+fn vertical_align_values() {
+    use lode_css::VerticalAlign as VA;
+    assert_eq!(one("").vertical_align, VA::Baseline);
+    for (css, want) in [
+        ("baseline", VA::Baseline),
+        ("sub", VA::Sub),
+        ("super", VA::Super),
+        ("text-top", VA::TextTop),
+        ("text-bottom", VA::TextBottom),
+        ("MIDDLE", VA::Middle),
+        ("top", VA::Top),
+        ("bottom", VA::Bottom),
+        ("5px", VA::Length(LengthPercentage::Px(5.0))),
+        ("-2em", VA::Length(LengthPercentage::Px(-32.0))),
+        ("0", VA::Length(LengthPercentage::Px(0.0))),
+        ("50%", VA::Length(LengthPercentage::Percent(50.0))),
+        ("-10%", VA::Length(LengthPercentage::Percent(-10.0))),
+    ] {
+        assert_eq!(
+            one(&format!("vertical-align: {css}")).vertical_align,
+            want,
+            "{css}"
+        );
+    }
+    assert!(matches!(
+        one("vertical-align: calc(2px + 10%)").vertical_align,
+        VA::Length(LengthPercentage::Calc(_))
+    ));
+}
+
+#[test]
+fn vertical_align_invalid_values_are_dropped() {
+    use lode_css::VerticalAlign as VA;
+    for bad in [
+        "middle top",
+        "5",
+        "foo",
+        "auto",
+        "baseline 1px",
+        "1px 2px",
+        "5px bottom",
+        "",
+        "center",
+    ] {
+        assert_eq!(
+            one(&format!("vertical-align: super; vertical-align: {bad}")).vertical_align,
+            VA::Super,
+            "`{bad}` must not override"
+        );
+    }
+}
+
+#[test]
+fn vertical_align_is_not_inherited() {
+    use lode_css::VerticalAlign as VA;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "vertical-align: super")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let forced = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "vertical-align: inherit")],
+    );
+    let reset = el(
+        &mut d,
+        forced,
+        "div",
+        &[("style", "vertical-align: initial")],
+    );
+    let styles = styled_only_style(&d);
+    assert_eq!(styles.get(outer).unwrap().vertical_align, VA::Super);
+    assert_eq!(styles.get(inner).unwrap().vertical_align, VA::Baseline);
+    assert_eq!(styles.get(forced).unwrap().vertical_align, VA::Super);
+    assert_eq!(styles.get(reset).unwrap().vertical_align, VA::Baseline);
+}
