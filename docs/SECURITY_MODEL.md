@@ -11,7 +11,7 @@ Last updated: 2026-12-05
   size limit): **Implemented**
 - Controls listed under "Controls" below: status per item, see that section
 - Security review checklist: **Planned**
-- Fuzzing: **Planned**
+- Fuzzing: **Implemented** (stable driver and cargo-fuzz targets; see ENGINE_TESTING)
 
 ## Scope today
 
@@ -26,7 +26,7 @@ resource use and memory-safety bugs in parsers.
 
 | Asset / risk | Source | Status of mitigation |
 |---|---|---|
-| Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded for HTML and CSS parsing (see Controls); fuzzing **Planned** |
+| Crash or hang on malformed HTML or CSS | Input from the embedder | Parsers are bounded for HTML and CSS parsing (see Controls); fuzzing **Implemented** |
 | Memory corruption | Parser or renderer code | No `unsafe` code: **Implemented** (`unsafe_code = "forbid"`) |
 | Stack overflow on deep nesting | Deep HTML or CSS | Depth caps and iterative traversal: **Implemented** |
 | Unbounded layout or style cost | Adversarial HTML or CSS | Budgets and fixes (see Controls): **Implemented** |
@@ -50,14 +50,28 @@ In place or being built:
 
 - No `unsafe` code in the workspace (`unsafe_code = "forbid"`). **Implemented**
 - Parsers do not panic on malformed input (random and malformed input tests). **Implemented** for
-  the tested inputs; fuzzing is **Planned**.
+  the tested inputs. Fuzzing (`lode-fuzz` and cargo-fuzz targets) **Implemented**.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), non-recursive CSS block parsing, and iterative DOM traversal. **Implemented**
 - Bounded style and layout:
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
+    Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.
+  - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()` or `clamp()`.
+    Division by zero is invalid.
+  - Custom properties and `var()`:
+    - 65 536 tokens per substituted value;
+    - `var()` nested in fallbacks: 32;
+    - reference chain: 64;
+    - work budget: 2^20 per element and 2^22 + 64 per node per document;
+    - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
+    - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
+  - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
+    levels, 4096 `@media` blocks per sheet.
+  - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
+    with a 2^27-pixel layer budget.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
@@ -82,6 +96,8 @@ Known limits of these controls:
 
 - A display list is still linear in its size per frame. A spatial index is a follow-up.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
+- The sibling budget (512 steps per `~` match) makes `a ~ b` fail when the nearest `a` is more than
+  512 siblings back. This is a deliberate deviation.
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
@@ -97,7 +113,6 @@ Planned, for the phases that need them:
   browsing (phase 6)
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
-- Fuzzing of parsers with cargo-fuzz
 
 ## Review checklist (planned)
 

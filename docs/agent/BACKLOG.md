@@ -31,29 +31,43 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS
 
-- [ ] Selectors: the `+` and `~` combinators (selector matching and specificity, with tests and a
-  cost bound under the existing budgets).
-- [ ] Selectors: `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`,
-  `:nth-child(an+b)`, `:nth-last-child(an+b)`, `:nth-of-type(an+b)`.
-- [ ] Selectors: `:not()`, `:is()` and `:where()` with simple and compound selector arguments
-  (bounded nesting).
-- [ ] Units: `vw`, `vh`, `vmin`, `vmax` (from the view size), `ch` and `ex` (from font metrics).
-- [ ] `calc()`, `min()`, `max()` and `clamp()` for lengths and percentages, with a depth cap and a
-  term cap.
-- [ ] Custom properties and `var()` with fallback. Detect cycles, and cap the substituted length to
+- [x] Selectors: the `+` and `~` combinators (selector matching and specificity, with tests and a
+  cost bound under the existing budgets). Done: `+` and `~` are implemented; `~` scans at most 512
+  sibling steps per match (documented deviation).
+- [x] Selectors: `:last-child`, `:only-child`, `:first-of-type`, `:last-of-type`,
+  `:nth-child(an+b)`, `:nth-last-child(an+b)`, `:nth-of-type(an+b)`. Done: also `:only-of-type`
+  and `:nth-last-of-type()`, all with the an+b syntax.
+- [x] Selectors: `:not()`, `:is()` and `:where()` with simple and compound selector arguments
+  (bounded nesting). Done: compound-selector arguments, nesting cap 8, Selectors 4 specificity.
+  The `of S` clause, complex arguments and `:has` are not supported.
+- [x] Units: `vw`, `vh`, `vmin`, `vmax` (from the view size), `ch` and `ex` (from font metrics).
+  Done: `vw`, `vh`, `vmin`, `vmax` against the viewport, recomputed on `View::resize`; `ch` and `ex`
+  are 0.5em (no font metrics in style computation).
+- [x] `calc()`, `min()`, `max()` and `clamp()` for lengths and percentages, with a depth cap and a
+  term cap. Done: lengths, percentages and numbers; nesting cap 16, 64 operands.
+- [x] Custom properties and `var()` with fallback. Detect cycles, and cap the substituted length to
   prevent exponential expansion (the "billion laughs" pattern), with a robustness test.
-- [ ] `@media` with `width`, `height`, `min-*` and `max-*` features, `screen`/`all`, and
-  `prefers-color-scheme: light`.
-- [ ] The `font` shorthand and `text-transform`.
+  Done: cascade, inheritance, fallback, cycle detection, token and work caps (see SECURITY_MODEL).
+  `@property`, `env()` and `attr()` are not supported.
+- [x] `@media` with `width`, `height`, `min-*` and `max-*` features, `screen`/`all`, and
+  `prefers-color-scheme: light`. Done: media types, `only`/`not`, range syntax, and the other
+  features listed in ENGINE_ROADMAP; re-evaluated on resize.
+- [x] The `font` shorthand. Done: style, variant, weight, stretch, size[/line-height] and family;
+  resets the unset subproperties. System font keywords are not supported.
+- [ ] `text-transform`.
 
 ## Layout
 
-- [ ] `min-width`, `max-width`, `min-height` and `max-height` for block boxes.
-- [ ] `box-sizing: border-box`.
-- [ ] List markers: `display: list-item` with `list-style-type` `disc`, `circle`, `square`,
-  `decimal` and `none` (outside position), plus `<ol start>` and `<li value>`.
+- [x] `min-width`, `max-width`, `min-height` and `max-height` for block boxes. Done: CSS 2.1 §10.4
+  and §10.7 for block boxes.
+- [x] `box-sizing: border-box`. Done: `content-box` and `border-box` for block boxes.
+- [x] List markers: `display: list-item` with `list-style-type` `disc`, `circle`, `square`,
+  `decimal` and `none` (outside position), plus `<ol start>` and `<li value>`. Done: also
+  `decimal-leading-zero`, lower and upper alpha and roman, the `list-style` shorthand and
+  `ol reversed`; `list-style-image` is not supported.
 - [ ] Paint inline elements' own background, border and padding (per line fragment).
-- [ ] `display: inline-block` (shrink-to-fit width, baseline alignment).
+- [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
+  memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
 - [ ] `position: relative` with `top`, `left`, `right` and `bottom`.
 - [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
@@ -61,11 +75,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Paint
 
-- [ ] `text-decoration-line: underline | overline | line-through` (color and thickness from font
-  metrics).
+- [x] `text-decoration-line: underline | overline | line-through` (color and thickness from font
+  metrics). Done: underline, overline, line-through, `text-decoration-color` and the shorthand;
+  decorations propagate per CSS Text Decoration 3; other styles are painted solid.
 - [ ] `overflow: hidden` clipping (a clip stack in the display list).
-- [ ] `opacity` (layer compositing in tiny-skia).
-- [ ] `border-radius` (rounded backgrounds and solid borders).
+- [x] `opacity` (layer compositing in tiny-skia). Done: offscreen layers, 32-layer nesting cap and
+  2^27-pixel budget; inline opacity is applied per text fragment (documented deviation).
+- [x] `border-radius` (rounded backgrounds and solid borders). Done: all longhands and the shorthand,
+  §5.5 overlap scaling, calc; children are not clipped to the rounded shape.
 - [ ] Spatial index for display-list culling, so render cost scales with the visible items. Include
   a benchmark-style test.
 

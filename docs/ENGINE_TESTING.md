@@ -4,11 +4,14 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 226 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 467 passed,
   0 failed, 0 ignored.
-  - lode-css 54 (14 unit, 40 in `tests/css.rs`), lode-dom 7, lode-fuzz 3, lode-html 43 (24 unit,
-    18 robustness, 1 html5lib conformance harness), lode-layout 50, lode-paint 15, lode-text 8,
-    lode-shell 8 (3 unit, 5 CLI), lodestone 38 (37 API tests and 1 reftest harness over 5 pages).
+  - lode-css 188 (56 unit, 72 in `tests/css.rs`, 20 in `tests/calc.rs`, 40 in
+    `tests/custom_properties.rs`), lode-dom 7,
+    lode-fuzz 3, lode-html 43 (24 unit, 18 robustness,
+    1 html5lib conformance harness), lode-layout 112, lode-paint 49, lode-text
+    10, lode-shell 8 (3 unit, 5 CLI), lodestone 47
+    (46 API tests and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
@@ -73,6 +76,9 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
     linear in the number of display items per frame.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
+- The `~` combinator scans at most 512 sibling steps per match. `a ~ b` does not match when the
+  nearest `a` is more than 512 siblings back. This is a documented deviation; see
+  [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
 ### Fuzzing
 
