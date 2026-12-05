@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Variables, media queries and units</title>
+<style>
+:root{--brand:#3a86ff;--accent:#ff006e;--gap:12px;--radius:10px}
+body{margin:0;padding:24px;background:#f3f6fd;color:#1c2541;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:var(--brand)}
+h2{margin:18px 0 6px;font-size:17px;color:#1c2541}
+.cap{margin:0 0 6px;font-size:13px;color:#5a6488}
+.card{background:var(--brand);color:#fff;padding:var(--gap);margin-bottom:var(--gap);border-radius:var(--radius)}
+.card.alt{--brand:var(--accent)}
+.fb{background:var(--nope,#8338ec);color:#fff;padding:var(--gap);border-radius:var(--radius)}
+.vw{width:50vw;background:#06d6a0;padding:6px;color:#073b4c;margin-bottom:6px}
+.vh{height:10vh;background:#ffd166;padding:6px;color:#073b4c}
+.mq{padding:10px;background:#ffd166;color:#073b4c}
+.narrow{display:none}.wide{display:block}
+@media (min-width:600px){.mq{background:#06d6a0}}
+@media (max-width:599px){.narrow{display:block}.wide{display:none}}
+</style></head><body>
+<h1>Variables, media queries and units</h1>
+<p class="cap">Custom properties, var() with fallbacks, @media and viewport units.</p>
+<h2>var(--brand) and a local override</h2>
+<div class="card">uses var(--brand), var(--gap) and var(--radius)</div>
+<div class="card alt">overrides --brand with var(--accent)</div>
+<h2>Fallback for an undefined variable</h2>
+<div class="fb">var(--nope, #8338ec) falls back to purple</div>
+<h2>Viewport units (page rendered at 800 x 600)</h2>
+<div class="vw">width: 50vw = 400px</div>
+<div class="vh">height: 10vh = 60px</div>
+<h2>@media (min-width: 600px)</h2>
+<div class="mq"><div class="wide">Viewport is at least 600px wide: green.</div><div class="narrow">Viewport is under 600px wide: amber.</div></div>
+</body></html>

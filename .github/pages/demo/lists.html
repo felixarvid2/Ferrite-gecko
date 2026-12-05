@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Lists</title>
+<style>
+body{margin:0;padding:24px;background:#f5faf7;color:#1f3a2e;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1b4332}
+h2{margin:16px 0 2px;font-size:16px;color:#1b4332}
+.cap{margin:0 0 6px;font-size:13px;color:#5b7a6b}
+ul,ol{margin:2px 0;padding-left:34px}
+.circle{list-style-type:circle}.square{list-style-type:square}
+.lr{list-style-type:lower-roman}.ur{list-style-type:upper-roman}
+.la{list-style-type:lower-alpha}.ua{list-style-type:upper-alpha}
+.dz{list-style-type:decimal-leading-zero}
+
+</style></head><body>
+<h1>Lists</h1>
+<p class="cap">Markers, counters and nesting.</p>
+
+<h2>disc, circle, square</h2>
+<ul><li>disc</li><li>disc</li></ul>
+<ul class="circle"><li>circle</li><li>circle</li></ul>
+<ul class="square"><li>square</li><li>square</li></ul>
+<h2>decimal and roman</h2>
+<ol><li>decimal</li><li>decimal</li></ol>
+<ol class="dz"><li>leading zero</li><li>leading zero</li></ol>
+<ol class="lr"><li>lower roman</li><li>lower roman</li></ol>
+<ol class="ur"><li>upper roman</li><li>upper roman</li></ol>
+<h2>alpha, start, reversed</h2>
+<ol class="la"><li>lower alpha</li><li>lower alpha</li></ol>
+<ol class="ua"><li>upper alpha</li><li>upper alpha</li></ol>
+<ol start="5"><li>start=5</li><li>start=5</li></ol>
+<ol reversed><li>reversed</li><li>reversed</li><li>reversed</li></ol>
+
+<h2>Nesting</h2>
+<ul><li>Fruit<ul><li>Apples<ul><li>Gala</li><li>Fuji</li></ul></li><li>Pears</li></ul></li>
+<li>Vegetables<ol><li>Carrots</li><li>Leeks</li></ol></li></ul>
+</body></html>
