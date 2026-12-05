@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use lodestone::Url;
 
+use crate::bench;
+
 pub const HELP: &str = "\
 Lodestone test host
 
@@ -17,6 +19,10 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --window        Open a window (default when --png is not given)
   --events        Print view events to stderr
+  --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
+                  elements (default 10000, at most 1000000); needs no file
+  --bench-iterations <n>
+                  With --bench: runs per stage (default 5, at most 1000)
   -h, --help      Show this help
   --version       Show the version
 
@@ -33,6 +39,9 @@ pub struct Options {
     pub scale: f32,
     pub full_page: bool,
     pub events: bool,
+    /// `--bench`: element count of the generated page.
+    pub bench: Option<usize>,
+    pub bench_iterations: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,7 +65,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut png = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
-    let mut it = args.iter();
+    let mut bench = None;
+    let mut bench_iterations = None;
+    let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
@@ -68,6 +79,31 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--bench" => {
+                // The count is optional: only a purely numeric next argument is taken.
+                let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    Some(text) => number(text, "--bench")?,
+                    None => bench::DEFAULT_ELEMENTS,
+                };
+                if !(4..=bench::MAX_ELEMENTS).contains(&n) {
+                    return Err(format!(
+                        "--bench must be between 4 and {} elements",
+                        bench::MAX_ELEMENTS
+                    ));
+                }
+                bench = Some(n);
+            }
+            "--bench-iterations" => {
+                let n: usize = number(value(&mut it, "--bench-iterations")?, "--bench-iterations")?;
+                if !(1..=bench::MAX_ITERATIONS).contains(&n) {
+                    return Err(format!(
+                        "--bench-iterations must be between 1 and {}",
+                        bench::MAX_ITERATIONS
+                    ));
+                }
+                bench_iterations = Some(n);
+            }
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             positional => {
                 if target.replace(positional.to_string()).is_some() {
@@ -76,7 +112,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
         }
     }
-    let target = target.ok_or("missing <FILE.html | URL>")?;
+    if bench.is_some() {
+        if target.is_some() || png.is_some() || window || full_page || events {
+            return Err(
+                "--bench cannot be combined with a file, --png, --window, --full-page or --events"
+                    .into(),
+            );
+        }
+    } else if bench_iterations.is_some() {
+        return Err("--bench-iterations needs --bench".into());
+    }
+    let target = match (target, bench) {
+        (Some(t), _) => t,
+        (None, Some(_)) => String::new(),
+        (None, None) => return Err("missing <FILE.html | URL>".into()),
+    };
     if width == 0 || height == 0 {
         return Err("--width and --height must be at least 1".into());
     }
@@ -97,6 +147,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         scale,
         full_page,
         events,
+        bench,
+        bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
     }))
 }
 
@@ -137,6 +189,26 @@ mod tests {
         assert!(parse(&args(&["--width", "x", "a"])).is_err());
         assert!(parse(&args(&["--full-page", "a"])).is_err());
         assert!(parse(&args(&["a", "b"])).is_err());
+    }
+
+    #[test]
+    fn parses_bench_options() {
+        let run = |a: &[&str]| match parse(&args(a)).unwrap() {
+            Command::Run(o) => o,
+            _ => panic!(),
+        };
+        assert_eq!(run(&["--bench"]).bench, Some(10_000));
+        assert_eq!(run(&["--bench", "250"]).bench, Some(250));
+        let o = run(&["--bench", "--bench-iterations", "2", "--width", "300"]);
+        assert_eq!(
+            (o.bench, o.bench_iterations, o.width),
+            (Some(10_000), 2, 300)
+        );
+        assert!(parse(&args(&["--bench", "1000001"])).is_err());
+        assert!(parse(&args(&["--bench", "3"])).is_err());
+        assert!(parse(&args(&["--bench-iterations", "0", "--bench"])).is_err());
+        assert!(parse(&args(&["--bench-iterations", "3"])).is_err());
+        assert!(parse(&args(&["--bench", "a.html"])).is_err());
     }
 
     #[test]

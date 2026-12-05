@@ -119,6 +119,43 @@ The image decoder path does not exist yet, because there is no image input.
 Selected web-platform-tests will be run only for areas the engine claims to support. No WPT tests
 are run yet. Passing rates are not reported for unsupported areas.
 
+### Performance
+
+`lode-shell --bench [N] [--bench-iterations n]` generates a deterministic page of exactly N elements
+(default 10 000, at most 1 000 000; a mix of nested `div`s, paragraphs with text, lists, inline
+`span`/`b`, and a `<style>` block with class, descendant and child selectors) and times each stage
+of `Engine::time_pipeline` with `std::time::Instant`. It runs the stages `n` times (default 5, at
+most 1000) and prints min and median per stage. `paint` is display-list construction plus the
+culling index; `raster` is one viewport (800x600 by default, `--width`/`--height`) at scroll 0.
+Run it with a release build: `cargo build --release -p lode-shell && target/release/lode-shell --bench`.
+No test asserts on timings; the CLI tests only check the shape of the table.
+
+Measured 2026-12-05 on a 4-core (`nproc` 4) `x86_64` Intel Xeon @ 2.10GHz container, release build,
+default options (10 000 elements, 5 iterations). The numbers are indicative only: a shared
+container, a single run of the command, no warm-up control, and they vary by several percent to
+tens of percent between runs (second run of the same command included below).
+
+```
+elements:      10000
+html bytes:    254790
+dom nodes:     19166
+display items: 15827
+viewport:      800x600
+iterations:    5
+
+stage        min (ms)  median (ms)
+parse            5.30         8.79
+style           15.68        20.01
+layout         110.01       127.69
+paint            5.66         6.09
+raster           3.63         4.16
+total          147.99       168.06
+```
+
+Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style 19.53 / 21.30).
+Layout dominates (about three quarters of the total); raster is cheap because only the viewport
+is drawn.
+
 ## Commands
 
 ```sh
@@ -127,6 +164,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check bans licenses sources
 cargo run -p lode-shell -- <file.html> --png out.png
+cargo run --release -p lode-shell -- --bench
 ```
 
 Independence check (CI job, M1.11): `cargo tree` must not contain any browser engine or WebView

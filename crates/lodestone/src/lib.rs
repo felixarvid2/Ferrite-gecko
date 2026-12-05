@@ -94,6 +94,77 @@ impl Engine {
     }
 }
 
+/// Wall-clock time of each pipeline stage for one run, and the sizes it produced.
+/// See [`Engine::time_pipeline`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PipelineTimings {
+    pub parse: std::time::Duration,
+    pub style: std::time::Duration,
+    pub layout: std::time::Duration,
+    /// Display-list construction plus the culling index.
+    pub paint: std::time::Duration,
+    /// Rasterizing the viewport at scroll position 0.
+    pub raster: std::time::Duration,
+    /// Nodes in the DOM (elements, text, comments and the document).
+    pub dom_nodes: usize,
+    pub display_items: usize,
+}
+
+impl Engine {
+    /// Runs the same pipeline as a load plus one [`View::render`] (parse, style,
+    /// layout, display list, raster) on `html` and times each stage with
+    /// [`std::time::Instant`]. The result is discarded; no view state changes.
+    /// For benchmarking tools such as `lode-shell --bench`.
+    pub fn time_pipeline(&self, html: &str, viewport: ViewConfig) -> PipelineTimings {
+        use std::time::Instant;
+        let viewport = viewport.sanitized();
+        let t = Instant::now();
+        let parsed = lode_html::parse_document(html);
+        let parse = t.elapsed();
+        let document = parsed.document;
+
+        let t = Instant::now();
+        let author = lode_css::author_stylesheets(&document);
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(author.iter());
+        let styles =
+            lode_css::compute_styles_with_viewport(&document, &sheets, viewport.style_viewport());
+        let style = t.elapsed();
+
+        let t = Instant::now();
+        let layout = lode_layout::layout(&document, &styles, &self.fonts, viewport.css_size());
+        let layout_time = t.elapsed();
+
+        let t = Instant::now();
+        let display_list = lode_paint::build_display_list(&layout);
+        let display_index = lode_paint::DisplayIndex::build(&display_list);
+        let paint = t.elapsed();
+
+        let t = Instant::now();
+        let image = lode_paint::rasterize_viewport_indexed(
+            &display_list,
+            &display_index,
+            &self.fonts,
+            viewport.width,
+            viewport.height,
+            viewport.scale_factor,
+            lode_layout::Point { x: 0.0, y: 0.0 },
+        );
+        let raster = t.elapsed();
+        std::hint::black_box(&image);
+
+        PipelineTimings {
+            parse,
+            style,
+            layout: layout_time,
+            paint,
+            raster,
+            dom_nodes: document.len(),
+            display_items: display_list.items.len(),
+        }
+    }
+}
+
 /// Viewport of a view, in device pixels, plus the device scale factor
 /// (device pixels per CSS pixel).
 #[derive(Copy, Clone, Debug, PartialEq)]
