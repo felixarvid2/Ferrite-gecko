@@ -1,8 +1,9 @@
 //! Runs html5lib-format `.dat` tree-construction cases through the parser.
 //!
-//! The upstream html5lib-tests tree-construction files moved to web-platform-tests
-//! and could not be vendored; `tests/conformance/*.dat` holds hand-written cases in
-//! the same format. Any upstream `.dat` file dropped into `tests/conformance/` or
+//! The upstream html5lib-tests tree-construction files now live in web-platform-tests
+//! (`html/syntax/parsing/resources/*.dat`) and are vendored in `tests/html5lib/` (see its
+//! README); `tests/conformance/*.dat` holds hand-written cases in the same format. Any
+//! upstream `.dat` file dropped into `tests/conformance/` or
 //! `tests/html5lib/` is picked up automatically (cases with `#script-on`,
 //! `#document-fragment`, templates and SVG/MathML are skipped).
 
@@ -10,7 +11,7 @@ use lode_html::{parse, serialize_html5lib};
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 40;
+const BASELINE: usize = 951;
 
 struct Case {
     data: String,
@@ -83,6 +84,7 @@ fn tree_construction_conformance() {
     let mut failed = 0;
     let mut skipped = 0;
     let mut failures = Vec::new();
+    let mut per_file = Vec::new();
     for dir in ["conformance", "html5lib"] {
         let Ok(rd) = std::fs::read_dir(root.join(dir)) else {
             continue;
@@ -94,6 +96,7 @@ fn tree_construction_conformance() {
             .filter(|p| p.extension().is_some_and(|e| e == "dat"))
         {
             let text = std::fs::read_to_string(&path).unwrap();
+            let (p0, f0, s0) = (passed, failed, skipped);
             for (i, case) in parse_dat(&text).into_iter().enumerate() {
                 if case.skip {
                     skipped += 1;
@@ -113,10 +116,27 @@ fn tree_construction_conformance() {
                     ));
                 }
             }
+            per_file.push(format!(
+                "  {}/{}: {} passed, {} failed, {} skipped",
+                dir,
+                path.file_name().unwrap().to_string_lossy(),
+                passed - p0,
+                failed - f0,
+                skipped - s0
+            ));
         }
     }
+    for l in &per_file {
+        println!("{l}");
+    }
     println!("html5lib-format conformance: {passed} passed, {failed} failed, {skipped} skipped");
-    for f in failures.iter().take(20) {
+    // LODE_CONF_ALL=1 prints every failure (for triage); otherwise the first 20.
+    let shown = if std::env::var_os("LODE_CONF_ALL").is_some() {
+        usize::MAX
+    } else {
+        20
+    };
+    for f in failures.iter().take(shown) {
         println!("{f}\n");
     }
     assert!(passed >= BASELINE, "passed {passed} < baseline {BASELINE}");
