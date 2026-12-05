@@ -18,9 +18,10 @@ use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto}
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
-use crate::inline::layout_inline;
+use crate::inline::{layout_inline, vertical_metrics};
+use crate::list::place_marker;
 use crate::text_system::{TextSystem, finite, non_negative};
-use crate::{Dimensions, EdgeSizes, LayoutBox, Rect};
+use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative margin seen so far.
@@ -71,6 +72,8 @@ pub(crate) struct BlockResult {
     /// The box collapsed through: the incoming margins were not resolved and
     /// are part of `margin_out`.
     pub collapsed_through: bool,
+    /// Baseline of the first line box in this box or its in-flow descendants.
+    pub first_baseline: Option<f32>,
 }
 
 pub(crate) struct BlockLayout<'a, T> {
@@ -270,6 +273,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             top_set
         };
         let mut has_content = false;
+        let mut first_baseline = None;
 
         match &b.content {
             BoxContent::Blocks(boxes) => {
@@ -284,6 +288,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         has_content = true;
                     }
                     pending = r.margin_out;
+                    first_baseline = first_baseline.or(r.first_baseline);
                     children.push(r.layout);
                 }
             }
@@ -298,6 +303,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     start,
                     h.width,
                 );
+                first_baseline = lines.first().map(|l| l.baseline);
                 if let Some(last) = lines.last() {
                     content_y = Some(start);
                     cursor = finite(last.rect.y + last.rect.height);
@@ -313,6 +319,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // children) all adjoin.
             let border_y = finite(y + top_set.resolve());
             let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
+            let marker = self.marker(b, &dims, first_baseline);
             let layout = LayoutBox {
                 kind: b.kind,
                 node: b.node,
@@ -320,11 +327,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 dimensions: dims,
                 children,
                 lines,
+                marker,
             };
             return BlockResult {
                 layout,
                 margin_out: pending.join(mb),
                 collapsed_through: true,
+                first_baseline,
             };
         }
 
@@ -357,6 +366,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let height = non_negative(height);
         let border_y = finite(content_y - bt - pt);
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
+        let marker = self.marker(b, &dims, first_baseline);
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
@@ -365,10 +375,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 dimensions: dims,
                 children,
                 lines,
+                marker,
             },
             margin_out,
             collapsed_through: false,
+            first_baseline,
         }
+    }
+
+    /// The positioned marker of a list item: on the first line's baseline, or
+    /// as if a line started at the top of the content box.
+    fn marker(
+        &self,
+        b: &BoxNode,
+        dims: &Dimensions,
+        first_baseline: Option<f32>,
+    ) -> Option<ListMarker> {
+        let spec = b.marker.as_ref()?;
+        let baseline = first_baseline.unwrap_or_else(|| {
+            finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
+        });
+        place_marker(self.text, b.node, &b.style, spec, dims.content.x, baseline)
     }
 }
 

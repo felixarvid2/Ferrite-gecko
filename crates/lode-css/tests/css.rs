@@ -1704,3 +1704,131 @@ fn adversarial_selectors_and_wide_trees_stay_bounded() {
         "adversarial selectors took {elapsed:?}"
     );
 }
+
+// ---------- list-style ----------
+
+fn list_style_of(css: &str) -> (ListStyleType, ListStylePosition) {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let li = el(&mut d, html, "li", &[]);
+    let st = only(&d, &format!("li {{ {css} }}"));
+    let s = st.get(li).unwrap();
+    (s.list_style_type, s.list_style_position)
+}
+
+#[test]
+fn list_style_type_keywords() {
+    use ListStyleType::*;
+    for (kw, want) in [
+        ("none", None),
+        ("disc", Disc),
+        ("circle", Circle),
+        ("square", Square),
+        ("decimal", Decimal),
+        ("decimal-leading-zero", DecimalLeadingZero),
+        ("lower-alpha", LowerAlpha),
+        ("lower-latin", LowerAlpha),
+        ("UPPER-ALPHA", UpperAlpha),
+        ("upper-latin", UpperAlpha),
+        ("lower-roman", LowerRoman),
+        ("upper-roman", UpperRoman),
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {kw}")).0,
+            want,
+            "{kw}"
+        );
+    }
+    // Unsupported keywords and strings drop the declaration: the initial value stays.
+    assert_eq!(list_style_of("list-style-type: armenian").0, Disc);
+    assert_eq!(list_style_of("list-style-type: 'x'").0, Disc);
+}
+
+#[test]
+fn list_style_shorthand() {
+    use ListStylePosition::*;
+    use ListStyleType::*;
+    assert_eq!(list_style_of("list-style: square inside"), (Square, Inside));
+    assert_eq!(
+        list_style_of("list-style: inside lower-roman"),
+        (LowerRoman, Inside)
+    );
+    assert_eq!(list_style_of("list-style: none"), (None, Outside));
+    assert_eq!(
+        list_style_of("list-style: decimal none"),
+        (Decimal, Outside)
+    );
+    assert_eq!(list_style_of("list-style: none none"), (None, Outside));
+    assert_eq!(list_style_of("list-style: inside"), (Disc, Inside));
+    // The shorthand resets omitted parts.
+    assert_eq!(
+        list_style_of("list-style-position: inside; list-style: circle"),
+        (Circle, Outside)
+    );
+    // Invalid: duplicates, images, unknown words; the whole declaration is dropped.
+    assert_eq!(list_style_of("list-style: disc square"), (Disc, Outside));
+    assert_eq!(
+        list_style_of("list-style: url(a.png) square"),
+        (Disc, Outside)
+    );
+    assert_eq!(list_style_of("list-style: square foo"), (Disc, Outside));
+    assert_eq!(
+        list_style_of("list-style: square; list-style: none none none"),
+        (Square, Outside)
+    );
+}
+
+#[test]
+fn list_style_inherits_and_wide_keywords() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let ul = el(&mut d, html, "ul", &[]);
+    let li = el(&mut d, ul, "li", &[]);
+    let st = only(
+        &d,
+        "ul { list-style: square inside } li { list-style-position: initial }",
+    );
+    assert_eq!(st.get(li).unwrap().list_style_type, ListStyleType::Square);
+    assert_eq!(
+        st.get(li).unwrap().list_style_position,
+        ListStylePosition::Outside
+    );
+    assert_eq!(
+        st.get(ul).unwrap().list_style_position,
+        ListStylePosition::Inside
+    );
+    let st = only(
+        &d,
+        "ul { list-style-type: circle } li { list-style: inherit }",
+    );
+    assert_eq!(st.get(li).unwrap().list_style_type, ListStyleType::Circle);
+}
+
+#[test]
+fn ua_list_styles_by_nesting() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let ul1 = el(&mut d, html, "ul", &[]);
+    let li1 = el(&mut d, ul1, "li", &[]);
+    let ul2 = el(&mut d, li1, "ul", &[]);
+    let li2 = el(&mut d, ul2, "li", &[]);
+    let ul3 = el(&mut d, li2, "ul", &[]);
+    let li3 = el(&mut d, ul3, "li", &[]);
+    let ul4 = el(&mut d, li3, "ul", &[]);
+    let ol = el(&mut d, html, "ol", &[]);
+    let oli = el(&mut d, ol, "li", &[]);
+    let oul = el(&mut d, oli, "ul", &[]);
+    let st = compute_styles(&d, &[user_agent_stylesheet()]);
+    let ty = |n| st.get(n).unwrap().list_style_type;
+    assert_eq!(ty(li1), ListStyleType::Disc);
+    assert_eq!(ty(ul2), ListStyleType::Circle);
+    assert_eq!(ty(li2), ListStyleType::Circle);
+    assert_eq!(ty(ul3), ListStyleType::Square);
+    assert_eq!(ty(ul4), ListStyleType::Square);
+    assert_eq!(ty(oli), ListStyleType::Decimal);
+    assert_eq!(ty(oul), ListStyleType::Circle);
+    assert!(user_agent_stylesheet().diagnostics().is_empty());
+}

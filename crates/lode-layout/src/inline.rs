@@ -70,14 +70,14 @@ pub(crate) fn layout_inline<T: TextSystem>(
 /// Font and vertical extent (above / below the baseline, half-leading included)
 /// of one style.
 #[derive(Copy, Clone, Debug)]
-struct ItemFont {
+pub(crate) struct ItemFont {
     font: FontId,
     size: f32,
-    above: f32,
+    pub(crate) above: f32,
     below: f32,
 }
 
-fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
+pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
     let size = font_size(style);
     let font = text.select(&font_query(style));
     let m = text.metrics(font, size);

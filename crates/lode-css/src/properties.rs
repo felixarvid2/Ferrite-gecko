@@ -11,8 +11,8 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, TextDecorationLine,
-    WhiteSpace,
+    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
+    TextAlign, TextDecorationLine, WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -65,6 +65,8 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     WhiteSpace,
+    ListStyleType,
+    ListStylePosition,
     TextDecorationLine,
     TextDecorationColor,
     Opacity,
@@ -137,6 +139,8 @@ impl Prop {
                 | Prop::LineHeight
                 | Prop::TextAlign
                 | Prop::WhiteSpace
+                | Prop::ListStyleType
+                | Prop::ListStylePosition
         )
     }
 }
@@ -187,6 +191,8 @@ pub(crate) enum Value {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    ListStyleType(ListStyleType),
+    ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
@@ -308,6 +314,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
+        "list-style-type" => vec![Prop::ListStyleType],
+        "list-style-position" => vec![Prop::ListStylePosition],
+        "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
         "text-decoration" => vec![Prop::TextDecorationLine, Prop::TextDecorationColor],
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
@@ -520,6 +529,62 @@ fn parse_background(toks: &[Token]) -> Option<ColorValue> {
         Some(_) => None,
         None => Some(ColorValue::Color(crate::Color::TRANSPARENT)),
     }
+}
+
+fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
+    Some(match k {
+        "none" => ListStyleType::None,
+        "disc" => ListStyleType::Disc,
+        "circle" => ListStyleType::Circle,
+        "square" => ListStyleType::Square,
+        "decimal" => ListStyleType::Decimal,
+        "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
+        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
+        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
+        "lower-roman" => ListStyleType::LowerRoman,
+        "upper-roman" => ListStyleType::UpperRoman,
+        _ => return None,
+    })
+}
+
+fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
+    match k {
+        "outside" => Some(ListStylePosition::Outside),
+        "inside" => Some(ListStylePosition::Inside),
+        _ => None,
+    }
+}
+
+/// `list-style: [type] [position] [image]` in any order. There is no image
+/// support, so a `none` that is not needed for the type only stands for
+/// `list-style-image: none`; `url()` and the like are invalid.
+fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)> {
+    let mut ty = None;
+    let mut pos = None;
+    let mut nones = 0u8;
+    for t in toks {
+        let k = kw(t)?;
+        if k == "none" {
+            nones += 1;
+        } else if let Some(p) = list_style_position_kw(&k) {
+            if pos.replace(p).is_some() {
+                return None;
+            }
+        } else if ty.replace(list_style_type_kw(&k)?).is_some() {
+            return None;
+        }
+    }
+    // `none` is the type and/or the image; with an explicit type it is the image.
+    let max_nones = if ty.is_some() { 1 } else { 2 };
+    if nones > max_nones {
+        return None;
+    }
+    let ty = ty.unwrap_or(if nones > 0 {
+        ListStyleType::None
+    } else {
+        ListStyleType::Disc
+    });
+    Some((ty, pos.unwrap_or(ListStylePosition::Outside)))
 }
 
 fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
@@ -1054,6 +1119,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+        }
+        "list-style-type" => {
+            let t = list_style_type_kw(&kw(one()?)?)?;
+            spec(out, Prop::ListStyleType, Value::ListStyleType(t));
+        }
+        "list-style-position" => {
+            let p = list_style_position_kw(&kw(one()?)?)?;
+            spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
+        }
+        "list-style" => {
+            let (t, p) = parse_list_style(toks)?;
+            spec(out, Prop::ListStyleType, Value::ListStyleType(t));
+            spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
         }
         "text-decoration-line" => spec(
             out,
