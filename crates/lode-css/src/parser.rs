@@ -8,6 +8,10 @@ use crate::properties::{Declaration, parse_property};
 use crate::selector::{Selector, parse_selector_list};
 use crate::tokenizer::{Token, tokenize};
 
+/// Rules are dropped (with one diagnostic) once a stylesheet holds this many selectors:
+/// matching cost grows with the number of candidate selectors per element.
+pub(crate) const MAX_SELECTORS_PER_SHEET: usize = 65_536;
+
 /// A style rule: selector list plus declarations.
 #[derive(Clone, Debug)]
 pub(crate) struct Rule {
@@ -156,6 +160,8 @@ pub(crate) fn parse_declarations(toks: &[Token], diags: &mut Vec<String>) -> Vec
 pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> Vec<Rule> {
     let toks = tokenize(source);
     let mut rules = Vec::new();
+    let mut selector_count = 0usize;
+    let mut over_budget = 0usize;
     let mut i = 0;
     while i < toks.len() {
         match &toks[i] {
@@ -181,7 +187,14 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> Vec<Rule> {
                 let (end, closed) = skip_block(&toks, j);
                 let body = &toks[j + 1..if closed { end - 1 } else { end }];
                 match parse_selector_list(&toks[i..j]) {
+                    Ok(selectors)
+                        if selector_count.saturating_add(selectors.len())
+                            > MAX_SELECTORS_PER_SHEET =>
+                    {
+                        over_budget += 1;
+                    }
                     Ok(selectors) => {
+                        selector_count += selectors.len();
                         let declarations = parse_declarations(body, diags);
                         rules.push(Rule {
                             selectors,
@@ -193,6 +206,11 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> Vec<Rule> {
                 i = end;
             }
         }
+    }
+    if over_budget > 0 {
+        diags.push(format!(
+            "{over_budget} rule(s) dropped: the stylesheet exceeds {MAX_SELECTORS_PER_SHEET} selectors"
+        ));
     }
     rules
 }

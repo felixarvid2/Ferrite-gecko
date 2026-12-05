@@ -544,9 +544,9 @@ fn parse_line_height(tok: &Token) -> Option<LineHeightValue> {
         return (k == "normal").then_some(LineHeightValue::Normal);
     }
     match tok {
-        Token::Number { value, .. } if *value >= 0.0 => {
-            Some(LineHeightValue::Number(*value as f32))
-        }
+        Token::Number { value, .. } if *value >= 0.0 => Some(LineHeightValue::Number(
+            crate::values::finite(*value as f32),
+        )),
         t => match parse_lp(t, false)? {
             Lp::Len(l) => Some(LineHeightValue::Length(l)),
             Lp::Percent(p) => Some(LineHeightValue::Percent(p)),

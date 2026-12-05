@@ -131,6 +131,83 @@ fn deep_tree_with_descendant_selectors_is_fast() {
     assert!(st.get(cur).is_some());
 }
 
+#[test]
+fn duplicate_classes_are_matched_once() {
+    // 20 000 copies of one class: before, every token re-added the `.a` bucket and every
+    // candidate rescanned the whole list (quadratic).
+    let (mut d, _, _, body) = skeleton("");
+    let classes = "a ".repeat(20_000) + "b";
+    let n = el(&mut d, body, "div", &[("class", &classes)]);
+    let child = el(&mut d, n, "span", &[]);
+    let st = only(
+        &d,
+        ".a.zz { color: red } .a.b { width: 5px } .a .zz span { height: 1px } .a.b > span { height: 2px }",
+    );
+    let s = st.get(n).unwrap();
+    assert_eq!(s.color, Color::BLACK, "`.a.zz` must not match");
+    assert_eq!(s.width, px(5.0));
+    assert_eq!(st.get(child).unwrap().height, px(2.0));
+}
+
+#[test]
+fn many_descendant_rules_over_deep_nesting_and_many_siblings() {
+    // 1000 rules `zN div`, 500 nested divs, 2000 sibling divs at the bottom: the ancestor
+    // Bloom filter rejects every `zN div` without walking the 500 ancestors.
+    let mut css: String = (0..1000)
+        .map(|i| format!("z{i} div {{ color: red }}"))
+        .collect();
+    css.push_str(
+        "body div div { width: 3px } body > div > div { height: 4px } div span { height: 5px }",
+    );
+    let (mut d, _, _, body) = skeleton("");
+    let mut cur = body;
+    let mut outer = Vec::new();
+    for _ in 0..500 {
+        cur = el(&mut d, cur, "div", &[]);
+        outer.push(cur);
+    }
+    let sibs: Vec<NodeId> = (0..2000).map(|_| el(&mut d, cur, "div", &[])).collect();
+    let st = only(&d, &css);
+    for &n in sibs.iter().chain(&outer[1..]) {
+        let s = st.get(n).unwrap();
+        assert_eq!(s.color, Color::BLACK);
+        assert_eq!(s.width, px(3.0));
+    }
+    assert_eq!(st.get(outer[0]).unwrap().width, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(outer[1]).unwrap().height, px(4.0));
+    assert_eq!(st.get(outer[2]).unwrap().height, LengthPercentageAuto::Auto);
+    assert_eq!(st.get(sibs[0]).unwrap().height, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn hundred_thousand_deep_tree_is_styled() {
+    let (mut d, _, _, body) = skeleton("");
+    let mut cur = body;
+    for i in 0..100_000 {
+        let class = if i == 10 { "mid" } else { "" };
+        cur = el(&mut d, cur, "div", &[("class", class)]);
+    }
+    let leaf = el(&mut d, cur, "p", &[]);
+    let st = only(
+        &d,
+        "div p { color: red } q div p { width: 1px } p div { height: 1px } .mid div p { margin-top: 2px } div > .mid p { margin-left: 3px }",
+    );
+    let s = st.get(leaf).unwrap();
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.width, LengthPercentageAuto::Auto);
+    assert_eq!(s.margin.top, px(2.0));
+    assert_eq!(s.margin.left, px(3.0));
+    assert_eq!(st.get(cur).unwrap().height, LengthPercentageAuto::Auto);
+}
+
+#[test]
+fn too_many_selectors_are_dropped_with_a_diagnostic() {
+    let css: String = (0..70_000).map(|i| format!(".c{i}{{color:red}}")).collect();
+    let s = author(&css);
+    assert_eq!(s.rule_count(), 65_536);
+    assert!(s.diagnostics().iter().any(|d| d.contains("65536")));
+}
+
 // ---------- selectors ----------
 
 fn tree() -> (Document, NodeId, NodeId, NodeId, NodeId) {
@@ -156,6 +233,51 @@ fn descendant_vs_child() {
     assert_eq!(st.get(span).unwrap().color, Color::rgb(255, 0, 0));
     assert_eq!(st.get(span).unwrap().width, LengthPercentageAuto::Auto);
     assert_eq!(st.get(p).unwrap().height, px(2.0));
+}
+
+#[test]
+fn ancestor_ids_and_classes_on_intermediate_elements() {
+    // div#main.box.wide > p.t > span
+    let (d, div, p, span, _) = tree();
+    let css = "#main .t span { color: red } \
+               .box > p > span { width: 1px } \
+               .wide p span { height: 2px } \
+               .box .nope span { margin-top: 9px } \
+               div.t span { margin-right: 9px } \
+               p .box span { margin-bottom: 9px } \
+               #main > span { margin-left: 9px } \
+               body > #main > .t { padding-top: 3px } \
+               body > .t { padding-left: 9px } \
+               [data-x] span { padding-right: 4px } \
+               [nope] span { padding-bottom: 9px }";
+    let st = only(&d, css);
+    let s = st.get(span).unwrap();
+    assert_eq!(s.color, Color::rgb(255, 0, 0));
+    assert_eq!(s.width, px(1.0));
+    assert_eq!(s.height, px(2.0));
+    // Features present on the path but not in the required arrangement: the filter says
+    // "maybe" and the full match rejects.
+    assert_eq!(s.margin, Edges::all(px(0.0)));
+    assert_eq!(s.padding.right, LengthPercentage::Px(4.0));
+    assert_eq!(s.padding.bottom, LengthPercentage::Px(0.0));
+    assert_eq!(st.get(p).unwrap().padding.top, LengthPercentage::Px(3.0));
+    assert_eq!(st.get(p).unwrap().padding.left, LengthPercentage::Px(0.0));
+    assert_eq!(st.get(div).unwrap().color, Color::BLACK);
+}
+
+#[test]
+fn ancestor_filter_forgets_finished_subtrees() {
+    // body > (section.x > div, div > span): `.x span` must not leak into the second subtree.
+    let (mut d, _, _, body) = skeleton("");
+    let sec = el(&mut d, body, "section", &[("class", "x")]);
+    let a = el(&mut d, sec, "span", &[]);
+    let div = el(&mut d, body, "div", &[]);
+    let b = el(&mut d, div, "span", &[]);
+    let st = only(&d, ".x span { color: red } section span { width: 1px }");
+    assert_eq!(st.get(a).unwrap().color, Color::rgb(255, 0, 0));
+    assert_eq!(st.get(a).unwrap().width, px(1.0));
+    assert_eq!(st.get(b).unwrap().color, Color::BLACK);
+    assert_eq!(st.get(b).unwrap().width, LengthPercentageAuto::Auto);
 }
 
 #[test]
@@ -408,6 +530,58 @@ fn em_rem_percent_resolution() {
     assert_eq!(s.font_size, 32.0);
     let s = one("font-size: 1.5em; margin-top: 1em");
     assert_eq!(s.margin.top, px(24.0));
+}
+
+#[test]
+fn huge_lengths_are_clamped() {
+    let s = one("margin-top: 3e38px; height: 3e38px; padding: 3e38px; font-size: 1e30px");
+    assert_eq!(s.margin.top, px(1e7));
+    assert_eq!(s.height, px(1e7));
+    assert_eq!(s.padding, Edges::all(LengthPercentage::Px(1e7)));
+    assert_eq!(s.font_size, 10_000.0);
+
+    let s = one(
+        "margin-left: -1e999px; margin-right: 1e999in; width: 1e999%; margin-bottom: -1e999%; \
+         border: 3e38in solid; line-height: 1e999px",
+    );
+    assert_eq!(s.margin.left, px(-1e7));
+    assert_eq!(s.margin.right, px(1e7));
+    assert_eq!(s.margin.bottom, LengthPercentageAuto::Percent(-1e7));
+    assert_eq!(s.width, LengthPercentageAuto::Percent(1e7));
+    assert_eq!(s.border_width, Edges::all(1e7));
+    assert_eq!(s.line_height, LineHeight::Px(1e7));
+
+    // em/rem/number multiplication overflowing f32.
+    let s = one("font-size: 1e999em; margin-top: 3e38em; padding-left: 3e38rem; line-height: 3e38");
+    assert_eq!(s.font_size, 10_000.0);
+    assert_eq!(s.margin.top, px(1e7));
+    assert_eq!(s.padding.left, LengthPercentage::Px(1e7));
+    assert_eq!(s.line_height, LineHeight::Px(1e7));
+    let s = one("font-size: 1e999%; border-width: 3e38em; border-style: solid");
+    assert_eq!(s.font_size, 10_000.0);
+    assert_eq!(s.border_width, Edges::all(1e7));
+    let s = one("font-size: 0px; margin-top: 3e38em; line-height: 3e38");
+    assert_eq!(s.margin.top, px(0.0));
+    assert_eq!(s.line_height, LineHeight::Px(0.0));
+
+    // Inherited values stay clamped (line-height inherits as a clamped number).
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "line-height: 1e30; font-size: 1e30px")],
+    );
+    let inner = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "font-size: 1e30em; width: inherit")],
+    );
+    let st = styled_only_style(&d);
+    let s = st.get(inner).unwrap();
+    assert_eq!(s.font_size, 10_000.0);
+    assert_eq!(s.line_height, LineHeight::Px(1e7));
 }
 
 #[test]

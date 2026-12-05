@@ -7,17 +7,52 @@ use crate::properties::{
     DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
     Value,
 };
-use crate::selector::{Selector, Specificity, matches};
+use crate::selector::{AncestorFilter, ElementInfo, MatchBudget, Selector, Specificity, matches};
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Lp, Lpa};
 use crate::{
     BorderStyle, Color, ComputedStyle, Display, Edges, FontStyle, LengthPercentage,
     LengthPercentageAuto, LineHeight, Origin, StyledDocument, Stylesheet,
 };
-use lode_dom::{Document, NodeId};
+use lode_dom::Document;
 
 const MEDIUM_FONT_SIZE: f32 = 16.0;
 const MEDIUM_BORDER_WIDTH: f32 = 3.0;
+
+/// Computed lengths and percentages are clamped to `±MAX_LENGTH` (px or %), font sizes to
+/// `0..=MAX_FONT_SIZE` px, border widths and line heights to `0..=MAX_LENGTH` px; NaN becomes
+/// 0. No non-finite or huge value leaves this crate.
+pub(crate) const MAX_LENGTH: f32 = 1e7;
+pub(crate) const MAX_FONT_SIZE: f32 = 10_000.0;
+
+fn clamp_to(v: f32, min: f32, max: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(min, max) }
+}
+
+fn clamp_length(v: f32) -> f32 {
+    clamp_to(v, -MAX_LENGTH, MAX_LENGTH)
+}
+
+fn clamp_font_size(v: f32) -> f32 {
+    clamp_to(v, 0.0, MAX_FONT_SIZE)
+}
+
+fn clamp_non_negative(v: f32) -> f32 {
+    clamp_to(v, 0.0, MAX_LENGTH)
+}
+
+/// At most this many selectors (over all sheets, in sheet order) are indexed for matching;
+/// later ones are ignored. Each sheet is already capped at
+/// [`MAX_SELECTORS_PER_SHEET`](crate::parser::MAX_SELECTORS_PER_SHEET) with a diagnostic;
+/// this bounds the total when a document has many `<style>` elements.
+const MAX_INDEXED_SELECTORS: usize = 1 << 17;
+
+/// Ancestor compound tests allowed per style computation: a fixed base plus a per-node
+/// allowance, so the bound stays linear in the document size. Ordinary pages need a small
+/// fraction of this thanks to the ancestor Bloom filter; see `selector.rs` for what happens
+/// when it is spent.
+const MATCH_BUDGET_BASE: u64 = 1 << 25;
+const MATCH_BUDGET_PER_NODE: u64 = 256;
 
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
@@ -28,6 +63,7 @@ struct Entry {
 }
 
 /// Rules bucketed by the id / class / type of their rightmost compound.
+/// Every selector is in exactly one bucket.
 struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
     by_id: HashMap<&'a str, Vec<Entry>>,
@@ -45,9 +81,14 @@ impl<'a> RuleIndex<'a> {
             by_tag: HashMap::new(),
             universal: Vec::new(),
         };
+        let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
             for (ri, rule) in sheet.rules.iter().enumerate() {
                 for (k, sel) in rule.selectors.iter().enumerate() {
+                    if indexed >= MAX_INDEXED_SELECTORS {
+                        return ix;
+                    }
+                    indexed += 1;
                     let e = Entry {
                         sheet: si,
                         rule: ri,
@@ -73,16 +114,25 @@ impl<'a> RuleIndex<'a> {
         &self.sheets[e.sheet].rules[e.rule].selectors[e.sel]
     }
 
-    /// Matching rules for `el` as `(sheet, rule, specificity)`, one per rule, in source order.
-    fn matching_rules(&self, doc: &Document, el: NodeId) -> Vec<(usize, usize, Specificity)> {
-        let Some(data) = doc.element(el) else {
+    /// Matching rules for the last element of `path` as `(sheet, rule, specificity)`, one per
+    /// rule, in source order. `filter` holds the features of the element's ancestors.
+    fn matching_rules(
+        &self,
+        path: &[ElementInfo<'_>],
+        filter: &AncestorFilter,
+        budget: &mut MatchBudget,
+    ) -> Vec<(usize, usize, Specificity)> {
+        let Some(el) = path.last() else {
             return Vec::new();
         };
+        let data = el.data();
+        // Candidates are unique: each selector sits in one bucket, and each bucket is
+        // visited at most once (the class set has no duplicates).
         let mut cands: Vec<Entry> = self.universal.clone();
-        if let Some(v) = data.id().and_then(|id| self.by_id.get(id)) {
+        if let Some(v) = el.id().and_then(|id| self.by_id.get(id)) {
             cands.extend_from_slice(v);
         }
-        for c in data.classes() {
+        for c in el.classes() {
             if let Some(v) = self.by_class.get(c) {
                 cands.extend_from_slice(v);
             }
@@ -94,10 +144,10 @@ impl<'a> RuleIndex<'a> {
             .into_iter()
             .filter_map(|e| {
                 let sel = self.selector(e);
-                matches(sel, doc, el).then_some((e.sheet, e.rule, sel.specificity))
+                matches(sel, path, filter, budget).then_some((e.sheet, e.rule, sel.specificity))
             })
             .collect();
-        hits.sort();
+        hits.sort_unstable();
         // One entry per rule, with the highest specificity among its matching selectors.
         let mut out: Vec<(usize, usize, Specificity)> = Vec::with_capacity(hits.len());
         for h in hits {
@@ -170,15 +220,15 @@ fn get<T: Copy>(e: &Edges<T>, s: Side) -> T {
 
 fn resolve_lp(v: Lp, fs: f32, rem: f32) -> LengthPercentage {
     match v {
-        Lp::Len(l) => LengthPercentage::Px(l.resolve(fs, rem)),
-        Lp::Percent(p) => LengthPercentage::Percent(p),
+        Lp::Len(l) => LengthPercentage::Px(clamp_length(l.resolve(fs, rem))),
+        Lp::Percent(p) => LengthPercentage::Percent(clamp_length(p)),
     }
 }
 
 fn resolve_lpa(v: Lpa, fs: f32, rem: f32) -> LengthPercentageAuto {
     match v {
-        Lpa::Len(l) => LengthPercentageAuto::Px(l.resolve(fs, rem)),
-        Lpa::Percent(p) => LengthPercentageAuto::Percent(p),
+        Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(fs, rem))),
+        Lpa::Percent(p) => LengthPercentageAuto::Percent(clamp_length(p)),
         Lpa::Auto => LengthPercentageAuto::Auto,
     }
 }
@@ -222,6 +272,7 @@ fn compute_element(
         },
         Act::Value(_) => parent.font_size,
     };
+    let fs = clamp_font_size(fs);
     s.font_size = fs;
 
     s.color = match act(cascaded, Prop::Color) {
@@ -285,6 +336,7 @@ fn compute_element(
         Act::Value(Value::LineHeight(v)) => match *v {
             LineHeightValue::Normal => LineHeight::Normal,
             LineHeightValue::Number(n) => {
+                let n = clamp_non_negative(n);
                 x.line_height_factor = Some(n);
                 LineHeight::Px(n * fs)
             }
@@ -293,6 +345,9 @@ fn compute_element(
         },
         Act::Value(_) => LineHeight::Normal,
     };
+    if let LineHeight::Px(v) = &mut s.line_height {
+        *v = clamp_non_negative(*v);
+    }
 
     s.background_color = match act(cascaded, Prop::BackgroundColor) {
         Act::Inherit => {
@@ -352,6 +407,7 @@ fn compute_element(
             Act::Value(Value::BorderWidth(l)) => l.resolve(fs, rem),
             Act::Value(_) => MEDIUM_BORDER_WIDTH,
         };
+        let raw = clamp_non_negative(raw);
         x.raw_border_width[i] = raw;
         *pick(&mut s.border_width, side) = if style == BorderStyle::None { 0.0 } else { raw };
         let bit = 1u8 << (i + 1);
@@ -396,22 +452,39 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     let default_extra = initial_extra();
     let mut rem = MEDIUM_FONT_SIZE;
 
-    // Pre-order: parents are always computed before their children.
-    let order: Vec<NodeId> = doc
-        .descendants(doc.root())
-        .filter(|&n| doc.element(n).is_some())
-        .collect();
-    for el in order {
+    let mut budget = MatchBudget::new(
+        MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
+    );
+    // The element ancestors of the current element (root first), then the element itself.
+    // Between iterations `filter` holds the features of every entry of `path`.
+    let mut path: Vec<ElementInfo<'_>> = Vec::new();
+    let mut filter = AncestorFilter::default();
+
+    // Iterative pre-order walk: parents are always computed before their children, and
+    // arbitrarily deep trees cannot overflow the call stack.
+    for el in doc.descendants(doc.root()) {
+        let Some(data) = doc.element(el) else {
+            continue;
+        };
+        let parent_id = doc.node(el).parent();
+        // Leave the elements whose subtrees are finished. Afterwards `path` holds exactly the
+        // element ancestors of `el` (pre-order keeps them on the stack).
+        while path.last().is_some_and(|top| Some(top.node) != parent_id) {
+            if let Some(done) = path.pop() {
+                filter.remove_all(&done.hashes);
+            }
+        }
+        path.push(ElementInfo::new(doc, el, data));
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut applicable: Vec<(CascadeKey, DeclValue, Prop)> = Vec::new();
-        for (si, ri, spec) in index.matching_rules(doc, el) {
+        for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
             let sheet = sheets[si];
             for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
                 let level = importance_level(sheet.origin, d.important);
                 applicable.push(((level, spec, si, ri, di), d.value, d.prop));
             }
         }
-        if let Some(attr) = doc.element(el).and_then(|e| e.attr("style")) {
+        if let Some(attr) = data.attr("style") {
             let mut sink = Vec::new();
             for (di, d) in parse_declarations(&tokenize(attr), &mut sink)
                 .iter()
@@ -428,7 +501,6 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
             cascaded[p as usize] = Some(v);
         }
 
-        let parent_id = doc.node(el).parent();
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, &extras[p.index()]),
@@ -445,6 +517,9 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
         }
         extras[el.index()] = extra;
         out.set(el, style);
+        if let Some(me) = path.last() {
+            filter.insert_all(&me.hashes);
+        }
     }
     out
 }

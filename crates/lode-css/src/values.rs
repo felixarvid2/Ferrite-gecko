@@ -48,22 +48,33 @@ pub(crate) enum ColorValue {
     CurrentColor,
 }
 
+/// `v` made finite: NaN becomes 0 and infinities the largest finite `f32`. Specified values
+/// stay finite even when unit conversion overflows (`3e38in`); the cascade clamps computed
+/// values to their real ranges.
+pub(crate) fn finite(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(-f32::MAX, f32::MAX)
+    }
+}
+
 /// Parses one token as a length. Unitless `0` is accepted; other unitless numbers are not.
 pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
     match tok {
         Token::Number { value, .. } if *value == 0.0 => Some(Length::Px(0.0)),
         Token::Dimension { value, unit, .. } => {
-            let v = *value as f32;
+            let v = finite(*value as f32);
             Some(match unit.to_ascii_lowercase().as_str() {
                 "px" => Length::Px(v),
                 "em" => Length::Em(v),
                 "rem" => Length::Rem(v),
-                "pt" => Length::Px(v * 4.0 / 3.0),
-                "pc" => Length::Px(v * 16.0),
-                "in" => Length::Px(v * 96.0),
-                "cm" => Length::Px(v * 96.0 / 2.54),
-                "mm" => Length::Px(v * 96.0 / 25.4),
-                "q" => Length::Px(v * 96.0 / 101.6),
+                "pt" => Length::Px(finite(v * 4.0 / 3.0)),
+                "pc" => Length::Px(finite(v * 16.0)),
+                "in" => Length::Px(finite(v * 96.0)),
+                "cm" => Length::Px(finite(v * 96.0 / 2.54)),
+                "mm" => Length::Px(finite(v * 96.0 / 25.4)),
+                "q" => Length::Px(finite(v * 96.0 / 101.6)),
                 _ => return None,
             })
         }
@@ -73,7 +84,7 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
 
 pub(crate) fn parse_lp(tok: &Token, allow_negative: bool) -> Option<Lp> {
     let v = match tok {
-        Token::Percentage(p) => Lp::Percent(*p as f32),
+        Token::Percentage(p) => Lp::Percent(finite(*p as f32)),
         t => Lp::Len(parse_length(t)?),
     };
     let neg = match v {
