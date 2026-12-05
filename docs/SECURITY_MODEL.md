@@ -75,6 +75,10 @@ In place or being built:
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
+  - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
+    bounded only by the layout depth cap); a layered box records the `overflow` clips between it
+    and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
+    integers clamp).
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
     with a 2^27-pixel layer budget.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to

@@ -538,6 +538,12 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
+    s.z_index = match act(cascaded, Prop::ZIndex) {
+        Act::Inherit => parent.z_index,
+        Act::Initial => None,
+        Act::Value(Value::ZIndex(z)) => *z,
+        Act::Value(_) => None,
+    };
     let axis = |prop: Prop, parent: Overflow| match act(cascaded, prop) {
         Act::Inherit => parent,
         Act::Initial => Overflow::Visible,

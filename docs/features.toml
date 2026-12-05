@@ -206,7 +206,8 @@ note = "They compute to `static` for now"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
-status = "planned"
+status = "partial"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (`position: relative` today; keyed off `position != static`) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order. Not supported: z-index on flex/grid items, other stacking-context triggers (transform, filter, ...), paint order of floats (none exist), overflow clips of an ancestor above an absolute box's containing block"
 
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"

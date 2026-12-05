@@ -571,6 +571,9 @@ pub struct ComputedStyle {
     pub opacity: f32,
     /// `static` or `relative` (not inherited).
     pub position: Position,
+    /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
+    /// inherited). It only matters on boxes whose `position` is not `Static`.
+    pub z_index: Option<i32>,
     /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
@@ -642,6 +645,7 @@ impl Default for ComputedStyle {
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
+            z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
