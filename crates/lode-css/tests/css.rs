@@ -3492,8 +3492,6 @@ fn invalid_flex_values_are_dropped() {
     // Each last declaration is invalid, so the earlier valid one stays.
     let col = |d: &str| one(d).flex_direction == FlexDirection::Column;
     assert!(col("flex-direction: column; flex-direction: diagonal"));
-    // `flex-wrap` values other than `nowrap` are not supported.
-    assert!(col("flex-direction: column; flex-flow: row wrap"));
     assert!(col("flex-direction: column; flex-flow: row column"));
     assert!(col("flex-direction: column; flex-flow: nowrap nowrap"));
     assert!(col("flex-direction: column; flex-flow: "));
@@ -3567,12 +3565,161 @@ fn flex_css_wide_keywords_and_inheritance() {
 }
 
 #[test]
-fn flex_wrap_is_not_supported() {
-    let ss = parse_stylesheet(
-        "a { flex-wrap: wrap } b { flex-wrap: nowrap } c { flex-wrap: wrap-reverse }",
-        Origin::Author,
+fn flex_wrap_parses_and_computes() {
+    use lode_css::FlexWrap;
+    assert_eq!(one("").flex_wrap, FlexWrap::NoWrap);
+    assert_eq!(one("flex-wrap: wrap").flex_wrap, FlexWrap::Wrap);
+    assert_eq!(
+        one("flex-wrap: WRAP-REVERSE").flex_wrap,
+        FlexWrap::WrapReverse
     );
-    assert_eq!(ss.diagnostics().len(), 3, "{:?}", ss.diagnostics());
+    assert_eq!(
+        one("flex-wrap: wrap; flex-wrap: nowrap").flex_wrap,
+        FlexWrap::NoWrap
+    );
+    // Invalid values are dropped.
+    assert_eq!(
+        one("flex-wrap: wrap; flex-wrap: row").flex_wrap,
+        FlexWrap::Wrap
+    );
+    assert_eq!(
+        one("flex-wrap: wrap; flex-wrap: wrap wrap").flex_wrap,
+        FlexWrap::Wrap
+    );
+    assert_eq!(
+        one("flex-wrap: wrap; flex-wrap: auto").flex_wrap,
+        FlexWrap::Wrap
+    );
+    // Not inherited, but `inherit` works.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "flex-wrap: wrap-reverse")]);
+    let plain = el(&mut d, outer, "p", &[]);
+    let inh = el(&mut d, outer, "p", &[("style", "flex-wrap: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(plain).unwrap().flex_wrap, FlexWrap::NoWrap);
+    assert_eq!(st.get(inh).unwrap().flex_wrap, FlexWrap::WrapReverse);
+}
+
+#[test]
+fn flex_flow_takes_direction_and_wrap_in_either_order() {
+    use lode_css::{FlexDirection, FlexWrap};
+    let f = |d: &str| {
+        let s = one(d);
+        (s.flex_direction, s.flex_wrap)
+    };
+    let cw = (FlexDirection::Column, FlexWrap::Wrap);
+    assert_eq!(f("flex-flow: column wrap"), cw);
+    assert_eq!(
+        f("flex-flow: wrap-reverse row-reverse"),
+        (FlexDirection::RowReverse, FlexWrap::WrapReverse)
+    );
+    assert_eq!(f("flex-flow: wrap"), (FlexDirection::Row, FlexWrap::Wrap));
+    assert_eq!(
+        f("flex-flow: column"),
+        (FlexDirection::Column, FlexWrap::NoWrap)
+    );
+    // The shorthand resets the omitted longhand.
+    assert_eq!(
+        f("flex-wrap: wrap; flex-flow: column"),
+        (FlexDirection::Column, FlexWrap::NoWrap)
+    );
+    // Invalid: repeated or unknown parts keep the earlier declaration.
+    for bad in [
+        "wrap nowrap",
+        "row column",
+        "wrap wrap",
+        "row wrap nowrap",
+        "wrap, row",
+        "",
+    ] {
+        assert_eq!(
+            f(&format!("flex-flow: column wrap; flex-flow: {bad}")),
+            cw,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn align_content_order_and_gap_parse() {
+    use lode_css::{AlignContent, Gap};
+    assert_eq!(one("").align_content, AlignContent::Stretch);
+    for (v, want) in [
+        ("normal", AlignContent::Stretch),
+        ("stretch", AlignContent::Stretch),
+        ("flex-start", AlignContent::FlexStart),
+        ("flex-end", AlignContent::FlexEnd),
+        ("center", AlignContent::Center),
+        ("space-between", AlignContent::SpaceBetween),
+        ("space-around", AlignContent::SpaceAround),
+        ("space-evenly", AlignContent::SpaceEvenly),
+        ("start", AlignContent::Start),
+        ("end", AlignContent::End),
+    ] {
+        assert_eq!(
+            one(&format!("align-content: {v}")).align_content,
+            want,
+            "{v}"
+        );
+    }
+    for bad in ["baseline", "left", "safe center", "auto"] {
+        assert_eq!(
+            one(&format!("align-content: center; align-content: {bad}")).align_content,
+            AlignContent::Center,
+            "{bad}"
+        );
+    }
+
+    assert_eq!(one("").order, 0);
+    assert_eq!(one("order: -3").order, -3);
+    assert_eq!(one("order: 2; order: 1.5").order, 2);
+    assert_eq!(one("order: 2; order: auto").order, 2);
+    assert_eq!(one("order: 2; order: 1e1").order, 2);
+    assert_eq!(one("order: 99999999999").order, i32::MAX);
+    assert_eq!(one("order: -99999999999").order, i32::MIN);
+
+    let px = |v: f32| Gap::Size(LengthPercentage::Px(v));
+    assert_eq!(
+        (one("").row_gap, one("").column_gap),
+        (Gap::Normal, Gap::Normal)
+    );
+    let g = one("gap: 10px");
+    assert_eq!((g.row_gap, g.column_gap), (px(10.0), px(10.0)));
+    let g = one("gap: 5px 7px");
+    assert_eq!((g.row_gap, g.column_gap), (px(5.0), px(7.0)));
+    let g = one("gap: normal 20%");
+    assert_eq!(
+        (g.row_gap, g.column_gap),
+        (Gap::Normal, Gap::Size(LengthPercentage::Percent(20.0)))
+    );
+    let g = one("row-gap: 3px; column-gap: 4px");
+    assert_eq!((g.row_gap, g.column_gap), (px(3.0), px(4.0)));
+    let g = one("gap: 1em; font-size: 20px");
+    assert_eq!(g.row_gap, px(20.0));
+    assert!(matches!(
+        one("gap: calc(10px + 5%)").column_gap,
+        Gap::Size(LengthPercentage::Calc(_))
+    ));
+    // The shorthand resets both longhands; a longhand after it wins.
+    let g = one("row-gap: 9px; gap: 2px; column-gap: 8px");
+    assert_eq!((g.row_gap, g.column_gap), (px(2.0), px(8.0)));
+    // Negative values, extra values and unknown keywords are invalid.
+    for bad in ["-1px", "1px 2px 3px", "auto", "1px -2px", ""] {
+        let g = one(&format!("gap: 4px; gap: {bad}"));
+        assert_eq!((g.row_gap, g.column_gap), (px(4.0), px(4.0)), "{bad}");
+    }
+    assert_eq!(one("row-gap: 4px; row-gap: -1px").row_gap, px(4.0));
+    assert_eq!(
+        one("column-gap: 4px; column-gap: 1px 2px").column_gap,
+        px(4.0)
+    );
+    // Not inherited.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "gap: 6px; order: 4")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().row_gap, Gap::Normal);
+    assert_eq!(st.get(inner).unwrap().order, 0);
 }
 
 // ---------- text-overflow ----------

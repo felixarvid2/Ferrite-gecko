@@ -13,9 +13,9 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FontStyle, GenericFamily,
-    JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS, Overflow,
-    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
+    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, FontStyle,
+    GenericFamily, JustifyContent, ListStylePosition, ListStyleType, MAX_BACKGROUND_LAYERS,
+    Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
     TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
@@ -105,6 +105,11 @@ pub(crate) enum Prop {
     FlexGrow,
     FlexShrink,
     FlexBasis,
+    FlexWrap,
+    AlignContent,
+    RowGap,
+    ColumnGap,
+    Order,
     JustifyContent,
     AlignItems,
     AlignSelf,
@@ -258,6 +263,11 @@ pub(crate) enum Value {
     Number(f32),
     /// `flex-basis`: `None` is `content`.
     FlexBasis(Option<Lpa>),
+    FlexWrap(FlexWrap),
+    AlignContent(AlignContent),
+    /// `row-gap` / `column-gap`: `None` is `normal`.
+    Gap(Option<Lp>),
+    Order(i32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
     /// `align-self`: `None` is `auto`.
@@ -420,7 +430,13 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
         "flex-direction" => vec![Prop::FlexDirection],
-        "flex-flow" => vec![Prop::FlexDirection],
+        "flex-flow" => vec![Prop::FlexDirection, Prop::FlexWrap],
+        "flex-wrap" => vec![Prop::FlexWrap],
+        "align-content" => vec![Prop::AlignContent],
+        "gap" => vec![Prop::RowGap, Prop::ColumnGap],
+        "row-gap" => vec![Prop::RowGap],
+        "column-gap" => vec![Prop::ColumnGap],
+        "order" => vec![Prop::Order],
         "flex-grow" => vec![Prop::FlexGrow],
         "flex-shrink" => vec![Prop::FlexShrink],
         "flex-basis" => vec![Prop::FlexBasis],
@@ -1120,6 +1136,25 @@ fn flex_direction_kw(k: &str) -> Option<FlexDirection> {
     })
 }
 
+fn flex_wrap_kw(k: &str) -> Option<FlexWrap> {
+    Some(match k {
+        "nowrap" => FlexWrap::NoWrap,
+        "wrap" => FlexWrap::Wrap,
+        "wrap-reverse" => FlexWrap::WrapReverse,
+        _ => return None,
+    })
+}
+
+/// `row-gap` / `column-gap`: `normal` (`None`) or a non-negative length-percentage.
+fn parse_gap(toks: &[Token]) -> Option<Option<Lp>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("normal")
+    {
+        return Some(None);
+    }
+    Some(Some(parse_lp(toks, false)?))
+}
+
 /// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
 fn flex_factor(tok: &Token) -> Option<f32> {
     match tok {
@@ -1800,14 +1835,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::FlexDirection, Value::FlexDirection(d));
         }
         "flex-flow" => {
-            // `<flex-direction> || <flex-wrap>`; only `nowrap` is supported as a wrap value.
+            // `<flex-direction> || <flex-wrap>`: each at most once, in either order.
             let parts = components(toks)?;
-            let (mut dir, mut wrap) = (None, false);
+            let (mut dir, mut wrap) = (None, None);
             for p in &parts {
                 let [t] = p else { return None };
                 let k = kw(t)?;
-                if k == "nowrap" && !wrap {
-                    wrap = true;
+                if wrap.is_none()
+                    && let Some(w) = flex_wrap_kw(&k)
+                {
+                    wrap = Some(w);
                 } else if dir.is_none() {
                     dir = Some(flex_direction_kw(&k)?);
                 } else {
@@ -1819,6 +1856,50 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             }
             let d = dir.unwrap_or(FlexDirection::Row);
             spec(out, Prop::FlexDirection, Value::FlexDirection(d));
+            let w = wrap.unwrap_or(FlexWrap::NoWrap);
+            spec(out, Prop::FlexWrap, Value::FlexWrap(w));
+        }
+        "flex-wrap" => {
+            let w = flex_wrap_kw(&kw(one()?)?)?;
+            spec(out, Prop::FlexWrap, Value::FlexWrap(w));
+        }
+        "align-content" => {
+            let a = match kw(one()?)?.as_str() {
+                "normal" | "stretch" => AlignContent::Stretch,
+                "flex-start" => AlignContent::FlexStart,
+                "flex-end" => AlignContent::FlexEnd,
+                "center" => AlignContent::Center,
+                "space-between" => AlignContent::SpaceBetween,
+                "space-around" => AlignContent::SpaceAround,
+                "space-evenly" => AlignContent::SpaceEvenly,
+                "start" => AlignContent::Start,
+                "end" => AlignContent::End,
+                _ => return None,
+            };
+            spec(out, Prop::AlignContent, Value::AlignContent(a));
+        }
+        "gap" => {
+            // `<row-gap> <column-gap>?`; one value sets both.
+            let parts = components(toks)?;
+            let (row, col) = match parts.as_slice() {
+                [a] => (parse_gap(a)?, parse_gap(a)?),
+                [a, b] => (parse_gap(a)?, parse_gap(b)?),
+                _ => return None,
+            };
+            spec(out, Prop::RowGap, Value::Gap(row));
+            spec(out, Prop::ColumnGap, Value::Gap(col));
+        }
+        "row-gap" => spec(out, Prop::RowGap, Value::Gap(parse_gap(toks)?)),
+        "column-gap" => spec(out, Prop::ColumnGap, Value::Gap(parse_gap(toks)?)),
+        "order" => {
+            let Token::Number { value, is_int } = one()? else {
+                return None;
+            };
+            if !*is_int || !value.is_finite() {
+                return None;
+            }
+            let n = (*value).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            spec(out, Prop::Order, Value::Order(n));
         }
         "flex-grow" => spec(out, Prop::FlexGrow, Value::Number(flex_factor(one()?)?)),
         "flex-shrink" => spec(out, Prop::FlexShrink, Value::Number(flex_factor(one()?)?)),

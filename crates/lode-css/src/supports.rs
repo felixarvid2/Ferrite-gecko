@@ -181,9 +181,18 @@ mod tests {
         assert!(t("(display: inline-flex)"));
         assert!(t("(flex-direction: column)"));
         assert!(t("(flex: 1 1 0%)"));
-        // `flex-wrap` does not exist yet (only `flex-flow: <direction> nowrap` is accepted).
-        assert!(f("(flex-wrap: nowrap)"));
-        assert!(f("(flex-wrap: wrap)"));
+        assert!(t("(flex-wrap: nowrap)"));
+        assert!(t("(flex-wrap: wrap)"));
+        assert!(t("(flex-wrap: wrap-reverse)"));
+        assert!(f("(flex-wrap: sideways)"));
+        assert!(t("(flex-flow: column wrap)"));
+        assert!(t("(align-content: space-between)"));
+        assert!(t("(order: -1)"));
+        assert!(f("(order: 1.5)"));
+        assert!(t("(gap: 10px)"));
+        assert!(t("(row-gap: 1em)"));
+        assert!(t("(column-gap: normal)"));
+        assert!(f("(gap: -1px)"));
         assert!(f("(justify-content: left)"));
         assert!(f("(display: table-cell)"));
         assert!(t("(position: absolute)"));

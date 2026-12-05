@@ -117,10 +117,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
     inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
-  - `flex-direction`, `flex-flow` (with `nowrap` only), `flex-grow`, `flex-shrink`, `flex-basis`
+  - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
-    `align-self` are computed (see Layout, Flexbox); `flex-wrap`, `order` and `gap` do not exist
-    yet (invalid).
+    `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
+    `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -252,14 +252,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
   fresh list counter. `inline-grid` and `inline-table` still compute as inline.
 
-- Flexbox, single line (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+- Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
   `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
   `flex-start`, `flex-end`, `center`, `baseline`, `start`, `end`); auto margins; `min-*` /
   `max-*` clamping with the freeze loop; the automatic minimum size of items (`min-width: auto`);
-  anonymous items for text; items are blockified. Limits: no `flex-wrap`, `order`, `gap`,
-  `align-content` (all invalid or absent); baseline alignment in rows only (a column falls back
+  anonymous items for text; items are blockified; `flex-wrap` with multi-line containers (lines
+  collected per §9.3, cross sizes per line, `align-content` including `stretch`, `wrap-reverse`),
+  `order` (stable sort; layout, paint and hit-test order follow it) and `row-gap` / `column-gap`
+  / `gap` (percentages against the content box; a row gap against an indefinite height counts 0).
+  Limits: an auto-height column wraps only at its `max-height`; a stretched item of a wrapping
+  column is measured at its fit-content width first, then laid out again at the line's width (the
+  same re-layout cap); `align-content: space-*` with negative free space start-aligns the lines;
+  `align-content: baseline | left | right` are invalid; a generated `::before` / `::after` that is
+  plain text takes only the pseudo-element's `order` (not its other flex properties); baseline alignment in rows only (a column falls back
   to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not

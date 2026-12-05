@@ -58,7 +58,9 @@ In place or being built:
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
-    item, and `flex-grow` / `flex-shrink` are clamped to 1e9.
+    item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
+    lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
+    same 1024, and `gap` values are clamped like every length (1e9 px).
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still

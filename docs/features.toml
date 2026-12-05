@@ -243,7 +243,7 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "Single-line `display: flex | inline-flex` with `flex-direction`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, auto margins, min/max clamping and `min-width: auto`; no `flex-wrap`, `order`, `gap` or `align-content`"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; no grid, baseline alignment in rows only"
 
 [[category.feature]]
 name = "Grid"

@@ -22,12 +22,12 @@ use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius,
-    Display, Edges, FlexBasis, FlexDirection, FontStyle, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
-    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextOverflow,
-    TextTransform, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility,
-    WordBreak, accumulate_decorations,
+    AlignContent, AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle,
+    CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
+    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
+    OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
+    TextDecorationLine, TextOverflow, TextTransform, TransformFunction, TransformOrigin,
+    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -480,6 +480,16 @@ fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     }
 }
 
+/// A computed `row-gap` / `column-gap`: a negative result of a `calc()` is clamped to 0 later,
+/// where the percentage basis is known.
+fn gap_value(a: Act<'_>, inherited: Gap, ctx: &Ctx) -> Gap {
+    match a {
+        Act::Inherit => inherited,
+        Act::Value(Value::Gap(Some(v))) => Gap::Size(resolve_lp(v, ctx)),
+        Act::Initial | Act::Value(_) => Gap::Normal,
+    }
+}
+
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     match v {
         Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
@@ -746,6 +756,23 @@ fn compute_element(
             LengthPercentageAuto::Calc(c) => FlexBasis::Size(LengthPercentage::Calc(c)),
         },
         Act::Value(_) => FlexBasis::Auto,
+    };
+    s.flex_wrap = match act(cascaded, Prop::FlexWrap) {
+        Act::Inherit => parent.flex_wrap,
+        Act::Value(Value::FlexWrap(v)) => *v,
+        Act::Initial | Act::Value(_) => FlexWrap::NoWrap,
+    };
+    s.align_content = match act(cascaded, Prop::AlignContent) {
+        Act::Inherit => parent.align_content,
+        Act::Value(Value::AlignContent(v)) => *v,
+        Act::Initial | Act::Value(_) => AlignContent::Stretch,
+    };
+    s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap, &ctx);
+    s.column_gap = gap_value(act(cascaded, Prop::ColumnGap), parent.column_gap, &ctx);
+    s.order = match act(cascaded, Prop::Order) {
+        Act::Inherit => parent.order,
+        Act::Value(Value::Order(v)) => *v,
+        Act::Initial | Act::Value(_) => 0,
     };
     s.justify_content = match act(cascaded, Prop::JustifyContent) {
         Act::Inherit => parent.justify_content,
