@@ -248,7 +248,8 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
 - [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
-  `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
+  `attr()` and images stay unsupported and make the declaration invalid; counters, `attr()` and
+  quotes were added later, see "CSS and layout, part 4"). Generated boxes take part
   in layout and painting like an inline (or block, per `display`) child. Done: selector parser
   accepts `::before`/`::after`/`:before`/`:after` only at the end of a complex selector
   (specificity like a type selector), `content` property (strings only, 64 KiB per pseudo-element,
@@ -359,9 +360,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`.
-- [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
+- [x] CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
   `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
   `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).
+  Done: `lode-css` `content.rs` (item list, counter properties, `quotes`; caps 64 items / 64
+  entries / 16 quote pairs), `lode-layout` `counters.rs` (scoped counter stack evaluated in box
+  generation in document order, quote depth, caps 65 536 live counters / 64 KiB per string / 4 MiB
+  per document); list markers now use the implicit `list-item` counter (`ol`/`ul`/`menu` reset
+  it, `ol start`/`reversed`, `li value`); `q` gets quotes from the UA sheet. Not done:
+  `reversed()`, typed `attr()`, `@counter-style`.
 - [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
   bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
   layout, paint and hit testing.

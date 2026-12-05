@@ -12,6 +12,9 @@ ol, p, pre, section, summary, ul, legend, fieldset { display: block }
 
 li { display: list-item }
 
+q::before { content: open-quote }
+q::after { content: close-quote }
+
 body { margin: 8px }
 
 p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }

@@ -1058,6 +1058,19 @@ fn compute_element(
         Act::Value(Value::Content(c)) => c.clone(),
         Act::Initial | Act::Value(_) => None,
     };
+    let counter_ops = |p: Prop, from: &Vec<crate::CounterOp>| match act(cascaded, p) {
+        Act::Inherit => from.clone(),
+        Act::Value(Value::CounterOps(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset);
+    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment);
+    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set);
+    s.quotes = match act(cascaded, Prop::Quotes) {
+        Act::Inherit => parent.quotes.clone(),
+        Act::Value(Value::Quotes(q)) => q.clone(),
+        Act::Initial | Act::Value(_) => crate::Quotes::Auto,
+    };
     (s, x)
 }
 
@@ -1078,6 +1091,10 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
 /// [`MAX_CONTENT_BYTES`](crate::MAX_CONTENT_BYTES)): pseudo-elements beyond it generate no box.
 /// Bounds the text layout has to process however many elements a page styles.
 pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
+
+/// What a computed `content` item (`counter()`, `attr()`, a quote) is charged against
+/// [`MAX_GENERATED_BYTES`].
+const DYNAMIC_ITEM_COST: usize = 32;
 
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
@@ -1271,13 +1288,22 @@ fn run_with_budget(
                 &mut var_budget,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
-            let Some(text) = &ps.content else { continue };
+            let Some(items) = &ps.content else { continue };
+            // Static text counts by its length; every computed item (counter, attribute,
+            // quote) is charged a flat amount, as its text is only known at box generation.
+            let cost: usize = items
+                .iter()
+                .map(|i| match i {
+                    crate::ContentItem::Text(t) => t.len(),
+                    _ => DYNAMIC_ITEM_COST,
+                })
+                .sum();
             if ps.display == Display::None
-                || generated_bytes.saturating_add(text.len()) > MAX_GENERATED_BYTES
+                || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
                 continue;
             }
-            generated_bytes += text.len();
+            generated_bytes += cost;
             out.set_pseudo(el, which, ps);
         }
         extras[el.index()] = extra;

@@ -8,6 +8,7 @@
 
 mod calc;
 mod cascade;
+mod content;
 mod custom;
 mod gradient;
 mod media;
@@ -23,6 +24,10 @@ mod values;
 mod var_tests;
 mod varmap;
 
+pub use content::{
+    ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
+    MAX_QUOTE_PAIRS, Quotes,
+};
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
@@ -799,10 +804,17 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformFunction>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
-    /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
-    /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
-    /// on elements it is computed but has no effect.
-    pub content: Option<Arc<str>>,
+    /// `content` (not inherited): the items of the generated content of a `::before` /
+    /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
+    /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
+    pub content: Option<Arc<[ContentItem]>>,
+    /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
+    /// order by box generation, which evaluates counters in document order.
+    pub counter_reset: Vec<CounterOp>,
+    pub counter_increment: Vec<CounterOp>,
+    pub counter_set: Vec<CounterOp>,
+    /// `quotes` (inherited).
+    pub quotes: Quotes,
     /// `text-overflow` (not inherited).
     pub text_overflow: TextOverflow,
 }
@@ -890,6 +902,10 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             content: None,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
+            counter_set: Vec::new(),
+            quotes: Quotes::Auto,
             text_overflow: TextOverflow::Clip,
         }
     }
@@ -917,6 +933,7 @@ impl ComputedStyle {
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
+            quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
             ..ComputedStyle::default()
         }

@@ -137,6 +137,20 @@ In place or being built:
   generate no box), so text layout stays linear in the input however many elements a page
   styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
   match per element and pseudo-element, charged to the same match budget.
+- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
+  tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
+  `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
+  `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes in `quotes` and 256 bytes per
+  `counters()` separator (over a cap the declaration is invalid); at most 65 536 counters in scope
+  at once (`MAX_LIVE_COUNTERS`; further instantiations are ignored and read as 0), and one counter
+  per name and nesting level, so `counters()` joins at most 256 values (the box generation depth
+  limit); a generated string is cut at 64 KiB, and the computed text of a document (counter,
+  `counters()`, `attr()` and quote output, `MAX_DYNAMIC_BYTES`) at 4 MiB, after which those items
+  generate nothing; the cascade also charges 32 bytes per computed item to the 4 MiB static-text
+  budget. Counter values saturate at the `i32` range, the quote depth saturates, counters are
+  looked up in a hash map by name (O(1) per operation) and removed in creation order when their
+  frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
+  the depth limit are not visited and generate no counters.
 - Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides

@@ -1,12 +1,15 @@
 //! List markers (CSS Lists 3, CSS 2.1 §12.5), outside position only.
 //!
-//! - Ordinals follow the list-item counter, simplified: the items of one list
-//!   container are numbered in tree order (`display: list-item` children, also
-//!   through inline wrappers). The counter starts at 1 (`ol start`), counts
-//!   down for `ol reversed` (starting at the number of items unless `start` is
-//!   given), and `li value` resets it. Numbers are `i32`: attribute values
-//!   saturate at its range and the counter saturates instead of overflowing.
-//!   Computing every ordinal is O(n) per list.
+//! - Ordinals are the value of the implicit `list-item` counter (see [`crate::counters`]): it is
+//!   reset by `ol`, `ul` and `menu` (or by `counter-reset: list-item`), incremented by every
+//!   `display: list-item` (or by `counter-increment: list-item`), starts at 1 (`ol start`),
+//!   counts down for `ol reversed` (starting at the number of items unless `start` is given)
+//!   and is set by `li value`. Numbers are `i32`: attribute values saturate at its range and
+//!   the counter saturates instead of overflowing. Counting the items of an `ol reversed` is
+//!   O(children).
+//!   Not unified: the `list-item` counter ignores `list-style-position` and a
+//!   `display: list-item` that is a generated `::before` / `::after` increments it but has no
+//!   marker.
 //! - Bullets (`disc`, `circle`, `square`) are shapes sized from the principal
 //!   box's font; numbers are text `"N. "` in that font and colour. Alphabetic
 //!   styles cover 1.. (`a`..`z`, `aa`, ...), roman numerals 1..=3999; outside
@@ -17,6 +20,8 @@
 //! - `list-style-position: inside` is not supported and laid out as `outside`.
 
 use lode_css::{Color, ComputedStyle, Display, ListStyleType, StyledDocument};
+
+use crate::counters::ListInfo;
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
@@ -64,57 +69,66 @@ pub(crate) fn marker_spec(ty: ListStyleType, n: i32) -> Option<MarkerSpec> {
     })
 }
 
-/// The counter of one list container.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ListCounter {
-    next: i32,
-    step: i32,
+/// The number of `display: list-item` children of `el` (the start of an `ol reversed`).
+pub(crate) fn count_list_items(doc: &Document, styles: &StyledDocument, el: NodeId) -> usize {
+    doc.children(el)
+        .filter(|&c| {
+            styles
+                .get(c)
+                .is_some_and(|s| s.display == Display::ListItem)
+        })
+        .count()
 }
 
-impl ListCounter {
-    /// `start` is the first value if given; otherwise 1, or for `reversed` the
-    /// number of items.
-    pub fn new(start: Option<i32>, reversed: bool, items: usize) -> Self {
-        let default = if reversed {
-            i32::try_from(items).unwrap_or(i32::MAX)
-        } else {
-            1
-        };
-        ListCounter {
-            next: start.unwrap_or(default),
-            step: if reversed { -1 } else { 1 },
+/// The implicit `list-item` reset of an `ol`: (value, step). `start` is the number of the first
+/// item if given; otherwise 1, or for `reversed` the number of items. The first item steps once
+/// from the reset value onto it (so `ol reversed start=2147483647` is off by one: the reset
+/// value saturates).
+pub(crate) fn ol_reset(start: Option<i32>, reversed: bool, items: usize) -> (i32, i32) {
+    let step = if reversed { -1 } else { 1 };
+    let start = start.unwrap_or(if reversed {
+        i32::try_from(items).unwrap_or(i32::MAX)
+    } else {
+        1
+    });
+    (start.saturating_sub(step), step)
+}
+
+/// What `el` does to the `list-item` counter besides its own counter properties
+/// (HTML §15.3.8 and CSS Lists 3 §4.4, see [`crate::counters`]): `ol`, `ul` and `menu` reset it
+/// (`ol start`; `ol reversed` counts down from `start`, or from the number of items),
+/// `li value` sets it, and every `display: list-item` increments it.
+pub(crate) fn list_info(
+    doc: &Document,
+    styles: &StyledDocument,
+    el: NodeId,
+    display: Display,
+) -> ListInfo {
+    let mut info = ListInfo {
+        item: display == Display::ListItem,
+        ..ListInfo::default()
+    };
+    if let NodeData::Element(e) = doc.data(el) {
+        match e.name.as_str() {
+            "li" => info.value = e.attr("value").and_then(parse_html_int),
+            "ul" | "menu" => info.reset = Some((0, 1)),
+            "ol" => {
+                let reversed = e.attr("reversed").is_some();
+                let items = if reversed {
+                    count_list_items(doc, styles, el)
+                } else {
+                    0
+                };
+                info.reset = Some(ol_reset(
+                    e.attr("start").and_then(parse_html_int),
+                    reversed,
+                    items,
+                ));
+            }
+            _ => {}
         }
     }
-
-    /// The counter of the list formed by the children of `el`.
-    pub fn for_element(doc: &Document, styles: &StyledDocument, el: NodeId) -> Self {
-        let NodeData::Element(e) = doc.data(el) else {
-            return ListCounter::new(None, false, 0);
-        };
-        if e.name != "ol" {
-            return ListCounter::new(None, false, 0);
-        }
-        let reversed = e.attr("reversed").is_some();
-        let items = if reversed {
-            doc.children(el)
-                .filter(|&c| {
-                    styles
-                        .get(c)
-                        .is_some_and(|s| s.display == Display::ListItem)
-                })
-                .count()
-        } else {
-            0
-        };
-        ListCounter::new(e.attr("start").and_then(parse_html_int), reversed, items)
-    }
-
-    /// The ordinal of the next item; an explicit `value` replaces the counter first.
-    pub fn next_value(&mut self, value: Option<i32>) -> i32 {
-        let v = value.unwrap_or(self.next);
-        self.next = v.saturating_add(self.step);
-        v
-    }
+    info
 }
 
 /// Parses an HTML "rules for parsing integers" prefix: optional white space, an
@@ -145,7 +159,18 @@ pub(crate) fn parse_html_int(s: &str) -> Option<i32> {
 
 /// The marker text of a numbering style, including the `". "` suffix.
 pub(crate) fn format_ordinal(ty: ListStyleType, n: i32) -> String {
-    let body = match ty {
+    format!("{}. ", format_counter(ty, n))
+}
+
+/// A counter value in a counter style (`counter()`, markers): the bullet styles give their
+/// bullet character, `none` the empty string, the numbering styles the number (decimal outside
+/// the range of an alphabetic or roman style).
+pub(crate) fn format_counter(ty: ListStyleType, n: i32) -> String {
+    match ty {
+        ListStyleType::None => String::new(),
+        ListStyleType::Disc => "\u{2022}".into(),
+        ListStyleType::Circle => "\u{25E6}".into(),
+        ListStyleType::Square => "\u{25AA}".into(),
         ListStyleType::DecimalLeadingZero => {
             let m = n.unsigned_abs();
             let sign = if n < 0 { "-" } else { "" };
@@ -155,9 +180,8 @@ pub(crate) fn format_ordinal(ty: ListStyleType, n: i32) -> String {
         ListStyleType::UpperAlpha => alpha(n, b'A').unwrap_or_else(|| n.to_string()),
         ListStyleType::LowerRoman => roman(n).map_or_else(|| n.to_string(), |r| r.to_lowercase()),
         ListStyleType::UpperRoman => roman(n).unwrap_or_else(|| n.to_string()),
-        _ => n.to_string(),
-    };
-    format!("{body}. ")
+        ListStyleType::Decimal => n.to_string(),
+    }
 }
 
 /// Bijective base 26 (`a`..`z`, `aa`, `ab`, ...) for `n >= 1`.
@@ -263,6 +287,32 @@ pub(crate) fn place_marker<T: TextSystem>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::counters::Counters;
+
+    /// The `list-item` counter of one `ol` as a sequence of its items' ordinals.
+    struct ListCounter(Counters);
+
+    impl ListCounter {
+        fn new(start: Option<i32>, reversed: bool, items: usize) -> Self {
+            let mut c = Counters::new();
+            let info = ListInfo {
+                reset: Some(ol_reset(start, reversed, items)),
+                ..ListInfo::default()
+            };
+            c.apply(&[], &[], &[], &info);
+            c.enter_frame();
+            ListCounter(c)
+        }
+
+        fn next_value(&mut self, value: Option<i32>) -> i32 {
+            let info = ListInfo {
+                item: true,
+                value,
+                ..ListInfo::default()
+            };
+            self.0.apply(&[], &[], &[], &info)
+        }
+    }
 
     #[test]
     fn counter_defaults_and_start() {
@@ -314,8 +364,7 @@ mod tests {
             [c.next_value(None), c.next_value(None)],
             [i32::MIN, i32::MIN]
         );
-        let c = ListCounter::new(None, true, usize::MAX);
-        assert_eq!(c.next, i32::MAX);
+        assert_eq!(ol_reset(None, true, usize::MAX), (i32::MAX, -1));
     }
 
     #[test]
