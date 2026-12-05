@@ -293,8 +293,8 @@ demo = "boxmodel"
 
 [[category.feature]]
 name = "Dashed, dotted and double borders"
-status = "planned"
-note = "Painted solid today"
+status = "supported"
+note = "Straight edges only: rounded corners, groove, ridge, inset and outset are painted solid"
 
 [[category.feature]]
 name = "`border-radius`"
@@ -308,7 +308,12 @@ status = "supported"
 demo = "effects"
 
 [[category.feature]]
-name = "`box-shadow`, `outline`, gradients"
+name = "`outline` (width, style, color, offset)"
+status = "supported"
+note = "Rectangular even with border-radius; not painted for inline elements"
+
+[[category.feature]]
+name = "`box-shadow`, gradients"
 status = "planned"
 
 [[category.feature]]

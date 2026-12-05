@@ -205,9 +205,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). Border styles
-  other than solid are painted solid. No gradients, images or z-index. Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No gradients, images or z-index. Text is rendered without
   hinting and with grayscale anti-aliasing.
+- Border styles: `dashed`, `dotted` and `double` are painted on straight edges
+  (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
+  ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
+  double = two lines of a third of the width, solid below 3px). Sides with different styles or
+  colours are cut on the corner diagonal. **Deviations:** on rounded corners (`border-radius` > 0)
+  every style is painted solid; `groove`, `ridge`, `inset` and `outset` are parsed but painted
+  solid (no shading); at most 10 000 dashes or dots per side, beyond that the side is solid.
+- `outline` (`outline-width`, `outline-style` incl. `auto` as solid, `outline-color` defaulting to
+  `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
+  painted outside the border box, inflated by the offset, and never affects layout. Paint order:
+  after the box's own background, border, content and descendants (and outside its `overflow`
+  clip, inside its opacity layer), so it covers them. **Deviations:** always rectangular, also with
+  `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
+  it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
+  clipped by ancestors beyond their own `overflow` clips.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. Decoration styles other than solid are painted

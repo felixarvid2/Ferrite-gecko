@@ -195,6 +195,15 @@ pub enum Display {
 pub enum BorderStyle {
     None,
     Solid,
+    Dashed,
+    Dotted,
+    Double,
+    /// `groove`, `ridge`, `inset` and `outset` are parsed and kept distinct, but painted solid
+    /// (no 3D shading).
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -387,6 +396,15 @@ pub struct ComputedStyle {
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     pub border_radius: BorderRadius,
+    /// `outline-width` in px (not inherited, not zeroed by `outline-style: none`: the outline
+    /// is only painted when the style is not `none`; it never affects layout).
+    pub outline_width: f32,
+    /// `outline-style` (`auto` computes to `Solid`; `hidden` is invalid).
+    pub outline_style: BorderStyle,
+    /// `outline-color` with `currentcolor` resolved (the initial value).
+    pub outline_color: Color,
+    /// `outline-offset` in px; may be negative.
+    pub outline_offset: f32,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -457,6 +475,10 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: BorderRadius::ZERO,
+            outline_width: 3.0,
+            outline_style: BorderStyle::None,
+            outline_color: Color::BLACK,
+            outline_offset: 0.0,
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,

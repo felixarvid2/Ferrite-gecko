@@ -97,8 +97,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   tables and no replaced elements (images). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.
-- Rendering: CPU only. GPU rendering (wgpu) is **Planned**. Non-solid border styles are painted
-  solid. Rounded corners, opacity, text decorations and `overflow: hidden` clipping (to the
+- Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
+  and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
+  they are painted solid). Rounded corners, opacity, text decorations and `overflow: hidden` clipping (to the
   padding box, rectangular) are implemented; gradients and images are not supported. `overflow-x`/`-y`
   are not supported, and `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of

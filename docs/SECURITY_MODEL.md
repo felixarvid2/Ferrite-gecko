@@ -94,6 +94,11 @@ In place or being built:
   - Huge lengths no longer produce NaN or infinite geometry.
   - Quadratic style, layout and class-matching cases are fixed (see ENGINE_TESTING).
 
+- Border painting: at most 10 000 dashes or dots per border side
+  (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
+  built per side stays bounded whatever the box size. Outlines reuse the border painter and add
+  one display item per box with a bounded extent.
+
 Known limits of these controls:
 
 - The display-list spatial index (`lode_paint::DisplayIndex`) takes O(items) memory: four 4-byte
