@@ -3008,6 +3008,256 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
 
+// ---------- transform / transform-origin ----------
+
+use TransformFunction as TF;
+
+fn px_lp(v: f32) -> LengthPercentage {
+    LengthPercentage::Px(v)
+}
+
+fn pct_lp(v: f32) -> LengthPercentage {
+    LengthPercentage::Percent(v)
+}
+
+#[test]
+fn transform_initial_none_and_not_inherited() {
+    assert!(one("color: red").transform.is_empty());
+    assert_eq!(one("color: red").transform_origin, TransformOrigin::CENTER);
+    assert!(one("transform: none").transform.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "transform: scale(2); transform-origin: 0 0")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "transform: inherit; transform-origin: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().transform, vec![TF::Scale(2.0, 2.0)]);
+    assert!(st.get(inner).unwrap().transform.is_empty());
+    assert_eq!(
+        st.get(inner).unwrap().transform_origin,
+        TransformOrigin::CENTER
+    );
+    assert_eq!(st.get(inh).unwrap().transform, vec![TF::Scale(2.0, 2.0)]);
+    assert_eq!(
+        st.get(inh).unwrap().transform_origin,
+        st.get(outer).unwrap().transform_origin
+    );
+}
+
+#[test]
+fn transform_functions_parse() {
+    assert_eq!(
+        one("transform: translate(10px, 20%)").transform,
+        vec![TF::Translate(px_lp(10.0), pct_lp(20.0))]
+    );
+    assert_eq!(
+        one("transform: translate(10px)").transform,
+        vec![TF::Translate(px_lp(10.0), px_lp(0.0))]
+    );
+    assert_eq!(
+        one("transform: translateX(5px) translateY(-6px)").transform,
+        vec![
+            TF::Translate(px_lp(5.0), px_lp(0.0)),
+            TF::Translate(px_lp(0.0), px_lp(-6.0))
+        ]
+    );
+    assert_eq!(
+        one("transform: scale(2)").transform,
+        vec![TF::Scale(2.0, 2.0)]
+    );
+    assert_eq!(
+        one("transform: scale(2, .5)").transform,
+        vec![TF::Scale(2.0, 0.5)]
+    );
+    assert_eq!(
+        one("transform: scaleX(3)").transform,
+        vec![TF::Scale(3.0, 1.0)]
+    );
+    assert_eq!(
+        one("transform: scaleY(-1)").transform,
+        vec![TF::Scale(1.0, -1.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(90deg)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(0.25turn)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(
+        one("transform: rotate(100grad)").transform,
+        vec![TF::Rotate(90.0)]
+    );
+    assert_eq!(one("transform: rotate(0)").transform, vec![TF::Rotate(0.0)]);
+    let TF::Rotate(r) = one("transform: rotate(3.14159265rad)").transform[0] else {
+        panic!()
+    };
+    assert!((r - 180.0).abs() < 0.01);
+    assert_eq!(
+        one("transform: skew(10deg)").transform,
+        vec![TF::Skew(10.0, 0.0)]
+    );
+    assert_eq!(
+        one("transform: skew(10deg, 20deg)").transform,
+        vec![TF::Skew(10.0, 20.0)]
+    );
+    assert_eq!(
+        one("transform: skewX(5deg)").transform,
+        vec![TF::Skew(5.0, 0.0)]
+    );
+    assert_eq!(
+        one("transform: skewY(5deg)").transform,
+        vec![TF::Skew(0.0, 5.0)]
+    );
+    assert_eq!(
+        one("transform: matrix(1, 2, 3, 4, 5, 6)").transform,
+        vec![TF::Matrix([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])]
+    );
+    // Case-insensitive names, em lengths resolve, calc() works.
+    assert_eq!(
+        one("transform: TranslateX(2em)").transform,
+        vec![TF::Translate(px_lp(32.0), px_lp(0.0))]
+    );
+    assert_eq!(
+        one("transform: scale(calc(1 + 1))").transform,
+        vec![TF::Scale(2.0, 2.0)]
+    );
+    assert_eq!(
+        one("transform: translate(10px,20px)rotate(5deg)")
+            .transform
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn transform_invalid_values_are_dropped() {
+    // An invalid declaration leaves the earlier valid one.
+    for bad in [
+        "translate3d(1px, 2px, 3px)",
+        "rotateX(10deg)",
+        "perspective(10px)",
+        "matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)",
+        "translate()",
+        "translate(1px, 2px, 3px)",
+        "translate(10)",
+        "scale()",
+        "scale(1, 2, 3)",
+        "scale(50%)",
+        "scale(1px)",
+        "rotate(10)",
+        "rotate(10px)",
+        "rotate()",
+        "skew(1deg, 2deg, 3deg)",
+        "matrix(1, 2, 3, 4, 5)",
+        "matrix(1 2 3 4 5 6)",
+        "translate(1px 2px)",
+        "scale(1,)",
+        "none scale(2)",
+        "scale(2) none",
+        "scale(2),scale(3)",
+        "bogus(1)",
+        "10px",
+    ] {
+        let decl = format!("transform: scale(7); transform: {bad}");
+        assert_eq!(one(&decl).transform, vec![TF::Scale(7.0, 7.0)], "{bad}");
+    }
+    // Over the cap.
+    let ok = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS);
+    assert_eq!(
+        one(&format!("transform: {ok}")).transform.len(),
+        MAX_TRANSFORM_FUNCTIONS
+    );
+    let too_many = "rotate(1deg) ".repeat(MAX_TRANSFORM_FUNCTIONS + 1);
+    assert!(one(&format!("transform: {too_many}")).transform.is_empty());
+}
+
+#[test]
+fn transform_huge_numbers_stay_finite() {
+    let s = one("transform: scale(1e999) translate(1e999px, -1e999px) rotate(1e999deg)");
+    assert_eq!(s.transform.len(), 3);
+    for f in &s.transform {
+        match f {
+            TF::Scale(x, y) => assert!(x.is_finite() && y.is_finite()),
+            TF::Rotate(a) => assert!(a.is_finite()),
+            TF::Translate(x, y) => {
+                for v in [x, y] {
+                    if let LengthPercentage::Px(p) = v {
+                        assert!(p.is_finite());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn transform_origin_forms() {
+    let o = |v: &str| {
+        let s = one(&format!("transform-origin: {v}"));
+        (s.transform_origin.x, s.transform_origin.y)
+    };
+    assert_eq!(o("left"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("right"), (pct_lp(100.0), pct_lp(50.0)));
+    assert_eq!(o("top"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("bottom"), (pct_lp(50.0), pct_lp(100.0)));
+    assert_eq!(o("center"), (pct_lp(50.0), pct_lp(50.0)));
+    assert_eq!(o("10px"), (px_lp(10.0), pct_lp(50.0)));
+    assert_eq!(o("25%"), (pct_lp(25.0), pct_lp(50.0)));
+    assert_eq!(o("10px 20px"), (px_lp(10.0), px_lp(20.0)));
+    assert_eq!(o("left top"), (pct_lp(0.0), pct_lp(0.0)));
+    assert_eq!(o("top left"), (pct_lp(0.0), pct_lp(0.0)));
+    assert_eq!(o("bottom right"), (pct_lp(100.0), pct_lp(100.0)));
+    assert_eq!(o("center top"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("top center"), (pct_lp(50.0), pct_lp(0.0)));
+    assert_eq!(o("left center"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("center left"), (pct_lp(0.0), pct_lp(50.0)));
+    assert_eq!(o("right 30%"), (pct_lp(100.0), pct_lp(30.0)));
+    assert_eq!(o("5px bottom"), (px_lp(5.0), pct_lp(100.0)));
+    assert_eq!(o("-10px -20%"), (px_lp(-10.0), pct_lp(-20.0)));
+    // The z length is accepted and ignored.
+    assert_eq!(o("10px 20px 30px"), (px_lp(10.0), px_lp(20.0)));
+    assert_eq!(o("left top 0"), (pct_lp(0.0), pct_lp(0.0)));
+}
+
+#[test]
+fn transform_origin_invalid_values_are_dropped() {
+    for bad in [
+        "",
+        "left right",
+        "top bottom",
+        "top 10px",
+        "10px left",
+        "left left",
+        "10px 20px 30%",
+        "10px 20px 30px 40px",
+        "center center center center",
+        "10px 20px 30",
+        "bogus",
+        "10px, 20px",
+        "auto",
+    ] {
+        let decl = format!("transform-origin: 1px 2px; transform-origin: {bad}");
+        let s = one(&decl);
+        assert_eq!(
+            (s.transform_origin.x, s.transform_origin.y),
+            (px_lp(1.0), px_lp(2.0)),
+            "{bad}"
+        );
+    }
+}
+
 // ---------- z-index ----------
 
 fn z_of(decl: &str) -> Option<i32> {
@@ -3101,6 +3351,16 @@ fn vertical_align_invalid_values_are_dropped() {
             "`{bad}` must not override"
         );
     }
+}
+
+#[test]
+fn transform_via_var_and_css_wide_keywords() {
+    let s = one("--t: rotate(45deg); transform: var(--t)");
+    assert_eq!(s.transform, vec![TF::Rotate(45.0)]);
+    let s = one("transform: scale(2); transform: initial");
+    assert!(s.transform.is_empty());
+    let s = one("transform: scale(2); transform: unset");
+    assert!(s.transform.is_empty());
 }
 
 #[test]

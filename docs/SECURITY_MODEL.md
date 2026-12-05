@@ -87,6 +87,10 @@ In place or being built:
     the layout tree) plus the clip pairs of the display list; a query is `O(log n + k + c)`.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
     with a 2^27-pixel layer budget.
+  - `transform`: at most 32 functions per value (more makes the declaration invalid); a transform
+    group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
+    against the layer depth and pixel budget; matrices that are not finite, not invertible or have
+    entries beyond 1e7 (translation 1e9) paint nothing for the box.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.

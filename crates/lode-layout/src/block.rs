@@ -17,7 +17,8 @@
 //! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
-//! `static`), or an `inline-block`, then lays them out against its padding box once its own size
+//! `static`) or has a `transform` (for `fixed` boxes too, CSS Transforms 1 §3), or an
+//! `inline-block`, then lays them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
@@ -515,11 +516,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         }
         // Whether this box is the containing block of the out-of-flow boxes inside it.
+        let transformed = !style.transform.is_empty();
         let claims = match flow {
             Flow::Root => false,
-            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative,
+            Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
             Flow::Atomic { .. } | Flow::Abs(_) => true,
         };
+        // A transformed box is also the containing block of `fixed` descendants (CSS Transforms
+        // 1 §3).
+        let takes_fixed = transformed && !matches!(flow, Flow::Root);
 
         let zero_height = specified_height.is_none_or(|h| h == 0.0) && min_h == 0.0;
         if !has_content && !separated_top && !separated_bottom && zero_height {
@@ -529,7 +534,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
             let marker = self.marker(b, &dims, first_baseline);
             let abs = if claims {
-                self.claim(abs, dims.padding_box(), &mut children, false)
+                self.claim(abs, dims.padding_box(), &mut children, takes_fixed)
             } else {
                 abs
             };
@@ -583,7 +588,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
         let marker = self.marker(b, &dims, first_baseline);
         let abs = if claims {
-            self.claim(abs, dims.padding_box(), &mut children, false)
+            self.claim(abs, dims.padding_box(), &mut children, takes_fixed)
         } else {
             abs
         };

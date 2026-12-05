@@ -292,5 +292,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (border boxes with `border-radius`, inline element fragments, visible text line slices). Text resolves
   to its parent element; misses return `<html>`. Not supported: `pointer-events`, `opacity: 0` subtrees,
   transforms, shadows/outlines/markers as targets, rounded overflow clips.
-- [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
+- [x] 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.
+  Done: `transform` (`matrix()`, `translate[XY]()`, `scale[XY]()`, `rotate()`, `skew[XY]()`; angles in
+  deg/rad/grad/turn, at most 32 functions; 3D functions invalid) and `transform-origin` (one to three
+  values, the z length is parsed and ignored) in `lode-css`; `lode-paint` composes the matrix about the
+  border-box origin and emits `PushTransform`/`PopTransform`. The rasterizer paints the group untransformed
+  into an offscreen surface and composites it through the matrix (bilinear, nearest when pixel-aligned), so
+  text, borders, clips and nested groups need no special cases; outer clips apply to the result via a mask.
+  Items inside a group skip the outer clips when the list is built, `DisplayIndex` uses the transformed
+  vertical extent of the outermost group, a non-invertible or non-finite matrix paints nothing for the box.
+  A transformed box is a stacking context (the whole context incl. z-index layers is one group) and the
+  containing block of `absolute` and `fixed` descendants. Limits: no hit testing exists yet, upscaled
+  groups are resampled (blurry), a group needing more than 2^25 surface pixels paints nothing,
+  scrollable overflow is not extended, inline (non-replaced) boxes ignore `transform`.

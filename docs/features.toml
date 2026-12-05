@@ -326,6 +326,11 @@ status = "supported"
 demo = "effects"
 
 [[category.feature]]
+name = "2D transforms (`transform`, `transform-origin`)"
+status = "supported"
+note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, no hit testing, upscaled content is resampled"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"

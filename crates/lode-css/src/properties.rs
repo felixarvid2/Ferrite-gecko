@@ -7,6 +7,7 @@ use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
 use crate::gradient::{SpecGradient, parse_background_image, parse_gradient_call};
 use crate::tokenizer::Token;
+use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_lp, parse_lpa, parse_single_color,
@@ -107,9 +108,11 @@ pub(crate) enum Prop {
     JustifyContent,
     AlignItems,
     AlignSelf,
+    Transform,
+    TransformOrigin,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::AlignSelf as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TransformOrigin as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -264,6 +267,10 @@ pub(crate) enum Value {
     /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
     /// [`MAX_CONTENT_BYTES`]).
     Content(Option<Arc<str>>),
+    /// `transform`: empty for `none`.
+    Transform(Vec<SpecFn>),
+    /// `transform-origin` (x, y).
+    TransformOrigin(Lp, Lp),
 }
 
 /// One specified `box-shadow` layer.
@@ -427,6 +434,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "opacity" => vec![Prop::Opacity],
+        "transform" => vec![Prop::Transform],
+        "transform-origin" => vec![Prop::TransformOrigin],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1642,6 +1651,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+        }
+        "transform" => spec(
+            out,
+            Prop::Transform,
+            Value::Transform(parse_transform(toks)?),
+        ),
+        "transform-origin" => {
+            let (x, y) = parse_transform_origin(toks)?;
+            spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
         }
         "box-shadow" => spec(
             out,
