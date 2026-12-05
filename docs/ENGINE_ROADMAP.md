@@ -420,7 +420,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not exercised.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
-  misses return `<html>`. No `pointer-events`, `opacity: 0` subtrees or transforms.
+  misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
+  returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
 - Pointer and keyboard input, event dispatch: **Planned** (phase 6)
 
 ### Later phases

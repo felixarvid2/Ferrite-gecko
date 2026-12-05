@@ -390,7 +390,9 @@ pub struct HitTestResult {
     pub id: Option<String>,
     /// The point relative to the top-left of the box area that was hit, in CSS px: the border box
     /// of a block-level box, the fragment of an inline element, or the slice of its line for a
-    /// text hit. `(0, 0)` for the root-element fallback (no box was hit).
+    /// text hit. Inside a transformed element this is in the element's own untransformed
+    /// coordinates (the point is mapped through the inverse transform). `(0, 0)` for the
+    /// root-element fallback (no box was hit).
     pub x: f32,
     pub y: f32,
 }
@@ -563,8 +565,12 @@ impl View {
     ///
     /// Not supported: `pointer-events` (every painted box is a target), hits on box shadows,
     /// outlines and list markers (not targets), elements with `opacity: 0` and their subtrees
-    /// (not painted, so not hit; browsers still hit them), and transforms. No event is
-    /// dispatched.
+    /// (not painted, so not hit; browsers still hit them). No event is dispatched.
+    ///
+    /// Transforms: a transformed element and its descendants are hit where they are painted (2D
+    /// transforms, nested ones included; a clip outside the element applies in the outer space,
+    /// a clip inside it in the element's own space). A box whose transform is not invertible
+    /// paints nothing and is not hit.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
         let page = self.page.as_ref()?;
         let size = self.viewport.css_size();
@@ -579,7 +585,7 @@ impl View {
         let (dx, dy) = (x, y + self.scroll_y);
         let doc = &page.document;
         let (mut node, mut local) = match page.hit_map.hit(dx, dy) {
-            Some(r) => (Some(r.node), (dx - r.rect.x, dy - r.rect.y)),
+            Some(r) => (Some(r.node), (r.point.x - r.rect.x, r.point.y - r.rect.y)),
             None => (None, (0.0, 0.0)),
         };
         // A text node hits as its parent element.

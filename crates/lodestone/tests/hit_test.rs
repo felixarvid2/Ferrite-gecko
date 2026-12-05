@@ -167,3 +167,42 @@ fn hidden_text_is_not_a_target() {
     );
     assert_eq!(at(&v, 20.0, 10.0), "p");
 }
+
+#[test]
+fn translated_box_is_hit_at_its_moved_position() {
+    let v = view(&format!(
+        "{BASE}<div id=t style='width:60px;height:60px;background:red;transform:translateX(100px)'></div>"
+    ));
+    assert_eq!(at(&v, 50.0, 30.0), "body");
+    let r = v.hit_test(130.0, 40.0).expect("a hit");
+    assert_eq!(r.id.as_deref(), Some("t"));
+    // The point is relative to the box in its own (untransformed) coordinates.
+    assert_eq!((r.x, r.y), (30.0, 40.0));
+    assert_eq!(at(&v, 170.0, 30.0), "body");
+}
+
+#[test]
+fn rotated_box_is_hit_in_the_rotated_area_only() {
+    let v = view(&format!(
+        "{BASE}<div id=t style='margin:50px 0 0 50px;width:100px;height:100px;background:red;\
+         transform:rotate(45deg)'></div>"
+    ));
+    // The box covers (50,50)..(150,150); its corners are cut away by the rotation.
+    assert_eq!(at(&v, 100.0, 100.0), "t");
+    assert_eq!(at(&v, 52.0, 52.0), "body");
+    assert_eq!(at(&v, 148.0, 148.0), "body");
+    // The rotated tips lie outside the untransformed box.
+    assert_eq!(at(&v, 100.0, 35.0), "t");
+    assert_eq!(at(&v, 165.0, 100.0), "t");
+}
+
+#[test]
+fn outer_overflow_clip_applies_to_a_transformed_child() {
+    let v = view(&format!(
+        "{BASE}<div id=c style='width:50px;height:50px;overflow:hidden'>\
+         <div id=k style='width:40px;height:40px;background:red;transform:translateX(30px)'></div></div>"
+    ));
+    assert_eq!(at(&v, 40.0, 20.0), "k");
+    // Inside the moved child but past the clip.
+    assert_eq!(at(&v, 60.0, 20.0), "body");
+}
