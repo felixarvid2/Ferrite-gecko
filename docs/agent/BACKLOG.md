@@ -66,7 +66,9 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `decimal` and `none` (outside position), plus `<ol start>` and `<li value>`. Done: also
   `decimal-leading-zero`, lower and upper alpha and roman, the `list-style` shorthand and
   `ol reversed`; `list-style-image` is not supported.
-- [ ] Paint inline elements' own background, border and padding (per line fragment).
+- [x] Paint inline elements' own background, border and padding (per line fragment). Done:
+  `Open`/`Close` inline items, start/end edges in line breaking and intrinsic widths, one
+  `InlineBoxFragment` per line painted before the element's text; `border-radius` ignored.
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-flex, inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.

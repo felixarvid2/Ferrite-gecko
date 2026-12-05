@@ -8,17 +8,19 @@
 //!   marker (see [`crate::list`]). The root element always generates a block box
 //!   (it is blockified).
 //! - Inline elements are flattened (their `opacity` is multiplied into the text items they
-//!   contain): their text becomes inline items styled by
-//!   the nearest element; their own boxes (background, border, padding, margin)
-//!   are not represented (milestone-1 simplification).
+//!   contain): their text becomes inline items styled by the nearest element. An inline element
+//!   that has a background, a border, horizontal padding or a horizontal margin is also bracketed
+//!   by [`InlineItem::Open`] / [`InlineItem::Close`] markers (always balanced), which carry its
+//!   style so that inline layout can reserve its start and end edges and emit one painted
+//!   fragment per line (see [`crate::inline`]). Other inline elements emit no markers.
 //! - `<br>` (with `display: inline`) becomes a forced line break.
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
 //! - Block-in-inline: a block nested in an inline element is hoisted to the
-//!   enclosing block container, splitting the inline run around it (the inline
-//!   element's box is not split into two pieces, since inline boxes are not
-//!   represented anyway).
+//!   enclosing block container, splitting the inline run around it. The element's markers then
+//!   land in different inline runs: a `Close` without its `Open` is ignored and an `Open` without
+//!   its `Close` ends with its run (the element is not re-opened after the block).
 //! - A container with both block and inline children wraps each inline run in
 //!   an anonymous block; runs that are only collapsible white space generate none.
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
@@ -26,7 +28,9 @@
 
 use std::cell::Cell;
 
-use lode_css::{ComputedStyle, Display, StyledDocument, WhiteSpace};
+use lode_css::{
+    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, StyledDocument, WhiteSpace,
+};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
@@ -65,10 +69,24 @@ pub(crate) enum InlineItem {
         node: NodeId,
         style: Box<ComputedStyle>,
     },
+    /// The start of an inline element with its own box (background, border, padding or margin).
+    Open(Box<OpenItem>),
+    /// The end of the innermost open inline element.
+    Close,
     /// A forced line break (`<br>`).
     LineBreak,
     /// An atomic inline-level box (`inline-block`).
     Atomic(Box<AtomicItem>),
+}
+
+/// An inline element whose own box is represented in the inline item list.
+#[derive(Debug)]
+pub(crate) struct OpenItem {
+    pub node: NodeId,
+    /// The element's own computed style (font, padding, border, margin, background).
+    pub style: Box<ComputedStyle>,
+    /// Product of the opacities of the element and the inline elements around it.
+    pub alpha: f32,
 }
 
 /// An `inline-block` in an inline item list.
@@ -186,7 +204,14 @@ impl Builder<'_> {
                         }
                         Display::Inline => {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);
+                            let boxed = has_inline_box(cs);
+                            if boxed {
+                                out.push(Child::Inline(open_item(c, cs, a)));
+                            }
                             self.collect(c, cs, a, depth + 1, out, counter);
+                            if boxed {
+                                out.push(Child::Inline(InlineItem::Close));
+                            }
                         }
                         Display::InlineBlock => {
                             let wrap = style.white_space == WhiteSpace::Normal;
@@ -198,6 +223,38 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Whether an inline element needs its own box in the item list: it paints a background or
+/// border, or takes horizontal space with padding or margin (vertical padding and margin alone
+/// have no effect on an inline box).
+fn has_inline_box(s: &ComputedStyle) -> bool {
+    let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
+    let zero_m = |v: LengthPercentageAuto| {
+        matches!(v, LengthPercentageAuto::Auto)
+            || matches!(v, LengthPercentageAuto::Px(p) if p == 0.0)
+    };
+    let b = s.border_width;
+    !s.background_color.is_transparent()
+        || b.top > 0.0
+        || b.right > 0.0
+        || b.bottom > 0.0
+        || b.left > 0.0
+        || !zero_lp(s.padding.left)
+        || !zero_lp(s.padding.right)
+        || !zero_m(s.margin.left)
+        || !zero_m(s.margin.right)
+}
+
+/// The `Open` item of an inline element; out of line so the style copy stays off the
+/// recursive frames.
+#[inline(never)]
+fn open_item(node: NodeId, style: &ComputedStyle, alpha: f32) -> InlineItem {
+    InlineItem::Open(Box::new(OpenItem {
+        node,
+        style: boxed_clone(style),
+        alpha,
+    }))
 }
 
 /// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in
@@ -275,6 +332,7 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
                     _ => true,
                 }
         }
+        InlineItem::Open(_) | InlineItem::Close => true,
         InlineItem::LineBreak | InlineItem::Atomic(_) => false,
     }
 }

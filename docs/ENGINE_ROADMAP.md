@@ -155,7 +155,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the block. Boxes deeper than 256 levels are dropped.
 - CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
-  (minimal scope). Inline elements' own background, border, padding and margin are not painted.
+  (minimal scope).
+- Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
+  inline element with a background, border, horizontal padding or horizontal margin is bracketed by
+  `Open` / `Close` markers in the inline items. Its start and end edges (padding + border + margin)
+  take width in the line, count when fitting and in min-/max-content widths, and never separate
+  from their text at a line break; when the element is split over lines the start edge exists on
+  the first fragment only and the end edge on the last. Each line gets one fragment per element
+  that paints a background or border (`LineBox::inline_boxes`), covering the element's own font
+  ascent above to descent below the baseline plus vertical padding and border, painted outer
+  first, before the element's text (background, then solid borders with per-side colours; the
+  inline's `opacity` fades both like its text). Vertical padding, border and margin never change the
+  line height. Deviations: `border-radius` is ignored on inline fragments (rectangular), border
+  styles other than `solid` are not drawn, an element's own font and `line-height` do not enlarge
+  the line when it has no text, a block inside an inline element ends the element's box (it is not
+  re-opened after the block), and there is no `vertical-align`.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.

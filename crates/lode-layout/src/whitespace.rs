@@ -57,6 +57,20 @@ pub(crate) struct Run {
     pub atomic: bool,
 }
 
+/// An inline element boundary ([`InlineItem::Open`] / [`InlineItem::Close`]) at a byte offset of
+/// [`Paragraph::text`]. Marks take no text; inline layout turns them into edge pieces.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Mark {
+    pub offset: usize,
+    /// Index of the `Open` / `Close` item.
+    pub item: usize,
+    pub open: bool,
+    /// Where a line break at `offset` puts the mark: `true` on the line before (the end edge of
+    /// an element with content), `false` on the line after (a start edge, and both edges of an
+    /// element without content).
+    pub left: bool,
+}
+
 /// The character standing for an atomic inline in a [`Paragraph`].
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
@@ -67,9 +81,23 @@ pub(crate) struct Paragraph {
     pub runs: Vec<Run>,
     /// The paragraph ends with a forced break (so it produces a line even if empty).
     pub forced_end: bool,
+    /// Inline element boundaries in tree order (offsets non-decreasing).
+    pub marks: Vec<Mark>,
 }
 
 impl Paragraph {
+    /// The marks belonging to the segment `start..end` (a segment between two cuts): those inside
+    /// it, start edges at its start and end edges (`left`) at its end; everything at offset 0 goes
+    /// with the first segment and everything at the paragraph end with the last.
+    pub fn segment_marks(&self, start: usize, end: usize) -> impl Iterator<Item = &Mark> {
+        let len = self.text.len();
+        self.marks.iter().filter(move |m| {
+            (m.offset > start && m.offset < end)
+                || (m.offset == start && (start == 0 || !m.left))
+                || (m.offset == end && (end == len || m.left))
+        })
+    }
+
     /// The run containing byte `offset`, if any.
     pub fn run_at(&self, offset: usize) -> Option<&Run> {
         let i = self.runs.partition_point(|r| r.range.end <= offset);
@@ -86,6 +114,8 @@ struct Builder {
     column: usize,
     /// The next non-white-space character starts a word (for `text-transform: capitalize`).
     word_start: bool,
+    /// Indices into `current.marks` of the `Open` marks without a `Close` yet in this paragraph.
+    open_marks: Vec<usize>,
 }
 
 impl Builder {
@@ -140,10 +170,48 @@ impl Builder {
         self.column += 1;
     }
 
+    fn mark(&mut self, item: usize, open: bool) {
+        let offset = self.current.text.len();
+        let mark = |left: bool| Mark {
+            offset,
+            item,
+            open,
+            left,
+        };
+        if open {
+            self.open_marks.push(self.current.marks.len());
+            self.current.marks.push(mark(false));
+            return;
+        }
+        match self.open_marks.pop() {
+            // An element without content: both edges stay together.
+            Some(i) if self.current.marks[i].offset == offset => {
+                self.current.marks.push(mark(false));
+            }
+            Some(_) => self.current.marks.push(mark(true)),
+            None => {
+                // The element opened in an earlier paragraph: it ends where that one ended, not
+                // on the line after the forced break.
+                let at_start = self.current.text.is_empty() && self.current.marks.is_empty();
+                match self.paragraphs.last_mut() {
+                    Some(prev) if at_start => {
+                        let m = Mark {
+                            offset: prev.text.len(),
+                            ..mark(true)
+                        };
+                        prev.marks.push(m);
+                    }
+                    _ => self.current.marks.push(mark(true)),
+                }
+            }
+        }
+    }
+
     fn forced_break(&mut self) {
         let mut p = std::mem::take(&mut self.current);
         p.forced_end = true;
         self.paragraphs.push(p);
+        self.open_marks.clear();
         self.prev_space = true;
         self.column = 0;
         self.word_start = true;
@@ -158,10 +226,13 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         prev_space: true,
         column: 0,
         word_start: true,
+        open_marks: Vec::new(),
     };
     for (index, item) in items.iter().enumerate() {
         match item {
             InlineItem::LineBreak => b.forced_break(),
+            InlineItem::Open(_) => b.mark(index, true),
+            InlineItem::Close => b.mark(index, false),
             InlineItem::Atomic(a) => {
                 b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
                 if let Some(r) = b.current.runs.last_mut() {
@@ -214,7 +285,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         }
     }
     let last = std::mem::take(&mut b.current);
-    if !last.text.is_empty() {
+    if !last.text.is_empty() || !last.marks.is_empty() {
         b.paragraphs.push(last);
     }
     b.paragraphs

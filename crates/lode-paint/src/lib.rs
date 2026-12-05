@@ -424,6 +424,7 @@ impl ListBuilder {
 enum Work<'a> {
     Box(&'a lode_layout::LayoutBox),
     Text(&'a lode_layout::TextFragment),
+    InlineBox(&'a lode_layout::InlineBoxFragment),
     PopLayer,
     PopClip,
 }
@@ -439,6 +440,10 @@ enum Work<'a> {
 /// text, backgrounds, borders, decorations and layers) to its padding box with
 /// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
 /// outside the open clips are not emitted, and layer bounds are limited to the clip.
+/// An inline element's fragment on a line (background, then border, rectangular: `border-radius`
+/// is ignored there) paints before the text of the element and after that of its parent; where
+/// it ties with an `inline-block`, it paints first. Its colours are faded by the element's
+/// accumulated opacity like text.
 /// Text decorations: underline and overline lines precede the fragment's text, line-through
 /// follows it. Inline opacity (`TextFragment::opacity`) is applied to the fragment's own
 /// colours rather than as a group.
@@ -455,6 +460,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             Work::Box(b) => b,
             Work::Text(f) => {
                 push_fragment(&mut out, f);
+                continue;
+            }
+            Work::InlineBox(f) => {
+                push_inline_box(&mut out, f);
                 continue;
             }
             Work::PopLayer => {
@@ -545,13 +554,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         stack.extend(b.children.iter().rev().map(Work::Box));
         for line in b.lines.iter().rev() {
             let mut atomics = line.atomics.iter().rev().peekable();
+            let mut boxes = line.inline_boxes.iter().rev().peekable();
             for (i, f) in line.fragments.iter().enumerate().rev() {
                 while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
                     stack.push(Work::Box(&a.layout));
                 }
+                while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
+                    stack.push(Work::InlineBox(b));
+                }
                 stack.push(Work::Text(f));
             }
             stack.extend(atomics.map(|a| Work::Box(&a.layout)));
+            stack.extend(boxes.map(Work::InlineBox));
         }
     }
     while !out.clips.is_empty() {
@@ -563,6 +577,43 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     DisplayList {
         background: tree.canvas_background,
         items: out.items,
+    }
+}
+
+fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
+    let opacity = sane_opacity(f.opacity);
+    let rect = f.rect;
+    if opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
+        return;
+    }
+    let background = fade(f.background_color, opacity);
+    if !background.is_transparent() {
+        out.push(
+            DisplayItem::SolidRect {
+                rect,
+                color: background,
+            },
+            Extent::of_rect(rect),
+        );
+    }
+    let w = f.border;
+    let styles = f.border_style;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st == BorderStyle::Solid;
+    if solid(w.top, styles.top)
+        || solid(w.right, styles.right)
+        || solid(w.bottom, styles.bottom)
+        || solid(w.left, styles.left)
+    {
+        let c = f.border_color;
+        out.push(
+            DisplayItem::Border {
+                rect,
+                widths: w,
+                colors: fade_edges(c, opacity),
+                styles,
+            },
+            Extent::of_rect(rect),
+        );
     }
 }
 
@@ -2035,6 +2086,7 @@ mod tests {
             baseline: 20.0,
             fragments: vec![fragment("a")],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
@@ -2081,6 +2133,7 @@ mod tests {
             baseline: 8.0,
             fragments: vec![text(12)],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
         let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
@@ -2099,6 +2152,7 @@ mod tests {
                     layout: last,
                 },
             ],
+            inline_boxes: vec![],
         }];
         root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
         let list = build_display_list(&tree(root));
@@ -2824,6 +2878,7 @@ mod tests {
                 dline(DecorationKind::Overline, 8.0, BLUE),
             ])],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
@@ -2870,6 +2925,7 @@ mod tests {
             baseline: 20.0,
             fragments: vec![hidden, transparent, empty_width],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<&str> = list
@@ -2894,6 +2950,7 @@ mod tests {
             baseline: 20.0,
             fragments: vec![f],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         let list = build_display_list(&tree(root));
         match (&list.items[0], &list.items[1]) {
@@ -3378,6 +3435,7 @@ mod tests {
             baseline: 16.0,
             fragments: vec![fragment("x")],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         item.marker = Some(ListMarker::Bullet {
             shape: BulletShape::Disc,
@@ -3624,6 +3682,7 @@ mod tests {
                 f
             }],
             atomics: vec![],
+            inline_boxes: vec![],
         }];
         b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
         root.children = vec![b];
@@ -4133,6 +4192,183 @@ mod tests {
         // The marker sits outside the item's padding box, so the clip hides it.
         let l = build_display_list(&tree(root));
         assert!(l.items.is_empty(), "{:?}", l.items);
+    }
+
+    // ---- inline element boxes ----
+
+    fn inline_box(
+        before_fragment: usize,
+        r: Rect,
+        bg: Color,
+        border: lode_layout::EdgeSizes,
+    ) -> lode_layout::InlineBoxFragment {
+        lode_layout::InlineBoxFragment {
+            node: lode_dom::Document::new().root(),
+            before_fragment,
+            rect: r,
+            border,
+            background_color: bg,
+            border_color: Edges::all(BLUE),
+            border_style: Edges::all(BorderStyle::Solid),
+            opacity: 1.0,
+        }
+    }
+
+    fn widths(top: f32, right: f32, bottom: f32, left: f32) -> lode_layout::EdgeSizes {
+        lode_layout::EdgeSizes {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+
+    fn one_line(
+        fragments: Vec<TextFragment>,
+        inline_boxes: Vec<lode_layout::InlineBoxFragment>,
+    ) -> LayoutBox {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 15.0,
+            fragments,
+            atomics: vec![],
+            inline_boxes,
+        }];
+        root
+    }
+
+    #[test]
+    fn inline_boxes_paint_background_border_then_text_outer_first() {
+        let t = |c: u8| TextFragment {
+            color: Color::rgb(c, 0, 0),
+            ..fragment("t")
+        };
+        let outer = inline_box(
+            0,
+            rect(0.0, 0.0, 60.0, 20.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        let inner = inline_box(
+            1,
+            rect(20.0, 2.0, 20.0, 16.0),
+            GREEN,
+            widths(0.0, 0.0, 0.0, 0.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![t(1), t(2)], vec![outer, inner])));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r + color.g),
+                DisplayItem::Border { widths, .. } => format!("border{}", widths.left),
+                DisplayItem::Text { color, .. } => format!("text{}", color.r),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        // Outer background and border, its first text, the inner background, the second text.
+        assert_eq!(kinds, ["rect255", "border1", "text1", "rect255", "text2"]);
+    }
+
+    #[test]
+    fn inline_box_without_border_widths_emits_only_the_background() {
+        let b = inline_box(
+            0,
+            rect(0.0, 0.0, 10.0, 10.0),
+            RED,
+            widths(0.0, 0.0, 0.0, 0.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![], vec![b])));
+        assert!(matches!(
+            list.items.as_slice(),
+            [DisplayItem::SolidRect { .. }]
+        ));
+    }
+
+    #[test]
+    fn inline_box_edges_per_fragment_and_opacity() {
+        let first = inline_box(
+            0,
+            rect(0.0, 0.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 0.0, 1.0, 2.0),
+        );
+        let mut faded = inline_box(
+            0,
+            rect(0.0, 20.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 3.0, 1.0, 0.0),
+        );
+        faded.opacity = 0.5;
+        let mut root = one_line(vec![], vec![first]);
+        let mut second = one_line(vec![], vec![faded]);
+        root.lines.append(&mut second.lines);
+        let list = build_display_list(&tree(root));
+        let borders: Vec<_> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Border { widths, colors, .. } => {
+                    Some((widths.left, widths.right, colors.top.a))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(borders.len(), 2);
+        assert_eq!((borders[0].0, borders[0].1), (2.0, 0.0), "start edge only");
+        assert_eq!((borders[1].0, borders[1].1), (0.0, 3.0), "end edge only");
+        assert_eq!(borders[0].2, 255);
+        assert!(
+            (i32::from(borders[1].2) - 128).abs() <= 1,
+            "alpha follows opacity"
+        );
+        let rects: Vec<u8> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => Some(color.a),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 2);
+        assert!((i32::from(rects[1]) - 128).abs() <= 1);
+
+        let mut gone = inline_box(
+            0,
+            rect(0.0, 0.0, 30.0, 10.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        gone.opacity = 0.0;
+        assert!(
+            build_display_list(&tree(one_line(vec![], vec![gone])))
+                .items
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn inline_box_pixels_background_and_first_fragment_border() {
+        // 2 px blue left border only (a first fragment), red background, 20 x 10 px.
+        let b = inline_box(
+            0,
+            rect(10.0, 10.0, 20.0, 10.0),
+            RED,
+            widths(0.0, 0.0, 0.0, 2.0),
+        );
+        let list = build_display_list(&tree(one_line(vec![], vec![b])));
+        let img = rasterize(&list, &fonts(), 40, 40, 1.0);
+        assert_eq!(img.pixel(10, 15), [0, 0, 255, 255], "left border");
+        assert_eq!(img.pixel(11, 15), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(12, 15), RED_PX, "background");
+        assert_eq!(
+            img.pixel(29, 15),
+            RED_PX,
+            "no end edge: red up to the right side"
+        );
+        assert_eq!(img.pixel(30, 15), [255, 255, 255, 255]);
+        assert_eq!(img.pixel(20, 9), [255, 255, 255, 255]);
     }
 }
 

@@ -976,3 +976,68 @@ fn inline_blocks_render_side_by_side_in_a_line() {
     // Nothing on a second line.
     assert_eq!(pixel(&f, 25, 70), [255, 255, 255, 255]);
 }
+
+// ---- inline element boxes ----
+
+/// The (min x, max x, min y, max y) of the pixels of `rgb` in `f`, if any.
+fn bounds_of(f: &lodestone::Frame, rgb: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
+    let mut out: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..f.height {
+        for x in 0..f.width {
+            if pixel(f, x, y)[..3] == rgb {
+                let (x0, x1, y0, y1) = out.unwrap_or((x, x, y, y));
+                out = Some((x0.min(x), x1.max(x), y0.min(y), y1.max(y)));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn inline_element_paints_padding_border_and_background() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body style='margin:0'><p style='margin:0'><span style='padding:6px 30px;\
+         background:#f00;border:4px solid #00f'></span></p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    // An empty inline element still takes 2 * (30 + 4) px: blue edges, red between.
+    let (bx0, bx1, ..) = bounds_of(&f, [0, 0, 255]).expect("border");
+    let (rx0, rx1, ..) = bounds_of(&f, [255, 0, 0]).expect("background");
+    assert_eq!((bx0, bx1), (0, 67));
+    assert_eq!((rx0, rx1), (4, 63));
+}
+
+#[test]
+fn inline_element_borders_are_sliced_across_lines() {
+    let e = engine();
+    let mut v = view(&e);
+    // The span wraps over several lines in a narrow box: the left (blue) edge belongs to the
+    // first fragment, the right (green) edge to the last one.
+    v.load_html(
+        "<body style='margin:0'><p style='margin:0;width:80px;font:20px sans-serif'>\
+         <span style='border-left:5px solid #00f;border-right:5px solid #0f0'>\
+         aaaa bbbb cccc dddd eeee</span></p>",
+        u("https://example.test/"),
+    );
+    let f = v.render();
+    let (.., blue_top, blue_bottom) = bounds_of(&f, [0, 0, 255]).expect("start edge");
+    let (.., green_top, _) = bounds_of(&f, [0, 255, 0]).expect("end edge");
+    assert!(blue_bottom < green_top, "start edge above the end edge");
+    assert!(green_top > blue_top + 20, "on a later line");
+}
+
+#[test]
+fn unbalanced_inline_boxes_around_blocks_and_breaks_render() {
+    let e = engine();
+    let mut v = view(&e);
+    v.load_html(
+        "<body><span style='padding:0 5px;background:#ff0'>a<div>b</div>c<br><br></span>\
+         <b style='border:1px solid red'><i style='margin:0 4px'><br></i></b>\
+         <span style='padding:3px'></span>",
+        u("https://example.test/"),
+    );
+    let _ = v.render();
+}

@@ -6,6 +6,8 @@
 //!   two soft wrap opportunities (trailing collapsible spaces excluded). Text is
 //!   measured exactly as line breaking shapes it (per segment and run), so a
 //!   box sized to its max-content width keeps its text on one line.
+//! - The start and end edges (padding, border, margin) of an inline element with its own box
+//!   add to the widths exactly where inline layout puts them (percentages count 0).
 //! - An atomic inline contributes its outer min-content width to the
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
@@ -30,7 +32,7 @@ use crate::block::{
     BlockLayout, clamp_size, content_size, horizontal_edges, resolve_margin, size_limits,
 };
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
-use crate::inline::{break_cuts, resolve_indent};
+use crate::inline::{break_cuts, edge_widths, resolve_indent};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{Paragraph, process};
 use lode_css::{ComputedStyle, LengthPercentage};
@@ -106,6 +108,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             engine: self,
             items,
             fonts: vec![None; items.len()],
+            open: Vec::new(),
         };
         let mut out = Intrinsic::default();
         // `text-indent` widens the first line; a percentage cannot be resolved here and counts 0.
@@ -145,13 +148,45 @@ struct SegmentWidths {
     full_max: f32,
 }
 
+impl SegmentWidths {
+    fn add(&mut self, min: f32, max: f32, hang: bool) {
+        if !hang {
+            self.body_min = finite(self.body_min + min);
+            self.body_max = finite(self.body_max + max);
+        }
+        self.full_max = finite(self.full_max + max);
+    }
+}
+
 struct Measure<'a, 'b, T> {
     engine: &'a BlockLayout<'b, T>,
     items: &'a [InlineItem],
     fonts: Vec<Option<(FontId, f32)>>,
+    /// `Open` items whose `Close` has not been measured yet.
+    open: Vec<usize>,
 }
 
 impl<T: TextSystem> Measure<'_, '_, T> {
+    /// Width of the start (`open`) or end edge of the inline element for item `item`.
+    fn edge(&mut self, item: usize, open: bool) -> f32 {
+        let of = if open {
+            self.open.push(item);
+            item
+        } else {
+            match self.open.pop() {
+                Some(i) => i,
+                None => return 0.0,
+            }
+        };
+        match self.items.get(of) {
+            Some(InlineItem::Open(o)) => {
+                let (start, end) = edge_widths(&o.style, 0.0);
+                if open { start } else { end }
+            }
+            _ => 0.0,
+        }
+    }
+
     fn font(&mut self, item: usize, style: &ComputedStyle) -> (FontId, f32) {
         if let Some(Some(f)) = self.fonts.get(item) {
             return *f;
@@ -182,6 +217,11 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             body_max: 0.0,
             full_max: 0.0,
         };
+        let marks: Vec<(usize, usize, bool)> = p
+            .segment_marks(start, end)
+            .map(|m| (m.offset, m.item, m.open))
+            .collect();
+        let mut next_mark = 0;
         for (lo_part, hi_part, hang) in [(start, body_end, false), (body_end, end, true)] {
             if lo_part >= hi_part {
                 continue;
@@ -195,6 +235,13 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                 let hi = hi_part.min(run.range.end);
                 if lo >= hi {
                     continue;
+                }
+                while let Some(&(offset, item, open)) = marks.get(next_mark)
+                    && offset <= lo
+                {
+                    let e = self.edge(item, open);
+                    w.add(e, e, false);
+                    next_mark += 1;
                 }
                 let (min, max) = match self.items.get(run.item) {
                     Some(InlineItem::Atomic(a)) => {
@@ -217,12 +264,12 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                     }
                     _ => (0.0, 0.0),
                 };
-                if !hang {
-                    w.body_min = finite(w.body_min + min);
-                    w.body_max = finite(w.body_max + max);
-                }
-                w.full_max = finite(w.full_max + max);
+                w.add(min, max, hang);
             }
+        }
+        for &(_, item, open) in &marks[next_mark..] {
+            let e = self.edge(item, open);
+            w.add(e, e, false);
         }
         w
     }
