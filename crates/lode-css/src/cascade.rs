@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::media::Viewport;
 use crate::parser::parse_declarations;
 use crate::properties::{
     DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
@@ -73,7 +74,8 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn build(sheets: &'a [&'a Stylesheet]) -> Self {
+    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             by_id: HashMap::new(),
@@ -83,7 +85,14 @@ impl<'a> RuleIndex<'a> {
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
+            let active = sheet.active_media(viewport);
             for (ri, rule) in sheet.rules.iter().enumerate() {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
@@ -443,10 +452,10 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
     }
 }
 
-pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
+pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], viewport: Viewport) -> StyledDocument {
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets);
+    let index = RuleIndex::build(sheets, viewport);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();

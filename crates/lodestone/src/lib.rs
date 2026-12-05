@@ -127,6 +127,14 @@ impl ViewConfig {
         }
     }
 
+    fn css_viewport(&self) -> lode_css::Viewport {
+        let size = self.css_size();
+        lode_css::Viewport {
+            width: size.width,
+            height: size.height,
+        }
+    }
+
     fn css_size(&self) -> Size {
         Size {
             width: self.width as f32 / self.scale_factor,
@@ -275,6 +283,8 @@ struct Page {
     url: Url,
     html: Rc<str>,
     document: lode_dom::Document,
+    /// The author stylesheets, kept so a resize can re-evaluate their media queries.
+    author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
     display_list: lode_paint::DisplayList,
@@ -388,7 +398,10 @@ impl View {
             return;
         }
         self.viewport = config;
+        let viewport = self.viewport.css_viewport();
         if let Some(page) = &mut self.page {
+            // Media queries depend on the viewport, so the styles are recomputed too.
+            page.styles = compute_page_styles(&page.document, &page.author, viewport);
             page.layout = lode_layout::layout(
                 &page.document,
                 &page.styles,
@@ -577,9 +590,7 @@ impl View {
         let parsed = lode_html::parse_document(&html);
         let document = parsed.document;
         let author = lode_css::author_stylesheets(&document);
-        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
-        sheets.extend(author.iter());
-        let styles = lode_css::compute_styles(&document, &sheets);
+        let styles = compute_page_styles(&document, &author, self.viewport.css_viewport());
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
         let display_list = lode_paint::build_display_list(&layout);
@@ -588,12 +599,25 @@ impl View {
             url,
             html,
             document,
+            author,
             styles,
             layout,
             display_list,
         };
         (page, html_errors, css_errors)
     }
+}
+
+/// Styles `document` with the user-agent sheet plus `author`, evaluating `@media` against
+/// `viewport`.
+fn compute_page_styles(
+    document: &lode_dom::Document,
+    author: &[lode_css::Stylesheet],
+    viewport: lode_css::Viewport,
+) -> lode_css::StyledDocument {
+    let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+    sheets.extend(author.iter());
+    lode_css::compute_styles_with_viewport(document, &sheets, viewport)
 }
 
 /// Reads a `file:` URL with a size limit. Bytes are decoded as UTF-8 (invalid
