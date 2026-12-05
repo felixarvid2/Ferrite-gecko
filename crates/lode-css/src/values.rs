@@ -1,44 +1,89 @@
 //! Specified-value types and value parsers (lengths, colours).
 //!
-//! All parsers work on whitespace-free token slices. `calc()` and other math functions are
-//! not supported (the declaration is invalid); `vw`, `vh`, `ch`, `ex`, ... units likewise.
+//! All parsers work on whitespace-free token slices. Lengths accept `px em rem vw vh vmin vmax
+//! ch ex pt pc in cm mm q` and the math functions of [`crate::calc`].
+
+use std::sync::Arc;
 
 use crate::Color;
+use crate::calc::{CalcValue, Lin, SCalc, parse_math};
+use crate::parser::skip_block;
 use crate::tokenizer::Token;
 
-/// A length whose conversion to px may depend on font sizes.
+/// What lengths resolve against: the font sizes and the viewport (in px).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Ctx {
+    pub font_size: f32,
+    pub rem: f32,
+    pub vw: f32,
+    pub vh: f32,
+}
+
+impl Ctx {
+    pub(crate) fn new(font_size: f32, rem: f32, vp: crate::Viewport) -> Ctx {
+        Ctx {
+            font_size,
+            rem,
+            vw: vp.width,
+            vh: vp.height,
+        }
+    }
+}
+
+/// A length whose conversion to px may depend on font sizes and the viewport.
+///
+/// `ch` and `ex` are `Em(0.5 * v)`: the CSS fallback when font metrics are unavailable
+/// (style computation has no font access, and this crate must not depend on `lode-text`).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Length {
     Px(f32),
     Em(f32),
     Rem(f32),
+    /// 1% of the viewport width / height / smaller side / larger side.
+    Vw(f32),
+    Vh(f32),
+    Vmin(f32),
+    Vmax(f32),
 }
 
 impl Length {
-    pub(crate) fn resolve(self, font_size: f32, rem: f32) -> f32 {
+    pub(crate) fn resolve(self, ctx: &Ctx) -> f32 {
         match self {
             Length::Px(v) => v,
-            Length::Em(v) => v * font_size,
-            Length::Rem(v) => v * rem,
+            Length::Em(v) => v * ctx.font_size,
+            Length::Rem(v) => v * ctx.rem,
+            Length::Vw(v) => v * ctx.vw / 100.0,
+            Length::Vh(v) => v * ctx.vh / 100.0,
+            Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
+            Length::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
         }
     }
     pub(crate) fn is_negative(self) -> bool {
         match self {
-            Length::Px(v) | Length::Em(v) | Length::Rem(v) => v < 0.0,
+            Length::Px(v)
+            | Length::Em(v)
+            | Length::Rem(v)
+            | Length::Vw(v)
+            | Length::Vh(v)
+            | Length::Vmin(v)
+            | Length::Vmax(v) => v < 0.0,
         }
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lp {
     Len(Length),
     Percent(f32),
+    /// A `calc()` that is not a single unit (see [`crate::calc`]).
+    Calc(Arc<SCalc>),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Lpa {
     Len(Length),
     Percent(f32),
+    Calc(Arc<SCalc>),
     Auto,
 }
 
@@ -59,6 +104,53 @@ pub(crate) fn finite(v: f32) -> f32 {
     }
 }
 
+/// `value` of `unit` as a linear combination, for `calc()`.
+pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
+    let px = |k: f64| Lin {
+        px: v * k,
+        ..Lin::default()
+    };
+    Some(match unit {
+        "px" => px(1.0),
+        "pt" => px(4.0 / 3.0),
+        "pc" => px(16.0),
+        "in" => px(96.0),
+        "cm" => px(96.0 / 2.54),
+        "mm" => px(96.0 / 25.4),
+        "q" => px(96.0 / 101.6),
+        "em" => Lin {
+            em: v,
+            ..Lin::default()
+        },
+        // Fallback for missing font metrics, as in `Length`.
+        "ch" | "ex" => Lin {
+            em: v * 0.5,
+            ..Lin::default()
+        },
+        "rem" => Lin {
+            rem: v,
+            ..Lin::default()
+        },
+        "vw" => Lin {
+            vw: v,
+            ..Lin::default()
+        },
+        "vh" => Lin {
+            vh: v,
+            ..Lin::default()
+        },
+        "vmin" => Lin {
+            vmin: v,
+            ..Lin::default()
+        },
+        "vmax" => Lin {
+            vmax: v,
+            ..Lin::default()
+        },
+        _ => return None,
+    })
+}
+
 /// Parses one token as a length. Unitless `0` is accepted; other unitless numbers are not.
 pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
     match tok {
@@ -69,6 +161,11 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "px" => Length::Px(v),
                 "em" => Length::Em(v),
                 "rem" => Length::Rem(v),
+                "vw" => Length::Vw(v),
+                "vh" => Length::Vh(v),
+                "vmin" => Length::Vmin(v),
+                "vmax" => Length::Vmax(v),
+                "ch" | "ex" => Length::Em(finite(v * 0.5)),
                 "pt" => Length::Px(finite(v * 4.0 / 3.0)),
                 "pc" => Length::Px(finite(v * 16.0)),
                 "in" => Length::Px(finite(v * 96.0)),
@@ -82,7 +179,44 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
     }
 }
 
-pub(crate) fn parse_lp(tok: &Token, allow_negative: bool) -> Option<Lp> {
+/// A reduced `calc()` as a plain length, percentage or (when it is more) [`Lp::Calc`].
+fn lp_from_calc(c: SCalc) -> Lp {
+    let f = |v: f64| finite(v as f32);
+    match c.single_unit() {
+        Some((0, v)) => Lp::Len(Length::Px(f(v))),
+        Some((1, v)) => Lp::Len(Length::Em(f(v))),
+        Some((2, v)) => Lp::Len(Length::Rem(f(v))),
+        Some((3, v)) => Lp::Len(Length::Vw(f(v))),
+        Some((4, v)) => Lp::Len(Length::Vh(f(v))),
+        Some((5, v)) => Lp::Len(Length::Vmin(f(v))),
+        Some((6, v)) => Lp::Len(Length::Vmax(f(v))),
+        Some((_, v)) => Lp::Percent(f(v)),
+        None => Lp::Calc(Arc::new(c)),
+    }
+}
+
+/// Parses a `calc()`-family call spanning all of `toks` as a length-percentage. A bare number
+/// is not a length. Percentages are rejected unless `allow_percent`.
+pub(crate) fn parse_calc_lp(toks: &[Token], allow_percent: bool) -> Option<Lp> {
+    match parse_math(toks)? {
+        CalcValue::Dim(c) if allow_percent || !c.has_percent() => Some(lp_from_calc(c)),
+        _ => None,
+    }
+}
+
+/// Parses a `calc()`-family call spanning all of `toks` as a number.
+pub(crate) fn parse_calc_number(toks: &[Token]) -> Option<f32> {
+    match parse_math(toks)? {
+        CalcValue::Number(n) => Some(finite(n as f32)),
+        CalcValue::Dim(_) => None,
+    }
+}
+
+/// Parses a length-percentage that spans all of `toks`.
+pub(crate) fn parse_lp(toks: &[Token], allow_negative: bool) -> Option<Lp> {
+    let [tok] = toks else {
+        return parse_calc_lp(toks, true);
+    };
     let v = match tok {
         Token::Percentage(p) => Lp::Percent(finite(*p as f32)),
         t => Lp::Len(parse_length(t)?),
@@ -90,6 +224,7 @@ pub(crate) fn parse_lp(tok: &Token, allow_negative: bool) -> Option<Lp> {
     let neg = match v {
         Lp::Percent(p) => p < 0.0,
         Lp::Len(l) => l.is_negative(),
+        Lp::Calc(_) => false,
     };
     if neg && !allow_negative {
         None
@@ -98,14 +233,36 @@ pub(crate) fn parse_lp(tok: &Token, allow_negative: bool) -> Option<Lp> {
     }
 }
 
-pub(crate) fn parse_lpa(tok: &Token, allow_negative: bool) -> Option<Lpa> {
-    if let Token::Ident(i) = tok {
+pub(crate) fn parse_lpa(toks: &[Token], allow_negative: bool) -> Option<Lpa> {
+    if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("auto").then_some(Lpa::Auto);
     }
-    Some(match parse_lp(tok, allow_negative)? {
+    Some(match parse_lp(toks, allow_negative)? {
         Lp::Len(l) => Lpa::Len(l),
         Lp::Percent(p) => Lpa::Percent(p),
+        Lp::Calc(c) => Lpa::Calc(c),
     })
+}
+
+/// Splits a value into its space-separated components: single tokens or whole `(...)` /
+/// `function(...)` groups. `None` when a group is not closed.
+pub(crate) fn components(toks: &[Token]) -> Option<Vec<&[Token]>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let end = if matches!(toks[i], Token::Function(_) | Token::LParen) {
+            let (end, closed) = skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            end
+        } else {
+            i + 1
+        };
+        out.push(&toks[i..end]);
+        i = end;
+    }
+    Some(out)
 }
 
 const NAMED_COLORS: &[(&str, u32)] = &[

@@ -482,7 +482,7 @@ mod tests {
         LayoutBox {
             kind: BoxKind::Block,
             node: None,
-            style,
+            style: Box::new(style),
             dimensions: Dimensions {
                 content: rect,
                 ..Default::default()

@@ -33,7 +33,9 @@ pub const MAX_DEPTH: usize = 256;
 pub(crate) struct BoxNode {
     pub kind: BoxKind,
     pub node: Option<NodeId>,
-    pub style: ComputedStyle,
+    /// Boxed: `ComputedStyle` is large (inline `calc()` data), and box generation recurses
+    /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
+    pub style: Box<ComputedStyle>,
     pub content: BoxContent,
 }
 
@@ -47,7 +49,10 @@ pub(crate) enum BoxContent {
 #[derive(Debug)]
 pub(crate) enum InlineItem {
     /// A text node; `style` carries the inherited properties of its nearest element.
-    Text { node: NodeId, style: ComputedStyle },
+    Text {
+        node: NodeId,
+        style: Box<ComputedStyle>,
+    },
     /// A forced line break (`<br>`).
     LineBreak,
 }
@@ -80,7 +85,7 @@ impl Builder<'_> {
         BoxNode {
             kind: BoxKind::Block,
             node: Some(el),
-            style: style.clone(),
+            style: boxed_clone(style),
             content: group(children, style, self.doc),
         }
     }
@@ -94,7 +99,7 @@ impl Builder<'_> {
             match self.doc.data(c) {
                 NodeData::Text(_) => out.push(Child::Inline(InlineItem::Text {
                     node: c,
-                    style: ComputedStyle::inherit_from(style),
+                    style: boxed_inherit(style),
                 })),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.get(c) else {
@@ -115,6 +120,18 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Heap copies of styles, out of line so the large `ComputedStyle` temporary lives in
+/// this frame and not in the recursive ones.
+#[inline(never)]
+fn boxed_clone(style: &ComputedStyle) -> Box<ComputedStyle> {
+    Box::new(style.clone())
+}
+
+#[inline(never)]
+fn boxed_inherit(style: &ComputedStyle) -> Box<ComputedStyle> {
+    Box::new(ComputedStyle::inherit_from(style))
 }
 
 /// Turns a mixed child list into block content, wrapping inline runs in
@@ -145,7 +162,7 @@ fn group(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> BoxCont
         blocks.push(BoxNode {
             kind: BoxKind::AnonymousBlock,
             node: None,
-            style: ComputedStyle::inherit_from(style),
+            style: boxed_inherit(style),
             content: BoxContent::Inline(items),
         });
     };

@@ -10,7 +10,8 @@
 //! simplifications.
 //!
 //! Conventions: all coordinates are absolute document px (y down);
-//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%).
+//! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%);
+//! `Calc` resolves against the same basis as a percentage would.
 //! The root's containing block is the viewport (initial containing block).
 //!
 //! Not supported in milestone 1: floats, positioning, `inline-block`, tables,
@@ -137,7 +138,8 @@ pub struct LayoutBox {
     pub kind: BoxKind,
     /// The generating element (`None` for anonymous boxes).
     pub node: Option<NodeId>,
-    pub style: ComputedStyle,
+    /// Boxed to keep `LayoutBox` small; `ComputedStyle` is large.
+    pub style: Box<ComputedStyle>,
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
     pub lines: Vec<LineBox>,

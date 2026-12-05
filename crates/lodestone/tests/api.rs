@@ -766,3 +766,27 @@ fn diagnostics_come_after_url_changed() {
     let frame = pos(&|e| matches!(e, ViewEvent::FrameInvalidated));
     assert!(url < diag && diag < frame, "{ev:?}");
 }
+
+#[test]
+fn resize_recomputes_viewport_units() {
+    let e = engine();
+    let mut v = view_with(&e, 800, 600, 1.0);
+    v.load_html(
+        "<style>body { margin: 0 } div { height: 150vh }</style><div></div>",
+        u("https://example.test/"),
+    );
+    assert_eq!(v.document_height(), 900.0);
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 1.0,
+    });
+    assert_eq!(v.document_height(), 600.0);
+    // Device pixels / scale factor give the CSS viewport.
+    v.resize(ViewConfig {
+        width: 800,
+        height: 400,
+        scale_factor: 2.0,
+    });
+    assert_eq!(v.document_height(), 300.0);
+}

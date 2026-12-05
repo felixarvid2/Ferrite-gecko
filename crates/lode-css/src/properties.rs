@@ -1,9 +1,13 @@
 //! Supported properties, their specified values, and declaration value parsing
 //! (including shorthand expansion).
 
+use std::sync::Arc;
+
+use crate::calc::SCalc;
 use crate::tokenizer::Token;
 use crate::values::{
-    ColorValue, Length, Lp, Lpa, parse_color, parse_length, parse_lp, parse_lpa, parse_single_color,
+    ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
+    parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, TextAlign, WhiteSpace};
 
@@ -118,10 +122,11 @@ impl Prop {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum FontSizeValue {
     Length(Length),
     Percent(f32),
+    Calc(Arc<SCalc>),
     /// Absolute size keyword, already in px.
     Absolute(f32),
     Smaller,
@@ -135,22 +140,24 @@ pub(crate) enum FontWeightValue {
     Lighter,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LineHeightValue {
     Normal,
     Number(f32),
     Length(Length),
     Percent(f32),
+    Calc(Arc<SCalc>),
 }
 
 /// A specified value for one longhand.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Display(Display),
     Color(ColorValue),
     Lpa(Lpa),
     Lp(Lp),
-    BorderWidth(Length),
+    /// A length; percentages are not allowed.
+    BorderWidth(Lp),
     BorderStyle(BorderStyle),
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
@@ -162,7 +169,7 @@ pub(crate) enum Value {
     BoxSizing(BoxSizing),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DeclValue {
     Inherit,
     Initial,
@@ -264,32 +271,40 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
 }
 
 /// Expands a 1..=4 value box shorthand (`margin`, `padding`, `border-width`, ...).
-fn box_values<T: Copy>(toks: &[Token], one: impl Fn(&Token) -> Option<T>) -> Option<[T; 4]> {
-    if toks.is_empty() || toks.len() > 4 {
+fn box_values<T: Clone>(toks: &[Token], one: impl Fn(&[Token]) -> Option<T>) -> Option<[T; 4]> {
+    let parts = components(toks)?;
+    if parts.is_empty() || parts.len() > 4 {
         return None;
     }
-    let v: Vec<T> = toks.iter().map(&one).collect::<Option<_>>()?;
-    Some(match v.len() {
-        1 => [v[0]; 4],
-        2 => [v[0], v[1], v[0], v[1]],
-        3 => [v[0], v[1], v[2], v[1]],
-        _ => [v[0], v[1], v[2], v[3]],
+    let v: Vec<T> = parts.into_iter().map(one).collect::<Option<_>>()?;
+    Some(match v.as_slice() {
+        [a] => [a.clone(), a.clone(), a.clone(), a.clone()],
+        [a, b] => [a.clone(), b.clone(), a.clone(), b.clone()],
+        [a, b, c] => [a.clone(), b.clone(), c.clone(), b.clone()],
+        [a, b, c, d] => [a.clone(), b.clone(), c.clone(), d.clone()],
+        _ => return None,
     })
 }
 
-fn border_width_one(tok: &Token) -> Option<Length> {
+fn border_width_one(toks: &[Token]) -> Option<Lp> {
+    let [tok] = toks else {
+        return parse_calc_lp(toks, false);
+    };
     if let Some(k) = kw(tok) {
         return match k.as_str() {
-            "thin" => Some(Length::Px(1.0)),
-            "medium" => Some(Length::Px(3.0)),
-            "thick" => Some(Length::Px(5.0)),
+            "thin" => Some(Lp::Len(Length::Px(1.0))),
+            "medium" => Some(Lp::Len(Length::Px(3.0))),
+            "thick" => Some(Lp::Len(Length::Px(5.0))),
             _ => None,
         };
     }
-    parse_length(tok).filter(|l| !l.is_negative())
+    parse_length(tok).filter(|l| !l.is_negative()).map(Lp::Len)
 }
 
-fn border_style_one(tok: &Token) -> Option<BorderStyle> {
+fn border_style_one(toks: &[Token]) -> Option<BorderStyle> {
+    let [tok] = toks else {
+        return None;
+    };
     match kw(tok)?.as_str() {
         "none" | "hidden" => Some(BorderStyle::None),
         "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
@@ -299,30 +314,35 @@ fn border_style_one(tok: &Token) -> Option<BorderStyle> {
     }
 }
 
-fn color_one(tok: &Token) -> Option<ColorValue> {
-    parse_single_color(std::slice::from_ref(tok))
+fn color_one(toks: &[Token]) -> Option<ColorValue> {
+    parse_single_color(toks)
 }
 
 /// `border` / `border-<side>` components, in any order; omitted ones take their initial value.
-fn border_components(toks: &[Token]) -> Option<(Length, BorderStyle, ColorValue)> {
+fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
     if toks.is_empty() {
         return None;
     }
     let (mut w, mut s, mut c) = (None, None, None);
     let mut i = 0;
     while i < toks.len() {
+        // A calc()-style group is one component; colour functions parse themselves.
+        let len = components(&toks[i..])
+            .and_then(|p| p.first().map(|f| f.len()))
+            .unwrap_or(1);
+        let part = &toks[i..i + len];
         if w.is_none()
-            && let Some(x) = border_width_one(&toks[i])
+            && let Some(x) = border_width_one(part)
         {
             w = Some(x);
-            i += 1;
+            i += len;
             continue;
         }
         if s.is_none()
-            && let Some(x) = border_style_one(&toks[i])
+            && let Some(x) = border_style_one(part)
         {
             s = Some(x);
-            i += 1;
+            i += len;
             continue;
         }
         if c.is_none()
@@ -335,7 +355,7 @@ fn border_components(toks: &[Token]) -> Option<(Length, BorderStyle, ColorValue)
         return None;
     }
     Some((
-        w.unwrap_or(Length::Px(3.0)),
+        w.unwrap_or(Lp::Len(Length::Px(3.0))),
         s.unwrap_or(BorderStyle::None),
         c.unwrap_or(ColorValue::CurrentColor),
     ))
@@ -419,8 +439,10 @@ fn parse_background(toks: &[Token]) -> Option<ColorValue> {
     }
 }
 
-fn parse_font_size(tok: &Token) -> Option<FontSizeValue> {
-    if let Some(k) = kw(tok) {
+fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
+    if let [tok] = toks
+        && let Some(k) = kw(tok)
+    {
         let px = match k.as_str() {
             "xx-small" => 9.0,
             "x-small" => 10.0,
@@ -436,10 +458,11 @@ fn parse_font_size(tok: &Token) -> Option<FontSizeValue> {
         };
         return Some(FontSizeValue::Absolute(px));
     }
-    match parse_lp(tok, false)? {
-        Lp::Len(l) => Some(FontSizeValue::Length(l)),
-        Lp::Percent(p) => Some(FontSizeValue::Percent(p)),
-    }
+    Some(match parse_lp(toks, false)? {
+        Lp::Len(l) => FontSizeValue::Length(l),
+        Lp::Percent(p) => FontSizeValue::Percent(p),
+        Lp::Calc(c) => FontSizeValue::Calc(c),
+    })
 }
 
 fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
@@ -550,19 +573,30 @@ fn classify_named(name: &str) -> Option<GenericFamily> {
     }
 }
 
-/// `max-width` / `max-height`: `none` (stored as `Auto`, meaning no limit), a length or a
-/// percentage; `auto` itself is invalid.
-fn parse_max(tok: &Token) -> Option<Lpa> {
-    if let Token::Ident(i) = tok {
+/// `max-width` / `max-height`: `none` (stored as `Auto`, meaning no limit), a length, a
+/// percentage or a `calc()`; `auto` itself is invalid.
+fn parse_max(toks: &[Token]) -> Option<Lpa> {
+    if let [Token::Ident(i)] = toks {
         return i.eq_ignore_ascii_case("none").then_some(Lpa::Auto);
     }
-    match parse_lpa(tok, false)? {
+    match parse_lpa(toks, false)? {
         Lpa::Auto => None,
         v => Some(v),
     }
 }
 
-fn parse_line_height(tok: &Token) -> Option<LineHeightValue> {
+fn parse_line_height(toks: &[Token]) -> Option<LineHeightValue> {
+    let [tok] = toks else {
+        // A calc() is either a number (a factor) or a length-percentage.
+        if let Some(n) = parse_calc_number(toks) {
+            return Some(LineHeightValue::Number(n.max(0.0)));
+        }
+        return Some(match parse_calc_lp(toks, true)? {
+            Lp::Len(l) => LineHeightValue::Length(l),
+            Lp::Percent(p) => LineHeightValue::Percent(p),
+            Lp::Calc(c) => LineHeightValue::Calc(c),
+        });
+    };
     if let Some(k) = kw(tok) {
         return (k == "normal").then_some(LineHeightValue::Normal);
     }
@@ -570,10 +604,11 @@ fn parse_line_height(tok: &Token) -> Option<LineHeightValue> {
         Token::Number { value, .. } if *value >= 0.0 => Some(LineHeightValue::Number(
             crate::values::finite(*value as f32),
         )),
-        t => match parse_lp(t, false)? {
-            Lp::Len(l) => Some(LineHeightValue::Length(l)),
-            Lp::Percent(p) => Some(LineHeightValue::Percent(p)),
-        },
+        _ => Some(match parse_lp(toks, false)? {
+            Lp::Len(l) => LineHeightValue::Length(l),
+            Lp::Percent(p) => LineHeightValue::Percent(p),
+            Lp::Calc(c) => LineHeightValue::Calc(c),
+        }),
     }
 }
 
@@ -595,7 +630,7 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
             _ => None,
         };
         if let Some(w) = wide {
-            out.extend(longhands.into_iter().map(|p| (p, w)));
+            out.extend(longhands.into_iter().map(|p| (p, w.clone())));
             return Ok(());
         }
     }
@@ -609,6 +644,7 @@ pub(crate) fn parse_property(name: &str, toks: &[Token], out: &mut Out) -> Resul
 
 fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let one = || if let [t] = toks { Some(t) } else { None };
+    let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
@@ -640,22 +676,22 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "margin" => {
             let v = box_values(toks, |t| parse_lpa(t, true))?;
             for s in SIDES {
-                spec(out, Prop::margin(s), Value::Lpa(v[s as usize]));
+                spec(out, Prop::margin(s), Value::Lpa(v[s as usize].clone()));
             }
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::Lpa(parse_lpa(one()?, true)?));
+            spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
         }
         "padding" => {
             let v = box_values(toks, |t| parse_lp(t, false))?;
             for s in SIDES {
-                spec(out, Prop::padding(s), Value::Lp(v[s as usize]));
+                spec(out, Prop::padding(s), Value::Lp(v[s as usize].clone()));
             }
         }
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::Lp(parse_lp(one()?, false)?));
+            spec(out, p, Value::Lp(lp_one(false)?));
         }
         "border-width" => {
             let v = box_values(toks, border_width_one)?;
@@ -663,7 +699,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(
                     out,
                     Prop::border_width(s),
-                    Value::BorderWidth(v[s as usize]),
+                    Value::BorderWidth(v[s as usize].clone()),
                 );
             }
         }
@@ -685,11 +721,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::BorderWidth(border_width_one(one()?)?));
+            spec(out, p, Value::BorderWidth(border_width_one(toks)?));
         }
         "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
             let p = longhands_of(name)?[0];
-            spec(out, p, Value::BorderStyle(border_style_one(one()?)?));
+            spec(out, p, Value::BorderStyle(border_style_one(toks)?));
         }
         "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color" => {
             let p = longhands_of(name)?[0];
@@ -705,17 +741,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => &SIDES,
             };
             for &side in sides {
-                spec(out, Prop::border_width(side), Value::BorderWidth(w));
+                spec(out, Prop::border_width(side), Value::BorderWidth(w.clone()));
                 spec(out, Prop::border_style(side), Value::BorderStyle(s));
                 spec(out, Prop::border_color(side), Value::Color(c));
             }
         }
-        "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(one()?, false)?)),
-        "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(one()?, false)?)),
-        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(one()?, false)?)),
-        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(one()?, false)?)),
-        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max(one()?)?)),
-        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max(one()?)?)),
+        "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(toks, false)?)),
+        "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(toks, false)?)),
+        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(toks, false)?)),
+        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(toks, false)?)),
+        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max(toks)?)),
+        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max(toks)?)),
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
                 "content-box" => BoxSizing::ContentBox,
@@ -724,11 +760,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
         }
-        "font-size" => spec(
-            out,
-            Prop::FontSize,
-            Value::FontSize(parse_font_size(one()?)?),
-        ),
+        "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
         "font-weight" => spec(
             out,
             Prop::FontWeight,
@@ -750,7 +782,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "line-height" => spec(
             out,
             Prop::LineHeight,
-            Value::LineHeight(parse_line_height(one()?)?),
+            Value::LineHeight(parse_line_height(toks)?),
         ),
         "text-align" => {
             let a = match kw(one()?)?.as_str() {

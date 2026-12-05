@@ -82,6 +82,7 @@ fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
     match v {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
+        LengthPercentage::Calc(c) => non_negative(c.resolve(base)),
     }
 }
 
@@ -91,6 +92,7 @@ fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
+        LengthPercentageAuto::Calc(c) => Some(finite(c.resolve(base))),
         LengthPercentageAuto::Auto => None,
     }
 }
@@ -99,6 +101,8 @@ fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
+        // Like a percentage, a calc() with one is `auto` when the basis is unknown.
+        LengthPercentageAuto::Calc(c) => base.map(|b| non_negative(c.resolve(b))),
         LengthPercentageAuto::Auto => None,
     }
 }

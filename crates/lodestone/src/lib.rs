@@ -127,6 +127,14 @@ impl ViewConfig {
         }
     }
 
+    fn style_viewport(&self) -> lode_css::Viewport {
+        let size = self.css_size();
+        lode_css::Viewport {
+            width: size.width,
+            height: size.height,
+        }
+    }
+
     fn css_size(&self) -> Size {
         Size {
             width: self.width as f32 / self.scale_factor,
@@ -275,6 +283,9 @@ struct Page {
     url: Url,
     html: Rc<str>,
     document: lode_dom::Document,
+    /// The document's `<style>` sheets, kept to recompute styles when the viewport changes
+    /// (viewport units depend on its size).
+    author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
     display_list: lode_paint::DisplayList,
@@ -389,6 +400,14 @@ impl View {
         }
         self.viewport = config;
         if let Some(page) = &mut self.page {
+            // Viewport units resolve against the new size, so styles are recomputed first.
+            let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+            sheets.extend(page.author.iter());
+            page.styles = lode_css::compute_styles_with_viewport(
+                &page.document,
+                &sheets,
+                self.viewport.style_viewport(),
+            );
             page.layout = lode_layout::layout(
                 &page.document,
                 &page.styles,
@@ -579,7 +598,11 @@ impl View {
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let styles = lode_css::compute_styles(&document, &sheets);
+        let styles = lode_css::compute_styles_with_viewport(
+            &document,
+            &sheets,
+            self.viewport.style_viewport(),
+        );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
         let display_list = lode_paint::build_display_list(&layout);
@@ -588,6 +611,7 @@ impl View {
             url,
             html,
             document,
+            author,
             styles,
             layout,
             display_list,
