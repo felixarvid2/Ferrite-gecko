@@ -174,6 +174,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
+- `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
+  layer statements, in `@media` / `@supports` / other layers. Order per Cascade 5: unlayered beats
+  layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
+  reverses it (earlier layers win, layered important beats unlayered important), `style`
+  attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
+  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
+  `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
+  at 1024 layers (see `SECURITY_MODEL.md`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
   weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
   subproperties. System font keywords are not supported.

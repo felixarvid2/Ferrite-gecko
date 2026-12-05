@@ -79,6 +79,10 @@ In place or being built:
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
+  - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the
+    sheets of one origin, per document (rules of layers past the cap are dropped with a
+    diagnostic); 4096 `@layer` rules (statements and blocks) per sheet; layer names up to 256 bytes
+    per component. Layer ranking is linear in the number of layers (iterative post-order walk).
   - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
     bounded only by the layout depth cap); a layered box records the `overflow` clips between it
     and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
