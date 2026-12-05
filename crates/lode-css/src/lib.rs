@@ -192,6 +192,9 @@ impl Calc {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
+    /// `flow-root` (CSS Display 3 §2.7): a block-level box that always establishes a new block
+    /// formatting context; otherwise it lays out like `block`.
+    FlowRoot,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
     /// context. `inline-grid` is not supported and still computes to `Inline`.

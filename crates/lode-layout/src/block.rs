@@ -7,8 +7,9 @@
 //! padding separates them; and boxes that collapse through (no height, no
 //! border/padding, no line boxes, no non-empty children). Positive margins
 //! combine by maximum, negative ones by minimum, and the result is their sum.
-//! The root box's margins never collapse (it establishes a block formatting
-//! context). Simplifications: a box that collapses through is placed at the
+//! The margins of a box that establishes a block formatting context never collapse with its
+//! children's and it is never collapsed through (see [`establishes_bfc`]); the root does too.
+//! Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
 //! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
@@ -24,8 +25,9 @@
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
 //! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
 //!
-//! Boxes that establish a block formatting context (the root, `inline-block` boxes and flex
-//! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
+//! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
+//! items, table cells, out-of-flow boxes, `overflow` other than `visible`/`clip`, `flow-root`
+//! and transformed boxes, see [`Flow`] and [`establishes_bfc`]) and flex containers (see [`crate::flex`]) never collapse margins with
 //! their children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 //!
@@ -34,7 +36,7 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Overflow, Position,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -186,6 +188,21 @@ impl Geometry {
     }
 }
 
+/// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
+/// §9.4.1, CSS Display 3 §2.7): `display: flow-root`, `overflow` other than `visible` and `clip`
+/// on either axis, and a `transform` (CSS Transforms 1 §3). The other roots follow from how the
+/// box takes part in layout (see [`Flow`]: the root, `inline-block`, flex items, out-of-flow
+/// boxes, table cells) or its `display` (flex and table containers). `filter` and `contain` do not
+/// exist yet and floats (the other cause, CSS 2.1 §9.5) neither: the float work must add
+/// `float != none` here.
+fn establishes_bfc(style: &ComputedStyle) -> bool {
+    let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
+    style.display == Display::FlowRoot
+        || scrolls(style.overflow_x)
+        || scrolls(style.overflow_y)
+        || !style.transform.is_empty()
+}
+
 #[inline(never)]
 fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
@@ -240,10 +257,11 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         Flow::Abs(a) => a.height,
         _ => hsize(style.height).map(|h| g.clamp_h(h)),
     };
-    // A flex container establishes an independent formatting context: its margins do not
-    // collapse with its children's.
-    g.separated_top = is_root || g.is_flex || g.is_table || pt > 0.0 || bt > 0.0;
-    g.separated_bottom = is_root || g.is_flex || g.is_table || pb > 0.0 || bb > 0.0;
+    // A box that establishes a block formatting context does not collapse its margins with its
+    // children's (CSS 2.1 §8.3.1), nor is it collapsed through.
+    let bfc = is_root || g.is_flex || g.is_table || establishes_bfc(style);
+    g.separated_top = bfc || pt > 0.0 || bt > 0.0;
+    g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
     let transformed = !style.transform.is_empty();
     g.claims = match flow {
         Flow::Root => false,

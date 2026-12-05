@@ -1403,7 +1403,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
-                "block" | "grid" | "flow-root" => Display::Block,
+                "block" | "grid" => Display::Block,
+                "flow-root" => Display::FlowRoot,
                 "table" => Display::Table,
                 "inline-table" => Display::InlineTable,
                 "table-row-group" => Display::TableRowGroup,

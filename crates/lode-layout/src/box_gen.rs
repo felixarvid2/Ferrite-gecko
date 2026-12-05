@@ -434,7 +434,7 @@ impl Builder<'_> {
                     let ordinal = self.enter(c, cs);
                     match cs.display {
                         Display::None => {}
-                        Display::Block => {
+                        Display::Block | Display::FlowRoot => {
                             let b = self.block(c, cs, depth + 1);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
@@ -546,6 +546,7 @@ impl Builder<'_> {
         match ps.display {
             Display::None => {}
             Display::Block
+            | Display::FlowRoot
             | Display::ListItem
             | Display::Table
             | Display::TableRowGroup
@@ -560,7 +561,7 @@ impl Builder<'_> {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut style = boxed_clone(ps);
                 let internal = matches!(ps.display, Display::TableCell | Display::TableCaption);
-                if !internal && ps.display != Display::ListItem {
+                if !internal && !matches!(ps.display, Display::ListItem | Display::FlowRoot) {
                     style.display = Display::Block;
                 }
                 let b = BoxNode {
