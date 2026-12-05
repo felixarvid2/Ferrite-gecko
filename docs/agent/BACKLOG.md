@@ -225,7 +225,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
-- [ ] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
+- [ ] (claimed: claude) `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
   in layout and painting like an inline (or block, per `display`) child.
 - [ ] `ch` and `ex` units from real font metrics (advance of "0" and the x-height of the first
@@ -237,7 +237,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Layout, part 3
 
-- [ ] Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
+- [ ] (claimed: claude) Flexbox, part 1: `display: flex | inline-flex`, `flex-direction`, single-line flex layout with
   `flex-grow`, `flex-shrink`, `flex-basis` (and the `flex` shorthand), `justify-content`,
   `align-items`, `align-self` (CSS Flexbox 1 §9, without wrapping).
 - [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
