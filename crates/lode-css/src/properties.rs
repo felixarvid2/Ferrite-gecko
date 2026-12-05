@@ -954,7 +954,9 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
 /// accepted) and lie within -90..=90 (CSS Fonts 4 §2.3); anything else is invalid.
 fn oblique_angle(tok: &Token) -> Option<f32> {
     match tok {
-        Token::Dimension { .. } => crate::gradient::parse_angle(tok).filter(|a| (-90.0..=90.0).contains(a)),
+        Token::Dimension { .. } => {
+            crate::gradient::parse_angle(tok).filter(|a| (-90.0..=90.0).contains(a))
+        }
         _ => None,
     }
 }
