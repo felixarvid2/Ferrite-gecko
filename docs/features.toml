@@ -52,8 +52,8 @@ demo = "selectors"
 
 [[category.feature]]
 name = "Attribute selectors"
-status = "partial"
-note = "`[attr]`, `[attr=v]` and `[attr~=v]`; not `^=`, `$=`, `*=`, `|=` or the `i` flag"
+status = "supported"
+note = "`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` with identifier or string values and the `i`/`s` flags (ASCII case-insensitive values); attribute names match ASCII case-insensitively on every element; no namespaces (`ns|attr`)"
 demo = "selectors"
 
 [[category.feature]]
@@ -75,7 +75,9 @@ demo = "selectors"
 
 [[category.feature]]
 name = "`:nth-child(An+B of S)`"
-status = "planned"
+status = "partial"
+note = "`:nth-child()` and `:nth-last-child()` with a list of compound selectors as S (complex selectors in S make the rule invalid); not on `*-of-type`; the sibling walk shares the 512 sibling steps per match, beyond that the selector does not match"
+demo = "selectors"
 
 [[category.feature]]
 name = "`:has()`, `:hover`, `:focus` and other dynamic pseudo-classes"

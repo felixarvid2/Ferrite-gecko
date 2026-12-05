@@ -298,6 +298,30 @@ fn compound_attribute_and_case() {
 }
 
 #[test]
+fn attribute_operators_and_nth_child_of_in_rules() {
+    let (mut d, div, _, _, body) = tree();
+    let div2 = el(&mut d, body, "div", &[("class", "other")]);
+    let css = "[class^=box] { width: 1px } [class$=WIDE i] { height: 2px } \
+               [class*=\"x w\"] { margin-top: 3px } [class|=box] { margin-left: 4px } \
+               [class^=\"\"] { margin-right: 5px } \
+               div:nth-child(1 of .box) { padding-top: 6px } \
+               div:nth-child(1 of .other) { padding-left: 7px }";
+    let st = only(&d, css);
+    let s = st.get(div).unwrap();
+    assert_eq!(s.width, px(1.0));
+    assert_eq!(s.height, px(2.0));
+    assert_eq!(s.margin.top, px(3.0));
+    assert_eq!(s.margin.left, px(0.0)); // "box wide" is neither "box" nor "box-..."
+    assert_eq!(s.margin.right, px(0.0)); // an empty value never matches ^=
+    assert_eq!(s.padding.top, LengthPercentage::Px(6.0));
+    assert_eq!(s.padding.left, LengthPercentage::Px(0.0));
+    let s2 = st.get(div2).unwrap();
+    assert_eq!(s2.width, LengthPercentageAuto::Auto);
+    assert_eq!(s2.padding.left, LengthPercentage::Px(7.0));
+    assert_eq!(s2.padding.top, LengthPercentage::Px(0.0));
+}
+
+#[test]
 fn root_and_first_child() {
     let (mut d, div, p, _, body) = tree();
     let div2 = el(&mut d, body, "div", &[]);
@@ -323,13 +347,13 @@ fn invalid_selector_drops_whole_rule() {
         "+ p { color: red }",
         "a:not(p q) { color: red }",
         "a:not() { color: red }",
-        "li:nth-child(2 of .x) { color: red }",
+        "li:nth-child(2 of .x > p) { color: red }",
         "li:nth-child(2n+) { color: red }",
         "a:has(b) { color: red }",
         "p, { color: red }",
         "> p { color: red }",
         "p > { color: red }",
-        "[a^=b] { color: red }",
+        "[a^=b x] { color: red }",
         "#1a { color: red }",
         "p..x { color: red }",
     ] {
