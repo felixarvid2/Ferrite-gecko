@@ -584,6 +584,15 @@ fn compute_element(
         Act::Value(_) => Color::TRANSPARENT,
     };
 
+    s.background_image = match act(cascaded, Prop::BackgroundImage) {
+        Act::Inherit => parent.background_image.clone(),
+        Act::Initial => Vec::new(),
+        Act::Value(Value::BackgroundImage(layers)) => {
+            layers.iter().map(|g| g.compute(&ctx, s.color)).collect()
+        }
+        Act::Value(_) => Vec::new(),
+    };
+
     s.width = match act(cascaded, Prop::Width) {
         Act::Inherit => parent.width,
         Act::Initial => LengthPercentageAuto::Auto,

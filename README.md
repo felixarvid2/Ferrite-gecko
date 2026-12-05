@@ -92,7 +92,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements. `@import`,
-  `@font-face`, `@property`, background images, `env()` and `attr()` are not supported. `@media`
+  `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
+  `env()` and `attr()` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, no `absolute`/`fixed`/`sticky` positioning (they compute to `static`; only
   `position: relative` is implemented), no `z-index`, no `vertical-align` other than `baseline`, no

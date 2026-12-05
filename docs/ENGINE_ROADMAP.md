@@ -151,7 +151,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, background images, `@import`, `@font-face`, and
+- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see `linear-gradient()` under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 
@@ -212,7 +212,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No gradients, images or z-index. Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds) or z-index. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -245,7 +245,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
   `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
   colour, which clears the whole frame at any scroll position (white when neither has one); the
-  element that supplied it does not paint it again. Only the colour propagates (no images yet).
+  element that supplied it does not paint it again. Only the colour propagates: a gradient on the
+  root or `<body>` paints inside that element's own box.
+- `linear-gradient()` backgrounds (`background-image` and the `background` shorthand): **Partial**.
+  CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
+  `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
+  with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
+  exponential midpoint curve, approximated by 32 linear pieces), stops outside the line, hard stops,
+  and premultiplied-sRGB interpolation (segments with differing alpha are split into 16 pieces for
+  the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
+  image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
+  `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box.
+  Not supported (invalid in `background-image`): `repeating-linear-gradient()`, radial and conic
+  gradients, `url()` and `calc()` in stop positions. `background-origin`, `-clip`, `-size`,
+  `-repeat`, `-position`, `-attachment` and the `background-blend-mode` are not properties; in the
+  `background` shorthand those components, `url()` and the unsupported gradient kinds still parse
+  and are ignored (the layer paints no image). Painted for block-level boxes and `inline-block`s,
+  not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
+  own colour (also through `inherit`, using the parent's resolved colour).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.

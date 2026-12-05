@@ -173,8 +173,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
   approximates a Gaussian, several shadows); cap the blur radius and document the cap in
   `docs/SECURITY_MODEL.md`.
-- [ ] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
-  tiny-skia shaders.
+- [x] `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
+  tiny-skia shaders. Done: `background-image` and the `background` shorthand (layers, first on top);
+  angles, sides, magic corners, stop fixup, transition hints, premultiplied interpolation; image sized
+  to the padding box, repeated into the border box, clipped to the rounded border box. At most 256
+  stops, 16 layers, 64 tiles. `repeating-*`, radial, conic and `url()` stay invalid; the other
+  `background-*` longhands do not exist; inline elements paint colour only.
 
 ## Quality, part 2
 

@@ -99,6 +99,13 @@ In place or being built:
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
   built per side stays bounded whatever the box size. Outlines reuse the border painter and add
   one display item per box with a bounded extent.
+- Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
+  `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
+  (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
+  each segment with differing alpha into 16 pieces and each transition hint into 32, so a display
+  item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
+  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
+  paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
 
 Known limits of these controls:
 

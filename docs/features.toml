@@ -318,7 +318,7 @@ note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still 
 [[category.feature]]
 name = "Canvas background propagation"
 status = "supported"
-note = "Root (or body) background-color fills the whole frame at any scroll position; colors only, no background images"
+note = "Root (or body) background-color fills the whole frame at any scroll position; colors only: a gradient on root/body paints in that element's own box"
 
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
@@ -326,7 +326,12 @@ status = "supported"
 note = "Rectangular even with border-radius; not painted for inline elements"
 
 [[category.feature]]
-name = "`box-shadow`, gradients"
+name = "`linear-gradient()` backgrounds"
+status = "partial"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No repeating/radial/conic gradients, url() images or background-size/position/repeat/origin/clip; not painted on inline elements"
+
+[[category.feature]]
+name = "`box-shadow`"
 status = "planned"
 
 [[category.feature]]
