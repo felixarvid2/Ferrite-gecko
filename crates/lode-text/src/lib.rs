@@ -90,16 +90,16 @@ const SERIF: &[u8] = include_bytes!("../fonts/DejaVuSerif.ttf");
 const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 
 struct Face {
-    shaper: rustybuzz::Face<'static>,
+    font: skrifa::Font,
     units_per_em: f32,
 }
 
 impl Face {
     fn parse(data: &'static [u8]) -> Option<Face> {
-        let shaper = rustybuzz::Face::from_slice(data, 0)?;
-        let upem = shaper.units_per_em() as f32;
+        let font = skrifa::Font::new(data, 0)?;
+        let upem = f32::from(font.units_per_em());
         Some(Face {
-            shaper,
+            font,
             units_per_em: if upem > 0.0 { upem } else { 1000.0 },
         })
     }
@@ -178,11 +178,18 @@ impl FontContext {
             };
         };
         let scale = size / face.units_per_em;
-        let f = &face.shaper;
+        // hhea ascender/descender/line gap, in font units.
+        let Some(line) = face.font.metrics().hhea_line else {
+            return FontMetrics {
+                ascent: 0.0,
+                descent: 0.0,
+                line_gap: 0.0,
+            };
+        };
         FontMetrics {
-            ascent: f32::from(f.ascender()) * scale,
-            descent: -f32::from(f.descender()) * scale,
-            line_gap: f32::from(f.line_gap()) * scale,
+            ascent: line.ascender.to_f32() * scale,
+            descent: -line.descender.to_f32() * scale,
+            line_gap: line.line_gap.to_f32() * scale,
         }
     }
 
@@ -199,16 +206,20 @@ impl FontContext {
             return empty;
         };
         let scale = sanitize_size(size_px) / face.units_per_em;
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(rustybuzz::Direction::LeftToRight);
-        let out = rustybuzz::shape(&face.shaper, &[], buffer);
+        buffer.set_direction(harfrust::Direction::LeftToRight);
+        // Shaping runs in font units; advances and offsets are scaled below.
+        let shaper_font = harfrust::ShaperFont::new(&face.font);
+        if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
+            return empty;
+        }
         let mut width = 0.0;
-        let glyphs: Vec<ShapedGlyph> = out
+        let glyphs: Vec<ShapedGlyph> = buffer
             .glyph_infos()
             .iter()
-            .zip(out.glyph_positions())
+            .zip(buffer.glyph_positions())
             .map(|(info, pos)| {
                 let x_advance = pos.x_advance as f32 * scale;
                 width += x_advance;
@@ -233,9 +244,12 @@ impl FontContext {
             scale,
             commands: Vec::new(),
         };
-        // rustybuzz::Face derefs to ttf_parser::Face.
-        face.shaper
-            .outline_glyph(ttf_parser::GlyphId(glyph_id), &mut builder)?;
+        // Unscaled (font unit) outline; OutlineSink scales to px and flips y.
+        let scaler = skrifa::ScalerFont::unhinted(face.font.clone(), None);
+        let outline = scaler.outline(skrifa::GlyphId::new(u32::from(glyph_id)))?;
+        outline
+            .draw(skrifa::DrawMemory::Scratch, &mut builder)
+            .ok()?;
         if builder.commands.is_empty() {
             return None;
         }
@@ -260,7 +274,7 @@ impl OutlineSink {
     }
 }
 
-impl ttf_parser::OutlineBuilder for OutlineSink {
+impl skrifa::PathSink for OutlineSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.commands.push(PathCmd::MoveTo(self.x(x), self.y(y)));
     }

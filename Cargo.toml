@@ -28,8 +28,8 @@ lode-paint = { path = "crates/lode-paint" }
 lodestone = { path = "crates/lodestone" }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 png = "0.18"
-ttf-parser = "0.25"
-rustybuzz = "0.20"
+skrifa = "0.50"
+harfrust = "0.16"
 unicode-linebreak = "0.1"
 url = "2.5"
 

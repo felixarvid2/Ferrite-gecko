@@ -13,7 +13,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D2 | Own HTML and CSS parsers | Accepted |
 | D3 | Arena DOM with `NodeId` | Accepted |
 | D4 | CPU rasterization with tiny-skia first, wgpu later | Accepted |
-| D5 | Text stack: ttf-parser, rustybuzz, unicode-linebreak, bundled DejaVu | Accepted |
+| D5 | Text stack: skrifa, harfrust, unicode-linebreak, bundled DejaVu | Accepted |
 | D6 | Small workspace; net, platform and js crates deferred | Accepted |
 | D7 | Licence MIT OR Apache-2.0 | Accepted |
 | D8 | cargo-deny bans on browser engine and WebView crates | Accepted |
@@ -80,9 +80,12 @@ Date: 2026-12-05
 **Context.** Text output must be deterministic, and the system font setup differs between
 machines.
 
-**Decision.** Use ttf-parser for font data and metrics, rustybuzz for shaping, and
+**Decision.** Use skrifa (fontations) for font data, metrics and outlines, harfrust for shaping, and
 unicode-linebreak for UAX #14 line breaks. Bundle DejaVu faces (Sans, Sans Bold, Serif, Sans
 Mono). Do not discover system fonts yet.
+ttf-parser and rustybuzz were replaced (RUSTSEC-2026-0192, RUSTSEC-2026-0206: unmaintained);
+skrifa and harfrust share one read-fonts. winit uses `wayland-csd-adwaita-notitle` so that
+ab_glyph/ttf-parser stay out of the tree.
 
 **Consequences.** Tests produce the same glyphs on every machine. Pages that name other fonts fall
 back to the bundled faces. There is no italic face and no synthesized style, and no fallback across

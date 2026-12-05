@@ -11,6 +11,6 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-ttf-parser.workspace = true
-rustybuzz.workspace = true
+skrifa.workspace = true
+harfrust.workspace = true
 unicode-linebreak.workspace = true
