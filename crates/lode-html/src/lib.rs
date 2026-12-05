@@ -4,7 +4,9 @@
 //! # Supported
 //! * The full tokenizer state machine including the script-data escape states,
 //!   except comment nesting errors and CDATA sections (bogus comments, as
-//!   outside foreign content).
+//!   outside foreign content). Processing instructions (`<?target data?>`),
+//!   including the `xml`/`xml-stylesheet` targets that the spec turns into
+//!   bogus comments, produce a `ProcessingInstruction` DOM node.
 //! * Character references: all numeric forms with the spec replacement rules
 //!   and the C1 table; all 2231 named references (WHATWG
 //!   table, longest match) with the legacy no-semicolon forms and the
@@ -24,8 +26,7 @@
 //! * `template` contents and the "in template" mode: a `template` element's
 //!   children are parsed in body mode and appended to it directly.
 //! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
-//!   elements), processing instructions (`<?...>` is a bogus comment),
-//!   fragment parsing, encoding sniffing, scripting.
+//!   elements), fragment parsing, encoding sniffing, scripting.
 //!
 //! # Robustness
 //! Parsing never panics and does bounded work: the stack of open elements is
