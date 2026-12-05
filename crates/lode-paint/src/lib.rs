@@ -443,6 +443,9 @@ struct ListBuilder {
     /// The clips of the scope outside each open transform group (innermost last): items inside
     /// a group are in its own untransformed space, so they are not tested against them.
     saved_clips: Vec<Vec<(usize, Extent)>>,
+    /// The open transform groups in the hit list (innermost last): the index of the group's
+    /// `PushTransform` there and the extent of its hit targets so far, in its local space.
+    hit_open: Vec<(usize, Option<Extent>)>,
 }
 
 impl ListBuilder {
@@ -456,6 +459,9 @@ impl ListBuilder {
             return;
         }
         let color = Color::TRANSPARENT;
+        if let (Some(e), Some(top)) = (Extent::of_rect(rect), self.hit_open.last_mut()) {
+            top.1 = Some(top.1.map_or(e, |t| t.union(e)));
+        }
         self.hits.push(if radii.is_zero() {
             DisplayItem::SolidRect { rect, color }
         } else {
@@ -528,11 +534,54 @@ impl ListBuilder {
 
     fn push_transform(&mut self, matrix: [f32; 6]) {
         self.saved_clips.push(std::mem::take(&mut self.clips));
+        if self.record_hits {
+            self.hit_open.push((self.hits.len(), None));
+            self.hits.push(DisplayItem::PushTransform {
+                bounds: Rect::default(),
+                matrix,
+            });
+            self.hit_owners.push(None);
+        }
         self.open.push((self.items.len(), None));
         self.items.push(DisplayItem::PushTransform {
             bounds: Rect::default(),
             matrix,
         });
+    }
+
+    /// Removes a transform group from the hit list.
+    fn drop_hit_group(&mut self, group: Option<(usize, Option<Extent>)>) {
+        if let Some((start, _)) = group {
+            self.hits.truncate(start);
+            self.hit_owners.truncate(start);
+        }
+    }
+
+    /// Closes a transform group in the hit list: its bounds are the extent of its targets (so
+    /// `DisplayIndex` culls it like the display list's group), and it adds its transformed
+    /// extent to the enclosing hit group. A group without targets, or whose bounds cannot be
+    /// transformed, is removed.
+    fn close_hit_group(&mut self, group: Option<(usize, Option<Extent>)>, matrix: [f32; 6]) {
+        let Some((start, extent)) = group else {
+            return;
+        };
+        let matrix = transform::Matrix::from_f32(matrix);
+        let moved = extent.and_then(|e| {
+            let r = matrix.bounds_rect(e.rect())?;
+            Some((e.rect(), Extent::of_rect(r)?))
+        });
+        let Some((local, moved)) = moved else {
+            self.drop_hit_group(group);
+            return;
+        };
+        if let Some(DisplayItem::PushTransform { bounds, .. }) = self.hits.get_mut(start) {
+            *bounds = local;
+        }
+        self.hits.push(DisplayItem::PopTransform);
+        self.hit_owners.push(None);
+        if let Some(parent) = self.hit_open.last_mut() {
+            parent.1 = Some(parent.1.map_or(moved, |t| t.union(moved)));
+        }
     }
 
     /// Closes the innermost layer or transform group; one that painted nothing (or, for a
@@ -542,11 +591,17 @@ impl ListBuilder {
             return;
         };
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        // The hit group, if any: where it starts and the extent of its targets.
+        let mut hit_group = None;
         if transform {
             self.clips = self.saved_clips.pop().unwrap_or_default();
+            if self.record_hits {
+                hit_group = self.hit_open.pop();
+            }
         }
         let Some(e) = extent else {
             self.items.truncate(idx);
+            self.drop_hit_group(hit_group);
             return;
         };
         // The extent the group adds to the parent scope.
@@ -576,8 +631,10 @@ impl ListBuilder {
                 };
                 if visible.is_some() {
                     self.items.push(DisplayItem::PopTransform);
+                    self.close_hit_group(hit_group, matrix);
                 } else {
                     self.items.truncate(idx);
+                    self.drop_hit_group(hit_group);
                 }
                 visible
             }
@@ -619,11 +676,16 @@ enum Work<'a> {
     PopClip,
 }
 
-/// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, or any box
-/// with `opacity < 1` or a `transform` other than `none` (CSS Transforms 1 §3).
+/// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
+/// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
+/// `transform` other than `none` (CSS Transforms 1 §3).
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
+        || matches!(
+            b.style.position,
+            lode_css::Position::Sticky | lode_css::Position::Fixed
+        )
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
 }
 
@@ -751,6 +813,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
         hits: Vec::new(),
         hit_owners: Vec::new(),
         saved_clips: Vec::new(),
+        hit_open: Vec::new(),
     };
     let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
     while let Some(work) = stack.pop() {
@@ -2664,9 +2727,14 @@ pub struct HitRegion {
     /// The element the area belongs to, or the text node of a text fragment (its parent element
     /// is the target).
     pub node: lode_dom::NodeId,
-    /// The area in document px: a box's border box, an inline element's fragment, or the line
-    /// slice of a text fragment.
+    /// The area: a box's border box, an inline element's fragment, or the line slice of a text
+    /// fragment. In document px, except inside a transformed element, where it is in that
+    /// element's local (untransformed) coordinates: the query point is mapped through the inverse
+    /// of the transforms before it is compared with it, so `point - rect.origin` is the position
+    /// within the box as the element itself sees it.
     pub rect: Rect,
+    /// The queried point in the same space as `rect` (the document point outside transforms).
+    pub point: Point,
 }
 
 /// Hit targets in paint order, for [`HitMap::hit`].
@@ -2680,6 +2748,12 @@ pub struct HitRegion {
 /// [`DisplayIndex`] over the targets, so it costs `O(log n + k + c)` for `k` targets on the
 /// point's horizontal line and `c` clips. The map holds one target per box or fragment, so it
 /// is bounded by the layout tree.
+///
+/// Transforms: a `transform` group is recorded as `PushTransform`/`PopTransform` (bounds: the
+/// extent of its targets in local space) and dropped whenever the display list drops it. A query
+/// maps the point through the inverse matrix on entering a group, so its targets and the clips
+/// inside it are tested in local coordinates, while clips opened outside it are tested against the
+/// outer point. A group whose matrix is not invertible is not hittable.
 #[derive(Clone, Debug)]
 pub struct HitMap {
     list: DisplayList,
@@ -2717,13 +2791,17 @@ impl HitMap {
         }
         let q = self.index.query(y, y);
         let mut found = None;
+        // Query points, innermost last: the document point, then one per open transform group
+        // (`None` for a group that cannot be hit).
+        let mut points: Vec<Option<(f32, f32)>> = vec![Some((x, y))];
         // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
         let (mut depth, mut out) = (0usize, 0usize);
         for &i in &q.items {
             let i = i as usize;
+            let point = points.last().copied().flatten();
             match &self.list.items[i] {
                 DisplayItem::PushClip { rect } => {
-                    if out > 0 || !rect_contains(*rect, x, y) {
+                    if out > 0 || !point.is_some_and(|(px, py)| rect_contains(*rect, px, py)) {
                         out += 1;
                     } else {
                         depth += 1;
@@ -2736,13 +2814,42 @@ impl HitMap {
                         depth = depth.saturating_sub(1);
                     }
                 }
-                DisplayItem::SolidRect { rect, .. } if out == 0 && rect_contains(*rect, x, y) => {
-                    found = self.owners[i].map(|node| HitRegion { node, rect: *rect });
+                DisplayItem::PushTransform { matrix, .. } => {
+                    let local = point.filter(|_| out == 0).and_then(|(px, py)| {
+                        let inv = Matrix::from_f32(*matrix).invert()?;
+                        let (lx, ly) = inv.apply(f64::from(px), f64::from(py));
+                        let (lx, ly) = (lx as f32, ly as f32);
+                        (lx.is_finite() && ly.is_finite()).then_some((lx, ly))
+                    });
+                    points.push(local);
                 }
-                DisplayItem::RoundedRect { rect, radii, .. }
-                    if out == 0 && rect_contains(*rect, x, y) && in_rounded(*rect, radii, x, y) =>
-                {
-                    found = self.owners[i].map(|node| HitRegion { node, rect: *rect });
+                DisplayItem::PopTransform => {
+                    if points.len() > 1 {
+                        points.pop();
+                    }
+                }
+                DisplayItem::SolidRect { rect, .. } => {
+                    if let Some((px, py)) = point.filter(|_| out == 0)
+                        && rect_contains(*rect, px, py)
+                    {
+                        found = self.owners[i].map(|node| HitRegion {
+                            node,
+                            rect: *rect,
+                            point: Point { x: px, y: py },
+                        });
+                    }
+                }
+                DisplayItem::RoundedRect { rect, radii, .. } => {
+                    if let Some((px, py)) = point.filter(|_| out == 0)
+                        && rect_contains(*rect, px, py)
+                        && in_rounded(*rect, radii, px, py)
+                    {
+                        found = self.owners[i].map(|node| HitRegion {
+                            node,
+                            rect: *rect,
+                            point: Point { x: px, y: py },
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -6483,6 +6590,182 @@ mod hit_map_tests {
         assert_eq!(m.hit(0.5, 39.5), None);
         assert_eq!(m.hit(5.0, 5.0).unwrap().node, ids[2]);
         assert_eq!(m.hit(20.0, 0.5).unwrap().node, ids[2]);
+    }
+
+    /// A transform group around `inner`, with bounds computed from `inner`'s extent (as the
+    /// builder does for its targets).
+    fn group(
+        m: Matrix,
+        bounds: Rect,
+        mut inner: Vec<(DisplayItem, Option<usize>)>,
+    ) -> Vec<(DisplayItem, Option<usize>)> {
+        let mut v = vec![(
+            DisplayItem::PushTransform {
+                bounds,
+                matrix: m.to_f32(),
+            },
+            None,
+        )];
+        v.append(&mut inner);
+        v.push((DisplayItem::PopTransform, None));
+        v
+    }
+
+    fn clip(r: Rect) -> (DisplayItem, Option<usize>) {
+        (DisplayItem::PushClip { rect: r }, None)
+    }
+
+    fn pop_clip() -> (DisplayItem, Option<usize>) {
+        (DisplayItem::PopClip, None)
+    }
+
+    #[test]
+    fn translate_moves_the_target() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let (m, ids) = map(group(
+            Matrix::translate(100.0, 50.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        assert_eq!(m.hit(2.0, 2.0), None);
+        let h = m.hit(102.0, 52.0).unwrap();
+        assert_eq!(h.node, ids[0]);
+        // The rectangle is reported in local coordinates.
+        assert_eq!(h.rect, b);
+        assert_eq!(m.hit(110.0, 52.0), None);
+        assert_eq!(m.hit(102.0, 60.0), None);
+    }
+
+    #[test]
+    fn rotate_45_hits_the_rotated_area_only() {
+        let b = rect(0.0, 0.0, 100.0, 100.0);
+        let rot = Matrix::translate(50.0, 50.0)
+            .compose(Matrix::rotate(45.0))
+            .compose(Matrix::translate(-50.0, -50.0));
+        let bounds = rot.bounds_rect(b).unwrap();
+        let (m, ids) = map(group(rot, b, vec![(solid(b), Some(0))]));
+        assert_eq!(bounds.y.round(), -21.0);
+        // The corner of the untransformed box is outside the diamond ...
+        assert_eq!(m.hit(2.0, 2.0), None);
+        assert_eq!(m.hit(98.0, 98.0), None);
+        // ... the centre and the tip, which the untransformed box does not contain, are inside.
+        assert_eq!(m.hit(50.0, 50.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(50.0, -15.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(115.0, 50.0).unwrap().node, ids[0]);
+        // The local rectangle is the untransformed one.
+        assert_eq!(m.hit(50.0, -15.0).unwrap().rect, b);
+    }
+
+    #[test]
+    fn scale_enlarges_the_target() {
+        let b = rect(10.0, 10.0, 10.0, 10.0);
+        let sc = Matrix::scale(3.0, 2.0);
+        let (m, ids) = map(group(sc, b, vec![(solid(b), Some(1))]));
+        // Local (10..20, 10..20) maps to (30..60, 20..40).
+        assert_eq!(m.hit(15.0, 15.0), None);
+        assert_eq!(m.hit(35.0, 25.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(59.0, 39.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(61.0, 39.0), None);
+        assert_eq!(m.hit(59.0, 41.0), None);
+    }
+
+    #[test]
+    fn nested_transforms_compose() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let inner = group(Matrix::scale(2.0, 2.0), b, vec![(solid(b), Some(1))]);
+        // The outer group holds a box of its own and the scaled inner group.
+        let mut items = vec![(solid(b), Some(0))];
+        items.extend(inner);
+        let outer_bounds = rect(0.0, 0.0, 20.0, 20.0);
+        let (m, ids) = map(group(Matrix::translate(100.0, 0.0), outer_bounds, items));
+        assert_eq!(m.hit(105.0, 5.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(115.0, 15.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(121.0, 5.0), None);
+        assert_eq!(m.hit(5.0, 5.0), None);
+    }
+
+    #[test]
+    fn outer_clip_applies_in_outer_space_to_a_transformed_group() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let mut items = vec![clip(rect(100.0, 0.0, 5.0, 10.0))];
+        items.extend(group(
+            Matrix::translate(100.0, 0.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        items.push(pop_clip());
+        items.push((solid(rect(0.0, 50.0, 10.0, 10.0)), Some(1)));
+        let (m, ids) = map(items);
+        assert_eq!(m.hit(102.0, 5.0).unwrap().node, ids[0]);
+        // Inside the box but outside the clip (which is in outer coordinates).
+        assert_eq!(m.hit(107.0, 5.0), None);
+        // Local-space interpretation of the clip would hit here; it must not.
+        assert_eq!(m.hit(2.0, 5.0), None);
+        // The clip closes again after the group.
+        assert_eq!(m.hit(2.0, 55.0).unwrap().node, ids[1]);
+    }
+
+    #[test]
+    fn clip_inside_a_group_is_local() {
+        let b = rect(0.0, 0.0, 20.0, 10.0);
+        let items = group(
+            Matrix::translate(100.0, 0.0),
+            b,
+            vec![
+                clip(rect(0.0, 0.0, 5.0, 10.0)),
+                (solid(b), Some(0)),
+                pop_clip(),
+                (solid(rect(10.0, 0.0, 5.0, 10.0)), Some(1)),
+            ],
+        );
+        let (m, ids) = map(items);
+        assert_eq!(m.hit(102.0, 5.0).unwrap().node, ids[0]);
+        // Past the local clip: the first target is cut, the unclipped later one is hit.
+        assert_eq!(m.hit(108.0, 5.0), None);
+        assert_eq!(m.hit(112.0, 5.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(2.0, 5.0), None);
+    }
+
+    #[test]
+    fn non_invertible_groups_are_not_hittable() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        for mx in [
+            Matrix::scale(0.0, 1.0),
+            Matrix {
+                a: f64::NAN,
+                ..Matrix::IDENTITY
+            },
+            Matrix {
+                a: 1.0,
+                b: 2.0,
+                c: 2.0,
+                d: 4.0,
+                e: 0.0,
+                f: 0.0,
+            },
+        ] {
+            let mut items = vec![clip(rect(0.0, 0.0, 50.0, 50.0))];
+            items.extend(group(mx, b, vec![clip(b), (solid(b), Some(0)), pop_clip()]));
+            items.push(pop_clip());
+            items.push((solid(rect(20.0, 20.0, 5.0, 5.0)), Some(1)));
+            let (m, ids) = map(items);
+            assert_eq!(m.hit(5.0, 5.0), None);
+            assert_eq!(m.hit(0.0, 0.0), None);
+            // Balanced: the following sibling is still hit.
+            assert_eq!(m.hit(21.0, 21.0).unwrap().node, ids[1]);
+        }
+    }
+
+    #[test]
+    fn group_is_culled_by_its_transformed_extent() {
+        let b = rect(0.0, 0.0, 10.0, 10.0);
+        let (m, _) = map(group(
+            Matrix::translate(0.0, 1000.0),
+            b,
+            vec![(solid(b), Some(0))],
+        ));
+        assert_eq!(m.hit(5.0, 5.0), None);
+        assert!(m.hit(5.0, 1005.0).is_some());
     }
 }
 

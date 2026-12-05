@@ -252,6 +252,9 @@ fn nested_flex_containers() {
         "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px;height:50%",
         "display:inline-flex;flex-direction:row-reverse;justify-content:space-around;padding:1e7px",
         "display:flex;flex-direction:column-reverse;align-items:center;flex-shrink:1e9;margin:-1e7px auto",
+        "display:flex;flex-wrap:wrap;gap:1e30px 5%;align-content:space-evenly;height:1e7px",
+        "display:inline-flex;flex-flow:column wrap-reverse;row-gap:3px;column-gap:1e9px;max-height:50px",
+        "display:flex;flex-wrap:wrap;order:-2147483648;flex:1 0 1e9px;align-content:center;padding:1e7px",
     ] {
         run_all("nested flex", &page("", &nest("div", style, 400, "x y z")));
         run_all(

@@ -58,7 +58,9 @@ In place or being built:
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
-    item, and `flex-grow` / `flex-shrink` are clamped to 1e9.
+    item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
+    lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
+    same 1024, and `gap` values are clamped like every length (1e9 px).
   - Tables: at most 1000 cells per row (`lode_layout::table::MAX_TABLE_COLUMNS`) and 65 534 rows
     per table (`MAX_TABLE_ROWS`); further cells and rows generate no layout box. A table's
     column metrics are measured once (cached by box address), so nested tables cannot make
@@ -155,6 +157,14 @@ In place or being built:
   in the box tree (plus one subtree shift for a `bottom`-anchored box with an auto height).
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
   and results are clamped finite.
+
+- Layout stack use: block layout recurses once per nesting level, so the frames of the recursive
+  path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`) are kept
+  small by moving the large parts into `#[inline(never)]` helpers and plain loops. Measured in a
+  debug build at `MAX_DEPTH` nesting (minimum thread stack): nested inline-blocks about 1.0 MiB
+  (was 1.9), nested flex containers about 1.1 MiB (was 1.8), nested blocks about 0.7 MiB (was
+  1.2). `maximum_nesting_fits_in_a_two_mib_stack` and the other deep-nesting tests lay out on a
+  2 MiB thread; do not grow these frames without re-measuring.
 
 Known limits of these controls:
 

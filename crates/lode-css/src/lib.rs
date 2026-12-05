@@ -204,7 +204,7 @@ pub enum Display {
     TableColumn,
     TableCell,
     TableCaption,
-    /// A block-level flex container (CSS Flexbox 1, single line; see `flex-wrap`).
+    /// A block-level flex container (CSS Flexbox 1).
     Flex,
     /// An atomic inline-level flex container (laid out like `inline-block`).
     InlineFlex,
@@ -243,6 +243,44 @@ pub enum FlexDirection {
     RowReverse,
     Column,
     ColumnReverse,
+}
+
+/// `flex-wrap` (CSS Flexbox 1 §5.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FlexWrap {
+    #[default]
+    NoWrap,
+    Wrap,
+    /// Like `wrap`, with the cross-start and cross-end sides swapped.
+    WrapReverse,
+}
+
+/// `align-content` (CSS Flexbox 1 §8.4; only used by multi-line flex containers). `normal`
+/// computes to `Stretch`; `left`, `right`, `baseline` and the `safe` / `unsafe` keywords are
+/// not supported (invalid). `Start` / `End` are physical sides of the cross axis, while
+/// `FlexStart` / `FlexEnd` swap in a `wrap-reverse` container.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum AlignContent {
+    #[default]
+    Stretch,
+    FlexStart,
+    FlexEnd,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+    Start,
+    End,
+}
+
+/// `row-gap` / `column-gap` (CSS Box Alignment 3 §8). `normal` is 0 in a flex container.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum Gap {
+    #[default]
+    Normal,
+    /// A non-negative length-percentage; a percentage is of the container's content box (a
+    /// row gap against an indefinite height counts 0).
+    Size(LengthPercentage),
 }
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex containers). `normal`
@@ -394,8 +432,8 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-/// `position`. `sticky` is parsed but computes to `Static` (documented deviation: sticky
-/// positioning is not implemented, so such boxes stay in normal flow). `absolute` and `fixed`
+/// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
+/// for the current scroll position is applied by `lode_layout::apply_sticky`. `absolute` and `fixed`
 /// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
 /// like `absolute` against the initial containing block and scrolls with the page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -403,6 +441,7 @@ pub enum Position {
     #[default]
     Static,
     Relative,
+    Sticky,
     Absolute,
     Fixed,
 }
@@ -759,17 +798,25 @@ pub struct ComputedStyle {
     pub text_decorations: Vec<TextDecoration>,
     /// `0.0..=1.0` (not inherited).
     pub opacity: f32,
-    /// `static` or `relative` (not inherited).
+    /// `static`, `relative`, `sticky`, `absolute` or `fixed` (not inherited).
     pub position: Position,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
-    /// `top`/`right`/`bottom`/`left`, only used when `position` is `Relative` (not inherited).
+    /// `top`/`right`/`bottom`/`left`, used when `position` is not `Static` (not inherited).
     pub inset: Edges<LengthPercentageAuto>,
     /// Boxes with a non-`Visible` value clip their descendants to the padding box.
-    /// `flex-direction` (not inherited; only used by flex containers). There is no `flex-wrap`
-    /// property yet: flex containers are always single-line (`flex-flow` accepts `nowrap` only).
+    /// `flex-direction` (not inherited; only used by flex containers).
     pub flex_direction: FlexDirection,
+    /// `flex-wrap` (flex containers).
+    pub flex_wrap: FlexWrap,
+    /// `align-content` (multi-line flex containers).
+    pub align_content: AlignContent,
+    /// `row-gap` and `column-gap` (flex containers).
+    pub row_gap: Gap,
+    pub column_gap: Gap,
+    /// `order` of a flex item (not inherited, initial 0).
+    pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
     pub flex_grow: f32,
     /// `flex-shrink`, a finite number >= 0 (initial 1).
@@ -868,6 +915,11 @@ impl Default for ComputedStyle {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: FlexBasis::Auto,
+            flex_wrap: FlexWrap::NoWrap,
+            align_content: AlignContent::Stretch,
+            row_gap: Gap::Normal,
+            column_gap: Gap::Normal,
+            order: 0,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,
             align_self: None,

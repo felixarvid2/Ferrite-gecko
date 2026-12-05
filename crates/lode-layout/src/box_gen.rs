@@ -304,6 +304,7 @@ impl Builder<'_> {
             return;
         }
         flush_anonymous(run, items, style, self.doc);
+        let ps_order = self.styles.pseudo(el, which).map_or(0, |ps| ps.order);
         for c in out {
             match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => run.push(i),
@@ -324,7 +325,13 @@ impl Builder<'_> {
                 Child::Inline(_) => {}
             }
         }
+        let before_flush = items.len();
         flush_anonymous(run, items, style, self.doc);
+        // The anonymous item made of the generated text is the pseudo-element's box: it takes
+        // its `order`.
+        for it in &mut items[before_flush..] {
+            it.style.order = ps_order;
+        }
     }
 
     /// One element flex item: its `display` blockified (CSS Display 3 §2.7).

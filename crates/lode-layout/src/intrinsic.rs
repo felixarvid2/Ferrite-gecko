@@ -12,7 +12,8 @@
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
 //! - Block content: the widest outer contribution of the child boxes. A flex container in a row
-//!   adds its items' contributions instead (flex factors and `flex-basis` are not considered).
+//!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
+//!   not considered); a wrapping one is only as narrow as its widest item.
 //! - A table's content measure is its columns' min / max widths plus `border-spacing`, or its
 //!   widest caption (see [`crate::table`]); its definite `width` never goes below the minimum.
 //! - Outer contributions add padding, border and margins; a definite `width`
@@ -38,7 +39,9 @@ use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent};
 use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
 use crate::whitespace::{Paragraph, process};
-use lode_css::{ComputedStyle, Display, FlexDirection, LengthPercentage, OverflowWrap};
+use lode_css::{
+    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
+};
 
 /// Min-content and max-content widths (px, `min <= max`).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
@@ -58,6 +61,15 @@ impl Intrinsic {
 
     fn union(self, other: Intrinsic) -> Self {
         Intrinsic::new(self.min.max(other.min), self.max.max(other.max))
+    }
+}
+
+/// A `column-gap` for intrinsic sizing: a percentage cannot be resolved here and counts 0.
+fn gap_px(g: Gap) -> f32 {
+    match g {
+        Gap::Size(LengthPercentage::Px(p)) => non_negative(p),
+        Gap::Size(LengthPercentage::Calc(c)) => non_negative(c.resolve(0.0)),
+        _ => 0.0,
     }
 }
 
@@ -118,10 +130,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         FlexDirection::Row | FlexDirection::RowReverse
                     ) =>
             {
-                children.iter().fold(Intrinsic::default(), |acc, c| {
+                let gap = gap_px(b.style.column_gap);
+                let wrap = b.style.flex_wrap != FlexWrap::NoWrap;
+                let mut acc = Intrinsic::default();
+                for (i, c) in children.iter().enumerate() {
                     let o = outer(&c.style, || self.content_intrinsic(c));
-                    Intrinsic::new(acc.min + o.min, acc.max + o.max)
-                })
+                    let g = if i == 0 { 0.0 } else { gap };
+                    // A wrapping container is as narrow as its widest item.
+                    let min = if wrap {
+                        acc.min.max(o.min)
+                    } else {
+                        acc.min + o.min + g
+                    };
+                    acc = Intrinsic::new(min, acc.max + o.max + g);
+                }
+                Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
                 acc.union(outer(&c.style, || self.content_intrinsic(c)))

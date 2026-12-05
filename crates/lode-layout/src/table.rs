@@ -40,8 +40,8 @@ use std::rc::Rc;
 use lode_css::{ComputedStyle, Display};
 
 use crate::block::{
-    BlockLayout, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative, clamp_size,
-    content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative,
+    clamp_size, content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
 };
 use crate::box_gen::{BoxContent, BoxNode};
 use crate::intrinsic::{Intrinsic, outer};
@@ -215,6 +215,23 @@ fn internal_style(node: &BoxNode) -> Box<ComputedStyle> {
     s
 }
 
+impl<'b> RowOut<'b> {
+    /// Takes the layout `r` of `cell`, which sits in the column `cb`.
+    #[inline(never)]
+    fn absorb(&mut self, r: BlockResult<'b>, cell: &BoxNode, cb: ContainingBlock) {
+        self.abs.extend(r.abs);
+        self.baseline = self.baseline.or(r.first_baseline);
+        let mut cell_box = r.layout;
+        let bb = cell_box.dimensions.border_box();
+        self.height = self
+            .height
+            .max(bb.height)
+            .max(min_border_height(&cell.style, cb.width));
+        apply_relative(&mut cell_box, cb);
+        self.cells.push(cell_box);
+    }
+}
+
 struct RowOut<'b> {
     cells: Vec<LayoutBox>,
     height: f32,
@@ -310,6 +327,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Lays out the captions and the grid of table `b` (whose content is `boxes`) in `area`.
+    ///
+    /// A thin driver: the steps are out of line so that only small frames stay on the stack while
+    /// the cells (and the tables nested in them) are laid out.
     #[inline(never)]
     pub(crate) fn layout_table<'b>(
         &self,
@@ -325,10 +345,38 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             &metrics.columns,
             non_negative(area.width - spacing_total(columns, sx)),
         );
-        let mut children = Vec::new();
-        let mut abs: Vec<PendingAbs<'b>> = Vec::new();
+        let mut out = TableOut {
+            children: Vec::new(),
+            height: 0.0,
+            abs: Vec::new(),
+            first_baseline: None,
+        };
+        let grid_top = self.table_captions(&g, area, &mut out);
+        let grid_x = finite(area.x + sx);
+        let laid = self.table_rows(
+            &g,
+            (grid_x, finite(grid_top + sy)),
+            &colw,
+            (sx, sy),
+            &mut out,
+        );
+        let spacing = TableSpacing {
+            x: grid_x,
+            top: grid_top,
+            sy,
+            grid_w: if columns == 0 {
+                0.0
+            } else {
+                finite(colw.iter().sum::<f32>() + sx * (columns as f32 - 1.0))
+            },
+        };
+        self.table_assemble(&g, laid, area, &spacing, &mut out);
+        out
+    }
 
-        // Captions: block boxes above the grid.
+    /// Lays out the captions above the grid; returns the y where the grid starts.
+    #[inline(never)]
+    fn table_captions<'b>(&self, g: &Grid<'b>, area: TableArea, out: &mut TableOut<'b>) -> f32 {
         let cb = ContainingBlock {
             x: area.x,
             width: area.width,
@@ -338,7 +386,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut pending = CollapsedMargin::default();
         for cap in &g.captions {
             let r = self.layout_block(cap, cb, cursor, pending, Flow::Normal);
-            abs.extend(r.abs);
+            out.abs.extend(r.abs);
             let mut cap_box = r.layout;
             if !r.collapsed_through {
                 let bb = cap_box.dimensions.border_box();
@@ -346,36 +394,55 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             pending = r.margin_out;
             apply_relative(&mut cap_box, cb);
-            children.push(cap_box);
+            out.children.push(cap_box);
         }
-        cursor = finite(cursor + pending.resolve());
+        finite(cursor + pending.resolve())
+    }
 
-        // The grid: rows are laid out top to bottom, then extra height is shared.
-        let nrows: usize = g.groups.iter().map(|gr| gr.rows.len()).sum();
-        let grid_x = finite(area.x + sx);
-        let grid_w = if columns == 0 {
-            0.0
-        } else {
-            finite(colw.iter().sum::<f32>() + sx * (columns as f32 - 1.0))
-        };
-        let grid_top = cursor;
-        let mut y = finite(grid_top + sy);
+    /// Lays out every row top to bottom, the first row's top at `origin.1` (the grid's left edge
+    /// is `origin.0`).
+    #[inline(never)]
+    fn table_rows<'b>(
+        &self,
+        g: &Grid<'b>,
+        origin: (f32, f32),
+        colw: &[f32],
+        spacing: (f32, f32),
+        out: &mut TableOut<'b>,
+    ) -> Vec<Vec<RowOut<'b>>> {
+        let (grid_x, mut y) = origin;
         let mut laid: Vec<Vec<RowOut<'b>>> = Vec::with_capacity(g.groups.len());
-        let mut first_baseline = None;
         for group in &g.groups {
             let mut outs = Vec::with_capacity(group.rows.len());
             for row in &group.rows {
-                let out = self.layout_row(row, y, grid_x, &colw, sx);
-                y = finite(y + out.height + sy);
-                first_baseline = first_baseline.or(out.baseline);
-                outs.push(out);
+                let r = self.layout_row(row, y, grid_x, colw, spacing.0);
+                y = finite(y + r.height + spacing.1);
+                out.first_baseline = out.first_baseline.or(r.baseline);
+                outs.push(r);
             }
             laid.push(outs);
         }
-        let mut grid_h = if nrows == 0 {
+        laid
+    }
+
+    /// Shares extra table height among the rows and builds the row and row group boxes. Nothing
+    /// is laid out here, so it never recurses.
+    #[inline(never)]
+    fn table_assemble<'b>(
+        &self,
+        g: &Grid<'b>,
+        laid: Vec<Vec<RowOut<'b>>>,
+        area: TableArea,
+        sp: &TableSpacing,
+        out: &mut TableOut<'b>,
+    ) {
+        let (grid_x, grid_top, sy, grid_w) = (sp.x, sp.top, sp.sy, sp.grid_w);
+        let nrows: usize = laid.iter().map(Vec::len).sum();
+        let rows_h: f32 = laid.iter().flatten().map(|r| r.height).sum();
+        let grid_h = if nrows == 0 {
             0.0
         } else {
-            finite(y - grid_top)
+            finite(rows_h + sy * (nrows as f32 + 1.0))
         };
         let used = finite(grid_top - area.y + grid_h);
         let extra = if nrows == 0 {
@@ -383,22 +450,26 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         } else {
             non_negative(area.height.unwrap_or(0.0) - used)
         };
-        let rows_h: f32 = laid.iter().flatten().map(|r| r.height).sum();
+        let cb = ContainingBlock {
+            x: grid_x,
+            width: grid_w,
+            height: None,
+        };
         let mut shift = 0.0;
         let mut row_y = finite(grid_top + sy);
         for (group, outs) in g.groups.iter().zip(laid) {
             let mut rows_out = Vec::with_capacity(outs.len());
-            for (row, mut out) in group.rows.iter().zip(outs) {
+            for (row, mut r) in group.rows.iter().zip(outs) {
                 let share = if extra == 0.0 {
                     0.0
                 } else if rows_h > 0.0 {
-                    extra * out.height / rows_h
+                    extra * r.height / rows_h
                 } else {
                     extra / nrows as f32
                 };
                 let top = finite(row_y + shift);
-                let height = finite(out.height + share);
-                for cell in &mut out.cells {
+                let height = finite(r.height + share);
+                for cell in &mut r.cells {
                     if shift != 0.0 {
                         translate(cell, 0.0, shift);
                     }
@@ -407,35 +478,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                             finite(cell.dimensions.content.height + share);
                     }
                 }
-                for p in &mut out.abs {
+                for p in &mut r.abs {
                     p.shift(0.0, shift);
                 }
-                abs.extend(out.abs);
-                let mut row_box = LayoutBox {
-                    kind: row.node.kind,
-                    node: row.node.node,
-                    style: internal_style(row.node),
-                    dimensions: Dimensions {
-                        content: Rect {
-                            x: grid_x,
-                            y: top,
-                            width: grid_w,
-                            height,
-                        },
-                        ..Dimensions::default()
-                    },
-                    children: out.cells,
-                    lines: Vec::new(),
-                    marker: None,
-                };
-                let rcb = ContainingBlock {
-                    x: grid_x,
-                    width: grid_w,
-                    height: None,
-                };
-                apply_relative(&mut row_box, rcb);
-                rows_out.push(row_box);
-                row_y = finite(row_y + out.height + sy);
+                out.abs.extend(r.abs);
+                rows_out.push(internal_box(
+                    row.node, grid_x, top, grid_w, height, r.cells, cb,
+                ));
+                row_y = finite(row_y + r.height + sy);
                 shift = finite(shift + share);
             }
             if rows_out.is_empty() {
@@ -447,41 +497,19 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 r.dimensions.content.y + r.dimensions.content.height
             });
             for a in &group.node.abs {
-                abs.push(PendingAbs::new(&a.node, grid_x, first));
+                out.abs.push(PendingAbs::new(&a.node, grid_x, first));
             }
-            let mut group_box = LayoutBox {
-                kind: group.node.kind,
-                node: group.node.node,
-                style: internal_style(group.node),
-                dimensions: Dimensions {
-                    content: Rect {
-                        x: grid_x,
-                        y: first,
-                        width: grid_w,
-                        height: finite(last - first),
-                    },
-                    ..Dimensions::default()
-                },
-                children: rows_out,
-                lines: Vec::new(),
-                marker: None,
-            };
-            let gcb = ContainingBlock {
-                x: grid_x,
-                width: grid_w,
-                height: None,
-            };
-            apply_relative(&mut group_box, gcb);
-            children.push(group_box);
+            out.children.push(internal_box(
+                group.node,
+                grid_x,
+                first,
+                grid_w,
+                finite(last - first),
+                rows_out,
+                cb,
+            ));
         }
-        grid_h = finite(grid_h + extra);
-        let height = finite(grid_top - area.y + grid_h).max(area.height.unwrap_or(0.0));
-        TableOut {
-            children,
-            height,
-            abs,
-            first_baseline,
-        }
+        out.height = finite(grid_top - area.y + grid_h + extra).max(area.height.unwrap_or(0.0));
     }
 
     /// Lays out the cells of one row with their tops at `y`; the cells are not stretched yet.
@@ -495,46 +523,88 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         sx: f32,
     ) -> RowOut<'b> {
         let mut x = grid_x;
-        let mut cells = Vec::with_capacity(row.cells.len());
-        let mut abs: Vec<PendingAbs<'b>> = Vec::new();
-        let mut baseline = None;
-        let mut height = min_border_height(&row.node.style, 0.0);
+        let mut out = RowOut {
+            cells: Vec::with_capacity(row.cells.len()),
+            height: min_border_height(&row.node.style, 0.0),
+            abs: Vec::new(),
+            baseline: None,
+        };
         for (cell, &w) in row.cells.iter().zip(colw) {
             let cb = ContainingBlock {
                 x,
                 width: w,
                 height: None,
             };
-            let r = self.layout_block(
-                cell,
-                cb,
-                y,
-                CollapsedMargin::default(),
-                Flow::Cell { width: w },
-            );
-            abs.extend(r.abs);
-            baseline = baseline.or(r.first_baseline);
-            let mut cell_box = r.layout;
-            let bb = cell_box.dimensions.border_box();
-            height = height.max(bb.height).max(min_border_height(&cell.style, w));
-            apply_relative(&mut cell_box, cb);
-            cells.push(cell_box);
+            self.layout_cell(cell, cb, y, &mut out);
             x = finite(x + w + sx);
         }
         // Stretch every cell to the row's height (top aligned content).
-        for cell in &mut cells {
+        for cell in &mut out.cells {
             let bb = cell.dimensions.border_box();
             cell.dimensions.content.height =
-                finite(cell.dimensions.content.height + non_negative(height - bb.height));
+                finite(cell.dimensions.content.height + non_negative(out.height - bb.height));
         }
         for a in &row.node.abs {
-            abs.push(PendingAbs::new(&a.node, grid_x, y));
+            out.abs.push(PendingAbs::new(&a.node, grid_x, y));
         }
-        RowOut {
-            cells,
-            height: finite(height),
-            abs,
-            baseline,
-        }
+        out
     }
+
+    /// Lays out one cell in the column described by `cb` and adds it to `row`.
+    #[inline(never)]
+    fn layout_cell<'b>(
+        &self,
+        cell: &'b BoxNode,
+        cb: ContainingBlock,
+        y: f32,
+        row: &mut RowOut<'b>,
+    ) {
+        let r = self.layout_block(
+            cell,
+            cb,
+            y,
+            CollapsedMargin::default(),
+            Flow::Cell { width: cb.width },
+        );
+        row.absorb(r, cell, cb);
+    }
+}
+
+/// The grid's position and spacing, for [`BlockLayout::table_assemble`].
+struct TableSpacing {
+    x: f32,
+    top: f32,
+    sy: f32,
+    grid_w: f32,
+}
+
+/// The box of a row or row group at (`x`, `y`), `width` by `height`, holding `children`.
+fn internal_box(
+    node: &BoxNode,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    children: Vec<LayoutBox>,
+    cb: ContainingBlock,
+) -> LayoutBox {
+    let mut b = LayoutBox {
+        kind: node.kind,
+        node: node.node,
+        style: internal_style(node),
+        dimensions: Dimensions {
+            content: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            ..Dimensions::default()
+        },
+        children,
+        lines: Vec::new(),
+        marker: None,
+    };
+    apply_relative(&mut b, cb);
+    b
 }
