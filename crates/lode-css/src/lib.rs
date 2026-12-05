@@ -8,6 +8,7 @@
 
 mod calc;
 mod cascade;
+mod custom;
 mod media;
 mod parser;
 mod properties;
@@ -15,6 +16,9 @@ mod selector;
 mod tokenizer;
 mod ua;
 mod values;
+#[cfg(test)]
+mod var_tests;
+mod varmap;
 
 pub use properties::Declaration;
 
@@ -503,7 +507,8 @@ impl Stylesheet {
 /// Declarations parsed from a declaration list (e.g. a `style` attribute value).
 #[derive(Clone, Debug, Default)]
 pub struct DeclarationBlock {
-    /// Longhand declarations (shorthands already expanded), in source order.
+    /// Declarations in source order: longhands (shorthands already expanded; a shorthand
+    /// containing `var()` gives one pending declaration per longhand) and custom properties.
     pub declarations: Vec<Declaration>,
     pub diagnostics: Vec<String>,
 }
