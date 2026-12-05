@@ -761,3 +761,56 @@ fn a_huge_scaled_down_group_is_bounded() {
     let img = render(&l, 100);
     assert!(is(&img, 10, 10, RED_PX, 0));
 }
+
+fn positioned(mut b: LayoutBox, z: Option<i32>) -> LayoutBox {
+    b.style.position = lode_css::Position::Relative;
+    b.style.z_index = z;
+    b
+}
+
+#[test]
+fn a_transformed_box_is_one_stacking_context_group_with_its_z_layers() {
+    // P is not positioned but transformed: a stacking context at layer 0 that paints its own
+    // negative and positive z-index descendants inside the one group.
+    let mut p = with_transform(
+        lbox(r(0.0, 0.0, 40.0, 40.0), Color::rgb(0, 255, 0)),
+        vec![TF::Translate(px(50.0), px(0.0))],
+    );
+    let neg = positioned(lbox(r(5.0, 5.0, 10.0, 10.0), BLUE), Some(-1));
+    let pos = positioned(lbox(r(10.0, 10.0, 10.0, 10.0), RED), Some(1));
+    p.children = vec![pos, neg];
+    // Outside siblings in the root context: one far below (-5), one above everything (5).
+    let low = positioned(
+        lbox(r(0.0, 60.0, 10.0, 10.0), Color::rgb(1, 1, 1)),
+        Some(-5),
+    );
+    let high = positioned(
+        lbox(r(20.0, 60.0, 10.0, 10.0), Color::rgb(2, 2, 2)),
+        Some(5),
+    );
+    let l = list_of(vec![p, high, low], 100);
+    let colors: Vec<String> = l
+        .items
+        .iter()
+        .map(|i| match i {
+            DisplayItem::PushTransform { .. } => "pushT".into(),
+            DisplayItem::PopTransform => "popT".into(),
+            DisplayItem::SolidRect { color, .. } => {
+                format!("{},{},{}", color.r, color.g, color.b)
+            }
+            _ => "other".into(),
+        })
+        .collect();
+    // P's background, then its negative child, then its positive child, all inside the group.
+    assert_eq!(
+        colors,
+        [
+            "1,1,1", "pushT", "0,255,0", "0,0,255", "255,0,0", "popT", "2,2,2"
+        ]
+    );
+    let img = render(&l, 100);
+    // The negative-z child paints above P's own background (inside the context) and moved with it.
+    assert!(is(&img, 57, 7, BLUE_PX, 0));
+    assert!(is(&img, 65, 15, RED_PX, 0));
+    assert!(is(&img, 10, 10, WHITE_PX, 0));
+}

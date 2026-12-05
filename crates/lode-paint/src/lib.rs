@@ -19,7 +19,9 @@
 //! the box's place in tree order. See [`transform`] for the matrix maths and its limits.
 //!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
-//! no z-index stacking (a deviation from CSS 2.1 Appendix E).
+//! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
+//! `fixed`) are children of their containing block in the layout tree, so they paint after that
+//! block's own content and in-flow children.
 
 mod gradient;
 pub mod transform;
@@ -555,11 +557,29 @@ impl ListBuilder {
     }
 }
 
+/// A positioned or opacity-composited box found while painting a stacking context, painted by
+/// that context in z-order rather than where it sits in the tree.
+struct Entry<'a> {
+    b: &'a lode_layout::LayoutBox,
+    /// The z layer: the `z-index` of a positioned box, else 0.
+    z: i32,
+    /// The padding-box clips of the `overflow` ancestors between the context's root and the box
+    /// (outermost first); they still apply to it.
+    clips: Vec<Rect>,
+}
+
 /// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
+    /// A box that is not a stacking context: its own items, then its in-flow content.
     Box(&'a lode_layout::LayoutBox),
+    /// A stacking context: its own items, negative layers, in-flow content, then layers 0 and up.
+    Context(&'a lode_layout::LayoutBox),
+    /// A layered box of the context being painted: its ancestors' clips, then the box.
+    Entry(Entry<'a>),
     Text(&'a lode_layout::TextFragment),
     InlineBox(&'a lode_layout::InlineBoxFragment),
+    /// A list marker (inside the box's clip, before its lines).
+    Marker(&'a lode_layout::LayoutBox),
     /// A box's outline, painted after its content (and outside its overflow clip).
     Outline(DisplayItem),
     PopLayer,
@@ -567,19 +587,103 @@ enum Work<'a> {
     PopClip,
 }
 
-/// Builds the display list from a layout tree (CSS painting order, simplified:
-/// for each block in tree order: background, border, then its lines, then children).
+/// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, or any box
+/// with `opacity < 1` or a `transform` other than `none` (CSS Transforms 1 §3).
+fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
+    sane_opacity(b.style.opacity) < 1.0
+        || !b.style.transform.is_empty()
+        || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+}
+
+/// Whether `b` paints in the z-order steps of its stacking context instead of in the flow:
+/// positioned boxes and stacking contexts.
+fn is_layered(b: &lode_layout::LayoutBox) -> bool {
+    b.style.position != lode_css::Position::Static || is_stacking_context(b)
+}
+
+/// The z layer of a layered box: the `z-index` of a positioned box (`auto` is 0); a box that
+/// is only a stacking context because of `opacity` is at 0 (`z-index` has no effect on it).
+fn z_layer(b: &lode_layout::LayoutBox) -> i32 {
+    if b.style.position != lode_css::Position::Static {
+        b.style.z_index.unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// The boxes painted inside `b`, in painting order: the atomic inline boxes of its lines, then
+/// its children.
+fn content_boxes(b: &lode_layout::LayoutBox) -> impl Iterator<Item = &lode_layout::LayoutBox> {
+    b.lines
+        .iter()
+        .flat_map(|l| l.atomics.iter().map(|a| &a.layout))
+        .chain(b.children.iter())
+}
+
+/// Finds the layered descendants that `root`'s stacking context paints in z-order, in tree
+/// order. A stacking context is one entry (its subtree is its own); a positioned box with
+/// `z-index: auto` is an entry and its subtree is searched too, since its layered descendants
+/// belong to this context (CSS 2.1 Appendix E, step 8). Iterative; each box is visited once.
+fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
+    // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
+    // (padding box, parent index).
+    let mut arena: Vec<(Rect, Option<usize>)> = Vec::new();
+    let mut entries = Vec::new();
+    let mut stack: Vec<(&lode_layout::LayoutBox, Option<usize>)> =
+        content_boxes(root).map(|c| (c, None)).collect();
+    stack.reverse();
+    while let Some((b, chain)) = stack.pop() {
+        if is_layered(b) {
+            let mut clips = Vec::new();
+            let mut at = chain;
+            while let Some(i) = at {
+                clips.push(arena[i].0);
+                at = arena[i].1;
+            }
+            clips.reverse();
+            entries.push(Entry {
+                b,
+                z: z_layer(b),
+                clips,
+            });
+            if is_stacking_context(b) {
+                continue;
+            }
+        }
+        let mut below = chain;
+        if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
+            arena.push((overflow_clip_rect(b), chain));
+            below = Some(arena.len() - 1);
+        }
+        let at = stack.len();
+        stack.extend(content_boxes(b).map(|c| (c, below)));
+        stack[at..].reverse();
+    }
+    entries
+}
+
+/// Builds the display list from a layout tree in CSS 2.1 Appendix E order. Within a stacking
+/// context (the root, a positioned box with an integer `z-index`, any box with `opacity < 1`):
+/// its own background and border, then boxes with a negative `z-index` (lowest first), then the
+/// in-flow content (for each block in tree order: background, border, then its lines, then its
+/// children), then positioned boxes and `opacity < 1` boxes with `z-index` `auto` or 0 in tree
+/// order, then those with a positive `z-index` (lowest first). Equal layers keep tree order
+/// (stable sort). `z-index` has no effect on a box that is not positioned. A positioned box
+/// with `z-index: auto` paints like a context in the layer 0 step, but its own layered
+/// descendants belong to the enclosing context. Each context paints atomically, and the
+/// clips of `overflow` ancestors still apply to layered descendants.
 /// On a line, text fragments and `inline-block` boxes paint in tree order, and each
 /// `inline-block` paints atomically (background, border, then its own contents, inside its
 /// own opacity layer) where it sits.
-/// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
-/// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
+/// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything its stacking
+/// context paints (its own background, border and text and all descendants); `opacity: 0`
+/// paints nothing.
 /// `visibility: hidden` (or `collapse`) omits a box's own items (background, border, outline,
 /// list marker, text and inline fragments) while its layers, clips and visible descendants
 /// are unchanged.
-/// A box with `overflow-x` and/or `overflow-y` other than `visible` clips everything its
-/// descendants paint (their text, backgrounds, borders, decorations and layers) to its padding
-/// box on each clipping axis (the other axis is unbounded), rectangular, with
+/// A box with `overflow-x` and/or `overflow-y` other than `visible` clips (on each clipping axis,
+/// the other one unbounded) everything its descendants paint (their
+/// text, backgrounds, borders, decorations and layers) to its padding box with
 /// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
 /// outside the open clips are not emitted, and layer bounds are limited to the clip.
 /// An inline element's fragment on a line (background, then border, rectangular: `border-radius`
@@ -603,169 +707,96 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         clips: Vec::new(),
         saved_clips: Vec::new(),
     };
-    let mut stack: Vec<Work> = tree.root.iter().map(Work::Box).collect();
+    let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
     while let Some(work) = stack.pop() {
-        let b = match work {
-            Work::Box(b) => b,
-            Work::Text(f) => {
-                push_fragment(&mut out, f);
-                continue;
+        match work {
+            Work::Box(b) => {
+                paint_head(&mut out, &mut stack, b);
+                push_content(&mut stack, b);
             }
-            Work::InlineBox(f) => {
-                push_inline_box(&mut out, f);
-                continue;
+            Work::Context(b) => {
+                let opacity = sane_opacity(b.style.opacity);
+                if opacity <= 0.0 {
+                    continue;
+                }
+                // A transform that is not invertible (or not finite) paints the box and
+                // everything inside it as nothing; the identity needs no group.
+                let matrix = if b.style.transform.is_empty() {
+                    None
+                } else {
+                    match transform::box_matrix(&b.style, b.dimensions.border_box()) {
+                        Some(m) => (!m.is_identity()).then_some(m),
+                        None => continue,
+                    }
+                };
+                if opacity < 1.0 {
+                    out.push_layer(opacity);
+                    stack.push(Work::PopLayer);
+                }
+                // The group wraps the whole stacking context: its own items, the negative and
+                // positive z layers and the in-flow content.
+                if let Some(m) = matrix {
+                    out.push_transform(m.to_f32());
+                    stack.push(Work::PopTransform);
+                }
+                paint_head(&mut out, &mut stack, b);
+                let mut entries = collect_entries(b);
+                // Stable, so equal layers stay in tree order.
+                entries.sort_by_key(|e| e.z);
+                let first_zero = entries.partition_point(|e| e.z < 0);
+                let first_positive = entries.partition_point(|e| e.z <= 0);
+                let mut above = entries.split_off(first_positive);
+                let mut zero = entries.split_off(first_zero);
+                let mut below = entries;
+                // Pushed in reverse of the painting order.
+                stack.extend(above.drain(..).rev().map(Work::Entry));
+                stack.extend(zero.drain(..).rev().map(Work::Entry));
+                push_content(&mut stack, b);
+                stack.extend(below.drain(..).rev().map(Work::Entry));
             }
+            Work::Entry(e) => {
+                for r in &e.clips {
+                    out.push_clip(*r);
+                    stack.push(Work::PopClip);
+                }
+                // The clips pop after the box: the box runs first (it is on top).
+                stack.push(if is_stacking_context(e.b) {
+                    Work::Context(e.b)
+                } else {
+                    Work::Box(e.b)
+                });
+            }
+            Work::Marker(b) => {
+                match b
+                    .marker
+                    .as_ref()
+                    .filter(|_| b.style.visibility == lode_css::Visibility::Visible)
+                {
+                    Some(ListMarker::Bullet { shape, rect, color }) => {
+                        out.push(
+                            DisplayItem::Bullet {
+                                shape: *shape,
+                                rect: *rect,
+                                color: *color,
+                            },
+                            Extent::of_rect(*rect),
+                        );
+                    }
+                    Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
+                    None => {}
+                }
+            }
+            Work::Text(f) => push_fragment(&mut out, f),
+            Work::InlineBox(f) => push_inline_box(&mut out, f),
             Work::Outline(item) => {
                 let extent = match &item {
                     DisplayItem::Border { rect, .. } => Extent::of_rect(*rect),
                     _ => None,
                 };
                 out.push(item, extent);
-                continue;
             }
-            Work::PopLayer | Work::PopTransform => {
-                out.pop_group();
-                continue;
-            }
-            Work::PopClip => {
-                out.pop_clip();
-                continue;
-            }
-        };
-        let opacity = sane_opacity(b.style.opacity);
-        if opacity <= 0.0 {
-            continue;
-        }
-        let rect = b.dimensions.border_box();
-        // A transform that is not invertible (or not finite) paints the box and everything
-        // inside it as nothing; the identity needs no group.
-        let matrix = if b.style.transform.is_empty() {
-            None
-        } else {
-            match transform::box_matrix(&b.style, rect) {
-                Some(m) => (!m.is_identity()).then_some(m),
-                None => continue,
-            }
-        };
-        if opacity < 1.0 {
-            out.push_layer(opacity);
-            stack.push(Work::PopLayer);
-        }
-        if let Some(m) = matrix {
-            out.push_transform(m.to_f32());
-            stack.push(Work::PopTransform);
-        }
-        // `visibility: hidden` skips the box's own items (background, border, outline, marker)
-        // but keeps its layers and clips, so visible descendants still paint inside them.
-        let visible = b.style.visibility == lode_css::Visibility::Visible;
-        let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
-        let radii = if has_area {
-            CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
-        } else {
-            CornerRadii::ZERO
-        };
-        if has_area {
-            // Outer shadows paint below the background, the last one first.
-            push_shadows(&mut out, b, rect, radii, false);
-        }
-        if has_area && !b.style.background_color.is_transparent() {
-            let color = b.style.background_color;
-            out.push(
-                if radii.is_zero() {
-                    DisplayItem::SolidRect { rect, color }
-                } else {
-                    DisplayItem::RoundedRect { rect, color, radii }
-                },
-                Extent::of_rect(rect),
-            );
-        }
-        // Gradient layers paint over the colour, the last layer lowest.
-        if has_area {
-            let tile = b.dimensions.padding_box();
-            for g in b.style.background_image.iter().rev() {
-                if let Some(item) = gradient_item(g, rect, tile, radii) {
-                    out.push(item, Extent::of_rect(rect));
-                }
-            }
-        }
-        if has_area {
-            // Inset shadows paint above the background and below the border.
-            push_shadows(&mut out, b, rect, radii, true);
-        }
-        let w = b.style.border_width;
-        let styles = b.style.border_style;
-        let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
-        if has_area
-            && (solid(w.top, styles.top)
-                || solid(w.right, styles.right)
-                || solid(w.bottom, styles.bottom)
-                || solid(w.left, styles.left))
-        {
-            let widths = b.dimensions.border;
-            let colors = b.style.border_color;
-            out.push(
-                if radii.is_zero() {
-                    DisplayItem::Border {
-                        rect,
-                        widths,
-                        colors,
-                        styles,
-                    }
-                } else {
-                    DisplayItem::RoundedBorder {
-                        rect,
-                        widths,
-                        colors,
-                        styles,
-                        radii,
-                    }
-                },
-                Extent::of_rect(rect),
-            );
-        }
-        // The outline paints after everything else of the box (own content and descendants),
-        // outside its overflow clip; it is rectangular whatever `border-radius` says.
-        if has_area && let Some(item) = outline_item(&b.style, rect) {
-            stack.push(Work::Outline(item));
-        }
-        if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-            out.push_clip(overflow_clip_rect(
-                b.dimensions.padding_box(),
-                b.style.overflow_x.clips(),
-                b.style.overflow_y.clips(),
-            ));
-            stack.push(Work::PopClip);
-        }
-        match b.marker.as_ref().filter(|_| visible) {
-            Some(ListMarker::Bullet { shape, rect, color }) => {
-                out.push(
-                    DisplayItem::Bullet {
-                        shape: *shape,
-                        rect: *rect,
-                        color: *color,
-                    },
-                    Extent::of_rect(*rect),
-                );
-            }
-            Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
-            None => {}
-        }
-        // Pushed in reverse: children last, lines first.
-        stack.extend(b.children.iter().rev().map(Work::Box));
-        for line in b.lines.iter().rev() {
-            let mut atomics = line.atomics.iter().rev().peekable();
-            let mut boxes = line.inline_boxes.iter().rev().peekable();
-            for (i, f) in line.fragments.iter().enumerate().rev() {
-                while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
-                    stack.push(Work::Box(&a.layout));
-                }
-                while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
-                    stack.push(Work::InlineBox(b));
-                }
-                stack.push(Work::Text(f));
-            }
-            stack.extend(atomics.map(|a| Work::Box(&a.layout)));
-            stack.extend(boxes.map(Work::InlineBox));
+            Work::PopLayer | Work::PopTransform => out.pop_group(),
+            Work::PopClip => out.pop_clip(),
         }
     }
     loop {
@@ -783,14 +814,105 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     }
 }
 
+/// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
+/// the work that closes the clip and paints the outline after its content.
+fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
+    let rect = b.dimensions.border_box();
+    // `visibility: hidden` skips the box's own items (background, border, outline, marker)
+    // but keeps its layers and clips, so visible descendants still paint inside them.
+    let visible = b.style.visibility == lode_css::Visibility::Visible;
+    let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
+    let radii = if has_area {
+        CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+    } else {
+        CornerRadii::ZERO
+    };
+    if has_area {
+        // Outer shadows paint below the background, the last one first.
+        push_shadows(out, b, rect, radii, false);
+    }
+    if has_area && !b.style.background_color.is_transparent() {
+        let color = b.style.background_color;
+        out.push(
+            if radii.is_zero() {
+                DisplayItem::SolidRect { rect, color }
+            } else {
+                DisplayItem::RoundedRect { rect, color, radii }
+            },
+            Extent::of_rect(rect),
+        );
+    }
+    // Gradient layers paint over the colour, the last layer lowest.
+    if has_area {
+        let tile = b.dimensions.padding_box();
+        for g in b.style.background_image.iter().rev() {
+            if let Some(item) = gradient_item(g, rect, tile, radii) {
+                out.push(item, Extent::of_rect(rect));
+            }
+        }
+    }
+    if has_area {
+        // Inset shadows paint above the background and below the border.
+        push_shadows(out, b, rect, radii, true);
+    }
+    let w = b.style.border_width;
+    let styles = b.style.border_style;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    if has_area
+        && (solid(w.top, styles.top)
+            || solid(w.right, styles.right)
+            || solid(w.bottom, styles.bottom)
+            || solid(w.left, styles.left))
+    {
+        let widths = b.dimensions.border;
+        let colors = b.style.border_color;
+        out.push(
+            if radii.is_zero() {
+                DisplayItem::Border {
+                    rect,
+                    widths,
+                    colors,
+                    styles,
+                }
+            } else {
+                DisplayItem::RoundedBorder {
+                    rect,
+                    widths,
+                    colors,
+                    styles,
+                    radii,
+                }
+            },
+            Extent::of_rect(rect),
+        );
+    }
+    // The outline paints after everything else of the box (own content and descendants),
+    // outside its overflow clip; it is rectangular whatever `border-radius` says.
+    if has_area && let Some(item) = outline_item(&b.style, rect) {
+        stack.push(Work::Outline(item));
+    }
+    if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
+        out.push_clip(overflow_clip_rect(b));
+        stack.push(Work::PopClip);
+    }
+}
+
 /// Half-width of the "unbounded" side of a one-axis overflow clip, in document px: far beyond any
 /// laid-out content, yet small enough to stay exact and finite through f32 and device snapping.
 const UNBOUNDED_CLIP: f32 = 1.0e7;
 
-/// The clip rectangle of a box whose `overflow-x` clips when `clip_x` and `overflow-y` when
-/// `clip_y` (CSS Overflow 3 §3.1): the padding box on a clipping axis, effectively unbounded on
-/// the other. A non-finite padding box stays non-finite, which culls everything as before.
-fn overflow_clip_rect(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {
+/// The overflow clip rectangle of `b` (CSS Overflow 3 §3.1): its padding box on each axis whose
+/// `overflow-x` / `overflow-y` clips, effectively unbounded on the other. A non-finite padding
+/// box stays non-finite, which culls everything as before.
+fn overflow_clip_rect(b: &lode_layout::LayoutBox) -> Rect {
+    overflow_clip_rect_of(
+        b.dimensions.padding_box(),
+        b.style.overflow_x.clips(),
+        b.style.overflow_y.clips(),
+    )
+}
+
+fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {
     let mut r = padding_box;
     if !clip_x {
         r.x = -UNBOUNDED_CLIP;
@@ -801,6 +923,39 @@ fn overflow_clip_rect(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {
         r.height = 2.0 * UNBOUNDED_CLIP;
     }
     r
+}
+
+/// Queues the in-flow content of `b`, in painting order: the list marker, the lines (text,
+/// inline element fragments and atomic inline boxes) then the children. Layered boxes are left
+/// out: the stacking context paints them in z-order.
+fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
+    // Pushed in reverse: children last, lines first.
+    stack.extend(
+        b.children
+            .iter()
+            .rev()
+            .filter(|c| !is_layered(c))
+            .map(Work::Box),
+    );
+    for line in b.lines.iter().rev() {
+        let mut atomics = line.atomics.iter().rev().peekable();
+        let mut boxes = line.inline_boxes.iter().rev().peekable();
+        let flow = |a: &'a lode_layout::AtomicInline| {
+            (!is_layered(&a.layout)).then_some(Work::Box(&a.layout))
+        };
+        for (i, f) in line.fragments.iter().enumerate().rev() {
+            while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
+                stack.extend(flow(a));
+            }
+            while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
+                stack.push(Work::InlineBox(b));
+            }
+            stack.push(Work::Text(f));
+        }
+        stack.extend(atomics.filter_map(flow));
+        stack.extend(boxes.map(Work::InlineBox));
+    }
+    stack.push(Work::Marker(b));
 }
 
 /// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
@@ -3381,8 +3536,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "rect1", "text10", "rect5", "text12", "rect6", "text11", "push", "rect7", "pop",
-                "rect8"
+                "rect1", "text10", "rect5", "text12", "rect6", "text11", "rect8", "push", "rect7",
+                "pop"
             ]
         );
     }
@@ -4310,18 +4465,19 @@ mod tests {
         root.children = vec![group, after];
         let list = build_display_list(&tree(root));
         assert_eq!(list.items.len(), 5, "{:?}", list.items);
-        // Bounds are the union of everything painted inside the group (not the siblings).
+        // The group is a stacking context, painted after the in-flow `after`. Its bounds are the
+        // union of everything painted inside it (not the siblings).
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == GREEN));
         assert_eq!(
-            list.items[0],
+            list.items[1],
             DisplayItem::PushLayer {
                 bounds: rect(10.0, 10.0, 50.0, 45.0),
                 opacity: 0.5
             }
         );
-        assert!(matches!(list.items[1], DisplayItem::SolidRect { color, .. } if color == RED));
-        assert!(matches!(list.items[2], DisplayItem::SolidRect { color, .. } if color == BLUE));
-        assert_eq!(list.items[3], DisplayItem::PopLayer);
-        assert!(matches!(list.items[4], DisplayItem::SolidRect { color, .. } if color == GREEN));
+        assert!(matches!(list.items[2], DisplayItem::SolidRect { color, .. } if color == RED));
+        assert!(matches!(list.items[3], DisplayItem::SolidRect { color, .. } if color == BLUE));
+        assert_eq!(list.items[4], DisplayItem::PopLayer);
     }
 
     #[test]
@@ -6027,6 +6183,9 @@ mod index_tests {
 
 #[cfg(test)]
 mod border_tests;
+
+#[cfg(test)]
+mod stacking_tests;
 
 #[cfg(test)]
 mod shadow_tests;

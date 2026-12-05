@@ -277,3 +277,54 @@ fn many_nested_transforms_do_not_crash() {
     let f = render(&html);
     assert_eq!((f.width, f.height), (200, 200));
 }
+
+#[test]
+fn a_transformed_box_is_the_containing_block_of_absolute_descendants() {
+    // Without the transform the absolute box would sit at the page's top-left (static ancestor).
+    let html = |t: &str| {
+        format!(
+            "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+             #p{{margin:60px 0 0 60px;width:100px;height:100px;{t}}}\
+             #a{{position:absolute;left:10px;top:20px;width:20px;height:20px;background:red}}\
+             </style><div id=p><div id=a></div></div>"
+        )
+    };
+    let f = render(&html("transform:translate(0, 0.0001px)"));
+    // Placed against #p's padding box (60,60): x 70..90, y 80..100.
+    assert_eq!(px(&f, 80, 90), RED);
+    assert_eq!(px(&f, 15, 25), WHITE);
+    // The absolute child moves with its transformed containing block.
+    let f = render(&html("transform:translate(50px, 0)"));
+    assert_eq!(px(&f, 130, 90), RED);
+    assert_eq!(px(&f, 80, 90), WHITE);
+    // No transform: the page is the containing block.
+    let f = render(&html(""));
+    assert_eq!(px(&f, 15, 25), RED);
+    assert_eq!(px(&f, 80, 90), WHITE);
+}
+
+#[test]
+fn a_transformed_box_is_the_containing_block_of_fixed_descendants() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #p{margin:60px 0 0 60px;width:100px;height:100px;transform:scale(1.0001)}\
+         #a{position:fixed;left:10px;top:20px;width:20px;height:20px;background:red}\
+         </style><div id=p><div id=a></div></div>",
+    );
+    assert_eq!(px(&f, 80, 90), RED);
+    assert_eq!(px(&f, 15, 25), WHITE);
+}
+
+#[test]
+fn z_index_children_of_a_transformed_box_stay_inside_it() {
+    // The child with z-index -1 stays above the transformed parent's background (the parent is
+    // a stacking context).
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #p{width:60px;height:60px;background:#0f0;transform:translate(100px, 0)}\
+         #n{position:relative;z-index:-1;width:30px;height:30px;background:blue}\
+         </style><div id=p><div id=n></div></div>",
+    );
+    assert_eq!(px(&f, 110, 10), BLUE);
+    assert_eq!(px(&f, 140, 40), [0, 255, 0, 255]);
+}
