@@ -28,6 +28,9 @@ pub fn target(name: &str) -> Option<FuzzFn> {
 pub fn fuzz_html(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let _ = lode_html::parse_document(&text);
+    // The scripting flag changes how `noscript` is parsed: fuzz that path too.
+    let _ =
+        lode_html::parse_document_with_options(&text, lode_html::ParserOptions { scripting: true });
 }
 
 pub fn fuzz_css(data: &[u8]) {

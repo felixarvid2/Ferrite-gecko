@@ -1,8 +1,9 @@
 # html5lib conformance failures
 
-Snapshot: 1325 passed, 0 failed, 546 skipped (42 of the passes are the hand-written
-`conformance/basic.dat` cases). Skipped = `#script-on`, `#document-fragment`, template/svg/math
-cases (the harness skips any case whose expected tree contains `<template>`, `<svg ` or `<math `).
+Snapshot: 1337 passed, 0 failed, 538 skipped (46 of the passes are the hand-written
+`conformance/basic.dat` cases). Skipped = `#document-fragment` and template/svg/math cases (the
+harness skips any case whose expected tree contains `<template>`, `<svg ` or `<math `). The eight
+`#script-on` cases run with `ParserOptions { scripting: true }`.
 
 There are no failing cases in the current run.
 
@@ -20,5 +21,5 @@ plain-text-unsafe, search-element, webkit01/02, ruby, noscript01, quirks01, tric
 menuitem-element.
 
 Not covered by the run (skipped): `<template>` contents ("in template" mode is not
-implemented: template children are parsed in body mode), foreign content (SVG/MathML),
-fragment parsing and scripting-enabled cases.
+implemented: template children are parsed in body mode), foreign content (SVG/MathML) and
+fragment parsing.

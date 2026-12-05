@@ -463,3 +463,49 @@ x<html lang=en><body class=a>
 |   <body>
 |     class="a"
 |     "x"
+
+#data
+<noscript><b>x</b></noscript>
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x</b>"
+|   <body>
+
+#data
+<p><noscript><b>x</b></noscript>
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <noscript>
+|         "<b>x</b>"
+
+#data
+<noscript><b>x</NOSCRIPT>y
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x"
+|   <body>
+|     "y"
+
+#data
+<noscript><b>x
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x"
+|   <body>
