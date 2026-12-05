@@ -4,7 +4,10 @@
 Standard library only. Every input is optional; missing or broken data is shown as "unknown"
 and never aborts the build.
 
-Usage: build.py [--repo DIR] [--data DIR] [--out DIR]
+Usage: build.py [--repo DIR] [--data DIR] [--out DIR] [--features PATH] [--demo DIR]
+  --features PATH is the feature list (default <repo>/docs/features.toml).
+  --demo DIR holds the demo pages (default <repo>/.github/pages/demo); the CI renders each to
+  <out>/demo/<name>.png before this script runs, and existing files in --out are never deleted.
   --data DIR holds the optional files written by the workflow:
     cargo-test.txt     full output of `cargo test --workspace --no-fail-fast -- --nocapture`
     prs-merged.json    closed PRs (REST list, newest first; unmerged ones are ignored)
@@ -20,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 
 REPO_SLUG = os.environ.get("GITHUB_REPOSITORY", "felixarvid2/Lodestone")
 SECTIONS = ["HTML", "CSS", "Layout", "Paint", "Docs and quality"]
@@ -299,6 +303,74 @@ def parse_runs(data):
     return rows[:10]
 
 
+# ---------------------------------------------------------------- features
+
+FEATURE_STATUSES = ["supported", "partial", "planned", "unsupported"]
+STATUS_LABEL = {"supported": "supported", "partial": "partial", "planned": "planned",
+                "unsupported": "not supported", "unknown": "unknown"}
+
+
+def parse_features(text):
+    """Parse docs/features.toml. Returns None when missing or malformed, else
+    {updated, categories: [{name, features: [{name, status, note, demo}]}], counts, total}."""
+    if text is None:
+        return None
+    try:
+        data = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, ValueError, RecursionError):
+        return None
+    cats = data.get("category")
+    if not isinstance(cats, list):
+        return None
+    counts = {k: 0 for k in FEATURE_STATUSES + ["unknown"]}
+    out = []
+    for c in cats:
+        if not isinstance(c, dict) or not isinstance(c.get("feature"), list):
+            continue
+        feats = []
+        for f in c["feature"]:
+            if not isinstance(f, dict) or not isinstance(f.get("name"), str):
+                continue
+            st = f.get("status")
+            st = st if st in FEATURE_STATUSES else "unknown"
+            counts[st] += 1
+            demo = f.get("demo")
+            feats.append({
+                "name": f["name"], "status": st, "note": s(f.get("note")),
+                "demo": demo if isinstance(demo, str) and re.fullmatch(r"[A-Za-z0-9_-]+", demo)
+                else "",
+            })
+        out.append({"name": s(c.get("name"), "(unnamed)"), "features": feats})
+    if not out:
+        return None
+    return {"updated": s(data.get("updated")), "categories": out, "counts": counts,
+            "total": sum(counts.values())}
+
+
+# ---------------------------------------------------------------- demos
+
+def demo_title(text):
+    m = re.search(r"<title[^>]*>(.*?)</title>", text or "", re.S | re.I)
+    return " ".join(html.unescape(m.group(1)).split()) if m else ""
+
+
+def list_demos(demo_dir, out_dir):
+    """Every *.html in demo_dir (sorted) with its title and whether <out>/demo/<name>.png exists."""
+    demos = []
+    try:
+        names = sorted(n for n in os.listdir(demo_dir) if n.endswith(".html"))
+    except OSError:
+        return demos
+    for n in names:
+        stem = n[:-5]
+        demos.append({
+            "name": stem,
+            "title": demo_title(read_text(os.path.join(demo_dir, n))) or stem,
+            "rendered": os.path.isfile(os.path.join(out_dir, "demo", stem + ".png")),
+        })
+    return demos
+
+
 # ---------------------------------------------------------------- HTML
 
 E = html.escape
@@ -338,6 +410,8 @@ def badge(text, kind="neutral"):
 
 
 STATUS_KIND = {"implemented": "ok", "planned": "plan", "in progress": "warn"}
+FEATURE_KIND = {"supported": "ok", "partial": "warn", "planned": "plan", "unsupported": "bad",
+                "unknown": "neutral"}
 
 
 def run_badge(r):
@@ -399,6 +473,22 @@ padding:.6rem .9rem;margin:.5rem 0;font-weight:600}
 .unknown{color:var(--muted);font-style:italic}
 .note{color:var(--muted);font-size:.92rem}
 details summary{cursor:pointer;font-weight:600;margin:.3rem 0}
+.fsum{margin:.2rem 0 .6rem}
+.stack{display:flex;height:.9rem;border-radius:.45rem;overflow:hidden;background:var(--track);
+margin:.4rem 0 .8rem}
+.stack span{display:block;height:100%}
+.s-ok{background:var(--ok)}.s-warn{background:#d98e04}.s-plan{background:#7c66d9}
+.s-bad{background:var(--bad)}.s-neutral{background:var(--muted)}
+.cat{border-top:1px solid var(--line);padding-top:.2rem}
+.cat summary{font-size:1.02rem}
+.cat .count{font-weight:400;color:var(--muted);font-size:.9rem}
+.cat table{table-layout:fixed}.cat td{overflow-wrap:anywhere}.cat th:nth-child(1){width:36%}.cat th:nth-child(2){width:8.5rem}
+.gallery{display:grid;align-items:start;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr))}
+.gallery figure{margin:0;border:1px solid var(--line);border-radius:8px;padding:.6rem;
+background:var(--bg)}
+.gallery img{display:block;max-width:100%;height:auto;background:#fff;border:1px solid var(--line)}
+.gallery figcaption{margin-top:.4rem;font-size:.92rem}
+.gallery .missing{padding:2rem 1rem;text-align:center;border:1px dashed var(--line)}
 footer{max-width:68rem;margin:0 auto;padding:1rem;color:var(--muted);font-size:.85rem}
 """
 
@@ -426,6 +516,62 @@ def pr_table(prs, time_key, time_label):
             badge("deepseek", "plan") if p["deepseek"] else "",
             E(time_label + fmt_dt(p[time_key]))))
     return table(None, rows)
+
+
+def render_features(f, rendered):
+    h = ['<section id="features"><h2>Browser features</h2>']
+    if f is None:
+        h.append('<p class="unknown">Feature list unavailable.</p></section>')
+        return "".join(h)
+    c = f["counts"]
+    kinds = FEATURE_STATUSES + ["unknown"]
+    parts = ["%d %s" % (c[k], STATUS_LABEL[k]) for k in kinds if c[k] or k != "unknown"]
+    h.append('<p class="fsum"><strong>%s</strong>%s</p>' % (
+        E(" \u00b7 ".join(parts)),
+        (' <span class="note">(updated %s)</span>' % E(f["updated"])) if f["updated"] else ""))
+    h.append('<div class="stack" role="img" aria-label="%s">%s</div>' % (
+        E("Feature status: " + ", ".join(parts), quote=True),
+        "".join('<span class="s-%s" style="width:%.2f%%"></span>' % (
+            FEATURE_KIND[k], 100.0 * c[k] / f["total"]) for k in kinds if c[k] and f["total"])))
+    for cat in f["categories"]:
+        n_ok = sum(x["status"] == "supported" for x in cat["features"])
+        rows = []
+        for x in cat["features"]:
+            note = inline_md(x["note"]) if x["note"] else ""
+            if x["demo"] and x["demo"] in rendered:
+                note += ' <a href="#demo-%s">see render</a>' % E(x["demo"], quote=True)
+            rows.append("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                inline_md(x["name"]), badge(STATUS_LABEL[x["status"]], FEATURE_KIND[x["status"]]),
+                note.strip()))
+        h.append('<details class="cat" open><summary>%s <span class="count">%d of %d supported'
+                 "</span></summary>%s</details>" % (
+                     E(cat["name"]), n_ok, len(cat["features"]),
+                     table(["Feature", "Status", "Notes"], rows)))
+    h.append("</section>")
+    return "".join(h)
+
+
+def render_gallery(demos, sha):
+    h = ['<section id="gallery"><h2>Rendered by Lodestone</h2>']
+    if not demos:
+        h.append('<p class="unknown">No demo pages found.</p></section>')
+        return "".join(h)
+    h.append('<p class="note">Demo pages drawn by Lodestone itself (<code>lode-shell</code>), '
+             "not by another browser. Rendered in CI by lode-shell at commit %s.</p>" % (
+                 "<code>%s</code>" % E(sha[:7]) if sha else "unknown"))
+    h.append('<div class="gallery">')
+    for x in demos:
+        n = E(x["name"], quote=True)
+        if x["rendered"]:
+            body = ('<a href="demo/%s.png"><img src="demo/%s.png" loading="lazy" width="400" '
+                    'alt="%s, rendered by Lodestone"></a>' % (n, n, E(x["title"], quote=True)))
+        else:
+            body = '<div class="missing unknown">render failed</div>'
+        h.append('<figure id="demo-%s">%s<figcaption><strong>%s</strong> &middot; '
+                 '<a href="demo/%s.html">source</a></figcaption></figure>' % (
+                     n, body, E(x["title"]), n))
+    h.append("</div></section>")
+    return "".join(h)
 
 
 def render(d):
@@ -458,6 +604,8 @@ def render(d):
     else:
         h.append(unknown("Backlog"))
     h.append("</section>")
+
+    h.append(render_features(d["features"], {x["name"] for x in d["demos"] if x["rendered"]}))
 
     h.append('<div class="grid"><section><h2>Up next</h2>')
     if b["total"]:
@@ -560,7 +708,9 @@ def render(d):
         h.append(table(["Crate", "Lines of Rust"], rows, num_from=1))
     else:
         h.append(unknown("Code size"))
-    h.append('</section></main><footer>Generated by <code>.github/pages/build.py</code>. '
+    h.append("</section>")
+    h.append(render_gallery(d["demos"], sha))
+    h.append('</main><footer>Generated by <code>.github/pages/build.py</code>. '
              'Raw data: <a href="data.json">data.json</a>.</footer></body></html>\n')
     return "".join(h)
 
@@ -596,7 +746,7 @@ def git_sha(repo):
         return ""
 
 
-def build(repo, data_dir, out_dir, now=None):
+def build(repo, data_dir, out_dir, now=None, features_path=None, demo_dir=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     sections = parse_backlog(read_text(os.path.join(repo, "docs/agent/BACKLOG.md")))
     names = [n for n in SECTIONS if n in sections] + [n for n in sections if n not in SECTIONS]
@@ -621,6 +771,9 @@ def build(repo, data_dir, out_dir, now=None):
         "prs": parse_prs(read_json(os.path.join(data_dir, "prs-merged.json")),
                          read_json(os.path.join(data_dir, "prs-open.json"))),
         "code": rust_lines(repo),
+        "features": parse_features(read_text(
+            features_path or os.path.join(repo, "docs", "features.toml"))),
+        "demos": list_demos(demo_dir or os.path.join(repo, ".github", "pages", "demo"), out_dir),
     }
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
@@ -635,8 +788,10 @@ def main(argv=None):
     ap.add_argument("--repo", default=".")
     ap.add_argument("--data", default="_data")
     ap.add_argument("--out", default="_site")
+    ap.add_argument("--features", default=None)
+    ap.add_argument("--demo", default=None)
     a = ap.parse_args(argv)
-    build(a.repo, a.data, a.out)
+    build(a.repo, a.data, a.out, features_path=a.features, demo_dir=a.demo)
     print("wrote %s" % os.path.join(a.out, "index.html"))
     return 0
 

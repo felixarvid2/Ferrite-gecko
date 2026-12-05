@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Inline-block cards</title>
+<style>
+body{margin:0;padding:24px;background:#f7f4fb;color:#2d2342;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#5b2a86}
+h2{margin:18px 0 6px;font-size:17px;color:#5b2a86}
+.cap{margin:0 0 6px;font-size:13px;color:#7d7090}
+.card{display:inline-block;width:150px;margin:0 8px 8px 0;padding:10px;background:#fff;border:2px solid #b794d9;border-radius:8px}
+.card b{display:block;color:#5b2a86;margin-bottom:4px}
+.tag{display:inline-block;padding:2px 10px;margin:0 4px 4px 0;background:#5b2a86;color:#fff;border-radius:12px;font-size:13px}
+.shrink{display:inline-block;background:#e4d4f4;padding:8px;margin-right:8px}
+</style></head><body>
+<h1>Inline-block cards</h1>
+<p class="cap">Atomic inlines in a wrapping row, with shrink-to-fit widths, aligned on the text baseline.</p>
+<h2>Fixed-width cards wrap onto new lines</h2>
+<div><div class="card"><b>One</b>First card with a little text.</div><div class="card"><b>Two</b>Second card with a bit more text so it grows taller.</div><div class="card"><b>Three</b>Third card.</div><div class="card"><b>Four</b>Wraps to the next row.</div><div class="card"><b>Five</b>Fifth card.</div></div>
+<h2>Shrink-to-fit width</h2>
+<div><span class="shrink">short</span><span class="shrink">a somewhat longer label</span><span class="shrink">the width follows the content</span></div>
+<h2>Tags inside running text</h2>
+<p>Topics: <span class="tag">html</span><span class="tag">css</span><span class="tag">layout</span><span class="tag">paint</span> sit on the text baseline.</p>
+</body></html>

@@ -46,6 +46,21 @@ jobs:
           mkdir -p _data
           set -o pipefail
           cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee _data/cargo-test.txt
+      # Render the demo pages with Lodestone itself. A failure here never blocks deployment:
+      # build.py shows "render failed" for any demo without a PNG. This runs before build.py,
+      # which only reads _site/demo and never deletes files in the output directory.
+      - name: Render the demo pages with lode-shell
+        continue-on-error: true
+        run: |
+          mkdir -p _site/demo
+          cp .github/pages/demo/*.html _site/demo/
+          cargo build --release -p lode-shell
+          for f in .github/pages/demo/*.html; do
+            n=$(basename "$f" .html)
+            target/release/lode-shell --png "_site/demo/$n.png" --width 800 --scale 1 --full-page "$f" \
+              || { echo "::warning::rendering $n failed"; rm -f "_site/demo/$n.png"; }
+          done
+          ls -l _site/demo
       - name: Fetch pull requests and agent runs
         continue-on-error: true
         env:

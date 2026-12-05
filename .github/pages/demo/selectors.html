@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CSS selectors</title>
+<style>
+body{margin:0;padding:24px;background:#f4f7fb;color:#22313f;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 4px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#5c6b7a}
+.row div{display:inline-block;width:56px;height:36px;margin:0 6px 6px 0;background:#cfd8e3;
+ text-align:center;line-height:36px;color:#22313f}
+#nth div:nth-child(odd){background:#a8dadc}
+#nth div:nth-child(3n){background:#e63946;color:#fff}
+#nth div:first-child{border-left:6px solid #1d3557;width:50px}
+#nth div:last-child{border-right:6px solid #1d3557;width:50px}
+#comb .box{background:#e9eef5;padding:8px;margin:0 0 6px;border:1px solid #b8c4d2}
+#comb .box p{margin:2px 0;padding:2px 6px;background:#fff}
+#comb .box > p{border-left:6px solid #2a9d8f}
+#comb .box p + p{background:#ffe8a3}
+#comb .box p ~ em{color:#e63946}
+#logic p{margin:3px 0;padding:4px 8px;background:#fff;border-left:6px solid #cfd8e3}
+#logic p:not(.skip){background:#d8f3dc;border-left-color:#2d6a4f}
+#logic :is(.x,.y){font-weight:bold}
+#attr a{display:inline-block;margin:0 6px 6px 0;padding:6px 10px;background:#cfd8e3;color:#22313f;text-decoration:none}
+#attr a[href]{background:#bde0fe}
+#attr a[rel~=ext]{background:#ffd6a5}
+#attr a[data-k=ok]{border-bottom:5px solid #2d6a4f}
+</style></head><body>
+<h1>CSS selectors</h1>
+<p class="cap">Every colour below comes from a selector, not from inline styles.</p>
+<h2>:nth-child(odd), :nth-child(3n), :first-child, :last-child</h2>
+<div class="row" id="nth"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div><div>7</div><div>8</div><div>9</div></div>
+<h2>Child (&gt;), adjacent (+) and sibling (~) combinators</h2>
+<div id="comb"><div class="box"><p>direct child: green bar</p><p>adjacent to a paragraph: yellow</p><em>a later sibling in red</em></div></div>
+<h2>:not() and :is()</h2>
+<div id="logic"><p>matches :not(.skip), green</p><p class="skip">has class skip, stays grey</p><p class="x">in :is(.x,.y), bold</p><p class="y skip">:is, but also skipped</p></div>
+<h2>Attribute selectors</h2>
+<div id="attr"><a href="#">[href]</a><a>no href</a><a href="#" rel="ext nofollow">[rel~=ext]</a><a href="#" data-k="ok">[data-k=ok]</a></div>
+</body></html>

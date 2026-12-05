@@ -50,6 +50,19 @@ completed tasks with their "Done:" notes, the roadmap phases, test results from 
 `cargo test --workspace` run (totals, per crate, html5lib conformance; failures in red), the last 10
 agent runs, merged and open PRs, and lines of Rust per crate.
 
+Right below the overall progress it shows a "Browser features" table, generated from
+`docs/features.toml` (categories of features, each `supported`, `partial`, `planned` or
+`unsupported`, with a note and an optional `demo` name). **Agents must keep `docs/features.toml`
+up to date**: whoever implements, extends or removes a feature updates its entry in the same
+change, in step with `docs/ENGINE_ROADMAP.md`. A malformed file shows "Feature list unavailable"
+instead of breaking the build.
+
+At the bottom, "Rendered by Lodestone" is a gallery of the pages in `.github/pages/demo/`
+(self-contained HTML, no scripts or images, using only implemented features). The workflow renders
+each one with `lode-shell --png` into `_site/demo/<name>.png` before `build.py` runs (a failed
+render shows "render failed" and does not block deployment). When you add a feature, consider
+adding or extending a demo and pointing the feature's `demo` key at it.
+
 `.github/workflows/pages.yml` rebuilds it on every push to `main`, after every DeepSeek agent run
 (`workflow_run`, because the agent's merges use `GITHUB_TOKEN` and do not trigger `push`
 workflows), hourly, and by hand. `.github/pages/build.py` builds it; test it with

@@ -151,5 +151,128 @@ class Rendering(unittest.TestCase):
                          ["merged"][0]["title"], "(no title)")
 
 
+FEATURES = os.path.join(FIXTURES, "features.toml")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class Features(unittest.TestCase):
+    def test_fixture_parses_with_counts(self):
+        f = build.parse_features(read(FEATURES))
+        self.assertEqual([c["name"] for c in f["categories"]], ["HTML parsing", "CSS", "Layout"])
+        self.assertEqual(f["counts"], {"supported": 2, "partial": 1, "planned": 2,
+                                       "unsupported": 2, "unknown": 0})
+        self.assertEqual(f["total"], 7)
+        self.assertEqual(f["updated"], "2026-12-05")
+
+    def test_missing_and_bad_toml(self):
+        self.assertIsNone(build.parse_features(None))
+        self.assertIsNone(build.parse_features("[[category"))
+        self.assertIsNone(build.parse_features(""))
+
+    def test_wrong_shapes(self):
+        self.assertIsNone(build.parse_features('category = "x"'))
+        self.assertIsNone(build.parse_features('[[category]]\nname = "A"'))
+        f = build.parse_features(
+            '[[category]]\nname = "A"\n'
+            'feature = [1, {status = "supported"}, {name = "ok", demo = "../x"}]')
+        self.assertEqual(len(f["categories"][0]["features"]), 1)
+        self.assertEqual(f["categories"][0]["features"][0]["demo"], "")
+        self.assertEqual(f["counts"]["unknown"], 1)
+
+    def test_unknown_status_escaped(self):
+        toml = ('[[category]]\nname = "A"\n[[category.feature]]\nname = "F"\n'
+                'status = "\\"><script>x</script>"\n')
+        f = build.parse_features(toml)
+        self.assertEqual(f["categories"][0]["features"][0]["status"], "unknown")
+        page = build.render_features(f, set())
+        self.assertIn("1 unknown", page)
+        self.assertNotIn("<script", page)
+        self.assertIn('class="badge neutral">unknown<', page)
+
+    def test_render_summary_and_escaping(self):
+        page = build.render_features(build.parse_features(read(FEATURES)), {"selectors"})
+        self.assertIn("2 supported \u00b7 1 partial \u00b7 2 planned \u00b7 2 not supported", page)
+        self.assertIn("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;", page)
+        self.assertNotIn("<script", page)
+        self.assertIn("<code>:nth-child()</code>", page)
+        self.assertIn('<details class="cat" open>', page)
+        self.assertIn('href="#demo-selectors">see render', page)
+        self.assertNotIn('href="#demo-variables"', page)  # no image rendered for that one
+
+    def test_unavailable(self):
+        self.assertIn("Feature list unavailable", build.render_features(None, set()))
+
+    def test_real_features_file(self):
+        f = build.parse_features(read(os.path.join(REPO, "docs", "features.toml")))
+        self.assertIsNotNone(f)
+        self.assertEqual(f["counts"]["unknown"], 0)
+
+
+class Gallery(unittest.TestCase):
+    def make_demo(self, tmp):
+        demo = os.path.join(tmp, "demo-src")
+        os.makedirs(demo)
+        for name, title in (("b", "Second <b>"), ("a", "First")):
+            with open(os.path.join(demo, name + ".html"), "w") as f:
+                f.write("<html><head><title>%s</title></head><body><h1>x</h1></body></html>" % title)
+        with open(os.path.join(demo, "notes.txt"), "w") as f:
+            f.write("ignored")
+        return demo
+
+    def test_present_and_missing_pngs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            demo = self.make_demo(tmp)
+            out = os.path.join(tmp, "site")
+            os.makedirs(os.path.join(out, "demo"))
+            with open(os.path.join(out, "demo", "a.png"), "wb") as f:
+                f.write(b"png")
+            d = build.build(REPO, FIXTURES, out, features_path=FEATURES, demo_dir=demo)
+            self.assertEqual([x["name"] for x in d["demos"]], ["a", "b"])
+            self.assertEqual([x["rendered"] for x in d["demos"]], [True, False])
+            page = read(os.path.join(out, "index.html"))
+            self.assertIn('src="demo/a.png" loading="lazy" width="400"', page)
+            self.assertNotIn("demo/b.png", page)
+            self.assertIn("render failed", page)
+            self.assertIn('<a href="demo/a.html">source</a>', page)
+            self.assertIn("Rendered in CI by lode-shell at commit", page)
+            # build never deletes files already in the output directory
+            self.assertTrue(os.path.exists(os.path.join(out, "demo", "a.png")))
+            self.assertIn("Second &lt;b&gt;", page)
+            self.assertNotIn("Second <b>", page)
+            with open(os.path.join(out, "data.json"), encoding="utf-8") as f:
+                self.assertIn("features", json.load(f))
+
+    def test_no_demo_dir_and_missing_features(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = build.build(REPO, FIXTURES, tmp, features_path=os.path.join(tmp, "nope.toml"),
+                            demo_dir=os.path.join(tmp, "nodemo"))
+            self.assertEqual(d["demos"], [])
+            self.assertIsNone(d["features"])
+            page = read(os.path.join(tmp, "index.html"))
+            self.assertIn("Feature list unavailable", page)
+            self.assertIn("No demo pages found", page)
+
+    def test_real_demos_have_title_and_h1(self):
+        demo = os.path.join(HERE, "demo")
+        names = [n for n in os.listdir(demo) if n.endswith(".html")]
+        self.assertGreaterEqual(len(names), 6)
+        for n in names:
+            text = read(os.path.join(demo, n))
+            self.assertTrue(build.demo_title(text), n)
+            self.assertIn("<h1>", text, n)
+            self.assertNotIn("<script", text.lower(), n)
+            self.assertNotIn("http", text.lower(), n)
+
+    def test_demo_names_used_by_features_exist(self):
+        f = build.parse_features(read(os.path.join(REPO, "docs", "features.toml")))
+        used = {x["demo"] for c in f["categories"] for x in c["features"] if x["demo"]}
+        have = {n[:-5] for n in os.listdir(os.path.join(HERE, "demo")) if n.endswith(".html")}
+        self.assertEqual(used - have, set())
+
+
 if __name__ == "__main__":
     unittest.main()
