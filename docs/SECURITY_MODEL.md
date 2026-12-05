@@ -149,6 +149,14 @@ In place or being built:
   Recursion depth is bounded by the box tree depth (`MAX_DEPTH`). Non-finite offsets are `auto`
   and results are clamped finite.
 
+- Layout stack use: block layout recurses once per nesting level, so the frames of the recursive
+  path (`layout_block`, `flow_content`, `layout_inline`, `layout_atomic`, `layout_flex`) are kept
+  small by moving the large parts into `#[inline(never)]` helpers and plain loops. Measured in a
+  debug build at `MAX_DEPTH` nesting (minimum thread stack): nested inline-blocks about 1.0 MiB
+  (was 1.9), nested flex containers about 1.1 MiB (was 1.8), nested blocks about 0.7 MiB (was
+  1.2). `maximum_nesting_fits_in_a_two_mib_stack` and the other deep-nesting tests lay out on a
+  2 MiB thread; do not grow these frames without re-measuring.
+
 Known limits of these controls:
 
 - The display-list spatial index (`lode_paint::DisplayIndex`) takes O(items) memory: four 4-byte
