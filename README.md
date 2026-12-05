@@ -16,15 +16,15 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 223 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 226 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (6 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (41 tests: 23 unit, 17 robustness, 1 html5lib conformance harness) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (7 unit tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (43 tests: 24 unit, 18 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 54 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 8 tests) |
 | `lode-layout` | Box generation and CSS 2.1 block and inline layout | **Implemented** (minimal scope; 50 tests) |
@@ -95,9 +95,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   discovery, no italics, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. Borders are solid only; no rounded
   corners, gradients, images, opacity or clipping.
-- No standards compliance is claimed. Parser behaviour is checked against a small hand-written
-  html5lib tree-construction tests (vendored from web-platform-tests: 1319 passed, 4 failed,
-  546 skipped) and 40 hand-written cases (see the testing document). No other WPT tests are run yet.
+- No standards compliance is claimed. Parser behaviour is checked against a small set of
+  html5lib tree-construction tests (vendored from web-platform-tests, plus 42 hand-written cases
+  in the same format: 1325 passed, 0 failed, 546 skipped; see the testing document). No other
+  WPT tests are run yet.
 
 ## Security
 

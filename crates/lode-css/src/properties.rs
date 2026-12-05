@@ -4,14 +4,15 @@
 use std::sync::Arc;
 
 use crate::calc::SCalc;
+use crate::custom::{CustomValue, PendingValue};
 use crate::tokenizer::Token;
 use crate::values::{
     ColorValue, Length, Lp, Lpa, components, parse_calc_lp, parse_calc_number, parse_color,
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, Overflow, Position, TextAlign,
-    TextDecorationLine, WhiteSpace,
+    BorderStyle, BoxSizing, Display, FontStyle, GenericFamily, ListStylePosition, ListStyleType,
+    Overflow, Position, TextAlign, TextDecorationLine, WhiteSpace,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -64,9 +65,15 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     WhiteSpace,
+    ListStyleType,
+    ListStylePosition,
     TextDecorationLine,
     TextDecorationColor,
     Opacity,
+    BorderTopLeftRadius,
+    BorderTopRightRadius,
+    BorderBottomRightRadius,
+    BorderBottomLeftRadius,
     Position,
     Top,
     Right,
@@ -76,6 +83,14 @@ pub(crate) enum Prop {
 }
 
 pub(crate) const PROP_COUNT: usize = Prop::Overflow as usize + 1;
+
+/// Corners in `border-radius` shorthand order.
+pub(crate) const CORNER_PROPS: [Prop; 4] = [
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+];
 
 impl Prop {
     pub(crate) fn margin(s: Side) -> Prop {
@@ -130,6 +145,8 @@ impl Prop {
                 | Prop::LineHeight
                 | Prop::TextAlign
                 | Prop::WhiteSpace
+                | Prop::ListStyleType
+                | Prop::ListStylePosition
         )
     }
 }
@@ -168,6 +185,8 @@ pub(crate) enum Value {
     Color(ColorValue),
     Lpa(Lpa),
     Lp(Lp),
+    /// Horizontal and vertical radius of one corner.
+    Radius(Lp, Lp),
     /// A length; percentages are not allowed.
     BorderWidth(Lp),
     BorderStyle(BorderStyle),
@@ -178,6 +197,8 @@ pub(crate) enum Value {
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     WhiteSpace(WhiteSpace),
+    ListStyleType(ListStyleType),
+    ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
     TextDecorationLine(TextDecorationLine),
     /// Already clamped to `0..=1`.
@@ -194,12 +215,23 @@ pub(crate) enum DeclValue {
     Specified(Value),
 }
 
-/// One longhand declaration (shorthands are expanded at parse time).
+/// One declaration: a longhand (shorthands are expanded at parse time), a longhand whose
+/// value contains `var()`, or a custom property.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declaration {
-    pub(crate) prop: Prop,
-    pub(crate) value: DeclValue,
+    pub(crate) kind: DeclKind,
     pub(crate) important: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DeclKind {
+    /// A longhand with a value parsed at parse time.
+    Longhand(Prop, DeclValue),
+    /// A longhand set by a declaration containing `var()`, parsed at computed-value time.
+    /// All longhands of one shorthand share the same pending value.
+    Pending(Prop, Arc<PendingValue>),
+    /// A custom property (`--name`, case-sensitive).
+    Custom(Arc<str>, CustomValue),
 }
 
 type Out = Vec<(Prop, DeclValue)>;
@@ -220,7 +252,7 @@ fn kw(tok: &Token) -> Option<String> {
 }
 
 /// All longhands a property name (longhand or shorthand) sets, for CSS-wide keywords.
-fn longhands_of(name: &str) -> Option<Vec<Prop>> {
+pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
     let all = |f: fn(Side) -> Prop| SIDES.iter().map(|&s| f(s)).collect::<Vec<_>>();
     let border_all = || {
         let mut v = all(Prop::border_width);
@@ -271,6 +303,13 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-left" => one_side(Side::Left),
         "width" => vec![Prop::Width],
         "height" => vec![Prop::Height],
+        "font" => vec![
+            Prop::FontStyle,
+            Prop::FontWeight,
+            Prop::FontSize,
+            Prop::LineHeight,
+            Prop::FontFamily,
+        ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
         "min-height" => vec![Prop::MinHeight],
@@ -283,6 +322,9 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
+        "list-style-type" => vec![Prop::ListStyleType],
+        "list-style-position" => vec![Prop::ListStylePosition],
+        "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
         "text-decoration" => vec![Prop::TextDecorationLine, Prop::TextDecorationColor],
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
@@ -293,17 +335,54 @@ fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
         "overflow" => vec![Prop::Overflow],
+        "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
+        "border-top-right-radius" => vec![Prop::BorderTopRightRadius],
+        "border-bottom-right-radius" => vec![Prop::BorderBottomRightRadius],
+        "border-bottom-left-radius" => vec![Prop::BorderBottomLeftRadius],
+        "border-radius" => CORNER_PROPS.to_vec(),
         _ => return None,
     })
 }
 
 /// Expands a 1..=4 value box shorthand (`margin`, `padding`, `border-width`, ...).
+/// `border-radius` shorthand: 1..=4 horizontal radii, optionally `/` and 1..=4 vertical radii.
+/// Returns the corners in top-left, top-right, bottom-right, bottom-left order.
+fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
+    let parts = components(toks)?;
+    let slash = parts.iter().position(|p| matches!(p, [Token::Delim('/')]));
+    let radii = |ps: &[&[Token]]| -> Option<[Lp; 4]> {
+        if ps.is_empty() || ps.len() > 4 {
+            return None;
+        }
+        expand_box(
+            ps.iter()
+                .map(|p| parse_lp(p, false))
+                .collect::<Option<Vec<_>>>()?,
+        )
+    };
+    let (h, v) = match slash {
+        Some(i) => (radii(&parts[..i])?, radii(&parts[i + 1..])?),
+        None => {
+            let h = radii(&parts)?;
+            (h.clone(), h)
+        }
+    };
+    let [h0, h1, h2, h3] = h;
+    let [v0, v1, v2, v3] = v;
+    Some([(h0, v0), (h1, v1), (h2, v2), (h3, v3)])
+}
+
 fn box_values<T: Clone>(toks: &[Token], one: impl Fn(&[Token]) -> Option<T>) -> Option<[T; 4]> {
     let parts = components(toks)?;
     if parts.is_empty() || parts.len() > 4 {
         return None;
     }
     let v: Vec<T> = parts.into_iter().map(one).collect::<Option<_>>()?;
+    expand_box(v)
+}
+
+/// Expands 1..=4 values to the four sides (top, right, bottom, left) by the CSS rules.
+fn expand_box<T: Clone>(v: Vec<T>) -> Option<[T; 4]> {
     Some(match v.as_slice() {
         [a] => [a.clone(), a.clone(), a.clone(), a.clone()],
         [a, b] => [a.clone(), b.clone(), a.clone(), b.clone()],
@@ -466,6 +545,62 @@ fn parse_background(toks: &[Token]) -> Option<ColorValue> {
     }
 }
 
+fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
+    Some(match k {
+        "none" => ListStyleType::None,
+        "disc" => ListStyleType::Disc,
+        "circle" => ListStyleType::Circle,
+        "square" => ListStyleType::Square,
+        "decimal" => ListStyleType::Decimal,
+        "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
+        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
+        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
+        "lower-roman" => ListStyleType::LowerRoman,
+        "upper-roman" => ListStyleType::UpperRoman,
+        _ => return None,
+    })
+}
+
+fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
+    match k {
+        "outside" => Some(ListStylePosition::Outside),
+        "inside" => Some(ListStylePosition::Inside),
+        _ => None,
+    }
+}
+
+/// `list-style: [type] [position] [image]` in any order. There is no image
+/// support, so a `none` that is not needed for the type only stands for
+/// `list-style-image: none`; `url()` and the like are invalid.
+fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)> {
+    let mut ty = None;
+    let mut pos = None;
+    let mut nones = 0u8;
+    for t in toks {
+        let k = kw(t)?;
+        if k == "none" {
+            nones += 1;
+        } else if let Some(p) = list_style_position_kw(&k) {
+            if pos.replace(p).is_some() {
+                return None;
+            }
+        } else if ty.replace(list_style_type_kw(&k)?).is_some() {
+            return None;
+        }
+    }
+    // `none` is the type and/or the image; with an explicit type it is the image.
+    let max_nones = if ty.is_some() { 1 } else { 2 };
+    if nones > max_nones {
+        return None;
+    }
+    let ty = ty.unwrap_or(if nones > 0 {
+        ListStyleType::None
+    } else {
+        ListStyleType::Disc
+    });
+    Some((ty, pos.unwrap_or(ListStylePosition::Outside)))
+}
+
 fn parse_font_size(toks: &[Token]) -> Option<FontSizeValue> {
     if let [tok] = toks
         && let Some(k) = kw(tok)
@@ -508,6 +643,90 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
         ),
         _ => None,
     }
+}
+
+/// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
+/// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
+/// most once; `normal` stands for any of them. `font-variant` (`small-caps`) and
+/// `font-stretch` are parsed and ignored. System font keywords (`caption`, `menu`, ...) are
+/// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
+/// to their initial values.
+fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
+    let mut style = None;
+    let mut weight = None;
+    let (mut variant, mut stretch) = (false, false);
+    let mut normals = 0;
+    let mut i = 0;
+    while let Some(t) = toks.get(i) {
+        if i == 4 {
+            break;
+        }
+        if let Some(k) = kw(t) {
+            match k.as_str() {
+                "normal" => normals += 1,
+                "italic" | "oblique" if style.is_none() => {
+                    style = Some(FontStyle::Italic);
+                }
+                "small-caps" if !variant => variant = true,
+                "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
+                | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded"
+                    if !stretch =>
+                {
+                    stretch = true;
+                }
+                "bold" | "bolder" | "lighter" if weight.is_none() => {
+                    weight = parse_font_weight(t);
+                }
+                _ => break,
+            }
+        } else if weight.is_none()
+            && let Token::Number { .. } = t
+            && let Some(w) = parse_font_weight(t)
+        {
+            weight = Some(w);
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    // `normal` fills any of the four optional slots, but only as many as are left.
+    let set = usize::from(style.is_some()) + usize::from(weight.is_some());
+    if normals + set + usize::from(variant) + usize::from(stretch) > 4 {
+        return None;
+    }
+    // Size and line-height are one component each; a `calc()` spans several tokens.
+    let component_end = |at: usize| match toks.get(at) {
+        Some(Token::Function(_) | Token::LParen) => Some(crate::parser::skip_block(toks, at).0),
+        Some(_) => Some(at + 1),
+        None => None,
+    };
+    let size_end = component_end(i)?;
+    let size = parse_font_size(&toks[i..size_end])?;
+    i = size_end;
+    let mut line_height = LineHeightValue::Normal;
+    if matches!(toks.get(i), Some(Token::Delim('/'))) {
+        let lh_end = component_end(i + 1)?;
+        line_height = parse_line_height(&toks[i + 1..lh_end])?;
+        i = lh_end;
+    }
+    let family = parse_font_family(&toks[i..])?;
+    if toks[i..].is_empty() {
+        return None;
+    }
+    spec(
+        out,
+        Prop::FontStyle,
+        Value::FontStyle(style.unwrap_or(FontStyle::Normal)),
+    );
+    spec(
+        out,
+        Prop::FontWeight,
+        Value::FontWeight(weight.unwrap_or(FontWeightValue::Absolute(400))),
+    );
+    spec(out, Prop::FontSize, Value::FontSize(size));
+    spec(out, Prop::LineHeight, Value::LineHeight(line_height));
+    spec(out, Prop::FontFamily, Value::FontFamily(family));
+    Some(())
 }
 
 const MONO_FAMILIES: &[&str] = &[
@@ -771,9 +990,8 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 | "table-column" | "table-column-group" | "table-caption" | "flow-root" => {
                     Display::Block
                 }
-                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
-                    Display::Inline
-                }
+                "inline" | "inline-flex" | "inline-grid" | "inline-table" => Display::Inline,
+                "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
                 _ => return None,
@@ -800,6 +1018,25 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
+        }
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => {
+            let p = longhands_of(name)?[0];
+            let parts = components(toks)?;
+            let (h, v) = match parts.as_slice() {
+                [a] => (parse_lp(a, false)?, parse_lp(a, false)?),
+                [a, b] => (parse_lp(a, false)?, parse_lp(b, false)?),
+                _ => return None,
+            };
+            spec(out, p, Value::Radius(h, v));
+        }
+        "border-radius" => {
+            let v = border_radius_values(toks)?;
+            for (p, (h, v)) in CORNER_PROPS.into_iter().zip(v) {
+                spec(out, p, Value::Radius(h, v));
+            }
         }
         "padding" => {
             let v = box_values(toks, |t| parse_lp(t, false))?;
@@ -878,6 +1115,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
         }
+        "font" => parse_font_shorthand(toks, out)?,
         "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
         "font-weight" => spec(
             out,
@@ -919,6 +1157,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+        }
+        "list-style-type" => {
+            let t = list_style_type_kw(&kw(one()?)?)?;
+            spec(out, Prop::ListStyleType, Value::ListStyleType(t));
+        }
+        "list-style-position" => {
+            let p = list_style_position_kw(&kw(one()?)?)?;
+            spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
+        }
+        "list-style" => {
+            let (t, p) = parse_list_style(toks)?;
+            spec(out, Prop::ListStyleType, Value::ListStyleType(t));
+            spec(out, Prop::ListStylePosition, Value::ListStylePosition(p));
         }
         "text-decoration-line" => spec(
             out,

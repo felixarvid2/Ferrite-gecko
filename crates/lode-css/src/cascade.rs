@@ -1,20 +1,27 @@
 //! Selector matching, the cascade and computed-value resolution.
+//!
+//! Custom properties are computed per element before the other properties (they feed
+//! `var()`); see `custom.rs` for their model and caps.
 
 use std::collections::HashMap;
+use std::hash::RandomState;
+use std::sync::Arc;
 
 use crate::calc::{Lin, SCalc};
+use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
 use crate::parser::parse_declarations;
 use crate::properties::{
-    DeclValue, FontSizeValue, FontWeightValue, LineHeightValue, PROP_COUNT, Prop, SIDES, Side,
-    Value,
+    CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
 };
 use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
+use crate::varmap::VarMap;
 use crate::{
-    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, Display, Edges, FontStyle,
+    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
     StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, Viewport,
     accumulate_decorations,
@@ -86,7 +93,8 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn build(sheets: &'a [&'a Stylesheet]) -> Self {
+    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             by_id: HashMap::new(),
@@ -96,7 +104,14 @@ impl<'a> RuleIndex<'a> {
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
+            let active = sheet.active_media(viewport);
             for (ri, rule) in sheet.rules.iter().enumerate() {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
@@ -308,6 +323,16 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
     }
 }
 
+/// A corner radius: a computed length-percentage that is never negative. A `calc()` that
+/// mixes px and percentages stays a `Calc`; the paint stage floors it at 0 against the box.
+fn resolve_radius(v: &Lp, ctx: &Ctx) -> LengthPercentage {
+    match resolve_lp(v, ctx) {
+        LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+        LengthPercentage::Percent(p) => LengthPercentage::Percent(clamp_non_negative(p)),
+        c @ LengthPercentage::Calc(_) => c,
+    }
+}
+
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     match v {
         Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
@@ -424,6 +449,18 @@ fn compute_element(
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+    s.list_style_type = match act(cascaded, Prop::ListStyleType) {
+        Act::Inherit => parent.list_style_type,
+        Act::Initial => ComputedStyle::default().list_style_type,
+        Act::Value(Value::ListStyleType(v)) => *v,
+        Act::Value(_) => parent.list_style_type,
+    };
+    s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
+        Act::Inherit => parent.list_style_position,
+        Act::Initial => ComputedStyle::default().list_style_position,
+        Act::Value(Value::ListStylePosition(v)) => *v,
+        Act::Value(_) => parent.list_style_position,
     };
 
     s.text_decoration_line = match act(cascaded, Prop::TextDecorationLine) {
@@ -614,6 +651,28 @@ fn compute_element(
             Act::Value(_) => s.color,
         };
     }
+    let corners = [
+        &mut s.border_radius.top_left,
+        &mut s.border_radius.top_right,
+        &mut s.border_radius.bottom_right,
+        &mut s.border_radius.bottom_left,
+    ];
+    for (corner, p) in corners.into_iter().zip(CORNER_PROPS) {
+        *corner = match act(cascaded, p) {
+            Act::Value(Value::Radius(h, v)) => CornerRadius {
+                horizontal: resolve_radius(h, &ctx),
+                vertical: resolve_radius(v, &ctx),
+            },
+            // Not inherited: `inherit` takes the parent's, everything else the initial value.
+            Act::Inherit => match p {
+                Prop::BorderTopLeftRadius => parent.border_radius.top_left,
+                Prop::BorderTopRightRadius => parent.border_radius.top_right,
+                Prop::BorderBottomRightRadius => parent.border_radius.bottom_right,
+                _ => parent.border_radius.bottom_left,
+            },
+            _ => CornerRadius::ZERO,
+        };
+    }
     (s, x)
 }
 
@@ -630,13 +689,32 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
 }
 
 pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> StyledDocument {
+    run_with_budget(doc, sheets, vp).0
+}
+
+/// [`run`], also returning the custom property substitution counters (time and memory
+/// proxies for tests).
+#[cfg(test)]
+pub(crate) fn run_with_stats(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+) -> (StyledDocument, Budget) {
+    run_with_budget(doc, sheets, vp)
+}
+
+fn run_with_budget(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+) -> (StyledDocument, Budget) {
     let vp = Viewport {
         width: sane_extent(vp.width),
         height: sane_extent(vp.height),
     };
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets);
+    let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();
@@ -646,9 +724,16 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> Style
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
     );
+    // Custom properties: one random hash key per computation (see `varmap.rs`), and the
+    // substitution budgets (see `custom.rs`).
+    let hasher = RandomState::new();
+    let mut var_budget = Budget::for_document(doc.len());
+    let no_vars = VarMap::default();
     // The element ancestors of the current element (root first), then the element itself.
-    // Between iterations `filter` holds the features of every entry of `path`.
+    // Between iterations `filter` holds the features of every entry of `path`, and
+    // `var_path[i]` holds the computed custom properties of `path[i]`.
     let mut path: Vec<ElementInfo<'_>> = Vec::new();
+    let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
 
     // Iterative pre-order walk: parents are always computed before their children, and
@@ -664,36 +749,68 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> Style
             if let Some(done) = path.pop() {
                 filter.remove_all(&done.hashes);
             }
+            var_path.pop();
         }
+        let parent_vars = var_path.last().unwrap_or(&no_vars);
         path.push(ElementInfo::new(doc, el, data, &sibling_index));
+        let attr_decls = match data.attr("style") {
+            Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
+            None => Vec::new(),
+        };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut applicable: Vec<(CascadeKey, DeclValue, Prop)> = Vec::new();
+        let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
         for (si, ri, spec) in index.matching_rules(&path, &filter, &mut budget) {
             let sheet = sheets[si];
             for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
                 let level = importance_level(sheet.origin, d.important);
-                applicable.push(((level, spec, si, ri, di), d.value.clone(), d.prop));
+                applicable.push(((level, spec, si, ri, di), d));
             }
         }
-        if let Some(attr) = data.attr("style") {
-            let mut sink = Vec::new();
-            for (di, d) in parse_declarations(&tokenize(attr), &mut sink)
-                .iter()
-                .enumerate()
-            {
-                let level = importance_level(Origin::Author, d.important);
-                let max = (u32::MAX, u32::MAX, u32::MAX);
-                applicable.push((
-                    (level, max, usize::MAX, usize::MAX, di),
-                    d.value.clone(),
-                    d.prop,
-                ));
-            }
+        for (di, d) in attr_decls.iter().enumerate() {
+            let level = importance_level(Origin::Author, d.important);
+            let max = (u32::MAX, u32::MAX, u32::MAX);
+            applicable.push(((level, max, usize::MAX, usize::MAX, di), d));
         }
         applicable.sort_by_key(|a| a.0);
+        let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
+        let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+        for (_, d) in &applicable {
+            match &d.kind {
+                DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
+                    winners[*p as usize] = Some(&d.kind);
+                }
+                DeclKind::Custom(name, v) => custom.push((name, v)),
+            }
+        }
+        let vars = if custom.is_empty() {
+            parent_vars.clone()
+        } else {
+            compute_element_vars(parent_vars, &custom, &hasher, &mut var_budget)
+        };
         let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
-        for (_, v, p) in applicable {
-            cascaded[p as usize] = Some(v);
+        let mut pending_cache: PendingCache = Vec::new();
+        let mut budget_started = !custom.is_empty();
+        // Only slots with a winning declaration are written (most elements set few).
+        for (slot, winner) in cascaded.iter_mut().zip(winners) {
+            let Some(winner) = winner else { continue };
+            *slot = match winner {
+                DeclKind::Custom(..) => continue,
+                DeclKind::Longhand(_, v) => Some(v.clone()),
+                DeclKind::Pending(p, pending) => {
+                    if !budget_started {
+                        var_budget.start_element();
+                        budget_started = true;
+                    }
+                    Some(resolve_pending(
+                        *p,
+                        pending,
+                        &vars,
+                        &hasher,
+                        &mut var_budget,
+                        &mut pending_cache,
+                    ))
+                }
+            };
         }
 
         let (parent, pextra) = match parent_id {
@@ -705,16 +822,17 @@ pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> Style
         };
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
-            if style.display == Display::Inline {
+            if matches!(style.display, Display::Inline | Display::InlineBlock) {
                 style.display = Display::Block;
             }
             rem = style.font_size;
         }
         extras[el.index()] = extra;
         out.set(el, style);
+        var_path.push(vars);
         if let Some(me) = path.last() {
             filter.insert_all(&me.hashes);
         }
     }
-    out
+    (out, var_budget)
 }

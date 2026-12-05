@@ -13,14 +13,20 @@
 //! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
 //! margin inside the box.
+//!
+//! Boxes that establish a block formatting context (the root and
+//! `inline-block` boxes, see [`Flow`]) never collapse margins with their
+//! children. An `inline-block` gets its used width from the inline layout
+//! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
 
 use lode_css::{BoxSizing, ComputedStyle, LengthPercentage, LengthPercentageAuto, Position};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxNode};
-use crate::inline::layout_inline;
-use crate::text_system::{TextSystem, finite, non_negative};
-use crate::{Dimensions, EdgeSizes, LayoutBox, Rect};
+use crate::inline::{layout_inline, vertical_metrics};
+use crate::list::place_marker;
+use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
+use crate::{Dimensions, EdgeSizes, LayoutBox, ListMarker, Rect, translate};
 
 /// A set of adjoining margins being collapsed: the largest positive and the
 /// most negative margin seen so far.
@@ -63,14 +69,31 @@ pub(crate) struct ContainingBlock {
     pub height: Option<f32>,
 }
 
+/// How a box takes part in layout.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Flow {
+    /// A block-level box in normal flow.
+    Normal,
+    /// The root box; it establishes a block formatting context.
+    Root,
+    /// An `inline-block` box with its used content width already decided; it
+    /// establishes a block formatting context and its auto margins are 0.
+    Atomic { width: f32 },
+}
+
 pub(crate) struct BlockResult {
     pub layout: LayoutBox,
+    /// Absolute y of the baseline of the last line box in this box's normal
+    /// flow, if it has any (the baseline of an `inline-block`).
+    pub baseline: Option<f32>,
     /// Margins that adjoin whatever follows this box (its bottom margin, possibly
     /// collapsed with its last child's and with margins collapsed through it).
     pub margin_out: CollapsedMargin,
     /// The box collapsed through: the incoming margins were not resolved and
     /// are part of `margin_out`.
     pub collapsed_through: bool,
+    /// Baseline of the first line box in this box or its in-flow descendants.
+    pub first_baseline: Option<f32>,
 }
 
 pub(crate) struct BlockLayout<'a, T> {
@@ -78,7 +101,7 @@ pub(crate) struct BlockLayout<'a, T> {
     pub text: &'a T,
 }
 
-fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
+pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
     match v {
         LengthPercentage::Px(px) => non_negative(px),
         LengthPercentage::Percent(p) => non_negative(p / 100.0 * base),
@@ -88,7 +111,7 @@ fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
 
 /// Margins: auto resolves to `None` (decided by the caller), percentages
 /// against the containing block width; negative values are allowed.
-fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
+pub(crate) fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => Some(finite(p / 100.0 * base)),
@@ -97,7 +120,7 @@ fn resolve_margin(v: LengthPercentageAuto, base: f32) -> Option<f32> {
     }
 }
 
-fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+pub(crate) fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(non_negative(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| non_negative(p / 100.0 * b)),
@@ -120,7 +143,7 @@ struct Horizontal {
 /// A `width`/`height`-like value as a content-box size: `border-box` sizes lose the
 /// padding and border (floored at 0). `None` for `auto`/`none` and for percentages of
 /// an indefinite base.
-fn content_size(
+pub(crate) fn content_size(
     v: LengthPercentageAuto,
     base: Option<f32>,
     edges: f32,
@@ -131,6 +154,35 @@ fn content_size(
         BoxSizing::ContentBox => s,
         BoxSizing::BorderBox => non_negative(s - edges),
     })
+}
+
+/// Content-box (minimum, maximum) from a `min-*` / `max-*` pair: `auto`
+/// minimums are 0, `none` maximums unlimited, and percentages (or `calc()`
+/// with one) of an unknown `base` are ignored.
+pub(crate) fn size_limits(
+    style: &ComputedStyle,
+    min: LengthPercentageAuto,
+    max: LengthPercentageAuto,
+    base: Option<f32>,
+    edges: f32,
+) -> (f32, f32) {
+    let lo = content_size(min, base, edges, style.box_sizing).unwrap_or(0.0);
+    let hi = content_size(max, base, edges, style.box_sizing).unwrap_or(MAX_COORD);
+    (lo, hi)
+}
+
+/// CSS 2.1 §10.4 / §10.7: the maximum applies first, then the minimum (which
+/// wins when the two conflict).
+pub(crate) fn clamp_size(v: f32, (lo, hi): (f32, f32)) -> f32 {
+    non_negative(v.min(hi).max(lo))
+}
+
+/// Horizontal padding plus border of a box (percentages against `cbw`).
+pub(crate) fn horizontal_edges(style: &ComputedStyle, cbw: f32) -> f32 {
+    resolve_lp(style.padding.left, cbw)
+        + resolve_lp(style.padding.right, cbw)
+        + non_negative(style.border_width.left)
+        + non_negative(style.border_width.right)
 }
 
 /// CSS 2.1 §10.3.3 for a tentative `width` (`None` is `auto`): the used content
@@ -185,8 +237,20 @@ fn solve_width(
 /// width is computed as if unconstrained; when it exceeds `max-width` the algorithm
 /// runs again with `width: max-width`, and when the result is below `min-width` again
 /// with `width: min-width` (so `min-width` wins over `max-width`).
-fn horizontal(style: &ComputedStyle, cb: ContainingBlock) -> Horizontal {
+fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
     let cbw = cb.width;
+    if let Flow::Atomic { width } = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let bl = non_negative(style.border_width.left);
+        let ml = resolve_margin(style.margin.left, cbw).unwrap_or(0.0);
+        return Horizontal {
+            content_x: finite(cb.x + ml + bl + pl),
+            width: non_negative(width),
+            padding: (pl, resolve_lp(style.padding.right, cbw)),
+            border: (bl, non_negative(style.border_width.right)),
+            margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
+        };
+    }
     let pl = resolve_lp(style.padding.left, cbw);
     let pr = resolve_lp(style.padding.right, cbw);
     let bl = non_negative(style.border_width.left);
@@ -226,10 +290,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cb: ContainingBlock,
         y: f32,
         incoming: CollapsedMargin,
-        is_root: bool,
+        flow: Flow,
     ) -> BlockResult {
         let style = &b.style;
-        let h = horizontal(style, cb);
+        let is_root = !matches!(flow, Flow::Normal);
+        let h = horizontal(style, cb, flow);
         let cbw = cb.width;
         let pt = resolve_lp(style.padding.top, cbw);
         let pb = resolve_lp(style.padding.bottom, cbw);
@@ -270,12 +335,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             top_set
         };
         let mut has_content = false;
+        let mut baseline = None;
+        let mut first_baseline = None;
 
         match &b.content {
             BoxContent::Blocks(boxes) => {
                 for child in boxes {
-                    let r = self.layout_block(child, child_cb, cursor, pending, false);
+                    let r = self.layout_block(child, child_cb, cursor, pending, Flow::Normal);
                     let mut child_box = r.layout;
+                    if r.baseline.is_some() {
+                        baseline = r.baseline;
+                    }
                     if !r.collapsed_through {
                         let border_box = child_box.dimensions.border_box();
                         if content_y.is_none() {
@@ -285,6 +355,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                         has_content = true;
                     }
                     pending = r.margin_out;
+                    first_baseline = first_baseline.or(r.first_baseline);
                     // After the flow position was taken: siblings and the parent's height
                     // do not see the offset.
                     apply_relative(&mut child_box, child_cb);
@@ -296,13 +367,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 lines = layout_inline(
                     items,
                     style,
-                    self.doc,
-                    self.text,
+                    self,
                     h.content_x,
                     start,
                     h.width,
+                    specified_height,
                 );
+                first_baseline = lines.first().map(|l| l.baseline);
                 if let Some(last) = lines.last() {
+                    baseline = Some(last.baseline);
                     content_y = Some(start);
                     cursor = finite(last.rect.y + last.rect.height);
                     pending = CollapsedMargin::default();
@@ -317,6 +390,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             // children) all adjoin.
             let border_y = finite(y + top_set.resolve());
             let dims = dimensions(&h, border_y, 0.0, (pt, pb), (bt, bb), (mt, mb));
+            let marker = self.marker(b, &dims, first_baseline);
             let layout = LayoutBox {
                 kind: b.kind,
                 node: b.node,
@@ -324,11 +398,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 dimensions: dims,
                 children,
                 lines,
+                marker,
             };
             return BlockResult {
                 layout,
+                baseline,
                 margin_out: pending.join(mb),
                 collapsed_through: true,
+                first_baseline,
             };
         }
 
@@ -361,6 +438,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let height = non_negative(height);
         let border_y = finite(content_y - bt - pt);
         let dims = dimensions(&h, border_y, height, (pt, pb), (bt, bb), (mt, mb));
+        let marker = self.marker(b, &dims, first_baseline);
         BlockResult {
             layout: LayoutBox {
                 kind: b.kind,
@@ -369,10 +447,28 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 dimensions: dims,
                 children,
                 lines,
+                marker,
             },
+            baseline,
             margin_out,
             collapsed_through: false,
+            first_baseline,
         }
+    }
+
+    /// The positioned marker of a list item: on the first line's baseline, or
+    /// as if a line started at the top of the content box.
+    fn marker(
+        &self,
+        b: &BoxNode,
+        dims: &Dimensions,
+        first_baseline: Option<f32>,
+    ) -> Option<ListMarker> {
+        let spec = b.marker.as_ref()?;
+        let baseline = first_baseline.unwrap_or_else(|| {
+            finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
+        });
+        place_marker(self.text, b.node, &b.style, spec, dims.content.x, baseline)
     }
 }
 
@@ -414,31 +510,6 @@ pub(crate) fn apply_relative(b: &mut LayoutBox, cb: ContainingBlock) {
         if dx != 0.0 || dy != 0.0 {
             translate(b, dx, dy);
         }
-    }
-}
-
-/// Translates a box, its descendants, line boxes, text fragments and decorations. Iterative,
-/// so deep trees cannot overflow the stack; coordinates stay finite and clamped.
-fn translate(root: &mut LayoutBox, dx: f32, dy: f32) {
-    let (dx, dy) = (finite(dx), finite(dy));
-    let mut stack = vec![root];
-    while let Some(b) = stack.pop() {
-        let c = &mut b.dimensions.content;
-        c.x = finite(c.x + dx);
-        c.y = finite(c.y + dy);
-        for line in &mut b.lines {
-            line.rect.x = finite(line.rect.x + dx);
-            line.rect.y = finite(line.rect.y + dy);
-            line.baseline = finite(line.baseline + dy);
-            for f in &mut line.fragments {
-                f.origin.x = finite(f.origin.x + dx);
-                f.origin.y = finite(f.origin.y + dy);
-                for d in &mut f.decorations {
-                    d.y = finite(d.y + dy);
-                }
-            }
-        }
-        stack.extend(b.children.iter_mut());
     }
 }
 

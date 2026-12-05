@@ -17,10 +17,145 @@
 
 use std::collections::HashMap;
 
-use lode_css::{BorderStyle, Color, Edges, Overflow};
-use lode_layout::{DecorationKind, EdgeSizes, Point, Rect};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage, Overflow};
+use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+/// The two radii of one elliptical corner, in px (both non-negative and finite).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct Radius {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Resolved corner radii of a border box, in px, after the overlap scaling of
+/// CSS Backgrounds 3 §5.5.
+///
+/// Rounded shapes only affect the box's own background and border. Descendants are NOT clipped
+/// to the rounded shape: that belongs to overflow clipping, which is separate work.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct CornerRadii {
+    pub top_left: Radius,
+    pub top_right: Radius,
+    pub bottom_right: Radius,
+    pub bottom_left: Radius,
+}
+
+/// Radii are capped here so that sums of them stay finite for any input.
+const MAX_RADIUS: f32 = 1e7;
+
+impl CornerRadii {
+    pub const ZERO: CornerRadii = CornerRadii {
+        top_left: Radius { x: 0.0, y: 0.0 },
+        top_right: Radius { x: 0.0, y: 0.0 },
+        bottom_right: Radius { x: 0.0, y: 0.0 },
+        bottom_left: Radius { x: 0.0, y: 0.0 },
+    };
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+
+    /// Resolves computed radii against a `width` x `height` border box (percentages are of the
+    /// width for the horizontal radius and of the height for the vertical one) and scales them
+    /// down uniformly when adjacent radii exceed a side (§5.5). A box without positive finite
+    /// size has no rounding. Never fails on any input.
+    pub fn resolve(style: &BorderRadius, width: f32, height: f32) -> CornerRadii {
+        if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+            return Self::ZERO;
+        }
+        let one = |v: LengthPercentage, basis: f32| {
+            let px = match v {
+                LengthPercentage::Px(p) => p,
+                LengthPercentage::Percent(p) => p / 100.0 * basis,
+                LengthPercentage::Calc(c) => c.resolve(basis),
+            };
+            if px.is_nan() {
+                0.0
+            } else {
+                px.clamp(0.0, MAX_RADIUS)
+            }
+        };
+        let corner = |c: lode_css::CornerRadius| Radius {
+            x: one(c.horizontal, width),
+            y: one(c.vertical, height),
+        };
+        CornerRadii {
+            top_left: corner(style.top_left),
+            top_right: corner(style.top_right),
+            bottom_right: corner(style.bottom_right),
+            bottom_left: corner(style.bottom_left),
+        }
+        .scaled_to_fit(width, height)
+    }
+
+    /// §5.5: when the radii on any side sum to more than that side, every radius is multiplied
+    /// by the smallest `side / sum` factor.
+    pub fn scaled_to_fit(self, width: f32, height: f32) -> CornerRadii {
+        // Hand-built radii may be NaN, infinite or negative: treat those as 0 and cap the rest.
+        let clean = |r: Radius| {
+            let c = |v: f32| {
+                if v.is_finite() && v > 0.0 {
+                    v.min(MAX_RADIUS)
+                } else {
+                    0.0
+                }
+            };
+            Radius {
+                x: c(r.x),
+                y: c(r.y),
+            }
+        };
+        let this = CornerRadii {
+            top_left: clean(self.top_left),
+            top_right: clean(self.top_right),
+            bottom_right: clean(self.bottom_right),
+            bottom_left: clean(self.bottom_left),
+        };
+        let mut f = 1.0f32;
+        let mut limit = |side: f32, sum: f32| {
+            if sum > side {
+                f = f.min(side / sum);
+            }
+        };
+        limit(width, this.top_left.x + this.top_right.x);
+        limit(width, this.bottom_left.x + this.bottom_right.x);
+        limit(height, this.top_left.y + this.bottom_left.y);
+        limit(height, this.top_right.y + this.bottom_right.y);
+        if !(f.is_finite() && f >= 0.0) {
+            return Self::ZERO;
+        }
+        if f >= 1.0 {
+            return this;
+        }
+        let s = |r: Radius| Radius {
+            x: r.x * f,
+            y: r.y * f,
+        };
+        CornerRadii {
+            top_left: s(this.top_left),
+            top_right: s(this.top_right),
+            bottom_right: s(this.bottom_right),
+            bottom_left: s(this.bottom_left),
+        }
+    }
+
+    /// The radii of the inner (padding) edge: each outer radius minus the adjacent border
+    /// widths, floored at 0.
+    fn inset(self, w: EdgeSizes) -> CornerRadii {
+        let r = |r: Radius, dx: f32, dy: f32| Radius {
+            x: (r.x - dx).max(0.0),
+            y: (r.y - dy).max(0.0),
+        };
+        CornerRadii {
+            top_left: r(self.top_left, w.left, w.top),
+            top_right: r(self.top_right, w.right, w.top),
+            bottom_right: r(self.bottom_right, w.right, w.bottom),
+            bottom_left: r(self.bottom_left, w.left, w.bottom),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
@@ -34,6 +169,29 @@ pub enum DisplayItem {
         widths: EdgeSizes,
         colors: Edges<Color>,
         styles: Edges<BorderStyle>,
+    },
+    /// A [`DisplayItem::SolidRect`] with rounded corners (`radii` is never all zero in lists
+    /// built by [`build_display_list`]).
+    RoundedRect {
+        rect: Rect,
+        color: Color,
+        radii: CornerRadii,
+    },
+    /// A [`DisplayItem::Border`] whose outer edge has rounded corners; the inner edge uses the
+    /// outer radii minus the border widths.
+    RoundedBorder {
+        rect: Rect,
+        widths: EdgeSizes,
+        colors: Edges<Color>,
+        styles: Edges<BorderStyle>,
+        radii: CornerRadii,
+    },
+    /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
+    /// inside `rect`) or a filled square.
+    Bullet {
+        shape: BulletShape,
+        rect: Rect,
+        color: Color,
     },
     /// A shaped run; glyph positions accumulate from `origin` (baseline).
     Text {
@@ -159,6 +317,15 @@ fn sane_opacity(o: f32) -> f32 {
 }
 
 /// `c` with its alpha multiplied by `f` (`0..=1`).
+fn fade_edges(c: Edges<Color>, f: f32) -> Edges<Color> {
+    Edges {
+        top: fade(c.top, f),
+        right: fade(c.right, f),
+        bottom: fade(c.bottom, f),
+        left: fade(c.left, f),
+    }
+}
+
 fn fade(c: Color, f: f32) -> Color {
     if f >= 1.0 {
         return c;
@@ -253,14 +420,19 @@ impl ListBuilder {
     }
 }
 
+/// Painting work still to do, in reverse order on a stack.
 enum Work<'a> {
     Box(&'a lode_layout::LayoutBox),
+    Text(&'a lode_layout::TextFragment),
     PopLayer,
     PopClip,
 }
 
 /// Builds the display list from a layout tree (CSS painting order, simplified:
-/// for each block in tree order: background, border, then its text, then children).
+/// for each block in tree order: background, border, then its lines, then children).
+/// On a line, text fragments and `inline-block` boxes paint in tree order, and each
+/// `inline-block` paints atomically (background, border, then its own contents, inside its
+/// own opacity layer) where it sits.
 /// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
 /// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
 /// A box with `overflow` other than `visible` clips everything its descendants paint (their
@@ -281,6 +453,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     while let Some(work) = stack.pop() {
         let b = match work {
             Work::Box(b) => b,
+            Work::Text(f) => {
+                push_fragment(&mut out, f);
+                continue;
+            }
             Work::PopLayer => {
                 out.pop_layer();
                 continue;
@@ -300,11 +476,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         }
         let rect = b.dimensions.border_box();
         let has_area = rect.width > 0.0 && rect.height > 0.0;
+        let radii = if has_area {
+            CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+        } else {
+            CornerRadii::ZERO
+        };
         if has_area && !b.style.background_color.is_transparent() {
+            let color = b.style.background_color;
             out.push(
-                DisplayItem::SolidRect {
-                    rect,
-                    color: b.style.background_color,
+                if radii.is_zero() {
+                    DisplayItem::SolidRect { rect, color }
+                } else {
+                    DisplayItem::RoundedRect { rect, color, radii }
                 },
                 Extent::of_rect(rect),
             );
@@ -318,12 +501,24 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 || solid(w.bottom, styles.bottom)
                 || solid(w.left, styles.left))
         {
+            let widths = b.dimensions.border;
+            let colors = b.style.border_color;
             out.push(
-                DisplayItem::Border {
-                    rect,
-                    widths: b.dimensions.border,
-                    colors: b.style.border_color,
-                    styles,
+                if radii.is_zero() {
+                    DisplayItem::Border {
+                        rect,
+                        widths,
+                        colors,
+                        styles,
+                    }
+                } else {
+                    DisplayItem::RoundedBorder {
+                        rect,
+                        widths,
+                        colors,
+                        styles,
+                        radii,
+                    }
                 },
                 Extent::of_rect(rect),
             );
@@ -332,12 +527,32 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             out.push_clip(b.dimensions.padding_box());
             stack.push(Work::PopClip);
         }
-        for line in &b.lines {
-            for f in &line.fragments {
-                push_fragment(&mut out, f);
+        match &b.marker {
+            Some(ListMarker::Bullet { shape, rect, color }) => {
+                out.push(
+                    DisplayItem::Bullet {
+                        shape: *shape,
+                        rect: *rect,
+                        color: *color,
+                    },
+                    Extent::of_rect(*rect),
+                );
             }
+            Some(ListMarker::Text(f)) => push_fragment(&mut out, f),
+            None => {}
         }
+        // Pushed in reverse: children last, lines first.
         stack.extend(b.children.iter().rev().map(Work::Box));
+        for line in b.lines.iter().rev() {
+            let mut atomics = line.atomics.iter().rev().peekable();
+            for (i, f) in line.fragments.iter().enumerate().rev() {
+                while let Some(a) = atomics.next_if(|a| a.before_fragment > i) {
+                    stack.push(Work::Box(&a.layout));
+                }
+                stack.push(Work::Text(f));
+            }
+            stack.extend(atomics.map(|a| Work::Box(&a.layout)));
+        }
     }
     while !out.clips.is_empty() {
         out.pop_clip();
@@ -433,6 +648,65 @@ fn polygon(pts: &[(f32, f32)]) -> Option<Path> {
     pb.finish()
 }
 
+/// Quarter-ellipse control point distance (4/3 * (sqrt(2) - 1)).
+const KAPPA: f32 = 0.552_284_8;
+
+/// Appends a closed rounded-rectangle subpath. Radii must already fit the rectangle.
+fn push_rounded_rect(pb: &mut PathBuilder, x0: f32, y0: f32, x1: f32, y1: f32, r: &CornerRadii) {
+    let k = 1.0 - KAPPA;
+    pb.move_to(x0 + r.top_left.x, y0);
+    pb.line_to(x1 - r.top_right.x, y0);
+    pb.cubic_to(
+        x1 - r.top_right.x * k,
+        y0,
+        x1,
+        y0 + r.top_right.y * k,
+        x1,
+        y0 + r.top_right.y,
+    );
+    pb.line_to(x1, y1 - r.bottom_right.y);
+    pb.cubic_to(
+        x1,
+        y1 - r.bottom_right.y * k,
+        x1 - r.bottom_right.x * k,
+        y1,
+        x1 - r.bottom_right.x,
+        y1,
+    );
+    pb.line_to(x0 + r.bottom_left.x, y1);
+    pb.cubic_to(
+        x0 + r.bottom_left.x * k,
+        y1,
+        x0,
+        y1 - r.bottom_left.y * k,
+        x0,
+        y1 - r.bottom_left.y,
+    );
+    pb.line_to(x0, y0 + r.top_left.y);
+    pb.cubic_to(
+        x0,
+        y0 + r.top_left.y * k,
+        x0 + r.top_left.x * k,
+        y0,
+        x0 + r.top_left.x,
+        y0,
+    );
+    pb.close();
+}
+
+fn rounded_rect_path(rect: Rect, r: &CornerRadii) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    push_rounded_rect(
+        &mut pb,
+        rect.x,
+        rect.y,
+        rect.x + rect.width,
+        rect.y + rect.height,
+        &r.scaled_to_fit(rect.width, rect.height),
+    );
+    pb.finish()
+}
+
 fn glyph_path(fonts: &lode_text::FontContext, font: FontId, glyph: u16, size: f32) -> Option<Path> {
     let outline = fonts.glyph_outline(font, glyph, size)?;
     let mut pb = PathBuilder::new();
@@ -480,7 +754,9 @@ fn clip_polygon(pts: &[(f32, f32)], c: [f32; 4]) -> Vec<(f32, f32)> {
 }
 
 /// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
-/// inside it is painted.
+/// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
+/// scratch pixmap).
+#[allow(clippy::too_many_arguments)]
 fn draw_border(
     pm: &mut Pixmap,
     ts: Transform,
@@ -488,8 +764,16 @@ fn draw_border(
     w: EdgeSizes,
     colors: Edges<Color>,
     styles: Edges<BorderStyle>,
+    radii: &CornerRadii,
     clip: Option<[f32; 4]>,
 ) {
+    // NaN or infinite geometry would reach tiny-skia's scan converter, which can panic on it.
+    if ![rect.x, rect.y, rect.width, rect.height]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return;
+    }
     let (ox0, oy0, ox1, oy1) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
     // Inner (padding) box; clamped so over-wide borders never invert it.
     let ix0 = (ox0 + w.left).min(ox1);
@@ -522,8 +806,50 @@ fn draw_border(
             [(ox0, oy1), (ox0, oy0), (ix0, iy0), (ix0, iy1)],
         ),
     ];
+    let drawn = |width: f32, color: Color, style: BorderStyle| {
+        width > 0.0 && style == BorderStyle::Solid && !color.is_transparent()
+    };
+    // The ring between the outer rounded edge and the inner one (outer radii minus the border
+    // widths), filled even-odd.
+    let ring = (!radii.is_zero())
+        .then(|| {
+            let outer = radii.scaled_to_fit(ox1 - ox0, oy1 - oy0);
+            let inner = outer.inset(w).scaled_to_fit(ix1 - ix0, iy1 - iy0);
+            let mut pb = PathBuilder::new();
+            push_rounded_rect(&mut pb, ox0, oy0, ox1, oy1, &outer);
+            push_rounded_rect(&mut pb, ix0, iy0, ix1, iy1, &inner);
+            pb.finish()
+        })
+        .flatten();
+    if let Some(ring) = ring {
+        let first = sides
+            .iter()
+            .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
+            .map(|s| s.1);
+        let Some(first) = first else { return };
+        let uniform = sides
+            .iter()
+            .all(|(wd, c, st, _)| !drawn(*wd, *c, *st) || *c == first);
+        if uniform {
+            pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
+            return;
+        }
+        // Mixed colours: each side's mitred trapezoid, clipped to the ring through a mask.
+        if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
+            mask.fill_path(&ring, FillRule::EvenOdd, true, ts);
+            for (width, color, style, pts) in sides {
+                if drawn(width, color, style)
+                    && let Some(path) = polygon(&pts)
+                {
+                    pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, Some(&mask));
+                }
+            }
+            return;
+        }
+        // Allocation failure: fall through to the straight-sided drawing.
+    }
     for (width, color, style, pts) in sides {
-        if width > 0.0 && style == BorderStyle::Solid && !color.is_transparent() {
+        if drawn(width, color, style) {
             let (path, fill_ts) = match clip {
                 None => (polygon(&pts), ts),
                 Some(c) => {
@@ -880,6 +1206,73 @@ impl LayerStack {
     }
 }
 
+/// How to paint an item with device bounds `d` under an optional clip.
+enum Place {
+    /// Wholly outside the clip (or the surface): nothing to paint.
+    Skip,
+    /// Wholly inside: paint straight onto the target.
+    Direct,
+    /// Straddles a clip edge: paint onto a scratch pixmap covering this device region (inside
+    /// the clip and the surface) and composite it.
+    Scratch(IRect),
+}
+
+fn place(clip: Option<IRect>, d: DRect, surface: IRect) -> Place {
+    let Some(c) = clip else {
+        return Place::Direct;
+    };
+    if d.within(c) {
+        return Place::Direct;
+    }
+    let Some(v) = d.clipped(c) else {
+        return Place::Skip;
+    };
+    let region = IRect {
+        x0: v.x0.floor() as i32,
+        y0: v.y0.floor() as i32,
+        x1: v.x1.ceil() as i32,
+        y1: v.y1.ceil() as i32,
+    }
+    .intersect(c)
+    .intersect(surface);
+    if region.is_empty() {
+        Place::Skip
+    } else {
+        Place::Scratch(region)
+    }
+}
+
+/// Paints with `draw` (given the document-to-scratch transform) onto a scratch pixmap covering
+/// `region` (main-frame device px) and composites it onto `target`, whose origin is (`ox`,
+/// `oy`). Skipped if the scratch cannot be allocated.
+fn scratch(
+    target: &mut Pixmap,
+    ox: i32,
+    oy: i32,
+    region: IRect,
+    base_ts: Transform,
+    draw: impl FnOnce(&mut Pixmap, Transform),
+) {
+    let Some(mut pm) = Pixmap::new(
+        (region.x1 - region.x0) as u32,
+        (region.y1 - region.y0) as u32,
+    ) else {
+        return;
+    };
+    draw(
+        &mut pm,
+        base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32)),
+    );
+    target.draw_pixmap(
+        region.x0 - ox,
+        region.y0 - oy,
+        pm.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
@@ -909,6 +1302,38 @@ impl GlyphRun<'_> {
                 target.fill_path(path, paint, FillRule::Winding, ts.pre_translate(x, y), None);
             }
             pen += g.x_advance;
+        }
+    }
+}
+
+fn draw_bullet(pm: &mut Pixmap, ts: Transform, shape: BulletShape, rect: Rect, color: Color) {
+    if !(rect.width > 0.0 && rect.height > 0.0) {
+        return;
+    }
+    let paint = paint_for(color);
+    let (cx, cy) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+    let r = rect.width.min(rect.height) / 2.0;
+    match shape {
+        BulletShape::Disc => {
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r) {
+                pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+            }
+        }
+        BulletShape::Circle => {
+            // A ring inside the bounds: stroke centred half a line width inwards.
+            let line = (r / 4.0).max(0.5).min(r);
+            if let Some(p) = PathBuilder::from_circle(cx, cy, r - line / 2.0) {
+                let stroke = Stroke {
+                    width: line,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&p, &paint, &stroke, ts, None);
+            }
+        }
+        BulletShape::Square => {
+            if let Some(r) = tiny_skia::Rect::from_xywh(rect.x, rect.y, rect.width, rect.height) {
+                pm.fill_rect(r, &paint, ts, None);
+            }
         }
     }
 }
@@ -1034,6 +1459,12 @@ pub fn rasterize_viewport(
         }
         let (target, ox, oy) = layers.target(&mut pm);
         let ts = base_ts.post_translate(-(ox as f32), -(oy as f32));
+        let surface = IRect {
+            x0: ox,
+            y0: oy,
+            x1: ox.saturating_add(target.width() as i32),
+            y1: oy.saturating_add(target.height() as i32),
+        };
         let to_dev =
             |x0: f32, y0: f32, x1: f32, y1: f32| DRect::from_doc(x0, y0, x1, y1, scale, (sx, sy));
         match item {
@@ -1074,6 +1505,23 @@ pub fn rasterize_viewport(
                     }
                 }
             }
+            DisplayItem::Bullet { shape, rect, color } => {
+                let color = fade(*color, flat);
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => draw_bullet(target, ts, *shape, *rect, color),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_bullet(pm, ts, *shape, *rect, color);
+                    }),
+                }
+            }
             DisplayItem::Border {
                 rect,
                 widths,
@@ -1085,12 +1533,7 @@ pub fn rasterize_viewport(
                 {
                     continue;
                 }
-                let faded = Edges {
-                    top: fade(colors.top, flat),
-                    right: fade(colors.right, flat),
-                    bottom: fade(colors.bottom, flat),
-                    left: fade(colors.left, flat),
-                };
+                let faded = fade_edges(*colors, flat);
                 let mut local_clip = None;
                 if let Some(c) = clip {
                     let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -1106,7 +1549,63 @@ pub fn rasterize_viewport(
                         ]);
                     }
                 }
-                draw_border(target, ts, *rect, *widths, faded, *styles, local_clip);
+                draw_border(
+                    target,
+                    ts,
+                    *rect,
+                    *widths,
+                    faded,
+                    *styles,
+                    &CornerRadii::ZERO,
+                    local_clip,
+                );
+            }
+            DisplayItem::RoundedRect { rect, color, radii } => {
+                let color = fade(*color, flat);
+                if color.is_transparent()
+                    || !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let Some(path) = rounded_rect_path(*rect, radii) else {
+                    continue;
+                };
+                let paint = paint_for(color);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        target.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        pm.fill_path(&path, &paint, FillRule::Winding, ts, None);
+                    }),
+                }
+            }
+            DisplayItem::RoundedBorder {
+                rect,
+                widths,
+                colors,
+                styles,
+                radii,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let faded = fade_edges(*colors, flat);
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => {
+                        draw_border(target, ts, *rect, *widths, faded, *styles, radii, None);
+                    }
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw_border(pm, ts, *rect, *widths, faded, *styles, radii, None);
+                    }),
+                }
             }
             DisplayItem::Text {
                 origin,
@@ -1132,54 +1631,19 @@ pub fn rasterize_viewport(
                     size: *font_size,
                     glyphs,
                 };
-                // Text straddling a clip edge is drawn onto a scratch pixmap covering only
-                // its (generous) extent inside the clip and composited from there.
-                let straddling = clip.and_then(|c| {
-                    let d = to_dev(
-                        origin.x - 0.5 * font_size,
-                        origin.y - 1.5 * font_size,
-                        origin.x + advance + 0.5 * font_size,
-                        origin.y + 0.75 * font_size,
-                    );
-                    (!d.within(c)).then(|| d.clipped(c).map(|v| (c, v)))
-                });
-                match straddling {
-                    None => run.draw(target, ts, &paint, &mut cache, fonts),
-                    Some(None) => {}
-                    Some(Some((c, visible))) => {
-                        let region = IRect {
-                            x0: visible.x0.floor() as i32,
-                            y0: visible.y0.floor() as i32,
-                            x1: visible.x1.ceil() as i32,
-                            y1: visible.y1.ceil() as i32,
-                        }
-                        .intersect(c)
-                        .intersect(IRect {
-                            x0: ox,
-                            y0: oy,
-                            x1: ox.saturating_add(target.width() as i32),
-                            y1: oy.saturating_add(target.height() as i32),
-                        });
-                        if region.is_empty() {
-                            continue;
-                        }
-                        if let Some(mut scratch) = Pixmap::new(
-                            (region.x1 - region.x0) as u32,
-                            (region.y1 - region.y0) as u32,
-                        ) {
-                            let sts =
-                                base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32));
-                            run.draw(&mut scratch, sts, &paint, &mut cache, fonts);
-                            target.draw_pixmap(
-                                region.x0 - ox,
-                                region.y0 - oy,
-                                scratch.as_ref(),
-                                &tiny_skia::PixmapPaint::default(),
-                                Transform::identity(),
-                                None,
-                            );
-                        }
-                    }
+                // The same generous extent the display list uses.
+                let d = to_dev(
+                    origin.x - 0.5 * font_size,
+                    origin.y - 1.5 * font_size,
+                    origin.x + advance + 0.5 * font_size,
+                    origin.y + 0.75 * font_size,
+                );
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => run.draw(target, ts, &paint, &mut cache, fonts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        run.draw(pm, ts, &paint, &mut cache, fonts);
+                    }),
                 }
             }
         }
@@ -1301,7 +1765,9 @@ pub fn image_diff(a: &Image, b: &Image, per_channel_tolerance: u8) -> ImageDiff 
 mod tests {
     use super::*;
     use lode_css::{ComputedStyle, Overflow};
-    use lode_layout::{BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment};
+    use lode_layout::{
+        AtomicInline, BoxKind, Dimensions, LayoutBox, LayoutTree, LineBox, Size, TextFragment,
+    };
     use lode_text::{Family, FontContext, FontQuery};
 
     const RED: Color = Color::rgb(255, 0, 0);
@@ -1323,6 +1789,7 @@ mod tests {
             },
             children: vec![],
             lines: vec![],
+            marker: None,
         }
     }
 
@@ -1383,6 +1850,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![fragment("a")],
+            atomics: vec![],
         }];
         let mut child = lbox(rect(10.0, 10.0, 20.0, 20.0), Color::rgb(2, 2, 2));
         child.children = vec![lbox(rect(12.0, 12.0, 5.0, 5.0), Color::rgb(3, 3, 3))];
@@ -1396,11 +1864,14 @@ mod tests {
                 DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
                 DisplayItem::Border { .. } => "border".into(),
                 DisplayItem::Text { .. } => "text".into(),
+                DisplayItem::RoundedRect { .. } => "rrect".into(),
+                DisplayItem::RoundedBorder { .. } => "rborder".into(),
                 DisplayItem::Decoration { .. } => "decoration".into(),
                 DisplayItem::PushLayer { .. } => "push".into(),
                 DisplayItem::PopLayer => "pop".into(),
                 DisplayItem::PushClip { .. } => "pushclip".into(),
                 DisplayItem::PopClip => "popclip".into(),
+                DisplayItem::Bullet { .. } => "bullet".into(),
             })
             .collect();
         assert_eq!(
@@ -1408,6 +1879,63 @@ mod tests {
             ["rect1", "border", "text", "rect2", "rect3", "rect4"]
         );
         assert_eq!(list.background, Color::WHITE);
+    }
+
+    #[test]
+    fn inline_blocks_paint_in_tree_order_on_their_line() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::rgb(1, 1, 1));
+        let text = |c: u8| TextFragment {
+            color: Color::rgb(c, 0, 0),
+            ..fragment("t")
+        };
+        // An inline-block (with its own text and a block child) between fragments 10 and 11,
+        // and a second one after the last fragment.
+        let mut ib = lbox(rect(10.0, 0.0, 20.0, 20.0), Color::rgb(5, 5, 5));
+        ib.kind = BoxKind::InlineBlock;
+        ib.lines = vec![LineBox {
+            rect: rect(10.0, 0.0, 20.0, 10.0),
+            baseline: 8.0,
+            fragments: vec![text(12)],
+            atomics: vec![],
+        }];
+        ib.children = vec![lbox(rect(10.0, 10.0, 5.0, 5.0), Color::rgb(6, 6, 6))];
+        let mut last = lbox(rect(40.0, 0.0, 5.0, 5.0), Color::rgb(7, 7, 7));
+        last.style.opacity = 0.5;
+        root.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 15.0,
+            fragments: vec![text(10), text(11)],
+            atomics: vec![
+                AtomicInline {
+                    before_fragment: 1,
+                    layout: ib,
+                },
+                AtomicInline {
+                    before_fragment: 2,
+                    layout: last,
+                },
+            ],
+        }];
+        root.children = vec![lbox(rect(0.0, 50.0, 5.0, 5.0), Color::rgb(8, 8, 8))];
+        let list = build_display_list(&tree(root));
+        let kinds: Vec<String> = list
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::SolidRect { color, .. } => format!("rect{}", color.r),
+                DisplayItem::Text { color, .. } => format!("text{}", color.r),
+                DisplayItem::PushLayer { .. } => "push".into(),
+                DisplayItem::PopLayer => "pop".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "rect1", "text10", "rect5", "text12", "rect6", "text11", "push", "rect7", "pop",
+                "rect8"
+            ]
+        );
     }
 
     #[test]
@@ -1730,6 +2258,351 @@ mod tests {
         assert_eq!(img, rasterize(&l, &f, 200, 100, 1.0));
     }
 
+    // ---------- border-radius ----------
+
+    use lode_css::{BorderRadius, CornerRadius, LengthPercentage};
+
+    fn px_radius(h: f32, v: f32) -> CornerRadius {
+        CornerRadius {
+            horizontal: LengthPercentage::Px(h),
+            vertical: LengthPercentage::Px(v),
+        }
+    }
+
+    fn uniform_radius(r: f32) -> BorderRadius {
+        BorderRadius {
+            top_left: px_radius(r, r),
+            top_right: px_radius(r, r),
+            bottom_right: px_radius(r, r),
+            bottom_left: px_radius(r, r),
+        }
+    }
+
+    fn radii(r: f32) -> CornerRadii {
+        let c = Radius { x: r, y: r };
+        CornerRadii {
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
+        }
+    }
+
+    const WHITE_PX: [u8; 4] = [255, 255, 255, 255];
+    const RED_PX: [u8; 4] = [255, 0, 0, 255];
+
+    #[test]
+    fn radii_resolve_percentages_of_each_axis() {
+        let style = BorderRadius {
+            top_left: CornerRadius {
+                horizontal: LengthPercentage::Percent(10.0),
+                vertical: LengthPercentage::Percent(50.0),
+            },
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 200.0, 40.0);
+        assert_eq!(r.top_left, Radius { x: 20.0, y: 20.0 });
+        assert_eq!(r.top_right, Radius::default());
+    }
+
+    #[test]
+    fn radii_overlap_scales_by_minimum_factor() {
+        // Top side: 80 + 80 = 160 over a width of 100 gives 0.625; the left side
+        // (30 + 10 over 200) does not constrain. All four radii scale together.
+        let style = BorderRadius {
+            top_left: px_radius(80.0, 30.0),
+            top_right: px_radius(80.0, 30.0),
+            bottom_right: px_radius(16.0, 16.0),
+            bottom_left: px_radius(16.0, 16.0),
+        };
+        let r = CornerRadii::resolve(&style, 100.0, 200.0);
+        assert_eq!(r.top_left, Radius { x: 50.0, y: 18.75 });
+        assert_eq!(r.top_right, Radius { x: 50.0, y: 18.75 });
+        assert_eq!(r.bottom_left, Radius { x: 10.0, y: 10.0 });
+        // The most constraining side wins: left side 100 + 100 over height 100 gives 0.5.
+        let style = BorderRadius {
+            top_left: px_radius(10.0, 100.0),
+            bottom_left: px_radius(10.0, 100.0),
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 1000.0, 100.0);
+        assert_eq!(r.top_left, Radius { x: 5.0, y: 50.0 });
+        // Radii that fit are unchanged.
+        let r = CornerRadii::resolve(&uniform_radius(10.0), 20.0, 20.0);
+        assert_eq!(r, radii(10.0));
+    }
+
+    #[test]
+    fn display_list_emits_rounded_items_only_when_rounded() {
+        let mut plain = lbox(rect(0.0, 0.0, 40.0, 40.0), RED);
+        plain.style.border_width = Edges::all(2.0);
+        plain.style.border_style = Edges::all(BorderStyle::Solid);
+        plain.dimensions.border = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        let mut round = plain.clone();
+        round.style.border_radius = uniform_radius(8.0);
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.children = vec![plain, round];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 4);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { .. }));
+        assert!(matches!(list.items[1], DisplayItem::Border { .. }));
+        match &list.items[2] {
+            DisplayItem::RoundedRect { radii: r, .. } => assert_eq!(*r, radii(8.0)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(list.items[3], DisplayItem::RoundedBorder { .. }));
+        // A zero-size box never gets a rounded item.
+        let mut empty = lbox(rect(0.0, 0.0, 0.0, 0.0), RED);
+        empty.style.border_radius = uniform_radius(8.0);
+        assert!(build_display_list(&tree(empty)).items.is_empty());
+    }
+
+    fn rounded_rect_list(r: f32) -> DisplayList {
+        list(vec![DisplayItem::RoundedRect {
+            rect: rect(10.0, 10.0, 60.0, 60.0),
+            color: RED,
+            radii: radii(r),
+        }])
+    }
+
+    #[test]
+    fn rounded_background_clips_the_corner() {
+        let img = rasterize(&rounded_rect_list(20.0), &fonts(), 80, 80, 1.0);
+        // Outside the curve (the corner pixels) is the parent's white; inside is red.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_eq!(img.pixel(11, 11), WHITE_PX);
+        assert_eq!(img.pixel(69, 10), WHITE_PX);
+        assert_eq!(img.pixel(10, 69), WHITE_PX);
+        assert_eq!(img.pixel(69, 69), WHITE_PX);
+        assert_eq!(img.pixel(40, 40), RED_PX);
+        assert_eq!(img.pixel(40, 10), RED_PX);
+        assert_eq!(img.pixel(10, 40), RED_PX);
+        // The arc centre is (30, 30) with radius 20: (17, 17) is at distance ~18.4 (inside),
+        // (14, 14) at ~22.6 (outside).
+        assert_eq!(img.pixel(17, 17), RED_PX);
+        assert_eq!(img.pixel(14, 14), WHITE_PX);
+        // Anti-aliased: some edge pixel is a blend.
+        let blended = (10..30).any(|y| {
+            (10..30).any(|x| {
+                let p = img.pixel(x, y);
+                p != WHITE_PX && p != RED_PX
+            })
+        });
+        assert!(blended, "expected anti-aliased edge pixels");
+    }
+
+    #[test]
+    fn rounded_with_scale_and_scroll() {
+        let img = rasterize_viewport(
+            &rounded_rect_list(20.0),
+            &fonts(),
+            80,
+            80,
+            1.0,
+            Point { x: 5.0, y: 5.0 },
+        );
+        // The corner moved to (5, 5).
+        assert_eq!(img.pixel(5, 5), WHITE_PX);
+        assert_eq!(img.pixel(35, 35), RED_PX);
+        let img = rasterize(&rounded_rect_list(20.0), &fonts(), 160, 160, 2.0);
+        assert_eq!(img.pixel(20, 20), WHITE_PX);
+        assert_eq!(img.pixel(80, 80), RED_PX);
+    }
+
+    fn border_item(colors: Edges<Color>, r: f32) -> DisplayList {
+        list(vec![DisplayItem::RoundedBorder {
+            rect: rect(10.0, 10.0, 60.0, 60.0),
+            widths: EdgeSizes {
+                top: 6.0,
+                right: 6.0,
+                bottom: 6.0,
+                left: 6.0,
+            },
+            colors,
+            styles: Edges::all(BorderStyle::Solid),
+            radii: radii(r),
+        }])
+    }
+
+    #[test]
+    fn rounded_border_ring_has_inner_corner() {
+        let img = rasterize(&border_item(Edges::all(RED), 20.0), &fonts(), 80, 80, 1.0);
+        // Outer corner is cut away.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        // Straight parts of the ring.
+        assert_eq!(img.pixel(40, 12), RED_PX);
+        assert_eq!(img.pixel(12, 40), RED_PX);
+        // The interior is untouched.
+        assert_eq!(img.pixel(40, 40), WHITE_PX);
+        // The inner edge has radius 14 around (30, 30): (24, 24) is inside it (white), while
+        // the square inner corner (16, 16) lies outside the curve, so it is ring-coloured.
+        assert_eq!(img.pixel(24, 24), WHITE_PX);
+        assert_eq!(img.pixel(16, 16), RED_PX);
+        assert_eq!(img.pixel(18, 18), RED_PX);
+    }
+
+    #[test]
+    fn rounded_border_floors_inner_radius_at_zero() {
+        // Radius 4 with 6px borders: the inner corner is square.
+        let img = rasterize(&border_item(Edges::all(RED), 4.0), &fonts(), 80, 80, 1.0);
+        assert_eq!(img.pixel(16, 16), WHITE_PX);
+        assert_eq!(img.pixel(15, 16), RED_PX);
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+    }
+
+    #[test]
+    fn rounded_border_mixed_colours_clipped_to_ring() {
+        let colors = Edges {
+            top: RED,
+            right: GREEN,
+            bottom: BLUE,
+            left: Color::BLACK,
+        };
+        let img = rasterize(&border_item(colors, 20.0), &fonts(), 80, 80, 1.0);
+        assert_eq!(img.pixel(40, 12), RED_PX);
+        assert_eq!(img.pixel(67, 40), [0, 255, 0, 255]);
+        assert_eq!(img.pixel(40, 67), [0, 0, 255, 255]);
+        assert_eq!(img.pixel(12, 40), [0, 0, 0, 255]);
+        // The outer corner and the interior stay clear although the side trapezoids reach
+        // into them.
+        assert_eq!(img.pixel(10, 10), WHITE_PX);
+        assert_eq!(img.pixel(11, 11), WHITE_PX);
+        assert_eq!(img.pixel(24, 24), WHITE_PX);
+        assert_eq!(img.pixel(40, 40), WHITE_PX);
+        // In the top-left curve the mitre still splits black (left) from red (top).
+        assert_eq!(img.pixel(14, 20), [0, 0, 0, 255]);
+        assert_eq!(img.pixel(20, 14), RED_PX);
+    }
+
+    #[test]
+    fn rounded_items_are_culled() {
+        let l = list(vec![DisplayItem::RoundedRect {
+            rect: rect(1000.0, 1000.0, 50.0, 50.0),
+            color: RED,
+            radii: radii(10.0),
+        }]);
+        let img = rasterize(&l, &fonts(), 20, 20, 1.0);
+        assert!(img.rgba.chunks_exact(4).all(|p| p == WHITE_PX));
+    }
+
+    #[test]
+    fn huge_zero_and_non_finite_radii_do_not_panic() {
+        let weird = [
+            f32::MAX,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -5.0,
+            0.0,
+            1e30,
+            1e-30,
+        ];
+        let sizes = [
+            (0.0, 0.0),
+            (0.0, 10.0),
+            (10.0, 0.0),
+            (-4.0, 4.0),
+            (f32::NAN, 10.0),
+            (f32::INFINITY, 10.0),
+            (1e30, 1e30),
+            (30.0, 30.0),
+        ];
+        for &r in &weird {
+            for lp in [LengthPercentage::Percent(r), LengthPercentage::Px(r)] {
+                let c = CornerRadius {
+                    horizontal: lp,
+                    vertical: lp,
+                };
+                let style = BorderRadius {
+                    top_left: c,
+                    top_right: c,
+                    bottom_right: c,
+                    bottom_left: c,
+                };
+                for &(w, h) in &sizes {
+                    let radii = CornerRadii::resolve(&style, w, h);
+                    for r in [
+                        radii.top_left,
+                        radii.top_right,
+                        radii.bottom_right,
+                        radii.bottom_left,
+                    ] {
+                        assert!(r.x.is_finite() && r.x >= 0.0, "{r:?}");
+                        assert!(r.y.is_finite() && r.y >= 0.0, "{r:?}");
+                    }
+                    let rc = rect(5.0, 5.0, w, h);
+                    let l = list(vec![
+                        DisplayItem::RoundedRect {
+                            rect: rc,
+                            color: RED,
+                            radii,
+                        },
+                        DisplayItem::RoundedBorder {
+                            rect: rc,
+                            widths: EdgeSizes {
+                                top: 3.0,
+                                right: f32::NAN,
+                                bottom: 1e30,
+                                left: -2.0,
+                            },
+                            colors: Edges {
+                                top: RED,
+                                right: GREEN,
+                                bottom: BLUE,
+                                left: RED,
+                            },
+                            styles: Edges::all(BorderStyle::Solid),
+                            radii,
+                        },
+                    ]);
+                    let img = rasterize(&l, &fonts(), 40, 40, 1.0);
+                    assert_eq!((img.width, img.height), (40, 40));
+                }
+            }
+        }
+        // Radii handed straight to the rasterizer (not through `resolve`) are tolerated too.
+        let wild = CornerRadii {
+            top_left: Radius {
+                x: f32::NAN,
+                y: f32::INFINITY,
+            },
+            top_right: Radius { x: 1e30, y: -1.0 },
+            bottom_right: Radius {
+                x: f32::MAX,
+                y: f32::MAX,
+            },
+            bottom_left: Radius {
+                x: 0.0,
+                y: f32::NEG_INFINITY,
+            },
+        };
+        let l = list(vec![
+            DisplayItem::RoundedRect {
+                rect: rect(0.0, 0.0, 30.0, 30.0),
+                color: RED,
+                radii: wild,
+            },
+            DisplayItem::RoundedBorder {
+                rect: rect(0.0, 0.0, 30.0, 30.0),
+                widths: EdgeSizes {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                },
+                colors: Edges::all(GREEN),
+                styles: Edges::all(BorderStyle::Solid),
+                radii: wild,
+            },
+        ]);
+        let _ = rasterize(&l, &fonts(), 40, 40, 1.0);
+    }
+
     // ---------------------------------------- text decoration and opacity
 
     use lode_layout::DecorationLine;
@@ -1766,6 +2639,7 @@ mod tests {
                 dline(DecorationKind::Underline, 22.0, RED),
                 dline(DecorationKind::Overline, 8.0, BLUE),
             ])],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<String> = list
@@ -1811,6 +2685,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![hidden, transparent, empty_width],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         let kinds: Vec<&str> = list
@@ -1834,6 +2709,7 @@ mod tests {
             rect: rect(0.0, 0.0, 10.0, 10.0),
             baseline: 20.0,
             fragments: vec![f],
+            atomics: vec![],
         }];
         let list = build_display_list(&tree(root));
         match (&list.items[0], &list.items[1]) {
@@ -2184,6 +3060,256 @@ mod tests {
         assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
     }
 
+    #[test]
+    fn calc_radii_resolve_against_the_border_box() {
+        let calc = lode_css::Calc {
+            value: lode_css::Linear {
+                px: 10.0,
+                percent: 50.0,
+            },
+            ..Default::default()
+        };
+        let c = CornerRadius {
+            horizontal: LengthPercentage::Calc(calc),
+            vertical: LengthPercentage::Calc(lode_css::Calc {
+                value: lode_css::Linear {
+                    px: -500.0,
+                    percent: 0.0,
+                },
+                ..Default::default()
+            }),
+        };
+        let style = BorderRadius {
+            top_left: c,
+            ..BorderRadius::ZERO
+        };
+        let r = CornerRadii::resolve(&style, 40.0, 100.0);
+        // 10px + 50% of 40 = 30, scaled by nothing (single corner fits); negative floors to 0.
+        assert_eq!(r.top_left, Radius { x: 30.0, y: 0.0 });
+    }
+
+    #[test]
+    fn rounded_items_inside_opacity_layers() {
+        let mut group = lbox(rect(10.0, 10.0, 60.0, 60.0), RED);
+        group.style.opacity = 0.5;
+        group.style.border_radius = uniform_radius(20.0);
+        group.style.border_width = Edges::all(4.0);
+        group.style.border_style = Edges::all(BorderStyle::Solid);
+        group.style.border_color = Edges::all(BLUE);
+        group.dimensions.border = EdgeSizes {
+            top: 4.0,
+            right: 4.0,
+            bottom: 4.0,
+            left: 4.0,
+        };
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.children = vec![group];
+        let l = build_display_list(&tree(root));
+        let kinds: Vec<&str> = l
+            .items
+            .iter()
+            .map(|i| match i {
+                DisplayItem::PushLayer { .. } => "push",
+                DisplayItem::RoundedRect { .. } => "rrect",
+                DisplayItem::RoundedBorder { .. } => "rborder",
+                DisplayItem::PopLayer => "pop",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["push", "rrect", "rborder", "pop"]);
+        for scroll in [Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 2.0 }] {
+            let img = rasterize_viewport(&l, &fonts(), 100, 100, 1.0, scroll);
+            let at = |x: f32, y: f32| img.pixel((x - scroll.x) as u32, (y - scroll.y) as u32);
+            // The cut-away corner shows the white backdrop, not the fill.
+            assert_eq!(at(8.0, 8.0), WHITE_PX);
+            assert_eq!(at(6.0, 6.0), WHITE_PX);
+            // Interior: red at half opacity over white; ring: blue at half opacity.
+            let p = at(40.0, 40.0);
+            assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+            let p = at(40.0, 8.0);
+            assert!(pixel_diff(p, [128, 128, 255, 255]) <= 2, "{p:?}");
+        }
+        // Scaled output too.
+        let img = rasterize(&l, &fonts(), 200, 200, 2.0);
+        assert_eq!(img.pixel(16, 16), WHITE_PX);
+        let p = img.pixel(80, 80);
+        assert!(pixel_diff(p, [255, 128, 128, 255]) <= 2, "{p:?}");
+    }
+
+    fn bullet_list(shape: BulletShape) -> DisplayList {
+        list(vec![DisplayItem::Bullet {
+            shape,
+            rect: rect(10.0, 10.0, 12.0, 12.0),
+            color: BLUE,
+        }])
+    }
+
+    #[test]
+    fn bullets_rasterize_by_shape() {
+        let f = fonts();
+        let disc = rasterize(&bullet_list(BulletShape::Disc), &f, 40, 40, 1.0);
+        assert_eq!(disc.pixel(16, 16), [0, 0, 255, 255]);
+        // Corners of the bounding box stay empty: it is round.
+        assert_eq!(disc.pixel(10, 10), [255, 255, 255, 255]);
+        assert_eq!(disc.pixel(30, 30), [255, 255, 255, 255]);
+
+        let square = rasterize(&bullet_list(BulletShape::Square), &f, 40, 40, 1.0);
+        assert_eq!(square.pixel(10, 10), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(21, 21), [0, 0, 255, 255]);
+        assert_eq!(square.pixel(22, 22), [255, 255, 255, 255]);
+
+        let circle = rasterize(&bullet_list(BulletShape::Circle), &f, 40, 40, 1.0);
+        // Hollow: the centre is untouched, the ring (left edge) is painted.
+        assert_eq!(circle.pixel(16, 16), [255, 255, 255, 255]);
+        assert!(circle.pixel(10, 16)[0] < 100, "{:?}", circle.pixel(10, 16));
+        assert_eq!(circle.pixel(10, 10), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn bullets_degenerate_input_does_not_panic() {
+        let f = fonts();
+        for r in [
+            rect(0.0, 0.0, 0.0, 0.0),
+            rect(f32::NAN, 0.0, 5.0, 5.0),
+            rect(0.0, 0.0, f32::INFINITY, f32::INFINITY),
+            rect(5.0, 5.0, -3.0, 4.0),
+            rect(5.0, 5.0, 1e30, 1e30),
+        ] {
+            for shape in [BulletShape::Disc, BulletShape::Circle, BulletShape::Square] {
+                let l = list(vec![DisplayItem::Bullet {
+                    shape,
+                    rect: r,
+                    color: RED,
+                }]);
+                let _ = rasterize(&l, &f, 20, 20, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn markers_become_display_items_before_the_text() {
+        let mut item = lbox(rect(0.0, 0.0, 100.0, 20.0), Color::TRANSPARENT);
+        item.lines = vec![LineBox {
+            rect: rect(0.0, 0.0, 100.0, 20.0),
+            baseline: 16.0,
+            fragments: vec![fragment("x")],
+            atomics: vec![],
+        }];
+        item.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Disc,
+            rect: rect(-10.0, 6.0, 5.0, 5.0),
+            color: GREEN,
+        });
+        let l = build_display_list(&tree(item.clone()));
+        assert_eq!(
+            l.items[0],
+            DisplayItem::Bullet {
+                shape: BulletShape::Disc,
+                rect: rect(-10.0, 6.0, 5.0, 5.0),
+                color: GREEN,
+            }
+        );
+        assert!(matches!(l.items[1], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+
+        item.marker = Some(ListMarker::Text(fragment("1. ")));
+        let l = build_display_list(&tree(item));
+        assert!(matches!(l.items[0], DisplayItem::Text { .. }));
+        assert_eq!(l.items.len(), 2);
+    }
+
+    fn page(html_list: &str) -> (lode_dom::Document, lode_css::StyledDocument) {
+        let mut d = lode_dom::Document::new();
+        let root = d.root();
+        let mk = |d: &mut lode_dom::Document, p, name: &str| {
+            let n = d.create_element(name, vec![]);
+            d.append_child(p, n).unwrap();
+            n
+        };
+        let html = mk(&mut d, root, "html");
+        let body = mk(&mut d, html, "body");
+        let ul = mk(&mut d, body, html_list);
+        for t in ["one", "two"] {
+            let li = mk(&mut d, ul, "li");
+            d.append_text(li, t);
+        }
+        let st = lode_css::compute_styles(&d, &[lode_css::user_agent_stylesheet()]);
+        (d, st)
+    }
+
+    #[test]
+    fn unordered_list_paints_a_dark_bullet_left_of_its_text() {
+        let f = fonts();
+        let (d, st) = page("ul");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        let bullets: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Bullet { shape, rect, color } => Some((*shape, *rect, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bullets.len(), 2);
+        let (shape, r, color) = bullets[0];
+        assert_eq!((shape, color), (BulletShape::Disc, Color::BLACK));
+        // Left of the list text (body margin 8 + ul padding 40).
+        assert!(r.x + r.width < 48.0 && r.x > 8.0);
+        assert!(r.y > 0.0 && r.height > 3.0);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let (cx, cy) = (
+            (r.x + r.width / 2.0).round() as u32,
+            (r.y + r.height / 2.0).round() as u32,
+        );
+        let p = img.pixel(cx, cy);
+        assert!(p[0] < 60 && p[1] < 60 && p[2] < 60, "bullet pixel {p:?}");
+        // Nothing painted further left of the bullet in that row.
+        assert_eq!(img.pixel(cx - 12, cy), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn ordered_list_paints_numbers_as_text() {
+        let f = fonts();
+        let (d, st) = page("ol");
+        let tree = lode_layout::layout(
+            &d,
+            &st,
+            &f,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        );
+        let dl = build_display_list(&tree);
+        assert!(
+            !dl.items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::Bullet { .. }))
+        );
+        // Per item: marker text, then the line's text.
+        let texts = dl
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::Text { .. }))
+            .count();
+        assert_eq!(texts, 4);
+        let img = rasterize(&dl, &f, 300, 200, 1.0);
+        let marker_ink = (8..48)
+            .flat_map(|x| (0..60).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.pixel(x, y) != [255, 255, 255, 255])
+            .count();
+        assert!(marker_ink > 10, "marker ink {marker_ink}");
+    }
+
     // ---------------------------------------------------------------- clipping
 
     fn clipping(mut b: LayoutBox) -> LayoutBox {
@@ -2229,6 +3355,7 @@ mod tests {
                 f.origin = Point { x: 22.0, y: 30.0 };
                 f
             }],
+            atomics: vec![],
         }];
         b.children = vec![lbox(rect(30.0, 30.0, 200.0, 5.0), Color::rgb(2, 2, 2))];
         root.children = vec![b];
@@ -2678,5 +3805,65 @@ mod tests {
         let img = rasterize(&l, &fonts(), 120, 120, 1.0);
         assert_eq!(img.pixel(50, 50), [0, 128, 0, 255]);
         assert!(white_at(&img, 110, 110));
+    }
+
+    #[test]
+    fn clips_apply_to_rounded_items_and_bullets() {
+        let radii = CornerRadii {
+            top_left: Radius { x: 10.0, y: 10.0 },
+            top_right: Radius { x: 10.0, y: 10.0 },
+            bottom_right: Radius { x: 10.0, y: 10.0 },
+            bottom_left: Radius { x: 10.0, y: 10.0 },
+        };
+        let items = vec![
+            push_clip(rect(0.0, 0.0, 50.0, 100.0)),
+            DisplayItem::RoundedRect {
+                rect: rect(20.0, 10.0, 60.0, 30.0),
+                color: RED,
+                radii,
+            },
+            DisplayItem::RoundedBorder {
+                rect: rect(20.0, 50.0, 60.0, 30.0),
+                widths: EdgeSizes {
+                    top: 4.0,
+                    right: 4.0,
+                    bottom: 4.0,
+                    left: 4.0,
+                },
+                colors: Edges::all(BLUE),
+                styles: Edges::all(BorderStyle::Solid),
+                radii,
+            },
+            DisplayItem::Bullet {
+                shape: BulletShape::Square,
+                rect: rect(46.0, 90.0, 10.0, 8.0),
+                color: GREEN,
+            },
+            DisplayItem::PopClip,
+        ];
+        let img = rasterize(&list(items), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 25), [255, 0, 0, 255]);
+        assert!(white_at(&img, 50, 25));
+        assert!(white_at(&img, 70, 25));
+        assert_eq!(img.pixel(30, 52), [0, 0, 255, 255]);
+        assert!(white_at(&img, 50, 52));
+        assert!(white_at(&img, 70, 52));
+        assert_eq!(img.pixel(48, 94), [0, 255, 0, 255]);
+        assert!(white_at(&img, 50, 94));
+    }
+
+    #[test]
+    fn box_clip_covers_list_markers() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut li = clipping(lbox(rect(40.0, 10.0, 50.0, 30.0), Color::TRANSPARENT));
+        li.marker = Some(ListMarker::Bullet {
+            shape: BulletShape::Square,
+            rect: rect(30.0, 20.0, 6.0, 6.0),
+            color: BLUE,
+        });
+        root.children = vec![li];
+        // The marker sits outside the item's padding box, so the clip hides it.
+        let l = build_display_list(&tree(root));
+        assert!(l.items.is_empty(), "{:?}", l.items);
     }
 }

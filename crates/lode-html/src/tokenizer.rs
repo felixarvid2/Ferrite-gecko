@@ -6,6 +6,9 @@
 //! * The comment `<!--` nesting states only affect parse errors and are omitted.
 //! * `<![CDATA[` is always a bogus comment (there is no foreign content).
 //! * Character tokens are coalesced into one [`Token::Character`] per run.
+//! * Processing instructions (`<?target data?>`, section 13.2.5.72) are tokenized
+//!   as the current spec does, except that the parser sanitizer configuration
+//!   is null, so no target is dropped.
 
 use crate::ParseError;
 use crate::entities;
@@ -30,6 +33,13 @@ pub enum Token {
         name: String,
     },
     Comment(String),
+    /// A processing instruction (`<?target data?>`). `target` keeps its case;
+    /// `data` is the text between the target and the closing `?>` (`>` also
+    /// closes it), with `??` collapsed to `?` as the spec requires.
+    ProcessingInstruction {
+        target: String,
+        data: String,
+    },
     /// A run of text (character references already decoded).
     Character(String),
     Eof,
@@ -76,6 +86,11 @@ enum St {
     AttrValueUnq,
     AfterAttrValueQuoted,
     SelfClosing,
+    PiOpen,
+    PiTarget,
+    AfterPiTarget,
+    PiData,
+    PiQuestionable,
     BogusComment,
     MarkupDeclOpen,
     CommentStart,
@@ -145,6 +160,9 @@ pub struct Tokenizer {
     comment: String,
     /// The "temporary buffer" of the script double-escape states.
     temp: String,
+    /// The processing instruction being tokenized: target and data.
+    pi_target: String,
+    pi_data: String,
     doctype: DoctypeBuilder,
     errors: Vec<ParseError>,
 }
@@ -198,6 +216,8 @@ impl Tokenizer {
             attr_active: false,
             comment: String::new(),
             temp: String::new(),
+            pi_target: String::new(),
+            pi_data: String::new(),
             doctype: DoctypeBuilder::default(),
             errors: Vec::new(),
         }
@@ -351,6 +371,13 @@ impl Tokenizer {
     fn emit_comment(&mut self) {
         let c = std::mem::take(&mut self.comment);
         self.emit_token(Token::Comment(c));
+        self.state = St::Data;
+    }
+
+    fn emit_pi(&mut self) {
+        let target = std::mem::take(&mut self.pi_target);
+        let data = std::mem::take(&mut self.pi_data);
+        self.emit_token(Token::ProcessingInstruction { target, data });
         self.state = St::Data;
     }
 
@@ -701,10 +728,9 @@ impl Tokenizer {
                         self.state = St::TagName;
                     }
                     Some('?') => {
-                        self.err("unexpected-question-mark-instead-of-tag-name");
-                        self.comment.clear();
-                        self.back(c);
-                        self.state = St::BogusComment;
+                        self.pi_target.clear();
+                        self.pi_data.clear();
+                        self.state = St::PiOpen;
                     }
                     None => {
                         self.emit_char('<');
@@ -893,6 +919,92 @@ impl Tokenizer {
                     }
                 }
             }
+            St::PiOpen => {
+                let c = self.next();
+                match c {
+                    Some(ch) if ch.is_ascii_alphabetic() || ch == '_' => {
+                        self.back(c);
+                        self.state = St::PiTarget;
+                    }
+                    None => {
+                        self.err("eof-in-processing-instruction");
+                        self.eof();
+                    }
+                    Some(_) => {
+                        self.err("invalid-first-character-of-processing-instruction-target");
+                        let target = std::mem::take(&mut self.pi_target);
+                        self.comment = format!("?{target}");
+                        self.back(c);
+                        self.state = St::BogusComment;
+                    }
+                }
+            }
+            St::PiTarget => {
+                let c = self.next();
+                match c {
+                    Some(ch) if is_ws(ch) || ch == '?' || ch == '>' => {
+                        let target = std::mem::take(&mut self.pi_target);
+                        if target.eq_ignore_ascii_case("xml")
+                            || target.eq_ignore_ascii_case("xml-stylesheet")
+                        {
+                            self.err("disallowed-processing-instruction-target");
+                            self.comment = format!("?{target}");
+                            self.back(c);
+                            self.state = St::BogusComment;
+                        } else {
+                            self.pi_target = target;
+                            self.pi_data.clear();
+                            self.back(c);
+                            self.state = St::AfterPiTarget;
+                        }
+                    }
+                    Some(ch) if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' => {
+                        self.pi_target.push(ch);
+                    }
+                    None => {
+                        self.err("eof-in-processing-instruction");
+                        self.eof();
+                    }
+                    Some(_) => {
+                        self.err("invalid-processing-instruction-target");
+                        let target = std::mem::take(&mut self.pi_target);
+                        self.comment = format!("?{target}");
+                        self.back(c);
+                        self.state = St::BogusComment;
+                    }
+                }
+            }
+            St::AfterPiTarget => {
+                let c = self.next();
+                match c {
+                    Some(ch) if is_ws(ch) => {}
+                    _ => {
+                        self.back(c);
+                        self.state = St::PiData;
+                    }
+                }
+            }
+            St::PiData => match self.next() {
+                Some('?') => self.state = St::PiQuestionable,
+                Some('>') => self.emit_pi(),
+                Some(c) => self.pi_data.push(c),
+                None => {
+                    self.err("eof-in-processing-instruction");
+                    self.eof();
+                }
+            },
+            St::PiQuestionable => match self.next() {
+                Some('>') => self.emit_pi(),
+                Some(c) => {
+                    self.pi_data.push('?');
+                    self.back(Some(c));
+                    self.state = St::PiData;
+                }
+                None => {
+                    self.err("eof-in-processing-instruction");
+                    self.eof();
+                }
+            },
             St::BogusComment => match self.next() {
                 Some('>') => self.emit_comment(),
                 Some('\0') => self.comment.push('\u{fffd}'),
@@ -1301,7 +1413,7 @@ mod tests {
         assert_eq!(toks("<!--->"), vec![Token::Comment(String::new())]);
         assert_eq!(toks("<!--a--!>"), vec![Token::Comment("a".into())]);
         assert_eq!(toks("<!--a"), vec![Token::Comment("a".into())]);
-        assert_eq!(toks("<?php x ?>"), vec![Token::Comment("?php x ?".into())]);
+        assert_eq!(toks("<?xml x ?>"), vec![Token::Comment("?xml x ?".into())]);
         assert_eq!(
             toks("<![CDATA[x]]>"),
             vec![Token::Comment("[CDATA[x]]".into())]
@@ -1577,7 +1689,6 @@ mod tests {
 
     #[test]
     fn bogus_comments() {
-        assert_eq!(toks("<?x>"), vec![Token::Comment("?x".into())]);
         assert_eq!(
             toks("<![CDATA[x]]>"),
             vec![Token::Comment("[CDATA[x]]".into())]
@@ -1585,5 +1696,44 @@ mod tests {
         assert_eq!(toks("<!x"), vec![Token::Comment("x".into())]);
         assert_eq!(toks("</ x>"), vec![Token::Comment(" x".into())]);
         assert_eq!(toks("<!"), vec![Token::Comment(String::new())]);
+    }
+
+    fn pi(target: &str, data: &str) -> Token {
+        Token::ProcessingInstruction {
+            target: target.to_string(),
+            data: data.to_string(),
+        }
+    }
+
+    #[test]
+    fn processing_instructions() {
+        assert_eq!(toks("<?COMMENT?>"), vec![pi("COMMENT", "")]);
+        assert_eq!(toks("<?COM--MENT?>"), vec![pi("COM--MENT", "")]);
+        assert_eq!(toks("<?target data?>"), vec![pi("target", "data")]);
+        assert_eq!(toks("<?_a-b1 x>"), vec![pi("_a-b1", "x")]);
+        // Whitespace after the target is ignored, the rest of the data is not.
+        assert_eq!(toks("<?a \t\n\x0c b ?>"), vec![pi("a", "b ")]);
+        // A lone `>` closes the instruction; `?` is data unless `?>` follows.
+        assert_eq!(toks("<?a?b>"), vec![pi("a", "?b")]);
+        assert_eq!(toks("<?a??>"), vec![pi("a", "?")]);
+        assert_eq!(toks("<?a???>"), vec![pi("a", "??")]);
+        // EOF drops the unfinished instruction without a token.
+        assert!(toks("<?a").is_empty());
+        assert!(toks("<?a x").is_empty());
+        assert!(toks("<?a x?").is_empty());
+        assert!(toks("<?").is_empty());
+        // xml and xml-stylesheet targets are bogus comments.
+        assert_eq!(
+            toks("<?xml version=\"1.0\">Hi"),
+            vec![Token::Comment("?xml version=\"1.0\"".into()), text("Hi")]
+        );
+        assert_eq!(
+            toks("<?XML-stylesheet a?>"),
+            vec![Token::Comment("?XML-stylesheet a?".into())]
+        );
+        // An invalid first character or target becomes a bogus comment.
+        assert_eq!(toks("<?#"), vec![Token::Comment("?#".into())]);
+        assert_eq!(toks("<?a!b>"), vec![Token::Comment("?a!b".into())]);
+        assert_eq!(toks("<?/>"), vec![Token::Comment("?/".into())]);
     }
 }

@@ -328,6 +328,56 @@ fn formatting_reconstruction_is_bounded() {
 }
 
 #[test]
+fn processing_instruction_input_is_bounded() {
+    // Placement follows the spec: before html, in head, after head and in body.
+    assert_eq!(
+        dump("<?a b?><html><head><?c d?></head><?e f?><body><p><?g h?></p></body></html>"),
+        "| <?a b?>\n| <html>\n|   <head>\n|     <?c d?>\n|   <?e f?>\n|   <body>\n|     <p>\n|       <?g h?>"
+    );
+
+    // Long target and data (bounded memory and linear time per input byte).
+    let target = "t".repeat(100_000);
+    let data = "d".repeat(100_000);
+    let d = parse(&format!("<?{target} {data}?>"));
+    let pis: Vec<_> = d
+        .descendants(d.root())
+        .filter(|&n| matches!(d.data(n), NodeData::ProcessingInstruction { .. }))
+        .collect();
+    assert_eq!(pis.len(), 1);
+    match d.data(pis[0]) {
+        NodeData::ProcessingInstruction {
+            target: t,
+            data: dat,
+        } => {
+            assert_eq!(t.len(), 100_000);
+            assert_eq!(dat.len(), 100_000);
+        }
+        _ => panic!("expected a processing instruction"),
+    }
+
+    // Many instructions, each inserted as a node.
+    let s = "<?x y?>".repeat(10_000);
+    let d = parse(&s);
+    assert_eq!(
+        d.descendants(d.root())
+            .filter(|&n| matches!(d.data(n), NodeData::ProcessingInstruction { .. }))
+            .count(),
+        10_000
+    );
+
+    // An unterminated instruction is dropped at EOF in linear time.
+    let s = format!("<?a{}", "?".repeat(200_000));
+    let start = std::time::Instant::now();
+    let d = parse(&s);
+    assert!(matches!(d.data(d.root()), NodeData::Document));
+    assert!(
+        !d.descendants(d.root())
+            .any(|n| matches!(d.data(n), NodeData::ProcessingInstruction { .. }))
+    );
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
 fn table_and_formatting_markup_at_the_stack_cap() {
     let mut s = "<div>".repeat(MAX_OPEN_ELEMENTS + 100);
     s.push_str(

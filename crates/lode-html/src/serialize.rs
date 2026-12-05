@@ -37,6 +37,9 @@ pub fn serialize_html5lib(doc: &Document) -> String {
             NodeData::Comment(c) => {
                 let _ = write!(out, "| {indent}<!-- {c} -->");
             }
+            NodeData::ProcessingInstruction { target, data } => {
+                let _ = write!(out, "| {indent}<?{target} {data}?>");
+            }
             NodeData::Text(t) => {
                 let _ = write!(out, "| {indent}\"{t}\"");
             }

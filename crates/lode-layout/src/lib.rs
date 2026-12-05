@@ -6,8 +6,11 @@
 //! Pipeline: [`box_gen`] builds block boxes with inline item lists from the
 //! styled DOM, [`whitespace`] processes white space per inline formatting
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
-//! in normal flow with margin collapsing. Each module documents its rules and
-//! simplifications.
+//! in normal flow with margin collapsing. `display: inline-block` boxes are
+//! atomic inline items: [`intrinsic`] computes their min-/max-content widths
+//! for shrink-to-fit, [`block`] lays out their contents as a block formatting
+//! context and [`inline`] places them on lines. Each module documents its
+//! rules and simplifications.
 //!
 //! Conventions: all coordinates are absolute document px (y down);
 //! `LengthPercentage*::Percent(p)` is read as `p` percent (`Percent(50.0)` is 50%);
@@ -15,26 +18,33 @@
 //! The root's containing block is the viewport (initial containing block).
 //!
 //! Positioning: `position: relative` with `top`/`right`/`bottom`/`left` (CSS 2.1 §9.4.3) offsets
-//! a box and its whole subtree (line boxes, text, decorations) after layout; siblings and the
-//! parent's height are computed from the unshifted position. Only block-level boxes are
-//! offset (a relatively positioned inline element's text is not). `absolute`, `fixed` and `sticky`
-//! compute to `static` (a deliberate deviation: the box stays in normal flow). There is no
-//! z-index: relatively positioned boxes paint in normal tree order (CSS 2.1 Appendix E
-//! would paint them above in-flow non-positioned content).
+//! a box and its whole subtree (line boxes, text, decorations, `inline-block` boxes and list
+//! markers) after layout; siblings and the parent's height are computed from the unshifted
+//! position. Only block-level boxes are offset (a relatively positioned inline element's text
+//! is not; a relatively positioned `inline-block` is not offset either). `absolute`, `fixed`
+//! and `sticky` compute to `static` (a deliberate deviation: the box stays in normal flow).
+//! There is no z-index: relatively positioned boxes paint in normal tree order (CSS 2.1
+//! Appendix E would paint them above in-flow non-positioned content).
 //!
 //! Overflow: `overflow` is carried in the computed style and painted as a clip to the padding
 //! box (see lode-paint); layout itself is unaffected, the root's and (for an HTML root) the
 //! `<body>`'s value is reset to `visible` as it belongs to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-block`,
-//! tables, list markers, scrollable overflow, replaced elements (`<img>`), painting of
+//! Not supported in milestone 1: floats, absolute/fixed/sticky positioning, `inline-flex` /
+//! `inline-grid` / `inline-table` (they compute to `inline`), tables,
+//! `list-style-position: inside`, list images, scrollable overflow, replaced
+//! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
-//! elements are ignored), `vertical-align` other than baseline, bidi and vertical writing modes.
+//! elements are ignored; `inline-block` boxes are painted), `vertical-align`
+//! other than baseline, bidi and vertical writing modes. `min-*` / `max-*`
+//! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod block;
 mod box_gen;
 mod inline;
+mod intrinsic;
+mod list;
 mod text_system;
 mod whitespace;
 
@@ -46,9 +56,10 @@ use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
+pub use list::{BulletShape, ListMarker};
 
-use block::{BlockLayout, CollapsedMargin, ContainingBlock};
-use text_system::{TextSystem, non_negative};
+use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
+use text_system::{TextSystem, finite, non_negative};
 
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Point {
@@ -162,6 +173,19 @@ pub struct LineBox {
     /// Absolute y of the baseline.
     pub baseline: f32,
     pub fragments: Vec<TextFragment>,
+    /// Atomic inline-level boxes (`inline-block`) placed on this line, in tree
+    /// order.
+    pub atomics: Vec<AtomicInline>,
+}
+
+/// An atomic inline-level box placed on a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtomicInline {
+    /// Tree order relative to the line's text: the box comes after the first
+    /// `before_fragment` fragments and before the rest (paint in that order).
+    pub before_fragment: usize,
+    /// The box (kind [`BoxKind::InlineBlock`]), positioned in absolute px.
+    pub layout: LayoutBox,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -170,6 +194,8 @@ pub enum BoxKind {
     Block,
     /// A block wrapping inline content that sits beside block siblings.
     AnonymousBlock,
+    /// An `inline-block` box: atomic on its line, a block container inside.
+    InlineBlock,
 }
 
 /// A block-level box. Inline content is flattened into `lines`; a box has
@@ -184,6 +210,9 @@ pub struct LayoutBox {
     pub dimensions: Dimensions,
     pub children: Vec<LayoutBox>,
     pub lines: Vec<LineBox>,
+    /// The outside list marker of a `display: list-item` box (`None` for
+    /// `list-style-type: none` and for other boxes).
+    pub marker: Option<ListMarker>,
 }
 
 /// The result of laying out a document.
@@ -233,7 +262,7 @@ pub(crate) fn layout_with<T: TextSystem>(
         };
         let engine = BlockLayout { doc, text };
         let mut laid_out = engine
-            .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), true)
+            .layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root)
             .layout;
         block::apply_relative(&mut laid_out, cb);
         laid_out
@@ -279,6 +308,50 @@ fn propagate_overflow(
         && let Some(b) = root_box.children.iter_mut().find(|b| b.node == Some(body))
     {
         b.style.overflow = Overflow::Visible;
+    }
+}
+
+/// Moves a laid-out box and everything in it (children, lines, fragments, decorations, atomic
+/// inlines and list markers) by (`dx`, `dy`). Iterative, so depth costs no stack.
+pub(crate) fn translate(b: &mut LayoutBox, dx: f32, dy: f32) {
+    let (dx, dy) = (finite(dx), finite(dy));
+    let mut stack: Vec<&mut LayoutBox> = vec![b];
+    while let Some(b) = stack.pop() {
+        let LayoutBox {
+            dimensions,
+            children,
+            lines,
+            marker,
+            ..
+        } = b;
+        dimensions.content.x = finite(dimensions.content.x + dx);
+        dimensions.content.y = finite(dimensions.content.y + dy);
+        match marker {
+            Some(ListMarker::Bullet { rect, .. }) => {
+                rect.x = finite(rect.x + dx);
+                rect.y = finite(rect.y + dy);
+            }
+            Some(ListMarker::Text(f)) => shift_fragment(f, dx, dy),
+            None => {}
+        }
+        for line in lines.iter_mut() {
+            line.rect.x = finite(line.rect.x + dx);
+            line.rect.y = finite(line.rect.y + dy);
+            line.baseline = finite(line.baseline + dy);
+            for f in &mut line.fragments {
+                shift_fragment(f, dx, dy);
+            }
+            stack.extend(line.atomics.iter_mut().map(|a| &mut a.layout));
+        }
+        stack.extend(children.iter_mut());
+    }
+}
+
+fn shift_fragment(f: &mut TextFragment, dx: f32, dy: f32) {
+    f.origin.x = finite(f.origin.x + dx);
+    f.origin.y = finite(f.origin.y + dy);
+    for d in &mut f.decorations {
+        d.y = finite(d.y + dy);
     }
 }
 
