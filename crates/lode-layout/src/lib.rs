@@ -8,7 +8,7 @@
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
 //! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
-//! (single line, CSS Flexbox 1 §9); [`intrinsic`] computes the min-/max-content widths
+//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`); [`intrinsic`] computes the min-/max-content widths
 //! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
@@ -22,8 +22,10 @@
 //! a box and its whole subtree (line boxes, text, decorations, `inline-block` boxes and list
 //! markers) after layout; siblings and the parent's height are computed from the unshifted
 //! position. Only block-level boxes are offset (a relatively positioned inline element's text
-//! is not; a relatively positioned `inline-block` is not offset either). `sticky` computes to `static` (a deliberate deviation: the box stays in
-//! normal flow). There is no z-index: relatively positioned boxes paint in normal tree order (CSS
+//! is not; a relatively positioned `inline-block` is not offset either).
+//! `position: sticky` (CSS Positioned Layout 3 §3.4) is laid out in flow like `relative` without an
+//! offset and is a containing block for absolute descendants; [`apply_sticky`] then moves each
+//! one for a scroll offset (see the `sticky` module for the rules and limits). There is no z-index: relatively positioned boxes paint in normal tree order (CSS
 //! 2.1 Appendix E would paint them above in-flow non-positioned content).
 //!
 //! `position: absolute | fixed` (CSS 2.1 §9.6, §10.3.7, §10.6.4): the box leaves normal flow and
@@ -43,8 +45,8 @@
 //! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, sticky positioning, `inline-grid` /
-//! `inline-table` (they compute to `inline`), flex wrapping, `order` and `gap`, tables,
+//! Not supported in milestone 1: floats, `inline-grid` /
+//! `inline-table` (they compute to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
@@ -57,6 +59,7 @@ mod flex;
 mod inline;
 mod intrinsic;
 mod list;
+mod sticky;
 mod text_system;
 mod whitespace;
 
@@ -69,6 +72,7 @@ use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
 pub use list::{BulletShape, ListMarker};
+pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
 use text_system::{TextSystem, finite, non_negative};

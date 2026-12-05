@@ -5,9 +5,9 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
-  0 failed, 0 ignored. Per crate: lode-css 291, lode-dom 8, lode-fuzz 18, lode-html 59,
-  lode-layout 319, lode-paint 189, lode-text 12, lodestone 182, lode-shell 13.
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1135 passed,
+  0 failed, 0 ignored. Per crate: lode-css 293, lode-dom 8, lode-fuzz 18, lode-html 59,
+  lode-layout 350, lode-paint 190, lode-text 12, lodestone 192, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -117,10 +117,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
   - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
     inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
-  - `flex-direction`, `flex-flow` (with `nowrap` only), `flex-grow`, `flex-shrink`, `flex-basis`
+  - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
-    `align-self` are computed (see Layout, Flexbox); `flex-wrap`, `order` and `gap` do not exist
-    yet (invalid).
+    `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
+    `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
     (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
@@ -174,7 +174,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`, `position: sticky`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -252,14 +252,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
   fresh list counter. `inline-grid` and `inline-table` still compute as inline.
 
-- Flexbox, single line (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
+- Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
   shorthand; `justify-content` (`flex-start`, `flex-end`, `center`, `space-between`,
   `space-around`, `space-evenly`, `start`, `end`); `align-items` / `align-self` (`stretch`,
   `flex-start`, `flex-end`, `center`, `baseline`, `start`, `end`); auto margins; `min-*` /
   `max-*` clamping with the freeze loop; the automatic minimum size of items (`min-width: auto`);
-  anonymous items for text; items are blockified. Limits: no `flex-wrap`, `order`, `gap`,
-  `align-content` (all invalid or absent); baseline alignment in rows only (a column falls back
+  anonymous items for text; items are blockified; `flex-wrap` with multi-line containers (lines
+  collected per §9.3, cross sizes per line, `align-content` including `stretch`, `wrap-reverse`),
+  `order` (stable sort; layout, paint and hit-test order follow it) and `row-gap` / `column-gap`
+  / `gap` (percentages against the content box; a row gap against an indefinite height counts 0).
+  Limits: an auto-height column wraps only at its `max-height`; a stretched item of a wrapping
+  column is measured at its fit-content width first, then laid out again at the line's width (the
+  same re-layout cap); `align-content: space-*` with negative free space start-aligns the lines;
+  `align-content: baseline | left | right` are invalid; a generated `::before` / `::after` that is
+  plain text takes only the pseudo-element's `order` (not its other flex properties); baseline alignment in rows only (a column falls back
   to `flex-start`); an item's min-/max-content contribution ignores flex factors; a stretched or
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
@@ -281,14 +288,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
   supported (no tables).
-- Not supported: floats, `sticky` positioning.
+- Not supported: floats.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
-  layout without affecting siblings. Deviations: `sticky` computes to `static`
-  (**Planned**); only block-level boxes are offset (a relatively
+  layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
   positioned inline element or `inline-block` is not offset itself; it moves with a relatively
   positioned block ancestor).
+- `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
+  stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
+  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box with
+  zero scroll, inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
+  when over-constrained) without leaving the parent's content box (margin box). Deviations: block-level
+  boxes only (an inline element or `inline-block` is not moved); `View` rebuilds the display list
+  and hit map from a copy of the layout tree on every scroll change of a page with sticky boxes
+  (cost linear in the page); `direction` is always `ltr`.
 - `position: absolute` and `fixed`: **Implemented** (part 1). Out-of-flow boxes (display blockified)
   leave normal flow and are laid out against the padding box of the nearest positioned ancestor
   (or the initial containing block, the viewport at the canvas origin) with the CSS 2.1 §10.3.7
@@ -307,9 +321,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Appendix E inside each stacking context: own background and border, negative layers (lowest
   first), in-flow content, then positioned boxes and `opacity < 1` boxes at layer 0 / `auto` in
   tree order, then positive layers (ascending); equal layers keep tree order. A positioned box with
-  an integer `z-index` and any box with `opacity < 1` start a context (an opacity box that is not
+  an integer `z-index`, every `position: fixed` or `sticky` box (CSS Positioned Layout 3) and any box
+  with `opacity < 1` start a context (an opacity box that is not
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
-  positioned box with `z-index: auto` paints in the layer 0 step with its own layered descendants
+  relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),

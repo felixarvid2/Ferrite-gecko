@@ -7247,6 +7247,543 @@ mod flex_tests {
         );
     }
 
+    // ---------- flex-wrap, align-content, order, gap ----------
+
+    use lode_css::{AlignContent, FlexWrap, Gap, LengthPercentage};
+
+    fn ys(t: &LayoutTree, ns: &[NodeId]) -> Vec<f32> {
+        ns.iter().map(|&n| bb(t, n).y).collect()
+    }
+
+    fn hs(t: &LayoutTree, ns: &[NodeId]) -> Vec<f32> {
+        ns.iter().map(|&n| bb(t, n).height).collect()
+    }
+
+    fn wrapping(w: f32, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+        fx(|s| {
+            s.flex_wrap = FlexWrap::Wrap;
+            s.width = LPA::Px(w);
+            f(s);
+        })
+    }
+
+    fn gap_px(v: f32) -> Gap {
+        Gap::Size(LengthPercentage::Px(v))
+    }
+
+    fn three(w: f32, h: f32) -> Vec<ComputedStyle> {
+        vec![item(w, h), item(w, h), item(w, h)]
+    }
+
+    #[test]
+    fn wrap_breaks_items_into_two_lines() {
+        let (d, c, n) = row_of(wrapping(700.0, |_| {}), three(300.0, 20.0));
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 300.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 20.0]);
+        assert_eq!(bb(&t, c).height, 40.0);
+    }
+
+    #[test]
+    fn wrap_breaks_items_into_three_lines() {
+        let (d, c, n) = row_of(wrapping(700.0, |_| {}), three(400.0, 20.0));
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 0.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 20.0, 40.0]);
+        assert_eq!(bb(&t, c).height, 60.0);
+        // Without `flex-wrap` the same items shrink into one line.
+        let (d, c, n) = row_of(fx(|s| s.width = LPA::Px(700.0)), three(400.0, 20.0));
+        let t = d.layout();
+        near_all(&ys(&t, &n), &[0.0, 0.0, 0.0]);
+        assert_eq!(bb(&t, c).height, 20.0);
+    }
+
+    #[test]
+    fn an_item_wider_than_the_container_gets_its_own_line() {
+        let styles = vec![
+            item(100.0, 10.0),
+            item(900.0, 10.0).tap(|s| s.flex_shrink = 0.0),
+        ];
+        let (d, _, n) = row_of(wrapping(500.0, |_| {}), styles);
+        let t = d.layout();
+        near_all(&ys(&t, &n), &[0.0, 10.0]);
+        near_all(&ws(&t, &n), &[100.0, 900.0]);
+    }
+
+    #[test]
+    fn wrap_reverse_stacks_lines_from_the_cross_end() {
+        let (d, c, n) = row_of(
+            wrapping(700.0, |s| s.flex_wrap = FlexWrap::WrapReverse),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 300.0, 0.0]);
+        near_all(&ys(&t, &n), &[20.0, 20.0, 0.0]);
+        assert_eq!(bb(&t, c).height, 40.0);
+    }
+
+    #[test]
+    fn wrap_reverse_swaps_flex_start_and_end_but_not_start_and_end() {
+        let at = |ai: AlignItems| {
+            let (d, _, n) = row_of(
+                wrapping(700.0, |s| {
+                    s.flex_wrap = FlexWrap::WrapReverse;
+                    s.height = LPA::Px(100.0);
+                    s.align_items = ai;
+                }),
+                vec![item(100.0, 10.0)],
+            );
+            ys(&d.layout(), &n)[0]
+        };
+        // One stretched 100px line: `flex-start` is its bottom edge, `start` its top.
+        near_all(&[at(AlignItems::FlexStart)], &[90.0]);
+        near_all(&[at(AlignItems::FlexEnd)], &[0.0]);
+        near_all(&[at(AlignItems::Start)], &[0.0]);
+        near_all(&[at(AlignItems::End)], &[90.0]);
+        near_all(&[at(AlignItems::Center)], &[45.0]);
+    }
+
+    #[test]
+    fn column_wrap_starts_a_new_column() {
+        let col = |ac: AlignContent| {
+            let (d, c, n) = row_of(
+                wrapping(800.0, |s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.height = LPA::Px(100.0);
+                    s.align_content = ac;
+                }),
+                three(50.0, 40.0),
+            );
+            let t = d.layout();
+            (xs(&t, &n), ys(&t, &n), bb(&t, c).height)
+        };
+        let (x, y, h) = col(AlignContent::FlexStart);
+        near_all(&x, &[0.0, 0.0, 50.0]);
+        near_all(&y, &[0.0, 40.0, 0.0]);
+        assert_eq!(h, 100.0);
+        // The default `align-content: stretch` shares the 700px of free width between the lines.
+        near_all(&col(AlignContent::Stretch).0, &[0.0, 0.0, 400.0]);
+        near_all(&col(AlignContent::FlexEnd).0, &[700.0, 700.0, 750.0]);
+    }
+
+    #[test]
+    fn column_wrap_stretches_auto_width_items_to_their_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            wrapping(800.0, |s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(100.0);
+            }),
+        );
+        let mut n = Vec::new();
+        for _ in 0..3 {
+            let i = d.el(c, "div", it(|s| s.height = LPA::Px(40.0)));
+            d.el(i, "div", item(50.0, 10.0));
+            n.push(i);
+        }
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[400.0, 400.0, 400.0]);
+        near_all(&xs(&t, &n), &[0.0, 0.0, 400.0]);
+    }
+
+    #[test]
+    fn column_wrap_breaks_an_auto_height_column_at_max_height() {
+        let (d, c, n) = row_of(
+            wrapping(800.0, |s| {
+                s.flex_direction = FlexDirection::Column;
+                s.max_height = LPA::Px(90.0);
+                s.align_content = AlignContent::FlexStart;
+            }),
+            three(50.0, 40.0),
+        );
+        let t = d.layout();
+        near_all(&ys(&t, &n), &[0.0, 40.0, 0.0]);
+        near_all(&xs(&t, &n), &[0.0, 0.0, 50.0]);
+        assert_eq!(bb(&t, c).height, 80.0);
+        // Without a limit everything stays in one column.
+        let (d, c, n) = row_of(
+            wrapping(800.0, |s| s.flex_direction = FlexDirection::Column),
+            three(50.0, 40.0),
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 0.0, 0.0]);
+        assert_eq!(bb(&t, c).height, 120.0);
+    }
+
+    /// The `y` of the first item of each of the two lines of 20px in a 200px container.
+    fn content_ys(ac: AlignContent, reverse: bool) -> Vec<f32> {
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| {
+                s.height = LPA::Px(200.0);
+                s.align_content = ac;
+                if reverse {
+                    s.flex_wrap = FlexWrap::WrapReverse;
+                }
+            }),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        vec![ys(&t, &n)[0], ys(&t, &n)[2]]
+    }
+
+    #[test]
+    fn align_content_values() {
+        use AlignContent::*;
+        // Two lines of 20px in 200px: 160px free.
+        near_all(&content_ys(Stretch, false), &[0.0, 100.0]);
+        near_all(&content_ys(FlexStart, false), &[0.0, 20.0]);
+        near_all(&content_ys(FlexEnd, false), &[160.0, 180.0]);
+        near_all(&content_ys(Center, false), &[80.0, 100.0]);
+        near_all(&content_ys(SpaceBetween, false), &[0.0, 180.0]);
+        near_all(&content_ys(SpaceAround, false), &[40.0, 140.0]);
+        let e = 160.0 / 3.0;
+        near_all(&content_ys(SpaceEvenly, false), &[e, 2.0 * e + 20.0]);
+        near_all(&content_ys(Start, false), &[0.0, 20.0]);
+        near_all(&content_ys(End, false), &[160.0, 180.0]);
+    }
+
+    #[test]
+    fn align_content_in_wrap_reverse() {
+        use AlignContent::*;
+        // The first line is the lower one; `flex-start` packs at the bottom, `start` at the top.
+        near_all(&content_ys(FlexStart, true), &[180.0, 160.0]);
+        near_all(&content_ys(FlexEnd, true), &[20.0, 0.0]);
+        near_all(&content_ys(Start, true), &[20.0, 0.0]);
+        near_all(&content_ys(End, true), &[180.0, 160.0]);
+        near_all(&content_ys(Center, true), &[100.0, 80.0]);
+        near_all(&content_ys(SpaceBetween, true), &[180.0, 0.0]);
+        near_all(&content_ys(Stretch, true), &[180.0, 80.0]);
+    }
+
+    #[test]
+    fn align_content_with_negative_free_space() {
+        use AlignContent::*;
+        // 40px of lines in 30px: `center` overflows both ways, the others start-align.
+        let ys30 = |ac| {
+            let (d, _, n) = row_of(
+                wrapping(700.0, |s| {
+                    s.height = LPA::Px(30.0);
+                    s.align_content = ac;
+                }),
+                three(300.0, 20.0),
+            );
+            let t = d.layout();
+            vec![ys(&t, &n)[0], ys(&t, &n)[2]]
+        };
+        near_all(&ys30(Center), &[-5.0, 15.0]);
+        near_all(&ys30(SpaceBetween), &[0.0, 20.0]);
+        near_all(&ys30(SpaceAround), &[0.0, 20.0]);
+        near_all(&ys30(SpaceEvenly), &[0.0, 20.0]);
+        near_all(&ys30(Stretch), &[0.0, 20.0]);
+        near_all(&ys30(FlexEnd), &[-10.0, 10.0]);
+    }
+
+    #[test]
+    fn align_content_does_not_apply_to_nowrap() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.height = LPA::Px(200.0);
+                s.align_content = AlignContent::Center;
+            }),
+            vec![item(100.0, 20.0)],
+        );
+        let t = d.layout();
+        near_all(&ys(&t, &n), &[0.0]);
+        assert_eq!(bb(&t, c).height, 200.0);
+    }
+
+    #[test]
+    fn align_content_stretch_grows_auto_height_items_per_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(body, "div", wrapping(700.0, |s| s.height = LPA::Px(100.0)));
+        let mut n = Vec::new();
+        for _ in 0..3 {
+            let i = d.el(c, "div", it(|s| s.width = LPA::Px(300.0)));
+            d.el(i, "div", item(10.0, 20.0));
+            n.push(i);
+        }
+        let t = d.layout();
+        near_all(&hs(&t, &n), &[50.0, 50.0, 50.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 50.0]);
+        // With `align-content: flex-start` the lines stay at their content size.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            wrapping(700.0, |s| {
+                s.height = LPA::Px(100.0);
+                s.align_content = AlignContent::FlexStart;
+            }),
+        );
+        let i = d.el(c, "div", it(|s| s.width = LPA::Px(300.0)));
+        d.el(i, "div", item(10.0, 20.0));
+        assert_eq!(bb(&d.layout(), i).height, 20.0);
+    }
+
+    #[test]
+    fn justify_content_applies_per_line() {
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| s.justify_content = JustifyContent::Center),
+            three(300.0, 20.0),
+        );
+        near_all(&xs(&d.layout(), &n), &[50.0, 350.0, 200.0]);
+    }
+
+    #[test]
+    fn grow_works_per_line() {
+        let g = |w: f32| item(w, 10.0).tap(|s| s.flex_grow = 1.0);
+        let (d, _, n) = row_of(wrapping(700.0, |_| {}), vec![g(300.0), g(300.0), g(300.0)]);
+        near_all(&ws(&d.layout(), &n), &[350.0, 350.0, 700.0]);
+    }
+
+    #[test]
+    fn order_sorts_items_stably_with_negative_values() {
+        let o = |v: i32| item(100.0, 10.0).tap(|s| s.order = v);
+        let (d, c, n) = row_of(
+            fx(|_| {}),
+            vec![o(0), o(-1), o(0), o(1), o(-1), o(i32::MIN), o(i32::MAX)],
+        );
+        let t = d.layout();
+        // min, -1 (second), -1 (fifth), 0 (first), 0 (third), 1, max.
+        let want = [n[5], n[1], n[4], n[0], n[2], n[3], n[6]];
+        near_all(
+            &xs(&t, &want),
+            &[0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 600.0],
+        );
+        // The layout tree (and so the paint and hit-test order) follows `order`.
+        let nodes: Vec<_> = get(&t, c)
+            .children
+            .iter()
+            .map(|b| b.node.unwrap())
+            .collect();
+        assert_eq!(nodes, want);
+    }
+
+    #[test]
+    fn order_applies_in_columns_reversed_directions_and_wrapping() {
+        let o = |v: i32| item(100.0, 10.0).tap(|s| s.order = v);
+        let (d, _, n) = row_of(
+            fx(|s| s.flex_direction = FlexDirection::Column),
+            vec![o(2), o(1), o(3)],
+        );
+        near_all(&ys(&d.layout(), &n), &[10.0, 0.0, 20.0]);
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::RowReverse;
+                s.width = LPA::Px(300.0);
+            }),
+            vec![o(2), o(1), o(3)],
+        );
+        near_all(&xs(&d.layout(), &n), &[100.0, 200.0, 0.0]);
+        let (d, _, n) = row_of(wrapping(250.0, |_| {}), vec![o(2), o(1), o(3)]);
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[100.0, 0.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn order_does_not_move_out_of_flow_children() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| s.position = lode_css::Position::Relative),
+        );
+        let a = d.el(c, "div", item(100.0, 10.0).tap(|s| s.order = 1));
+        let abs = d.el(
+            c,
+            "div",
+            item(30.0, 10.0).tap(|s| {
+                s.position = lode_css::Position::Absolute;
+                s.order = -5;
+            }),
+        );
+        let b = d.el(c, "div", item(100.0, 10.0));
+        let t = d.layout();
+        near_all(&xs(&t, &[b, a]), &[0.0, 100.0]);
+        // Static position: the start of the content box.
+        assert_eq!(bb(&t, abs).x, 0.0);
+    }
+
+    #[test]
+    fn row_and_column_gaps_separate_items_and_lines() {
+        let (d, c, n) = row_of(
+            wrapping(700.0, |s| {
+                s.column_gap = gap_px(10.0);
+                s.row_gap = gap_px(5.0);
+            }),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 310.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 25.0]);
+        assert_eq!(bb(&t, c).height, 45.0);
+        // A gap that makes the second item not fit moves it to the next line.
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| s.column_gap = gap_px(101.0)),
+            three(300.0, 20.0),
+        );
+        near_all(&ys(&d.layout(), &n), &[0.0, 20.0, 40.0]);
+    }
+
+    #[test]
+    fn column_gap_in_a_nowrap_row_and_with_justify_content() {
+        let two = || vec![item(100.0, 10.0), item(100.0, 10.0)];
+        let (d, _, n) = row_of(fx(|s| s.column_gap = gap_px(20.0)), three(100.0, 10.0));
+        near_all(&xs(&d.layout(), &n), &[0.0, 120.0, 240.0]);
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.column_gap = gap_px(50.0);
+                s.justify_content = JustifyContent::SpaceBetween;
+            }),
+            two(),
+        );
+        near_all(&xs(&d.layout(), &n), &[0.0, 700.0]);
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.column_gap = gap_px(50.0);
+                s.justify_content = JustifyContent::Center;
+            }),
+            two(),
+        );
+        near_all(&xs(&d.layout(), &n), &[275.0, 425.0]);
+        // The gaps are taken off the space the flexible items share.
+        let g = || item(100.0, 10.0).tap(|s| s.flex_grow = 1.0);
+        let (d, _, n) = row_of(fx(|s| s.column_gap = gap_px(20.0)), vec![g(), g()]);
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[390.0, 390.0]);
+        near_all(&xs(&t, &n), &[0.0, 410.0]);
+        // Items that overflow shrink by the room left after the gaps.
+        let (d, _, n) = row_of(
+            fx(|s| {
+                s.column_gap = gap_px(100.0);
+                s.width = LPA::Px(500.0);
+            }),
+            vec![item(300.0, 10.0), item(300.0, 10.0)],
+        );
+        let t = d.layout();
+        near_all(&ws(&t, &n), &[200.0, 200.0]);
+        near_all(&xs(&t, &n), &[0.0, 300.0]);
+    }
+
+    #[test]
+    fn row_gap_in_a_column_container() {
+        let (d, c, n) = row_of(
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.row_gap = gap_px(10.0);
+                s.column_gap = gap_px(99.0);
+            }),
+            three(50.0, 20.0),
+        );
+        let t = d.layout();
+        near_all(&ys(&t, &n), &[0.0, 30.0, 60.0]);
+        assert_eq!(bb(&t, c).height, 80.0);
+        // `column-gap` separates the columns of a wrapping column container.
+        let (d, _, n) = row_of(
+            wrapping(800.0, |s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(100.0);
+                s.align_content = AlignContent::FlexStart;
+                s.column_gap = gap_px(7.0);
+                s.row_gap = gap_px(10.0);
+            }),
+            three(50.0, 40.0),
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 0.0, 57.0]);
+        near_all(&ys(&t, &n), &[0.0, 50.0, 0.0]);
+    }
+
+    #[test]
+    fn percentage_gaps_resolve_against_the_content_box() {
+        let pct = |v: f32| Gap::Size(LengthPercentage::Percent(v));
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| {
+                s.column_gap = pct(10.0);
+                s.row_gap = pct(10.0);
+                s.height = LPA::Px(200.0);
+                s.align_content = AlignContent::FlexStart;
+            }),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        // 10% of the 700px width, 10% of the 200px height.
+        near_all(&xs(&t, &n), &[0.0, 370.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 40.0]);
+        // An indefinite height makes a row gap percentage 0.
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| s.row_gap = pct(10.0)),
+            three(300.0, 20.0),
+        );
+        near_all(&ys(&d.layout(), &n), &[0.0, 0.0, 20.0]);
+    }
+
+    #[test]
+    fn huge_and_negative_inputs_stay_finite() {
+        let big = Gap::Size(LengthPercentage::Px(f32::MAX));
+        let (d, c, n) = row_of(
+            wrapping(700.0, |s| {
+                s.column_gap = big;
+                s.row_gap = big;
+            }),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        for v in xs(&t, &n).into_iter().chain(ys(&t, &n)) {
+            assert!(v.is_finite() && v.abs() <= 3e9, "{v}");
+        }
+        assert!(bb(&t, c).height.is_finite());
+        // A negative or NaN gap computes to 0.
+        let (d, _, n) = row_of(
+            wrapping(700.0, |s| {
+                s.column_gap = gap_px(-50.0);
+                s.row_gap = gap_px(f32::NAN);
+            }),
+            three(300.0, 20.0),
+        );
+        let t = d.layout();
+        near_all(&xs(&t, &n), &[0.0, 300.0, 0.0]);
+        near_all(&ys(&t, &n), &[0.0, 0.0, 20.0]);
+        // Huge items each fill a line.
+        let (d, c, n) = row_of(wrapping(700.0, |_| {}), three(1e30, 20.0));
+        let t = d.layout();
+        assert!(bb(&t, c).height.is_finite());
+        assert!(ys(&t, &n).iter().all(|y| y.is_finite()));
+        // Many items wrap into many lines without trouble.
+        let many: Vec<_> = (0..300).map(|_| item(400.0, 1.0)).collect();
+        let (d, c, _) = row_of(wrapping(500.0, |_| {}), many);
+        assert_eq!(bb(&d.layout(), c).height, 300.0);
+    }
+
+    #[test]
+    fn a_wrapping_inline_flex_is_as_wide_as_its_items_and_gaps() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let f = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                display: Display::InlineFlex,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: gap_px(10.0),
+                ..ComputedStyle::default()
+            },
+        );
+        let n: Vec<_> = (0..3).map(|_| d.el(f, "div", item(100.0, 10.0))).collect();
+        let t = d.layout();
+        let x0 = bb(&t, n[0]).x;
+        near_all(&xs(&t, &n), &[x0, x0 + 110.0, x0 + 220.0]);
+        assert_eq!(bb(&t, n[2]).y, bb(&t, n[0]).y);
+    }
+
     /// `Option::tap`-style helper so test styles can be built inline.
     trait Tap: Sized {
         fn tap(self, f: impl FnOnce(&mut Self)) -> Self;

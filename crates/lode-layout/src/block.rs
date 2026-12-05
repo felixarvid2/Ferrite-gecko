@@ -218,7 +218,9 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     let transformed = !style.transform.is_empty();
     g.claims = match flow {
         Flow::Root => false,
-        Flow::Normal | Flow::Flex { .. } => style.position == Position::Relative || transformed,
+        Flow::Normal | Flow::Flex { .. } => {
+            matches!(style.position, Position::Relative | Position::Sticky) || transformed
+        }
         Flow::Atomic { .. } | Flow::Abs(_) => true,
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
@@ -915,7 +917,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
 /// An inset (`top`/`right`/`bottom`/`left`) in px; `None` for `auto`, and for a percentage
 /// (or `calc()` with one) of an indefinite basis, which computes to `auto`.
-fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
+pub(crate) fn resolve_inset(v: LengthPercentageAuto, base: Option<f32>) -> Option<f32> {
     match v {
         LengthPercentageAuto::Px(px) => Some(finite(px)),
         LengthPercentageAuto::Percent(p) => base.map(|b| finite(p / 100.0 * b)),

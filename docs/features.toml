@@ -148,7 +148,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid, sticky) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid) are false"
 
 [[category.feature]]
 name = "`@layer`"
@@ -215,13 +215,13 @@ demo = "layout"
 
 [[category.feature]]
 name = "`position: sticky`"
-status = "planned"
-note = "Computes to `static`"
+status = "supported"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor with zero scroll) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `transform` also creates a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
 demo = "layout"
 
 [[category.feature]]
@@ -248,7 +248,7 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "Single-line `display: flex | inline-flex` with `flex-direction`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, auto margins, min/max clamping and `min-width: auto`; no `flex-wrap`, `order`, `gap` or `align-content`"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; no grid, baseline alignment in rows only"
 demo = "layout"
 
 [[category.feature]]

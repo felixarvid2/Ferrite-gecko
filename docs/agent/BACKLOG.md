@@ -178,7 +178,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   or inline lines), min/max sizes; appended to the containing block's `children` (paint after its
   in-flow content, clipped by its `overflow` and its ancestors' only, §11.1.1). `fixed` is
   absolute against the initial containing block and scrolls with the page; at most 10 000
-  out-of-flow boxes per document; `sticky` unchanged. `@supports (position: absolute | fixed)` is
+  out-of-flow boxes per document; `sticky` followed later. `@supports (position: absolute | fixed)` is
   true now.
 - [x] `z-index` and stacking contexts for positioned boxes (CSS 2.1 Appendix E paint order),
   including the stacking contexts that `opacity < 1` creates. Done: `z-index: auto | <integer>`
@@ -288,15 +288,32 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `inline-flex` as an atomic inline); `flex-flow` accepts `nowrap` only, `flex-wrap`, `order`,
   `gap`, `left`/`right`/`stretch` for `justify-content` and `last baseline` are invalid.
   Capped by `MAX_FLEX_RELAYOUTS` (1024 item re-layouts per pass).
-- [ ] (claimed: claude) Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
-  `row-gap`, `column-gap`.
+- [x] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
+  `row-gap`, `column-gap`. Done: `flex-wrap: nowrap | wrap | wrap-reverse` (also in `flex-flow`,
+  either order), lines collected per CSS Flexbox 1 §9.3 (outer hypothetical sizes plus gaps),
+  the flexible lengths resolved per line, cross sizes per line (§9.4), `align-content` (all
+  values, `stretch` is the default, no effect on `nowrap`), `wrap-reverse` swapping
+  `flex-start` / `flex-end` for `align-items` / `align-content`, `order` (integer, stable sort
+  before layout, so layout-tree, paint and hit-test order follow it; `::before` / `::after` text
+  takes the pseudo-element's `order`; absolute children stay outside the items), and `gap` /
+  `row-gap` / `column-gap` (`normal` or non-negative length-percentage; percentages against the
+  content box, a row gap against an indefinite height counts 0). Intrinsic widths include
+  column gaps, and a wrapping row is only as narrow as its widest item. `@supports (display: grid)`
+  stays false. Same `MAX_FLEX_RELAYOUTS` cap bounds the extra layouts of wrapping columns.
 - [ ] (claimed: claude) Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
   objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
   §17.5.2.2), with `border-spacing`.
 - [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
   resolution), `caption-side`, `vertical-align` in cells.
-- [ ] (claimed: claude) `position: sticky` (offset within the scrollport and the containing block, painted at the
-  sticky position for the current scroll offset).
+- [x] `position: sticky` (offset within the scrollport and the containing block, painted at the
+  sticky position for the current scroll offset). Done: layout places the box in flow like
+  `relative` and makes it a containing block and a stacking context; `lode_layout::apply_sticky`
+  clones the tree and moves each sticky box (outermost first) for a scroll offset, using the
+  viewport, or the padding box of an `overflow: hidden | scroll | auto` ancestor (zero scroll),
+  as scrollport. `top`/`bottom` (`left`/`right`) inset the view rectangle (start edge wins), the
+  margin box stays in the parent's content box. `View` rebuilds display list, index and hit map
+  from the moved tree on scroll, resize and load (only for pages with sticky boxes), so paint and
+  `hit_test` agree. Block-level boxes only; `@supports (position: sticky)` is true.
 
 ## Platform, part 3
 
@@ -324,6 +341,35 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   Items inside a group skip the outer clips when the list is built, `DisplayIndex` uses the transformed
   vertical extent of the outermost group, a non-invertible or non-finite matrix paints nothing for the box.
   A transformed box is a stacking context (the whole context incl. z-index layers is one group) and the
-  containing block of `absolute` and `fixed` descendants. Limits: no hit testing exists yet, upscaled
+  containing block of `absolute` and `fixed` descendants (hit testing follows transforms, see above). Limits: upscaled
   groups are resampled (blurry), a group needing more than 2^25 surface pixels paints nothing,
   scrollable overflow is not extended, inline (non-replaced) boxes ignore `transform`.
+
+## CSS and layout, part 4
+
+- [ ] (claimed: claude) Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
+  `grid-template-rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`,
+  `minmax()`, `repeat()` with an integer count), line-number placement (`grid-column`, `grid-row`,
+  `span`), row-major auto-placement (`grid-auto-flow: row`, sparse), `grid-auto-rows` /
+  `grid-auto-columns`, `gap`, and `justify-items` / `align-items` / `justify-self` / `align-self`
+  (CSS Grid 1 §7, §8, §11 track sizing).
+- [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
+  alignment.
+- [ ] (claimed: claude) `radial-gradient()`, `repeating-linear-gradient()`,
+  `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
+  colour-stop rules as `linear-gradient()`.
+- [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
+  `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
+  `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).
+- [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
+  bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
+  layout, paint and hit testing.
+- [ ] (claimed: claude) `text-shadow` (one or more shadows with offset, blur and colour, painted
+  below the text and its decorations; blur capped like `box-shadow`).
+- [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
+  `auto && <ratio>`), with min/max clamping.
+- [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+  `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
+  boxes, using the existing intrinsic sizing.
+- [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
