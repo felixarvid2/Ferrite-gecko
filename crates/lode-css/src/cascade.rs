@@ -92,7 +92,8 @@ struct RuleIndex<'a> {
 }
 
 impl<'a> RuleIndex<'a> {
-    fn build(sheets: &'a [&'a Stylesheet]) -> Self {
+    /// Indexes the rules whose enclosing `@media` queries all match `viewport`.
+    fn build(sheets: &'a [&'a Stylesheet], viewport: Viewport) -> Self {
         let mut ix = RuleIndex {
             sheets,
             by_id: HashMap::new(),
@@ -102,7 +103,14 @@ impl<'a> RuleIndex<'a> {
         };
         let mut indexed = 0usize;
         for (si, sheet) in sheets.iter().enumerate() {
+            let active = sheet.active_media(viewport);
             for (ri, rule) in sheet.rules.iter().enumerate() {
+                if rule
+                    .media
+                    .is_some_and(|m| !active.get(m).copied().unwrap_or(false))
+                {
+                    continue;
+                }
                 for (k, sel) in rule.selectors.iter().enumerate() {
                     if indexed >= MAX_INDEXED_SELECTORS {
                         return ix;
@@ -635,7 +643,7 @@ fn run_with_budget(
     };
     let mut out = StyledDocument::new(doc.len());
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
-    let index = RuleIndex::build(sheets);
+    let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);
     let root_el = doc.document_element();
     let default_style = ComputedStyle::default();

@@ -9,6 +9,7 @@
 mod calc;
 mod cascade;
 mod custom;
+mod media;
 mod parser;
 mod properties;
 mod selector;
@@ -391,6 +392,8 @@ impl StyledDocument {
 pub struct Stylesheet {
     pub(crate) origin: Origin,
     pub(crate) rules: Vec<parser::Rule>,
+    /// The `@media` blocks of the sheet; rules refer to them by index.
+    pub(crate) media: Vec<parser::MediaBlock>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -399,6 +402,7 @@ impl Default for Stylesheet {
         Stylesheet {
             origin: Origin::Author,
             rules: Vec::new(),
+            media: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -412,7 +416,21 @@ impl Stylesheet {
     pub fn origin(&self) -> Origin {
         self.origin
     }
-    /// Number of style rules that were kept.
+    /// Whether each `@media` block applies at `viewport` (a block applies when its own query
+    /// list and those of all enclosing blocks match). Parents precede their children, so one
+    /// pass suffices.
+    pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
+        let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
+        for b in &self.media {
+            let parent_ok = b
+                .parent
+                .is_none_or(|p| active.get(p).copied().unwrap_or(false));
+            active.push(parent_ok && b.list.matches(viewport));
+        }
+        active
+    }
+    /// Number of style rules that were kept (including those inside `@media`, whether or not
+    /// their query currently matches).
     pub fn rule_count(&self) -> usize {
         self.rules.len()
     }
@@ -440,13 +458,16 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
 ///
-/// At-rules (`@media`, `@import`, `@font-face`, ...) are consumed correctly but skipped.
+/// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
+/// by [`compute_styles_with_viewport`]. Other at-rules (`@import`, `@font-face`, ...) are
+/// consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let rules = parser::parse_rules(source, &mut diagnostics);
+    let (rules, media) = parser::parse_rules(source, &mut diagnostics);
     Stylesheet {
         origin,
         rules,
+        media,
         diagnostics,
     }
 }
@@ -471,13 +492,15 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// inheritance for every element in the tree. `sheets` normally is
 /// `[user_agent_stylesheet(), author sheets...]`.
 ///
-/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) resolve against [`Viewport::default`]; use
-/// [`compute_styles_with_viewport`] to pass the real size (and recompute when it changes).
+/// Viewport units (`vw`, `vh`, `vmin`, `vmax`) and `@media` queries are evaluated against
+/// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
+/// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
     cascade::run(doc, sheets, Viewport::default())
 }
 
-/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin` and `vmax` resolve against.
+/// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
+/// evaluate against.
 pub fn compute_styles_with_viewport(
     doc: &Document,
     sheets: &[&Stylesheet],

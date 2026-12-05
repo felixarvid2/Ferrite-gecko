@@ -665,3 +665,43 @@ fn doubling_calc_expressions_through_variables_are_bounded() {
     assert_eq!(s.margin.left, px(2.0));
     assert_fast(start, Duration::from_secs(10));
 }
+
+// ---------- @media and the font shorthand ----------
+
+#[test]
+fn custom_properties_inside_media_rules() {
+    let css = ":root { --c: green } @media (min-width: 500px) { :root { --c: red } } \
+               p { color: var(--c) }";
+    let (mut d, _, body) = skeleton();
+    let p = el(&mut d, body, "p", &[]);
+    let s = parse_stylesheet(css, Origin::Author);
+    let at = |width: f32| {
+        let st = compute_styles_with_viewport(
+            &d,
+            &[&s],
+            Viewport {
+                width,
+                height: 300.0,
+            },
+        );
+        st.get(p).unwrap().color
+    };
+    assert_eq!(at(400.0), GREEN);
+    assert_eq!(at(800.0), RED);
+}
+
+#[test]
+fn font_shorthand_from_variables() {
+    let s = p_style(
+        ":root { --size: 20px; --f: italic bold var(--size)/2 monospace } \
+         p { font: var(--f) }",
+    );
+    assert_eq!(s.font_size, 20.0);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_style, FontStyle::Italic);
+    assert_eq!(s.font_family, GenericFamily::Monospace);
+    assert_eq!(s.line_height, LineHeight::Px(40.0));
+    // An invalid substituted `font` resets every longhand as `unset`.
+    let s = p_style(":root { --f: bold } p { font-weight: 300; font: var(--f) }");
+    assert_eq!(s.font_weight, 400);
+}
