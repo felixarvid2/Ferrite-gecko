@@ -1,25 +1,22 @@
 # html5lib conformance failures
 
-Snapshot: 951 passed, 372 failed, 546 skipped (40 of the passes are `conformance/basic.dat`).
-Skipped = `#script-on`, `#document-fragment`, template/svg/math cases. Counts are by a
-heuristic classifier on the test input (first matching cause), so they are approximate.
+Snapshot: 1319 passed, 4 failed, 546 skipped (40 of the passes are `conformance/basic.dat`).
+Skipped = `#script-on`, `#document-fragment`, template/svg/math cases (the harness skips any
+case whose expected tree contains `<template>`, `<svg ` or `<math `).
 
-| Count | Cause | Examples |
+Earlier snapshot: 951 passed, 372 failed. The adoption agency, tables/foster parenting,
+frameset, `select`/`selectedcontent`, ruby, in-head-noscript and quirks rows are fixed (tree
+builder); the script-data escape and entity rows are fixed (tokenizer). Nine further cases
+failed only because the harness did not recognise the `#description` section (fixed).
+
+| Count | Cause | Cases |
 |---|---|---|
-| 81 | Adoption agency / formatting elements (also `<nobr>`, `<font>`, Noah's Ark clause, reconstruction) | `<a><p></a></p>`; `<b><button></b></button></b>`; `<p><b><b><b><b><p>x` |
-| 70 | Frameset / noframes: `<frameset>` never created (body is built instead), `after frameset` modes missing | `<frameset>`; `<frameset></frameset><html>`; `<html><frameset></frameset></html> ` |
-| 53 | Script data escaped / double-escaped tokenizer states (`<!--<script>` ... `</script>`) | `<script><!--<script></script></script>`; `<script><!--<script </script>` |
-| 49 | Tables / foster parenting: text and non-table elements inside `<table>`/`<tr>` are not foster-parented | `<table>A<td>B</td>C</table>`; `<table><tr>TEST`; `<table><tr><div>` |
-| 35 | `<select>` / `<option>` / `<optgroup>` / `<hr>` nesting, in-select-in-table, `<selectedcontent>` | `<table><select><option>3</select></table>`; `<select><option><hr>` |
-| 24 | Ruby (`<rb> <rt> <rtc> <rp>` implied end tags) | `<html><ruby>a<rb>b<rt></ruby></html>` |
-| 23 | `<noscript>` in head with scripting off ("in head noscript" insertion mode missing; parsed as raw text) | `<head><noscript><!--foo--></noscript>`; `<noscript><iframe></noscript>X` |
-| 13 | Entities missing from the table / prefix matching without semicolon | `&lang;&rang;`; `&NotEqualTilde;`; `I'm &notin; I tell you` |
-| 4 | `<?...>` bogus comments serialise wrong / `<?` handling | `<?COMMENT?>`; `<?` |
-| 2 | Quirks mode (`<p><table>` nesting under quirks doctypes) | `<!DOCTYPE html PUBLIC "html"><p><table>` |
-| 18 | Other (mostly further adoption-agency variants, menuitem, NUL handling, `<plaintext>`) | `<!DOCTYPE html><p><b></p><menuitem>`; `<!DOCTYPE html><body>a<\0b` |
+| 4 | Processing instructions: the current spec tokenizes `<?target data?>` as a processing-instruction token and the DOM gets a PI node (`<?COMMENT ?>` in the dump); Lodestone still makes a bogus comment. Needs a tokenizer token, a DOM node kind and serializer support. | html5test-com #11 (`<?import ...>`); tests1 #39 (`<?`), #43 (`<?COMMENT?>`), #46 (`<?COM--MENT?>`) |
 
-Whitespace/text merging failures appear inside the table and adoption rows (adjacent text
-nodes not merged after foster parenting, e.g. `x<table>x`).
+Fully passing files: every file not listed above, including adoption01/02, tables01,
+tests1-26 (except tests1), plain-text-unsafe, search-element, webkit01/02, ruby, noscript01, quirks01, tricky01 and
+menuitem-element.
 
-Fully passing files include blocks, comments01, doctype01, entities02, inbody01, isindex,
-tests14, tests25 and tests3 (almost).
+Not covered by the run (skipped): `<template>` contents ("in template" mode is not
+implemented: template children are parsed in body mode), foreign content (SVG/MathML),
+fragment parsing and scripting-enabled cases.

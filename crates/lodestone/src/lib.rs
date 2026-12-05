@@ -547,7 +547,12 @@ impl View {
         };
 
         let old_title = self.title();
-        let (page, html_errors, css_errors) = self.build_page(url.clone(), html);
+        let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html);
+        // Browsers create about:blank without running the HTML parser, so the
+        // parser's missing-doctype error for the empty source is not reported.
+        if url.scheme() == "about" && url.path() == "blank" {
+            html_errors = 0;
+        }
         self.page = Some(page);
         self.scroll_y = 0.0;
         self.events

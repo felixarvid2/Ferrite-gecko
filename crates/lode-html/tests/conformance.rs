@@ -11,7 +11,7 @@ use lode_html::{parse, serialize_html5lib};
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1017;
+const BASELINE: usize = 1319;
 
 struct Case {
     data: String,
@@ -66,6 +66,8 @@ fn parse_dat(text: &str) -> Vec<Case> {
             }
             "#script-off" => section = "script",
             "#document" => section = "document",
+            // Free-text description of the case; not part of the expected tree.
+            "#description" => section = "description",
             _ => match section {
                 "data" => data.push(line),
                 "document" => doc.push(line),

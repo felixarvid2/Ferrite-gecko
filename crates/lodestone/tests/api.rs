@@ -82,7 +82,7 @@ fn load_html_event_sequence_with_title() {
     let e = engine();
     let mut v = view(&e);
     let url = u("https://example.test/page");
-    v.load_html("<title>Hello</title><p>hi", url.clone());
+    v.load_html("<!DOCTYPE html><title>Hello</title><p>hi", url.clone());
     assert_eq!(
         v.drain_events(),
         vec![
@@ -235,7 +235,7 @@ fn file_urls_disabled_by_default() {
 
 #[test]
 fn file_urls_load_when_enabled() {
-    let path = temp_file("<title>From file</title><p>hello");
+    let path = temp_file("<!DOCTYPE html><title>From file</title><p>hello");
     let e = file_engine(1 << 20);
     let mut v = view(&e);
     let url = Url::from_file_path(&path).unwrap();
@@ -252,7 +252,10 @@ fn file_urls_load_when_enabled() {
             ViewEvent::LoadFinished { url: url.clone() },
         ]
     );
-    assert_eq!(v.html_source(), Some("<title>From file</title><p>hello"));
+    assert_eq!(
+        v.html_source(),
+        Some("<!DOCTYPE html><title>From file</title><p>hello")
+    );
     let _ = std::fs::remove_file(path);
 }
 

@@ -62,12 +62,27 @@ fn duplicate_attributes_first_wins() {
 }
 
 #[test]
-fn formatting_elements_are_plain_elements_without_adoption_agency() {
-    // Documented simplification: `<b><i>x</b>y` yields b>i>x then y in body
-    // (browsers would reopen the `i`).
+fn adoption_agency_reopens_formatting_elements() {
+    // `</b>` closes the `b` and the `i` is reopened for `y`.
     assert_eq!(
         dump("<b><i>x</b>y"),
-        "| <html>\n|   <head>\n|   <body>\n|     <b>\n|       <i>\n|         \"x\"\n|     \"y\""
+        "| <html>\n|   <head>\n|   <body>\n|     <b>\n|       <i>\n|         \"x\"\n|     <i>\n|       \"y\""
+    );
+}
+
+#[test]
+fn table_text_is_foster_parented() {
+    assert_eq!(
+        dump("<table>A<tr><td>B</td></tr>C</table>"),
+        "| <html>\n|   <head>\n|   <body>\n|     \"AC\"\n|     <table>\n|       <tbody>\n|         <tr>\n|           <td>\n|             \"B\""
+    );
+}
+
+#[test]
+fn frameset_replaces_body() {
+    assert_eq!(
+        dump("<frameset><frame></frameset>"),
+        "| <html>\n|   <head>\n|   <frameset>\n|     <frame>"
     );
 }
 
@@ -162,6 +177,40 @@ fn random_byte_soup_never_panics() {
         "<pre>",
         "PUBLIC",
         "SYSTEM",
+        "<b>",
+        "</b>",
+        "<a>",
+        "</a>",
+        "<i>",
+        "<nobr>",
+        "</p>",
+        "<table>",
+        "</table>",
+        "<tr>",
+        "<td>",
+        "</td>",
+        "<caption>",
+        "<colgroup>",
+        "<col>",
+        "<tbody>",
+        "<frameset>",
+        "<frame>",
+        "</frameset>",
+        "<noscript>",
+        "<template>",
+        "</template>",
+        "<form>",
+        "</form>",
+        "<button>",
+        "<ruby>",
+        "<rt>",
+        "<selectedcontent>",
+        "<option selected>",
+        "<optgroup>",
+        "</select>",
+        "<input type=hidden>",
+        "<object>",
+        "</object>",
     ];
     let mut rng = Lcg(0x1234_5678_9abc_def0);
     for _ in 0..2000 {
@@ -218,4 +267,80 @@ fn unclosed_everything_terminates() {
         assert!(!d.is_empty());
         assert!(matches!(d.data(d.root()), NodeData::Document));
     }
+}
+
+/// `n` rounds of misnested formatting elements, blocks and stray end tags.
+fn misnested_formatting(n: usize) -> String {
+    let mut s = "<div>".repeat(400);
+    for i in 0..n {
+        s.push_str("<b><i><a><p>x");
+        s.push_str(match i % 4 {
+            0 => "</b>",
+            1 => "</a></i>",
+            2 => "</p></b><a>",
+            _ => "<div></i></b>",
+        });
+        s.push_str("</span></a>y");
+    }
+    s
+}
+
+#[test]
+fn adoption_agency_worst_case_is_bounded_and_linear() {
+    let time = |n: usize| {
+        let input = misnested_formatting(n);
+        let start = std::time::Instant::now();
+        let d = parse(&input);
+        let elapsed = start.elapsed();
+        let depth = d
+            .descendants(d.root())
+            .map(|id| d.ancestors(id).count())
+            .max()
+            .unwrap_or(0);
+        assert!(depth <= MAX_OPEN_ELEMENTS + 16, "depth {depth}");
+        elapsed
+    };
+    let small = time(2_500);
+    let large = time(10_000);
+    assert!(large.as_secs() < 5, "10 000 rounds took {large:?}");
+    // Loose linearity check: 4x the input must not take anywhere near 16x the time.
+    assert!(
+        large <= small * 10 + std::time::Duration::from_millis(250),
+        "2 500 rounds: {small:?}, 10 000 rounds: {large:?}"
+    );
+}
+
+#[test]
+fn formatting_reconstruction_is_bounded() {
+    // Many distinct formatting elements, then repeatedly closed and reopened.
+    let mut s = String::from("<div>");
+    for i in 0..1_000 {
+        s.push_str(&format!("<b class=c{i}>"));
+    }
+    s.push_str(&"</div><div>x".repeat(2_000));
+    let d = parse(&s);
+    // At most MAX_ACTIVE_FORMATTING clones per reopened `div`.
+    let bs = d.elements_by_tag_name(d.root(), "b").count();
+    assert!(
+        bs <= 1_000 + 2_000 * lode_html::MAX_ACTIVE_FORMATTING,
+        "{bs} b elements"
+    );
+}
+
+#[test]
+fn table_and_formatting_markup_at_the_stack_cap() {
+    let mut s = "<div>".repeat(MAX_OPEN_ELEMENTS + 100);
+    s.push_str(
+        &"<table><caption><b>c</caption><tr><td><i>x<table><tr><td>y</td></tr></table></b></i>"
+            .repeat(200),
+    );
+    s.push_str("<select><option>o</select><frameset><p>z");
+    let d = parse(&s);
+    let max_depth = d
+        .descendants(d.root())
+        .map(|n| d.ancestors(n).count())
+        .max()
+        .unwrap();
+    assert!(max_depth <= MAX_OPEN_ELEMENTS + 16, "depth {max_depth}");
+    assert!(body_text(&d).contains('z'));
 }
