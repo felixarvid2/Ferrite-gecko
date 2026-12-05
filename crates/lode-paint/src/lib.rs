@@ -425,6 +425,8 @@ enum Work<'a> {
     Box(&'a lode_layout::LayoutBox),
     Text(&'a lode_layout::TextFragment),
     InlineBox(&'a lode_layout::InlineBoxFragment),
+    /// A box's outline, painted after its content (and outside its overflow clip).
+    Outline(DisplayItem),
     PopLayer,
     PopClip,
 }
@@ -466,6 +468,14 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 push_inline_box(&mut out, f);
                 continue;
             }
+            Work::Outline(item) => {
+                let extent = match &item {
+                    DisplayItem::Border { rect, .. } => Extent::of_rect(*rect),
+                    _ => None,
+                };
+                out.push(item, extent);
+                continue;
+            }
             Work::PopLayer => {
                 out.pop_layer();
                 continue;
@@ -503,7 +513,7 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         }
         let w = b.style.border_width;
         let styles = b.style.border_style;
-        let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st == BorderStyle::Solid;
+        let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
         if has_area
             && (solid(w.top, styles.top)
                 || solid(w.right, styles.right)
@@ -531,6 +541,11 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 },
                 Extent::of_rect(rect),
             );
+        }
+        // The outline paints after everything else of the box (own content and descendants),
+        // outside its overflow clip; it is rectangular whatever `border-radius` says.
+        if has_area && let Some(item) = outline_item(&b.style, rect) {
+            stack.push(Work::Outline(item));
         }
         if b.style.overflow != Overflow::Visible {
             out.push_clip(b.dimensions.padding_box());
@@ -580,6 +595,44 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     }
 }
 
+/// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
+/// inflated by `outline-offset + outline-width`, so `outline-offset` is the gap between the
+/// border edge and the outline's inner edge (negative values draw inside the border box).
+/// `None` when nothing is visible.
+fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayItem> {
+    let (w, off) = (style.outline_width, style.outline_offset);
+    if style.outline_style == BorderStyle::None
+        || w.is_nan()
+        || w <= 0.0
+        || !w.is_finite()
+        || !off.is_finite()
+        || style.outline_color.is_transparent()
+    {
+        return None;
+    }
+    let grow = off + w;
+    let outer = Rect {
+        x: rect.x - grow,
+        y: rect.y - grow,
+        width: rect.width + 2.0 * grow,
+        height: rect.height + 2.0 * grow,
+    };
+    if !(outer.width > 0.0 && outer.height > 0.0) {
+        return None;
+    }
+    Some(DisplayItem::Border {
+        rect: outer,
+        widths: EdgeSizes {
+            top: w,
+            right: w,
+            bottom: w,
+            left: w,
+        },
+        colors: Edges::all(style.outline_color),
+        styles: Edges::all(style.outline_style),
+    })
+}
+
 fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     let opacity = sane_opacity(f.opacity);
     let rect = f.rect;
@@ -598,7 +651,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     }
     let w = f.border;
     let styles = f.border_style;
-    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st == BorderStyle::Solid;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
     if solid(w.top, styles.top)
         || solid(w.right, styles.right)
         || solid(w.bottom, styles.bottom)
@@ -858,7 +911,7 @@ fn draw_border(
         ),
     ];
     let drawn = |width: f32, color: Color, style: BorderStyle| {
-        width > 0.0 && style == BorderStyle::Solid && !color.is_transparent()
+        width > 0.0 && style != BorderStyle::None && !color.is_transparent()
     };
     // The ring between the outer rounded edge and the inner one (outer radii minus the border
     // widths), filled even-odd.
@@ -899,8 +952,53 @@ fn draw_border(
         }
         // Allocation failure: fall through to the straight-sided drawing.
     }
-    for (width, color, style, pts) in sides {
+    let sides_info: Vec<(f32, Color, BorderStyle)> =
+        sides.iter().map(|s| (s.0, s.1, s.2)).collect();
+    for (idx, (width, color, style, pts)) in sides.into_iter().enumerate() {
         if drawn(width, color, style) {
+            // Where both neighbours have the same style, colour and width, the patterns of the
+            // adjoining sides line up on their own and are painted without a cut (a mitre cut
+            // would leave an antialiasing seam through a corner dot). Otherwise the pattern is
+            // cut to the side's mitred trapezoid so differing sides meet on the diagonal. The
+            // device clip, if any, always applies through the mask.
+            let same = |j: usize| {
+                let (wj, cj, sj) = &sides_info[j];
+                *wj == width && *cj == color && *sj == style
+            };
+            let mitre = !(same((idx + 1) % 4) && same((idx + 3) % 4));
+            let pattern = match style {
+                BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double => {
+                    side_pattern(idx, style, width, (ox0, oy0, ox1, oy1), !mitre)
+                }
+                _ => None,
+            };
+            if let Some(shapes) = pattern {
+                let cut = if mitre {
+                    side_trapezoid(&pts, ts, clip)
+                } else {
+                    match clip {
+                        None => {
+                            pm.fill_path(&shapes, &paint_for(color), FillRule::Winding, ts, None);
+                            continue;
+                        }
+                        Some(c) => (
+                            polygon(&[(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]),
+                            Transform::identity(),
+                        ),
+                    }
+                };
+                if let (Some(path), Some(mut mask)) = (cut.0, Mask::new(pm.width(), pm.height())) {
+                    mask.fill_path(&path, FillRule::Winding, true, cut.1);
+                    pm.fill_path(
+                        &shapes,
+                        &paint_for(color),
+                        FillRule::Winding,
+                        ts,
+                        Some(&mask),
+                    );
+                }
+                continue;
+            }
             let (path, fill_ts) = match clip {
                 None => (polygon(&pts), ts),
                 Some(c) => {
@@ -916,6 +1014,124 @@ fn draw_border(
             }
         }
     }
+}
+
+/// At most this many dashes or dots are painted along one border side (a side that would need
+/// more is painted solid), bounding the path size for huge boxes.
+pub const MAX_BORDER_SEGMENTS: usize = 10_000;
+
+/// The side's mitred trapezoid, in device px when `clip` cuts it (then with the identity
+/// transform), else in document px with `ts`.
+fn side_trapezoid(
+    pts: &[(f32, f32); 4],
+    ts: Transform,
+    clip: Option<[f32; 4]>,
+) -> (Option<Path>, Transform) {
+    match clip {
+        None => (polygon(pts), ts),
+        Some(c) => {
+            let dev: Vec<(f32, f32)> = pts
+                .iter()
+                .map(|p| (p.0 * ts.sx + ts.tx, p.1 * ts.sy + ts.ty))
+                .collect();
+            (polygon(&clip_polygon(&dev, c)), Transform::identity())
+        }
+    }
+}
+
+/// The dashes, dots or double lines of one border side as a path in document px, covering the
+/// side's full outer length (corner overlap is cut by the caller). `side` is 0 top, 1 right,
+/// 2 bottom, 3 left; `outer` is the border box `(x0, y0, x1, y1)`. `None` paints the side solid
+/// (double under 3px wide, more than [`MAX_BORDER_SEGMENTS`] segments, degenerate geometry).
+/// `trim_ends` is for a side painted without a mitre cut (see `draw_border`): the inner line of
+/// a double border is shortened so it joins the neighbours' inner lines in a square corner.
+///
+/// Dotted: round dots of diameter = width, centres spread evenly with the first and last dot
+/// whole at the ends, pitch about twice the width. Dashed: dashes 3x the width with equal gaps,
+/// stretched so the side starts and ends with a dash. Double: two lines of a third of the
+/// width each around a gap of a third.
+fn side_pattern(
+    side: usize,
+    style: BorderStyle,
+    width: f32,
+    outer: (f32, f32, f32, f32),
+    trim_ends: bool,
+) -> Option<Path> {
+    let (x0, y0, x1, y1) = outer;
+    let horizontal = side == 0 || side == 2;
+    let len = if horizontal { x1 - x0 } else { y1 - y0 };
+    if !(len > 0.0 && len.is_finite() && width > 0.0 && width.is_finite()) {
+        return None;
+    }
+    // (u along the side, v inward from the outer edge) to document px.
+    let map = |u: f32, v: f32| match side {
+        0 => (x0 + u, y0 + v),
+        1 => (x1 - v, y0 + u),
+        2 => (x0 + u, y1 - v),
+        _ => (x0 + v, y0 + u),
+    };
+    let mut pb = PathBuilder::new();
+    let rect = |pb: &mut PathBuilder, u0: f32, u1: f32, v0: f32, v1: f32| {
+        let (ax, ay) = map(u0, v0);
+        let (bx, by) = map(u1, v1);
+        if let Some(r) = tiny_skia::Rect::from_ltrb(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
+        {
+            pb.push_rect(r);
+        }
+    };
+    match style {
+        BorderStyle::Double => {
+            if width < 3.0 {
+                return None;
+            }
+            let t = width / 3.0;
+            rect(&mut pb, 0.0, len, 0.0, t);
+            // Uncut, the inner line stops where the neighbour's inner line begins.
+            let end = if trim_ends { 2.0 * t } else { 0.0 };
+            if len > 2.0 * end {
+                rect(&mut pb, end, len - end, width - t, width);
+            }
+        }
+        BorderStyle::Dotted => {
+            let n = if len <= width {
+                1
+            } else {
+                ((len - width) / (2.0 * width)).round() as usize + 1
+            };
+            if n > MAX_BORDER_SEGMENTS {
+                return None;
+            }
+            let step = if n > 1 {
+                (len - width) / (n - 1) as f32
+            } else {
+                0.0
+            };
+            for i in 0..n {
+                let u = if n > 1 {
+                    width / 2.0 + step * i as f32
+                } else {
+                    len / 2.0
+                };
+                let (cx, cy) = map(u, width / 2.0);
+                pb.push_circle(cx, cy, width / 2.0);
+            }
+        }
+        _ => {
+            let dash = 3.0 * width;
+            let n = ((len + dash) / (2.0 * dash)).round().max(1.0);
+            if n > MAX_BORDER_SEGMENTS as f32 {
+                return None;
+            }
+            let n = n as usize;
+            // n dashes and n - 1 equal gaps fill the side exactly.
+            let seg = len / (2 * n - 1) as f32;
+            for i in 0..n {
+                let u = 2.0 * seg * i as f32;
+                rect(&mut pb, u, u + seg, 0.0, width);
+            }
+        }
+    }
+    pb.finish()
 }
 
 /// Offscreen layers nested deeper than this are flattened: the group is painted straight onto
@@ -4567,3 +4783,6 @@ mod index_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod border_tests;

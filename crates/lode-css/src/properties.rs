@@ -51,6 +51,10 @@ pub(crate) enum Prop {
     BorderRightColor,
     BorderBottomColor,
     BorderLeftColor,
+    OutlineWidth,
+    OutlineStyle,
+    OutlineColor,
+    OutlineOffset,
     Width,
     Height,
     MinWidth,
@@ -303,6 +307,11 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-right-color" => vec![Prop::BorderRightColor],
         "border-bottom-color" => vec![Prop::BorderBottomColor],
         "border-left-color" => vec![Prop::BorderLeftColor],
+        "outline" => vec![Prop::OutlineWidth, Prop::OutlineStyle, Prop::OutlineColor],
+        "outline-width" => vec![Prop::OutlineWidth],
+        "outline-style" => vec![Prop::OutlineStyle],
+        "outline-color" => vec![Prop::OutlineColor],
+        "outline-offset" => vec![Prop::OutlineOffset],
         "border" => border_all(),
         "border-top" => one_side(Side::Top),
         "border-right" => one_side(Side::Right),
@@ -423,11 +432,78 @@ fn border_style_one(toks: &[Token]) -> Option<BorderStyle> {
     };
     match kw(tok)?.as_str() {
         "none" | "hidden" => Some(BorderStyle::None),
-        "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
-            Some(BorderStyle::Solid)
-        }
+        "solid" => Some(BorderStyle::Solid),
+        "dashed" => Some(BorderStyle::Dashed),
+        "dotted" => Some(BorderStyle::Dotted),
+        "double" => Some(BorderStyle::Double),
+        "groove" => Some(BorderStyle::Groove),
+        "ridge" => Some(BorderStyle::Ridge),
+        "inset" => Some(BorderStyle::Inset),
+        "outset" => Some(BorderStyle::Outset),
         _ => None,
     }
+}
+
+/// `outline-style`: `auto` acts as `solid`; `hidden` is not allowed.
+fn outline_style_one(toks: &[Token]) -> Option<BorderStyle> {
+    let [tok] = toks else {
+        return None;
+    };
+    match kw(tok)?.as_str() {
+        "auto" => Some(BorderStyle::Solid),
+        "hidden" => None,
+        _ => border_style_one(toks),
+    }
+}
+
+/// `outline-offset`: any length (negative allowed), no percentage.
+fn outline_offset_one(toks: &[Token]) -> Option<Lp> {
+    let [tok] = toks else {
+        return parse_calc_lp(toks, false);
+    };
+    parse_length(tok).map(Lp::Len)
+}
+
+/// `outline` components in any order; omitted ones take their initial value.
+fn outline_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
+    if toks.is_empty() {
+        return None;
+    }
+    let (mut w, mut s, mut c) = (None, None, None);
+    let mut i = 0;
+    while i < toks.len() {
+        let len = components(&toks[i..])
+            .and_then(|p| p.first().map(|f| f.len()))
+            .unwrap_or(1);
+        let part = &toks[i..i + len];
+        if w.is_none()
+            && let Some(x) = border_width_one(part)
+        {
+            w = Some(x);
+            i += len;
+            continue;
+        }
+        if s.is_none()
+            && let Some(x) = outline_style_one(part)
+        {
+            s = Some(x);
+            i += len;
+            continue;
+        }
+        if c.is_none()
+            && let Some((x, n)) = parse_color(&toks[i..])
+        {
+            c = Some(x);
+            i += n;
+            continue;
+        }
+        return None;
+    }
+    Some((
+        w.unwrap_or(Lp::Len(Length::Px(3.0))),
+        s.unwrap_or(BorderStyle::None),
+        c.unwrap_or(ColorValue::CurrentColor),
+    ))
 }
 
 fn color_one(toks: &[Token]) -> Option<ColorValue> {
@@ -1111,6 +1187,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(out, Prop::border_color(side), Value::Color(c));
             }
         }
+        "outline" => {
+            let (w, s, c) = outline_components(toks)?;
+            spec(out, Prop::OutlineWidth, Value::BorderWidth(w));
+            spec(out, Prop::OutlineStyle, Value::BorderStyle(s));
+            spec(out, Prop::OutlineColor, Value::Color(c));
+        }
+        "outline-width" => spec(
+            out,
+            Prop::OutlineWidth,
+            Value::BorderWidth(border_width_one(toks)?),
+        ),
+        "outline-style" => spec(
+            out,
+            Prop::OutlineStyle,
+            Value::BorderStyle(outline_style_one(toks)?),
+        ),
+        "outline-color" => spec(
+            out,
+            Prop::OutlineColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "outline-offset" => spec(
+            out,
+            Prop::OutlineOffset,
+            Value::BorderWidth(outline_offset_one(toks)?),
+        ),
         "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(toks, false)?)),
         "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(toks, false)?)),
         "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(toks, false)?)),

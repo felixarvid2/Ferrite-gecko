@@ -670,6 +670,29 @@ fn compute_element(
             Act::Value(_) => s.color,
         };
     }
+    s.outline_width = match act(cascaded, Prop::OutlineWidth) {
+        Act::Inherit => parent.outline_width,
+        Act::Initial => MEDIUM_BORDER_WIDTH,
+        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
+        Act::Value(_) => MEDIUM_BORDER_WIDTH,
+    };
+    s.outline_style = match act(cascaded, Prop::OutlineStyle) {
+        Act::Inherit => parent.outline_style,
+        Act::Initial => BorderStyle::None,
+        Act::Value(Value::BorderStyle(v)) => *v,
+        Act::Value(_) => BorderStyle::None,
+    };
+    s.outline_color = match act(cascaded, Prop::OutlineColor) {
+        Act::Inherit => parent.outline_color,
+        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(_) => s.color,
+    };
+    s.outline_offset = match act(cascaded, Prop::OutlineOffset) {
+        Act::Inherit => parent.outline_offset,
+        Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
+        _ => 0.0,
+    };
     let corners = [
         &mut s.border_radius.top_left,
         &mut s.border_radius.top_right,

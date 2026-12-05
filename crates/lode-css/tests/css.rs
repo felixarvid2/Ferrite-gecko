@@ -779,7 +779,7 @@ fn border_shorthands() {
     assert_eq!(s.border_color, Edges::all(Color::rgb(255, 0, 0)));
     let s = one("border: thick dashed");
     assert_eq!(s.border_width.top, 5.0);
-    assert_eq!(s.border_style.top, BorderStyle::Solid);
+    assert_eq!(s.border_style.top, BorderStyle::Dashed);
     let s = one("border-width: thin; border-style: dotted; border-top: none");
     assert_eq!(s.border_width.top, 0.0);
     assert_eq!(s.border_width.left, 1.0);
@@ -2080,4 +2080,152 @@ fn text_indent_values() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn border_styles_keep_their_keyword() {
+    for (kw, want) in [
+        ("solid", BorderStyle::Solid),
+        ("dashed", BorderStyle::Dashed),
+        ("dotted", BorderStyle::Dotted),
+        ("double", BorderStyle::Double),
+        ("groove", BorderStyle::Groove),
+        ("ridge", BorderStyle::Ridge),
+        ("inset", BorderStyle::Inset),
+        ("outset", BorderStyle::Outset),
+        ("none", BorderStyle::None),
+        ("hidden", BorderStyle::None),
+    ] {
+        assert_eq!(
+            one(&format!("border-style: {kw}")).border_style,
+            Edges::all(want),
+            "{kw}"
+        );
+    }
+    let s = one("border-style: dashed dotted double solid");
+    assert_eq!(s.border_style.top, BorderStyle::Dashed);
+    assert_eq!(s.border_style.right, BorderStyle::Dotted);
+    assert_eq!(s.border_style.bottom, BorderStyle::Double);
+    assert_eq!(s.border_style.left, BorderStyle::Solid);
+    assert_eq!(
+        one("border-style: wavy").border_style,
+        Edges::all(BorderStyle::None)
+    );
+}
+
+#[test]
+fn outline_initial_values() {
+    let s = one("color: #0a0");
+    assert_eq!(s.outline_style, BorderStyle::None);
+    assert_eq!(s.outline_width, 3.0);
+    assert_eq!(s.outline_offset, 0.0);
+    assert_eq!(s.outline_color, Color::rgb(0, 0xaa, 0));
+}
+
+#[test]
+fn outline_shorthand_and_longhands() {
+    let s = one("outline: 2px dashed red");
+    assert_eq!(s.outline_width, 2.0);
+    assert_eq!(s.outline_style, BorderStyle::Dashed);
+    assert_eq!(s.outline_color, Color::rgb(255, 0, 0));
+    // Any order; the colour defaults to currentcolor, the width to medium.
+    let s = one("color: #123456; outline: dotted");
+    assert_eq!(s.outline_width, 3.0);
+    assert_eq!(s.outline_style, BorderStyle::Dotted);
+    assert_eq!(s.outline_color, Color::rgb(0x12, 0x34, 0x56));
+    let s = one("outline: blue thick double");
+    assert_eq!(s.outline_width, 5.0);
+    assert_eq!(s.outline_style, BorderStyle::Double);
+    assert_eq!(s.outline_color, Color::rgb(0, 0, 255));
+    assert_eq!(
+        one("outline-width: thin; outline-style: solid").outline_width,
+        1.0
+    );
+    assert_eq!(
+        one("outline-width: 2em; outline-style: solid; font-size: 10px").outline_width,
+        20.0
+    );
+    // `auto` acts as solid.
+    assert_eq!(one("outline: auto").outline_style, BorderStyle::Solid);
+    assert_eq!(one("outline-style: auto").outline_style, BorderStyle::Solid);
+    // The shorthand resets everything it covers (but not outline-offset).
+    let s = one("outline-offset: 4px; outline-color: red; outline-style: solid; outline: 1px");
+    assert_eq!(s.outline_style, BorderStyle::None);
+    assert_eq!(s.outline_width, 1.0);
+    assert_eq!(s.outline_offset, 4.0);
+    assert_eq!(s.outline_color, s.color);
+}
+
+#[test]
+fn outline_offset_allows_negative_lengths() {
+    assert_eq!(one("outline-offset: 5px").outline_offset, 5.0);
+    assert_eq!(one("outline-offset: -3px").outline_offset, -3.0);
+    assert_eq!(
+        one("outline-offset: 1em; font-size: 20px").outline_offset,
+        20.0
+    );
+    assert_eq!(one("outline-offset: 0").outline_offset, 0.0);
+    assert_eq!(
+        one("outline-offset: 5px; outline-offset: 10%").outline_offset,
+        5.0
+    );
+    assert_eq!(
+        one("outline-offset: 5px; outline-offset: auto").outline_offset,
+        5.0
+    );
+}
+
+#[test]
+fn invalid_outline_declarations_are_dropped() {
+    // `hidden` is not an outline style; negative widths are invalid; a duplicate component
+    // invalidates the shorthand.
+    assert_eq!(
+        one("outline-style: hidden").outline_style,
+        BorderStyle::None
+    );
+    assert_eq!(one("outline: 2px hidden").outline_width, 3.0);
+    assert_eq!(
+        one("outline-style: solid; outline-width: -1px").outline_width,
+        3.0
+    );
+    let s = one("outline-style: solid; outline: 1px 2px red");
+    assert_eq!(s.outline_style, BorderStyle::Solid);
+    assert_eq!(s.outline_width, 3.0);
+    assert_eq!(
+        one("outline-style: solid; outline: red blue").outline_style,
+        BorderStyle::Solid
+    );
+    assert_eq!(one("outline-style: wavy").outline_style, BorderStyle::None);
+    // `invert` was removed from CSS UI 4.
+    assert_eq!(
+        one("outline-style: solid; outline-color: invert").outline_color,
+        Color::BLACK
+    );
+}
+
+#[test]
+fn outline_is_not_inherited_but_inherit_works() {
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "outline: 3px solid red; outline-offset: 2px")],
+    );
+    let c = el(&mut d, a, "p", &[]);
+    let e = el(
+        &mut d,
+        a,
+        "p",
+        &[("style", "outline: inherit; outline-offset: inherit")],
+    );
+    let st = styled_only_style(&d);
+    let sc = st.get(c).unwrap();
+    assert_eq!(sc.outline_style, BorderStyle::None);
+    assert_eq!(sc.outline_offset, 0.0);
+    let se = st.get(e).unwrap();
+    assert_eq!(se.outline_style, BorderStyle::Solid);
+    assert_eq!(se.outline_width, 3.0);
+    assert_eq!(se.outline_offset, 2.0);
+    assert_eq!(se.outline_color, Color::rgb(255, 0, 0));
 }

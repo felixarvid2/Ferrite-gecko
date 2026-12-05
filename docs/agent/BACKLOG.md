@@ -143,10 +143,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Paint, part 2
 
-- [ ] `border-style: dashed | dotted | double` (straight edges; on rounded corners, fall back to
-  solid and document it), with pixel tests.
-- [ ] `outline` (`outline-width`, `outline-style` solid, `outline-color`, `outline-offset`):
-  painted outside the border box without affecting layout.
+- [x] `border-style: dashed | dotted | double` (straight edges; on rounded corners, fall back to
+  solid and document it), with pixel tests. Done: spec geometry on straight edges with per-side
+  styles and colours (corner diagonal cut), at most 10 000 segments per side (then solid); rounded
+  corners and groove/ridge/inset/outset paint solid.
+- [x] `outline` (`outline-width`, `outline-style` solid, `outline-color`, `outline-offset`):
+  painted outside the border box without affecting layout. Done: all of the longhands and the
+  shorthand (`auto` as solid, dashed/dotted/double too), painted after the box's content and
+  descendants as an inflated `Border` item (correct culling bounds); rectangular, not for inline
+  elements.
 - [ ] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
   approximates a Gaussian, several shadows); cap the blur radius and document the cap in
   `docs/SECURITY_MODEL.md`.
