@@ -411,9 +411,38 @@ struct ListBuilder {
     /// Open clips: index of the `PushClip` item and the intersection of all open clips so far
     /// (a zero-area extent when nothing can be visible).
     clips: Vec<(usize, Extent)>,
+    /// Hit regions and clips for [`HitMap`], recorded only when `record_hits` is set.
+    record_hits: bool,
+    hits: Vec<DisplayItem>,
+    hit_owners: Vec<Option<lode_dom::NodeId>>,
 }
 
 impl ListBuilder {
+    /// Records the area `rect` (rounded by `radii`) of `node` as a hit target at the current
+    /// paint position. Empty and non-finite areas are skipped.
+    fn hit_region(&mut self, rect: Rect, radii: CornerRadii, node: lode_dom::NodeId) {
+        if !self.record_hits
+            || !(rect.width > 0.0 && rect.height > 0.0)
+            || Extent::of_rect(rect).is_none()
+        {
+            return;
+        }
+        let color = Color::TRANSPARENT;
+        self.hits.push(if radii.is_zero() {
+            DisplayItem::SolidRect { rect, color }
+        } else {
+            DisplayItem::RoundedRect { rect, color, radii }
+        });
+        self.hit_owners.push(Some(node));
+    }
+
+    fn hit_clip(&mut self, item: DisplayItem) {
+        if self.record_hits {
+            self.hits.push(item);
+            self.hit_owners.push(None);
+        }
+    }
+
     /// Adds an item. Items wholly outside the open clips are dropped, and the extent that
     /// grows the open layers is limited to the clip.
     fn push(&mut self, item: DisplayItem, extent: Option<Extent>) {
@@ -445,6 +474,7 @@ impl ListBuilder {
         };
         self.clips.push((self.items.len(), eff.unwrap_or(empty)));
         self.items.push(DisplayItem::PushClip { rect });
+        self.hit_clip(DisplayItem::PushClip { rect });
     }
 
     /// Closes the innermost clip; one that contains nothing is removed.
@@ -452,6 +482,7 @@ impl ListBuilder {
         let Some((idx, _)) = self.clips.pop() else {
             return;
         };
+        self.hit_clip(DisplayItem::PopClip);
         if self.items.len() == idx + 1 {
             self.items.truncate(idx);
         } else {
@@ -505,7 +536,8 @@ enum Work<'a> {
     Context(&'a lode_layout::LayoutBox),
     /// A layered box of the context being painted: its ancestors' clips, then the box.
     Entry(Entry<'a>),
-    Text(&'a lode_layout::TextFragment),
+    /// A text fragment and the rectangle of the line it sits on.
+    Text(&'a lode_layout::TextFragment, Rect),
     InlineBox(&'a lode_layout::InlineBoxFragment),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox),
@@ -622,10 +654,23 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
 /// colours rather than as a group.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
+    build_lists(tree, false).0
+}
+
+/// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
+pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true);
+    (list, hits.unwrap_or_default())
+}
+
+fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
         open: Vec::new(),
         clips: Vec::new(),
+        record_hits,
+        hits: Vec::new(),
+        hit_owners: Vec::new(),
     };
     let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
     while let Some(work) = stack.pop() {
@@ -690,7 +735,18 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                     None => {}
                 }
             }
-            Work::Text(f) => push_fragment(&mut out, f),
+            Work::Text(f, line) => {
+                if f.visible && f.width > 0.0 {
+                    let rect = Rect {
+                        x: f.origin.x,
+                        y: line.y,
+                        width: f.width,
+                        height: line.height,
+                    };
+                    out.hit_region(rect, CornerRadii::ZERO, f.node);
+                }
+                push_fragment(&mut out, f);
+            }
             Work::InlineBox(f) => push_inline_box(&mut out, f),
             Work::Outline(item) => {
                 let extent = match &item {
@@ -709,10 +765,12 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     while !out.open.is_empty() {
         out.pop_layer();
     }
-    DisplayList {
+    let list = DisplayList {
         background: tree.canvas_background,
         items: out.items,
-    }
+    };
+    let hits = record_hits.then(|| HitMap::new(out.hits, out.hit_owners));
+    (list, hits)
 }
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
@@ -728,6 +786,9 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     } else {
         CornerRadii::ZERO
     };
+    if has_area && let Some(node) = b.node {
+        out.hit_region(rect, radii, node);
+    }
     if has_area {
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
@@ -851,7 +912,7 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
             while let Some(b) = boxes.next_if(|b| b.before_fragment > i) {
                 stack.push(Work::InlineBox(b));
             }
-            stack.push(Work::Text(f));
+            stack.push(Work::Text(f, line.rect));
         }
         stack.extend(atomics.filter_map(flow));
         stack.extend(boxes.map(Work::InlineBox));
@@ -966,6 +1027,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
+    out.hit_region(rect, CornerRadii::ZERO, f.node);
     let background = fade(f.background_color, opacity);
     if !background.is_transparent() {
         out.push(
@@ -2300,6 +2362,150 @@ pub fn rasterize(
 /// treated as visible (never culled), matching the unculled behaviour.
 fn overlaps(a0: f32, a1: f32, v0: f32, v1: f32) -> bool {
     !(a1 < v0 || a0 > v1)
+}
+
+/// The area of the topmost hit target at a point; see [`HitMap::hit`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct HitRegion {
+    /// The element the area belongs to, or the text node of a text fragment (its parent element
+    /// is the target).
+    pub node: lode_dom::NodeId,
+    /// The area in document px: a box's border box, an inline element's fragment, or the line
+    /// slice of a text fragment.
+    pub rect: Rect,
+}
+
+/// Hit targets in paint order, for [`HitMap::hit`].
+///
+/// Built together with the display list by [`build_display_list_with_hits`]: every visible box
+/// contributes its border box (rounded by `border-radius`), every inline element fragment and
+/// every visible text fragment (the fragment's width by its line box's height) contributes its
+/// area, in the order the display list paints them, between the same `PushClip`/`PopClip` pairs.
+/// Box shadows, outlines, list markers and `visibility: hidden` content are not targets; neither
+/// is anything inside an `opacity: 0` subtree (the display list drops it). A query uses a
+/// [`DisplayIndex`] over the targets, so it costs `O(log n + k + c)` for `k` targets on the
+/// point's horizontal line and `c` clips. The map holds one target per box or fragment, so it
+/// is bounded by the layout tree.
+#[derive(Clone, Debug)]
+pub struct HitMap {
+    list: DisplayList,
+    owners: Vec<Option<lode_dom::NodeId>>,
+    index: DisplayIndex,
+}
+
+impl Default for HitMap {
+    fn default() -> HitMap {
+        HitMap::new(Vec::new(), Vec::new())
+    }
+}
+
+impl HitMap {
+    fn new(items: Vec<DisplayItem>, owners: Vec<Option<lode_dom::NodeId>>) -> HitMap {
+        let list = DisplayList {
+            background: Color::TRANSPARENT,
+            items,
+        };
+        let index = DisplayIndex::build(&list);
+        HitMap {
+            list,
+            owners,
+            index,
+        }
+    }
+
+    /// The topmost target at the document point `(x, y)` (the last one painted that contains it
+    /// and lies inside every clip around it), if any. Edges are half-open: the top and left edge
+    /// belong to a box, the bottom and right edge do not. A rounded corner excludes the points
+    /// outside its ellipse. Clips are rectangular, as when painting.
+    pub fn hit(&self, x: f32, y: f32) -> Option<HitRegion> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let q = self.index.query(y, y);
+        let mut found = None;
+        // Clips we are inside of (`depth`) and clips whose rectangle misses the point (`out`).
+        let (mut depth, mut out) = (0usize, 0usize);
+        for &i in &q.items {
+            let i = i as usize;
+            match &self.list.items[i] {
+                DisplayItem::PushClip { rect } => {
+                    if out > 0 || !rect_contains(*rect, x, y) {
+                        out += 1;
+                    } else {
+                        depth += 1;
+                    }
+                }
+                DisplayItem::PopClip => {
+                    if out > 0 {
+                        out -= 1;
+                    } else {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+                DisplayItem::SolidRect { rect, .. } if out == 0 && rect_contains(*rect, x, y) => {
+                    found = self.owners[i].map(|node| HitRegion { node, rect: *rect });
+                }
+                DisplayItem::RoundedRect { rect, radii, .. }
+                    if out == 0 && rect_contains(*rect, x, y) && in_rounded(*rect, radii, x, y) =>
+                {
+                    found = self.owners[i].map(|node| HitRegion { node, rect: *rect });
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+}
+
+/// Whether `(x, y)` is inside `r` (left and top edges inclusive, right and bottom exclusive).
+fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
+/// Whether a point already inside the rectangle `r` is also inside its rounded corners.
+fn in_rounded(r: Rect, radii: &CornerRadii, x: f32, y: f32) -> bool {
+    let (right, bottom) = (r.x + r.width, r.y + r.height);
+    // Each corner: its radii, the centre of its ellipse, and whether the point lies in the
+    // corner square (the only place a corner can cut away).
+    let corners = [
+        (
+            radii.top_left,
+            r.x + radii.top_left.x,
+            r.y + radii.top_left.y,
+            false,
+            false,
+        ),
+        (
+            radii.top_right,
+            right - radii.top_right.x,
+            r.y + radii.top_right.y,
+            true,
+            false,
+        ),
+        (
+            radii.bottom_right,
+            right - radii.bottom_right.x,
+            bottom - radii.bottom_right.y,
+            true,
+            true,
+        ),
+        (
+            radii.bottom_left,
+            r.x + radii.bottom_left.x,
+            bottom - radii.bottom_left.y,
+            false,
+            true,
+        ),
+    ];
+    corners.iter().all(|&(rad, cx, cy, east, south)| {
+        let in_square =
+            (if east { x > cx } else { x < cx }) && (if south { y > cy } else { y < cy });
+        if !in_square || rad.x <= 0.0 || rad.y <= 0.0 {
+            return true;
+        }
+        let (dx, dy) = ((x - cx) / rad.x, (y - cy) / rad.y);
+        dx * dx + dy * dy <= 1.0
+    })
 }
 
 /// Vertical spatial index over a [`DisplayList`], built once per list with [`DisplayIndex::build`]
@@ -5806,3 +6012,93 @@ mod stacking_tests;
 
 #[cfg(test)]
 mod shadow_tests;
+
+#[cfg(test)]
+mod hit_map_tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    /// Builds a map from `(item, owner)` pairs; node ids are taken from a scratch document.
+    fn map(entries: Vec<(DisplayItem, Option<usize>)>) -> (HitMap, Vec<lode_dom::NodeId>) {
+        let mut doc = lode_dom::Document::new();
+        let ids: Vec<_> = (0..4)
+            .map(|_| doc.create_element("div", Vec::new()))
+            .collect();
+        let items = entries.iter().map(|e| e.0.clone()).collect();
+        let owners = entries.iter().map(|e| e.1.map(|i| ids[i])).collect();
+        (HitMap::new(items, owners), ids)
+    }
+
+    fn solid(r: Rect) -> DisplayItem {
+        DisplayItem::SolidRect {
+            rect: r,
+            color: Color::TRANSPARENT,
+        }
+    }
+
+    #[test]
+    fn last_painted_wins_and_edges_are_half_open() {
+        let (m, ids) = map(vec![
+            (solid(rect(0.0, 0.0, 10.0, 10.0)), Some(0)),
+            (solid(rect(5.0, 5.0, 10.0, 10.0)), Some(1)),
+        ]);
+        assert_eq!(m.hit(2.0, 2.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(7.0, 7.0).unwrap().node, ids[1]);
+        assert_eq!(m.hit(15.0, 7.0), None);
+        assert_eq!(m.hit(f32::NAN, 7.0), None);
+        assert_eq!(m.hit(10.0, 2.0), None);
+    }
+
+    #[test]
+    fn nested_clips_hide_content_outside_any_of_them() {
+        let clip = |r| DisplayItem::PushClip { rect: r };
+        let (m, ids) = map(vec![
+            (clip(rect(0.0, 0.0, 10.0, 10.0)), None),
+            (clip(rect(5.0, 0.0, 10.0, 10.0)), None),
+            (solid(rect(0.0, 0.0, 100.0, 100.0)), Some(0)),
+            (DisplayItem::PopClip, None),
+            (DisplayItem::PopClip, None),
+            (solid(rect(0.0, 20.0, 100.0, 10.0)), Some(1)),
+        ]);
+        // Inside both clips; inside only the outer one; inside only the inner one.
+        assert_eq!(m.hit(7.0, 5.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(2.0, 5.0), None);
+        assert_eq!(m.hit(12.0, 5.0), None);
+        // Clips are closed again for later items.
+        assert_eq!(m.hit(2.0, 25.0).unwrap().node, ids[1]);
+    }
+
+    #[test]
+    fn rounded_corners_are_cut_away() {
+        let r = Radius { x: 10.0, y: 10.0 };
+        let radii = CornerRadii {
+            top_left: r,
+            top_right: r,
+            bottom_right: r,
+            bottom_left: r,
+        };
+        let (m, ids) = map(vec![(
+            DisplayItem::RoundedRect {
+                rect: rect(0.0, 0.0, 40.0, 40.0),
+                color: Color::TRANSPARENT,
+                radii,
+            },
+            Some(2),
+        )]);
+        assert_eq!(m.hit(20.0, 20.0).unwrap().node, ids[2]);
+        assert_eq!(m.hit(0.5, 0.5), None);
+        assert_eq!(m.hit(39.5, 0.5), None);
+        assert_eq!(m.hit(39.5, 39.5), None);
+        assert_eq!(m.hit(0.5, 39.5), None);
+        assert_eq!(m.hit(5.0, 5.0).unwrap().node, ids[2]);
+        assert_eq!(m.hit(20.0, 0.5).unwrap().node, ids[2]);
+    }
+}

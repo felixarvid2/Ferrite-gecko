@@ -278,8 +278,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## Platform, part 3
 
-- [ ] (claimed: claude) Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
+- [x] Hit testing: `Document::hit_test(x, y)` in the lodestone API returns the topmost element
   under a point (respecting paint order, clipping, `visibility: hidden` and the scroll offset), with
-  tests. No event dispatch yet.
+  tests. No event dispatch yet. Done: as `View::hit_test(x, y) -> Option<HitTestResult>` (the API has no
+  `Document` type) in viewport CSS px (scroll added internally); the result has an opaque `NodeHandle`, the
+  tag, `id` and the point relative to the hit box fragment. Backed by `lode_paint::HitMap`, recorded by
+  `build_display_list_with_hits` in paint order with the same clips and indexed by `DisplayIndex`
+  (border boxes with `border-radius`, inline element fragments, visible text line slices). Text resolves
+  to its parent element; misses return `<html>`. Not supported: `pointer-events`, `opacity: 0` subtrees,
+  transforms, shadows/outlines/markers as targets, rounded overflow clips.
 - [ ] (claimed: claude) 2D `transform` (`translate`, `scale`, `rotate`, `skew`, `matrix`) and `transform-origin`,
   applied at paint time (layout unaffected); transformed boxes create a stacking context.

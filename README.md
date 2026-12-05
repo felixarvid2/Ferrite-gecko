@@ -83,8 +83,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
-- Loads are synchronous. There is no pointer or keyboard input and no hit testing; only wheel
-  scrolling is handled.
+- Loads are synchronous. There is no pointer or keyboard input and no event dispatch; only wheel
+  scrolling is handled. `View::hit_test` finds the topmost element under a point (no
+  `pointer-events`, no `opacity: 0` targets).
 - No subresources: images and external stylesheets are not loaded.
 - HTML: no SVG or MathML (foreign content), no encoding sniffing (input is UTF-8, invalid bytes
   become U+FFFD). Fragment parsing (section 13.4) is implemented for HTML context elements; a

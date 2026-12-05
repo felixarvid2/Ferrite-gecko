@@ -381,7 +381,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keyboard and wheel handling
   not exercised.
-- Pointer and keyboard input, hit testing: **Planned** (phase 6)
+- Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
+  order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
+  misses return `<html>`. No `pointer-events`, `opacity: 0` subtrees or transforms.
+- Pointer and keyboard input, event dispatch: **Planned** (phase 6)
 
 ### Later phases
 
