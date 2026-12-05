@@ -288,14 +288,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `inline-flex` as an atomic inline); `flex-flow` accepts `nowrap` only, `flex-wrap`, `order`,
   `gap`, `left`/`right`/`stretch` for `justify-content` and `last baseline` are invalid.
   Capped by `MAX_FLEX_RELAYOUTS` (1024 item re-layouts per pass).
-- [ ] Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
+- [ ] (claimed: claude) Flexbox, part 2: `flex-wrap`, multi-line flex containers, `align-content`, `order`, `gap`,
   `row-gap`, `column-gap`.
-- [ ] Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
+- [ ] (claimed: claude) Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
   objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
   §17.5.2.2), with `border-spacing`.
 - [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
   resolution), `caption-side`, `vertical-align` in cells.
-- [ ] `position: sticky` (offset within the scrollport and the containing block, painted at the
+- [ ] (claimed: claude) `position: sticky` (offset within the scrollport and the containing block, painted at the
   sticky position for the current scroll offset).
 
 ## Platform, part 3
