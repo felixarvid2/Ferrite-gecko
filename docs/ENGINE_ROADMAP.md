@@ -230,6 +230,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.
+- `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
+  `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
+  items: background, border, outline, list marker, text, decorations and inline box fragments. Its
+  opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
+  (faded and clipped as usual).
+- Canvas background propagation (CSS Backgrounds 3 §2.11.2): **Implemented**. The root element's
+  `background-color` (else, for an `<html>` root, `<body>`'s) becomes the display list's canvas
+  colour, which clears the whole frame at any scroll position (white when neither has one); the
+  element that supplied it does not paint it again. Only the colour propagates (no images yet).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.

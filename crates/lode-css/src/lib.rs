@@ -270,6 +270,15 @@ pub enum TextTransform {
     Capitalize,
 }
 
+/// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
+/// and flex items, which do not exist here.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -379,6 +388,8 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub white_space: WhiteSpace,
+    /// Inherited. A hidden box keeps its layout but paints nothing of its own.
+    pub visibility: Visibility,
     pub text_transform: TextTransform,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
@@ -463,6 +474,7 @@ impl Default for ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             white_space: WhiteSpace::Normal,
+            visibility: Visibility::Visible,
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
             text_indent: LengthPercentage::Px(0.0),
@@ -510,6 +522,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            visibility: parent.visibility,
             text_transform: parent.text_transform,
             letter_spacing: parent.letter_spacing,
             text_indent: parent.text_indent,

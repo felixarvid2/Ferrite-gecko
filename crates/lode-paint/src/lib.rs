@@ -438,6 +438,9 @@ enum Work<'a> {
 /// own opacity layer) where it sits.
 /// A box with `opacity < 1` is wrapped in `PushLayer`/`PopLayer` around everything it paints
 /// (its own background, border and text and all descendants); `opacity: 0` paints nothing.
+/// `visibility: hidden` (or `collapse`) omits a box's own items (background, border, outline,
+/// list marker, text and inline fragments) while its layers, clips and visible descendants
+/// are unchanged.
 /// A box with `overflow` other than `visible` clips everything its descendants paint (their
 /// text, backgrounds, borders, decorations and layers) to its padding box with
 /// `PushClip`/`PopClip`; the box's own background and border are outside its clip. Items wholly
@@ -494,7 +497,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             stack.push(Work::PopLayer);
         }
         let rect = b.dimensions.border_box();
-        let has_area = rect.width > 0.0 && rect.height > 0.0;
+        // `visibility: hidden` skips the box's own items (background, border, outline, marker)
+        // but keeps its layers and clips, so visible descendants still paint inside them.
+        let visible = b.style.visibility == lode_css::Visibility::Visible;
+        let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
         let radii = if has_area {
             CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
         } else {
@@ -551,7 +557,7 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
             out.push_clip(b.dimensions.padding_box());
             stack.push(Work::PopClip);
         }
-        match &b.marker {
+        match b.marker.as_ref().filter(|_| visible) {
             Some(ListMarker::Bullet { shape, rect, color }) => {
                 out.push(
                     DisplayItem::Bullet {
@@ -636,7 +642,7 @@ fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayIt
 fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     let opacity = sane_opacity(f.opacity);
     let rect = f.rect;
-    if opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
+    if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
     let background = fade(f.background_color, opacity);
@@ -672,7 +678,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
 
 fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     let opacity = sane_opacity(f.opacity);
-    if f.glyphs.is_empty() || opacity <= 0.0 {
+    if !f.visible || f.glyphs.is_empty() || opacity <= 0.0 {
         return;
     }
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
@@ -2283,6 +2289,7 @@ mod tests {
             width: 8.0,
             decorations: vec![],
             opacity: 1.0,
+            visible: true,
         }
     }
 
@@ -4427,6 +4434,7 @@ mod tests {
             border_color: Edges::all(BLUE),
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
+            visible: true,
         }
     }
 
@@ -4585,6 +4593,90 @@ mod tests {
         );
         assert_eq!(img.pixel(30, 15), [255, 255, 255, 255]);
         assert_eq!(img.pixel(20, 9), [255, 255, 255, 255]);
+    }
+
+    // ---- visibility ----
+
+    fn hide(b: &mut LayoutBox) {
+        b.style.visibility = lode_css::Visibility::Hidden;
+    }
+
+    #[test]
+    fn hidden_box_paints_no_own_items_but_visible_child_paints() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut parent = lbox(rect(10.0, 10.0, 40.0, 40.0), RED);
+        parent.style.border_width = Edges::all(2.0);
+        parent.style.border_style = Edges::all(BorderStyle::Solid);
+        parent.style.outline_style = BorderStyle::Solid;
+        parent.style.outline_width = 2.0;
+        // Layout marks the text of a hidden element as not visible.
+        let mut hidden_text = fragment("a");
+        hidden_text.visible = false;
+        parent.lines = vec![LineBox {
+            rect: rect(10.0, 10.0, 10.0, 10.0),
+            baseline: 20.0,
+            fragments: vec![hidden_text],
+            atomics: vec![],
+            inline_boxes: vec![],
+        }];
+        hide(&mut parent);
+        let mut child = lbox(rect(60.0, 60.0, 10.0, 10.0), BLUE);
+        child.style.visibility = lode_css::Visibility::Visible;
+        let mut hidden_child = lbox(rect(80.0, 10.0, 10.0, 10.0), GREEN);
+        hide(&mut hidden_child);
+        parent.children = vec![child, hidden_child];
+        root.children = vec![parent];
+        let list = build_display_list(&tree(root));
+        assert_eq!(list.items.len(), 1, "{:?}", list.items);
+        assert!(matches!(list.items[0], DisplayItem::SolidRect { color, .. } if color == BLUE));
+        let img = rasterize(&list, &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 30), [255, 255, 255, 255], "hidden background");
+        assert_eq!(img.pixel(10, 30), [255, 255, 255, 255], "hidden border");
+        assert_eq!(img.pixel(65, 65), [0, 0, 255, 255], "visible child");
+    }
+
+    #[test]
+    fn hidden_text_and_inline_box_fragments_paint_nothing() {
+        let mut f = fragment("a");
+        f.visible = false;
+        let mut b = inline_box(
+            0,
+            rect(10.0, 10.0, 20.0, 10.0),
+            RED,
+            widths(1.0, 1.0, 1.0, 1.0),
+        );
+        b.visible = false;
+        let list = build_display_list(&tree(one_line(vec![f], vec![b])));
+        assert!(list.items.is_empty(), "{:?}", list.items);
+    }
+
+    #[test]
+    fn hidden_box_keeps_its_opacity_layer_and_clip_for_visible_children() {
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        let mut parent = with_opacity(lbox(rect(0.0, 0.0, 50.0, 50.0), RED), 0.5);
+        parent.style.overflow = Overflow::Hidden;
+        hide(&mut parent);
+        let mut child = lbox(rect(10.0, 10.0, 100.0, 10.0), BLUE);
+        child.style.visibility = lode_css::Visibility::Visible;
+        parent.children = vec![child];
+        root.children = vec![parent];
+        let list = build_display_list(&tree(root));
+        assert!(
+            matches!(list.items[0], DisplayItem::PushLayer { opacity, .. } if opacity == 0.5),
+            "{:?}",
+            list.items
+        );
+        assert!(
+            list.items
+                .iter()
+                .any(|i| matches!(i, DisplayItem::PushClip { .. }))
+        );
+        let img = rasterize(&list, &fonts(), 100, 100, 1.0);
+        // Faded blue over white inside the clip; nothing past the parent's padding box.
+        let p = img.pixel(20, 15);
+        assert!(p[0] > 100 && p[0] < 150 && p[2] == 255, "{p:?}");
+        assert_eq!(img.pixel(70, 15), [255, 255, 255, 255], "clipped");
+        assert_eq!(img.pixel(5, 40), [255, 255, 255, 255], "no background");
     }
 }
 

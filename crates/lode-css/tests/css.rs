@@ -2277,3 +2277,37 @@ fn outline_is_not_inherited_but_inherit_works() {
     assert_eq!(se.outline_offset, 2.0);
     assert_eq!(se.outline_color, Color::rgb(255, 0, 0));
 }
+
+#[test]
+fn visibility_values_inherit_and_reject_invalid() {
+    use lode_css::Visibility;
+    assert_eq!(one("").visibility, Visibility::Visible);
+    assert_eq!(one("visibility: hidden").visibility, Visibility::Hidden);
+    assert_eq!(one("visibility: collapse").visibility, Visibility::Hidden);
+    assert_eq!(one("visibility: HIDDEN").visibility, Visibility::Hidden);
+    assert_eq!(one("visibility: visible").visibility, Visibility::Visible);
+    // Invalid values are dropped, so an earlier valid declaration stays.
+    assert_eq!(
+        one("visibility: hidden; visibility: none").visibility,
+        Visibility::Hidden
+    );
+    assert_eq!(one("visibility: 3px").visibility, Visibility::Visible);
+    assert_eq!(
+        one("visibility: hidden visible").visibility,
+        Visibility::Visible
+    );
+
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "visibility: hidden")]);
+    let inherits = el(&mut d, outer, "span", &[]);
+    let shows = el(&mut d, outer, "span", &[("style", "visibility: visible")]);
+    let under_shown = el(&mut d, shows, "b", &[]);
+    let explicit = el(&mut d, outer, "span", &[("style", "visibility: inherit")]);
+    let reset = el(&mut d, outer, "span", &[("style", "visibility: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inherits).unwrap().visibility, Visibility::Hidden);
+    assert_eq!(st.get(shows).unwrap().visibility, Visibility::Visible);
+    assert_eq!(st.get(under_shown).unwrap().visibility, Visibility::Visible);
+    assert_eq!(st.get(explicit).unwrap().visibility, Visibility::Hidden);
+    assert_eq!(st.get(reset).unwrap().visibility, Visibility::Visible);
+}
