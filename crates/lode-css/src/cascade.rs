@@ -21,10 +21,10 @@ use crate::tokenizer::tokenize;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    BorderStyle, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FontStyle,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, Position,
-    StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform, Viewport,
-    Visibility, accumulate_decorations,
+    BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle, CornerRadius, Display, Edges,
+    FontStyle, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
+    Position, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextTransform,
+    Viewport, Visibility, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -698,6 +698,30 @@ fn compute_element(
         Act::Inherit => parent.outline_offset,
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
+    };
+    s.box_shadow = match act(cascaded, Prop::BoxShadow) {
+        Act::Inherit => parent.box_shadow.clone(),
+        Act::Value(Value::BoxShadow(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|sh| BoxShadow {
+                    offset_x: clamp_length(px(&sh.x)),
+                    offset_y: clamp_length(px(&sh.y)),
+                    blur: clamp_non_negative(px(&sh.blur)),
+                    spread: clamp_length(px(&sh.spread)),
+                    color: match sh.color {
+                        ColorValue::Color(c) => Some(c),
+                        ColorValue::CurrentColor => None,
+                    },
+                    inset: sh.inset,
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
     };
     let corners = [
         &mut s.border_radius.top_left,

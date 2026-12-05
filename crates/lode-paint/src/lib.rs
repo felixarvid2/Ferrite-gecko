@@ -45,6 +45,34 @@ pub struct CornerRadii {
 /// Radii are capped here so that sums of them stay finite for any input.
 const MAX_RADIUS: f32 = 1e7;
 
+/// Largest `box-shadow` blur radius painted, in CSS px; larger values are treated as this.
+pub const MAX_SHADOW_BLUR: f32 = 100.0;
+
+/// Most pixels of the working buffers (one byte each) of a single shadow; a shadow that would
+/// need more is not painted. Visible frames of ordinary size are far below this.
+pub const MAX_SHADOW_PIXELS: u64 = 1 << 26;
+
+/// Distance, in CSS px, past the shadow shape that a blur of radius `blur` can reach.
+fn shadow_reach(blur: f32) -> f32 {
+    1.5 * blur.clamp(0.0, MAX_SHADOW_BLUR) + 4.0
+}
+
+/// The area a [`DisplayItem::BoxShadow`] can paint, in document px: for an outer shadow the
+/// border box moved by the offset and grown by spread and blur reach, for an inset one the
+/// border box. Used for culling, layer bounds and the [`DisplayIndex`]; NaN inputs give NaN.
+pub fn shadow_bounds(rect: Rect, offset: Point, blur: f32, spread: f32, inset: bool) -> Rect {
+    if inset {
+        return rect;
+    }
+    let grow = spread.max(0.0) + shadow_reach(blur);
+    Rect {
+        x: rect.x + offset.x - grow,
+        y: rect.y + offset.y - grow,
+        width: rect.width + 2.0 * grow,
+        height: rect.height + 2.0 * grow,
+    }
+}
+
 impl CornerRadii {
     pub const ZERO: CornerRadii = CornerRadii {
         top_left: Radius { x: 0.0, y: 0.0 },
@@ -185,6 +213,23 @@ pub enum DisplayItem {
         colors: Edges<Color>,
         styles: Edges<BorderStyle>,
         radii: CornerRadii,
+    },
+    /// One `box-shadow` layer of the box with border box `rect`, border `widths` and corner
+    /// `radii` (CSS Backgrounds 3 §7.2). An outer shadow (`inset == false`) is the border box
+    /// moved by `offset`, grown by `spread` and blurred, painted only outside the border box;
+    /// an inset shadow is painted only inside the padding box, everywhere outside the padding
+    /// box moved by `offset` and shrunk by `spread` (blurred). `blur` is the CSS blur radius
+    /// (a Gaussian of standard deviation `blur / 2`, approximated by three box blurs) and is
+    /// capped at [`MAX_SHADOW_BLUR`]; see [`shadow_bounds`] for the area an item can touch.
+    BoxShadow {
+        rect: Rect,
+        widths: EdgeSizes,
+        radii: CornerRadii,
+        color: Color,
+        offset: Point,
+        blur: f32,
+        spread: f32,
+        inset: bool,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
@@ -506,6 +551,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
         } else {
             CornerRadii::ZERO
         };
+        if has_area {
+            // Outer shadows paint below the background, the last one first.
+            push_shadows(&mut out, b, rect, radii, false);
+        }
         if has_area && !b.style.background_color.is_transparent() {
             let color = b.style.background_color;
             out.push(
@@ -516,6 +565,10 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
                 },
                 Extent::of_rect(rect),
             );
+        }
+        if has_area {
+            // Inset shadows paint above the background and below the border.
+            push_shadows(&mut out, b, rect, radii, true);
         }
         let w = b.style.border_width;
         let styles = b.style.border_style;
@@ -598,6 +651,44 @@ pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     DisplayList {
         background: tree.canvas_background,
         items: out.items,
+    }
+}
+
+/// Emits the outer (`inset == false`) or inset `box-shadow` layers of `b`, last layer first
+/// (the first layer is on top). Invisible, non-finite and empty layers are skipped.
+fn push_shadows(
+    out: &mut ListBuilder,
+    b: &lode_layout::LayoutBox,
+    rect: Rect,
+    radii: CornerRadii,
+    inset: bool,
+) {
+    let widths = b.dimensions.border;
+    for sh in b.style.box_shadow.iter().rev().filter(|s| s.inset == inset) {
+        let color = sh.color.unwrap_or(b.style.color);
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let offset = Point {
+            x: finite(sh.offset_x),
+            y: finite(sh.offset_y),
+        };
+        let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+        let spread = finite(sh.spread);
+        if color.is_transparent() {
+            continue;
+        }
+        out.push(
+            DisplayItem::BoxShadow {
+                rect,
+                widths,
+                radii,
+                color,
+                offset,
+                blur,
+                spread,
+                inset,
+            },
+            Extent::of_rect(shadow_bounds(rect, offset, blur, spread, inset)),
+        );
     }
 }
 
@@ -1546,6 +1637,245 @@ fn scratch(
     );
 }
 
+/// The geometry of one [`DisplayItem::BoxShadow`].
+struct Shadow {
+    rect: Rect,
+    widths: EdgeSizes,
+    radii: CornerRadii,
+    offset: Point,
+    blur: f32,
+    spread: f32,
+    inset: bool,
+}
+
+/// `r` with every curved corner grown by `d` (shrunk when negative, to at most 0); corners
+/// that are square stay square (CSS Backgrounds 3 §7.2).
+fn grow_radii(r: CornerRadii, d: f32) -> CornerRadii {
+    let g = |c: Radius| {
+        if c.x > 0.0 && c.y > 0.0 {
+            Radius {
+                x: (c.x + d).max(0.0),
+                y: (c.y + d).max(0.0),
+            }
+        } else {
+            Radius::default()
+        }
+    };
+    CornerRadii {
+        top_left: g(r.top_left),
+        top_right: g(r.top_right),
+        bottom_right: g(r.bottom_right),
+        bottom_left: g(r.bottom_left),
+    }
+}
+
+/// Box widths of three successive box blurs approximating a Gaussian of standard deviation
+/// `sigma` (device px), as radii (half widths): the classic "boxes for Gaussian" construction.
+fn box_blur_radii(sigma: f32) -> [usize; 3] {
+    if !(sigma.is_finite() && sigma > 0.0) {
+        return [0; 3];
+    }
+    let s2 = f64::from(sigma) * f64::from(sigma);
+    let ideal = (12.0 * s2 / 3.0 + 1.0).sqrt();
+    let mut wl = ideal.floor() as i64;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let wlf = wl as f64;
+    let m = ((12.0 * s2 - 3.0 * wlf * wlf - 12.0 * wlf - 9.0) / (-4.0 * wlf - 4.0)).round() as i64;
+    let w = |i: i64| if i < m { wl } else { wu };
+    [0, 1, 2].map(|i| ((w(i) - 1) / 2) as usize)
+}
+
+/// One horizontal box blur of radius `r` over `w` x `h` bytes (zero beyond the edges).
+fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let n = (2 * r + 1) as u32;
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        let out = &mut dst[y * w..(y + 1) * w];
+        let mut sum: u32 = row.iter().take(r).map(|&v| u32::from(v)).sum();
+        for x in 0..w {
+            if x + r < w {
+                sum += u32::from(row[x + r]);
+            }
+            if x > r {
+                sum -= u32::from(row[x - r - 1]);
+            }
+            out[x] = ((sum + n / 2) / n) as u8;
+        }
+    }
+}
+
+/// One vertical box blur of radius `r`, the column-wise counterpart of [`box_blur_h`].
+fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let n = (2 * r + 1) as u32;
+    let mut sums = vec![0u32; w];
+    for y in 0..r.min(h) {
+        for (s, &v) in sums.iter_mut().zip(&src[y * w..(y + 1) * w]) {
+            *s += u32::from(v);
+        }
+    }
+    for y in 0..h {
+        if y + r < h {
+            for (s, &v) in sums.iter_mut().zip(&src[(y + r) * w..(y + r + 1) * w]) {
+                *s += u32::from(v);
+            }
+        }
+        if y > r {
+            for (s, &v) in sums.iter_mut().zip(&src[(y - r - 1) * w..(y - r) * w]) {
+                *s -= u32::from(v);
+            }
+        }
+        for (o, &s) in dst[y * w..(y + 1) * w].iter_mut().zip(&sums) {
+            *o = ((s + n / 2) / n) as u8;
+        }
+    }
+}
+
+/// Paints one box shadow onto `target` (whose origin is `origin` in main-frame device px)
+/// within `region` (main-frame device px, already inside the clip and the surface).
+///
+/// An alpha mask of the shadow shape is rendered into a buffer padded by the blur reach, blurred
+/// by three box passes (Gaussian of standard deviation `blur / 2` CSS px) and multiplied by the
+/// clip shape (outside the border box for outer shadows, inside the padding box for inset ones),
+/// then tinted with `color`. A shadow whose buffers would exceed [`MAX_SHADOW_PIXELS`] is
+/// skipped.
+fn draw_box_shadow(
+    target: &mut Pixmap,
+    origin: (i32, i32),
+    region: IRect,
+    base_ts: Transform,
+    scale: f32,
+    sh: &Shadow,
+    color: Color,
+) {
+    let rect = sh.rect;
+    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let blur = clean(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+    let offset = Point {
+        x: clean(sh.offset.x),
+        y: clean(sh.offset.y),
+    };
+    let spread = clean(sh.spread);
+    let radii = sh.radii.scaled_to_fit(rect.width, rect.height);
+    // The shape that casts the shadow (as a path) and the shape that confines it.
+    let (shape, confine, outer) = if sh.inset {
+        let w = sh.widths;
+        let pad = Rect {
+            x: rect.x + w.left,
+            y: rect.y + w.top,
+            width: rect.width - w.left - w.right,
+            height: rect.height - w.top - w.bottom,
+        };
+        if !(pad.width > 0.0 && pad.height > 0.0) {
+            return;
+        }
+        let hole = Rect {
+            x: pad.x + offset.x + spread,
+            y: pad.y + offset.y + spread,
+            width: pad.width - 2.0 * spread,
+            height: pad.height - 2.0 * spread,
+        };
+        let pad_radii = radii.inset(w);
+        let hole_path = (hole.width > 0.0 && hole.height > 0.0)
+            .then(|| rounded_rect_path(hole, &grow_radii(pad_radii, -spread)))
+            .flatten();
+        (hole_path, rounded_rect_path(pad, &pad_radii), false)
+    } else {
+        let cast = Rect {
+            x: rect.x + offset.x - spread,
+            y: rect.y + offset.y - spread,
+            width: rect.width + 2.0 * spread,
+            height: rect.height + 2.0 * spread,
+        };
+        if !(cast.width > 0.0 && cast.height > 0.0) {
+            return;
+        }
+        (
+            rounded_rect_path(cast, &grow_radii(radii, spread)),
+            rounded_rect_path(rect, &radii),
+            true,
+        )
+    };
+    let Some(confine) = confine else {
+        return;
+    };
+    if outer && shape.is_none() {
+        return;
+    }
+    let blur_radii = box_blur_radii(blur / 2.0 * scale);
+    let pad = blur_radii.iter().sum::<usize>() as i64;
+    let (rw, rh) = (
+        i64::from(region.x1 - region.x0),
+        i64::from(region.y1 - region.y0),
+    );
+    let (pw, ph) = (rw + 2 * pad, rh + 2 * pad);
+    if rw <= 0 || rh <= 0 || (pw as u64).saturating_mul(ph as u64) > MAX_SHADOW_PIXELS {
+        return;
+    }
+    let (rw, rh, pw, ph, pad) = (
+        rw as usize,
+        rh as usize,
+        pw as usize,
+        ph as usize,
+        pad as usize,
+    );
+    // Alpha of the shadow shape over the padded region (inset: everything outside the hole).
+    let Some(mut mask) = Mask::new(pw as u32, ph as u32) else {
+        return;
+    };
+    let padded_ts = base_ts.post_translate(
+        -(region.x0 as f32) + pad as f32,
+        -(region.y0 as f32) + pad as f32,
+    );
+    if let Some(path) = &shape {
+        mask.fill_path(path, FillRule::Winding, true, padded_ts);
+    }
+    if !outer {
+        mask.invert();
+    }
+    if blur_radii.iter().any(|&r| r > 0) {
+        let mut tmp = vec![0u8; pw * ph];
+        for r in blur_radii.into_iter().filter(|&r| r > 0) {
+            box_blur_h(mask.data(), &mut tmp, pw, ph, r);
+            box_blur_v(&tmp, mask.data_mut(), pw, ph, r);
+        }
+    }
+    let Some(mut confined) = Mask::new(rw as u32, rh as u32) else {
+        return;
+    };
+    confined.fill_path(
+        &confine,
+        FillRule::Winding,
+        true,
+        base_ts.post_translate(-(region.x0 as f32), -(region.y0 as f32)),
+    );
+    let Some(mut out) = Pixmap::new(rw as u32, rh as u32) else {
+        return;
+    };
+    let (m, c) = (mask.data(), confined.data());
+    let ca = u32::from(color.a);
+    for (y, row) in out.data_mut().chunks_exact_mut(rw * 4).enumerate() {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let conf = u32::from(c[y * rw + x]);
+            let conf = if outer { 255 - conf } else { conf };
+            let a = u32::from(m[(y + pad) * pw + x + pad]) * conf / 255 * ca / 255;
+            let ch = |v: u8| (u32::from(v) * a / 255) as u8;
+            px.copy_from_slice(&[ch(color.r), ch(color.g), ch(color.b), a as u8]);
+        }
+    }
+    target.draw_pixmap(
+        region.x0 - origin.0,
+        region.y0 - origin.1,
+        out.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
@@ -1679,6 +2009,17 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedRect { rect, .. }
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
+        DisplayItem::BoxShadow {
+            rect,
+            offset,
+            blur,
+            spread,
+            inset,
+            ..
+        } => {
+            let b = shadow_bounds(*rect, *offset, *blur, *spread, *inset);
+            Some((b.y, b.y + b.height))
+        }
         DisplayItem::Text {
             origin, font_size, ..
         } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
@@ -1961,6 +2302,49 @@ fn rasterize_inner(
                         }
                     }
                 }
+            }
+            DisplayItem::BoxShadow {
+                rect,
+                widths,
+                radii,
+                color,
+                offset,
+                blur,
+                spread,
+                inset,
+            } => {
+                let color = fade(*color, flat);
+                let b = shadow_bounds(*rect, *offset, *blur, *spread, *inset);
+                if color.is_transparent()
+                    || !overlaps(b.x, b.x + b.width, vx0, vx1)
+                    || !overlaps(b.y, b.y + b.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(b.x, b.y, b.x + b.width, b.y + b.height);
+                let mut region = IRect {
+                    x0: d.x0.floor() as i32,
+                    y0: d.y0.floor() as i32,
+                    x1: d.x1.ceil() as i32,
+                    y1: d.y1.ceil() as i32,
+                }
+                .intersect(surface);
+                if let Some(c) = clip {
+                    region = region.intersect(c);
+                }
+                if region.is_empty() {
+                    continue;
+                }
+                let shadow = Shadow {
+                    rect: *rect,
+                    widths: *widths,
+                    radii: *radii,
+                    offset: *offset,
+                    blur: *blur,
+                    spread: *spread,
+                    inset: *inset,
+                };
+                draw_box_shadow(target, (ox, oy), region, base_ts, scale, &shadow, color);
             }
             DisplayItem::Bullet { shape, rect, color } => {
                 let color = fade(*color, flat);
@@ -2331,6 +2715,7 @@ mod tests {
                 DisplayItem::PushClip { .. } => "pushclip".into(),
                 DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
+                DisplayItem::BoxShadow { .. } => "shadow".into(),
             })
             .collect();
         assert_eq!(
@@ -4878,3 +5263,6 @@ mod index_tests {
 
 #[cfg(test)]
 mod border_tests;
+
+#[cfg(test)]
+mod shadow_tests;

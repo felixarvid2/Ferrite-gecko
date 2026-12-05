@@ -232,6 +232,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
   it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
   clipped by ancestors beyond their own `overflow` clips.
+- `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
+  `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
+  paint below the background (last layer first) and are clipped to outside the border box; inset
+  shadows paint above the background and below the border, clipped to the padding box. The shape
+  follows `border-radius` (spread grows or shrinks curved corners). Blur is three box blurs per
+  axis approximating a Gaussian of standard deviation `blur / 2`. **Limits:** blur radius capped at
+  100 px, at most 16 layers (extra ones dropped), a shadow needing more than 2^26 mask pixels is
+  not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
+  box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
+  inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. Decoration styles other than solid are painted

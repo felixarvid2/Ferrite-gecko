@@ -20,7 +20,7 @@ mod values;
 mod var_tests;
 mod varmap;
 
-pub use properties::Declaration;
+pub use properties::{Declaration, MAX_BOX_SHADOWS};
 
 use std::sync::OnceLock;
 
@@ -372,6 +372,20 @@ pub struct TextDecoration {
 /// nested decorated markup. Decorations of equal colour are merged and never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
+/// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BoxShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Never negative. Not capped here; the painter caps it.
+    pub blur: f32,
+    /// May be negative.
+    pub spread: f32,
+    /// `None` is `currentcolor`, resolved against the box's own `color` when painting.
+    pub color: Option<Color>,
+    pub inset: bool,
+}
+
 /// Computed values of the supported properties for one element.
 /// `Default` gives the CSS initial values (with `display: inline`).
 #[derive(Clone, Debug, PartialEq)]
@@ -416,6 +430,9 @@ pub struct ComputedStyle {
     pub outline_color: Color,
     /// `outline-offset` in px; may be negative.
     pub outline_offset: f32,
+    /// `box-shadow` layers, first (topmost) to last; empty for `none`; at most
+    /// [`MAX_BOX_SHADOWS`] (not inherited).
+    pub box_shadow: Vec<BoxShadow>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -491,6 +508,7 @@ impl Default for ComputedStyle {
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,
             outline_offset: 0.0,
+            box_shadow: Vec::new(),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,

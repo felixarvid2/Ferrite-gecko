@@ -178,9 +178,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   shorthand (`auto` as solid, dashed/dotted/double too), painted after the box's content and
   descendants as an inflated `Border` item (correct culling bounds); rectangular, not for inline
   elements.
-- [ ] (claimed: claude) `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
+- [x] `box-shadow` (outer and `inset`, offsets, spread, blur as a bounded box blur that
   approximates a Gaussian, several shadows); cap the blur radius and document the cap in
-  `docs/SECURITY_MODEL.md`.
+  `docs/SECURITY_MODEL.md`. Done: full CSS Backgrounds 3 grammar (any order of colour/`inset`,
+  `calc()`, negative blur invalid, `currentcolor` default), one `DisplayItem::BoxShadow` per layer
+  (outer below the background and clipped out of the border box, inset above it and clipped to the
+  padding box, rounded corners with spread-adjusted radii), three box blurs for sigma = blur / 2;
+  blur capped at 100 px, 16 layers, 2^26 mask pixels; the item extent includes offset, spread and
+  blur reach for layer bounds and the `DisplayIndex`; not painted for inline elements.
 - [ ] (claimed: claude) `linear-gradient()` backgrounds (angles, `to <side>`, color stops with positions) with
   tiny-skia shaders.
 

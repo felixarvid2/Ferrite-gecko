@@ -88,9 +88,10 @@ pub(crate) enum Prop {
     LetterSpacing,
     TextIndent,
     Visibility,
+    BoxShadow,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Visibility as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BoxShadow as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -219,6 +220,20 @@ pub(crate) enum Value {
     Position(Position),
     Overflow(Overflow),
     TextTransform(TextTransform),
+    /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
+    BoxShadow(Vec<ShadowSpec>),
+}
+
+/// One specified `box-shadow` layer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShadowSpec {
+    pub(crate) color: ColorValue,
+    pub(crate) x: Lp,
+    pub(crate) y: Lp,
+    /// Never negative.
+    pub(crate) blur: Lp,
+    pub(crate) spread: Lp,
+    pub(crate) inset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -342,6 +357,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align" => vec![Prop::TextAlign],
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
+        "box-shadow" => vec![Prop::BoxShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "text-indent" => vec![Prop::TextIndent],
@@ -508,6 +524,81 @@ fn outline_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
         s.unwrap_or(BorderStyle::None),
         c.unwrap_or(ColorValue::CurrentColor),
     ))
+}
+
+/// At most this many `box-shadow` layers are kept (the first ones, which paint on top);
+/// further layers are dropped. Bounds the work and memory a hostile list can cause.
+pub const MAX_BOX_SHADOWS: usize = 16;
+
+/// `box-shadow: none | <shadow>#` (CSS Backgrounds 3 §7.1), where
+/// `<shadow> = <color>? && [<length>{2} <length [0,∞]>? <length>?] && inset?`: the lengths
+/// are contiguous, colour and `inset` may come before or after them, each at most once.
+fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    let parts = components(toks)?;
+    if let [[t]] = parts.as_slice()
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for layer in parts.split(|p| matches!(p, [Token::Comma])) {
+        let spec = parse_shadow_layer(layer)?;
+        if out.len() < MAX_BOX_SHADOWS {
+            out.push(spec);
+        }
+    }
+    Some(out)
+}
+
+fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
+    let (mut color, mut inset) = (None, false);
+    let mut lens: Vec<Lp> = Vec::new();
+    // Whether the length run has ended (a colour or `inset` came after it).
+    let mut closed = false;
+    for part in parts {
+        if let [t] = part
+            && kw(t).as_deref() == Some("inset")
+        {
+            if inset {
+                return None;
+            }
+            inset = true;
+            closed = !lens.is_empty();
+        } else if let Some(c) = parse_single_color(part) {
+            if color.is_some() {
+                return None;
+            }
+            color = Some(c);
+            closed = !lens.is_empty();
+        } else {
+            let lp = match part {
+                [t] => parse_length(t).map(Lp::Len),
+                _ => parse_calc_lp(part, false),
+            }?;
+            if closed || lens.len() == 4 {
+                return None;
+            }
+            lens.push(lp);
+        }
+    }
+    if lens.len() < 2 {
+        return None;
+    }
+    let negative = |l: &Lp| matches!(l, Lp::Len(l) if l.is_negative());
+    if lens.get(2).is_some_and(negative) {
+        return None;
+    }
+    let zero = || Lp::Len(Length::Px(0.0));
+    let mut it = lens.into_iter();
+    let (x, y) = (it.next()?, it.next()?);
+    Some(ShadowSpec {
+        color: color.unwrap_or(ColorValue::CurrentColor),
+        x,
+        y,
+        blur: it.next().unwrap_or_else(zero),
+        spread: it.next().unwrap_or_else(zero),
+        inset,
+    })
 }
 
 fn color_one(toks: &[Token]) -> Option<ColorValue> {
@@ -1277,6 +1368,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
         }
+        "box-shadow" => spec(
+            out,
+            Prop::BoxShadow,
+            Value::BoxShadow(parse_box_shadow(toks)?),
+        ),
         "visibility" => {
             // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
             let v = match kw(one()?)?.as_str() {
