@@ -18,7 +18,7 @@ Last updated: 2026-12-05
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1278 passed,
+- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1313 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -27,11 +27,11 @@ Last updated: 2026-12-05
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (59 tests: 24 unit, 34 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 317 tests) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 330 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, tables | **Implemented** (minimal scope; 393 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 220 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 237 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 229 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 250 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
