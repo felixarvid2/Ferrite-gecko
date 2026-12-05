@@ -24,10 +24,14 @@
 //!   contents are parsed as markup; when it is on, they are raw text.
 //!   `selectedcontent` elements are filled with a copy of the selected option
 //!   after parsing.
+//! * Fragment parsing ([`parse_fragment`], section 13.4): the context element
+//!   supplies its local name (the namespace is ignored) for the tokenizer
+//!   state, the insertion mode and the form element pointer. The result is the
+//!   root `html` element's children.
 //!
 //! # Not supported (yet)
 //! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
-//!   elements), fragment parsing, encoding sniffing.
+//!   elements), encoding sniffing.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -51,7 +55,7 @@ mod tokenizer;
 mod tree_builder;
 
 pub use lode_dom::Document;
-pub use serialize::serialize_html5lib;
+pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{TextState, Token, Tokenizer};
 pub use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_OPEN_ELEMENTS};
 
@@ -109,4 +113,26 @@ pub fn parse(input: &str) -> Document {
 /// discarding the parse errors.
 pub fn parse_with_options(input: &str, options: ParserOptions) -> Document {
     parse_document_with_options(input, options).document
+}
+
+/// Parses a fragment (`innerHTML`-style, section 13.4) with the default
+/// options (scripting off).
+///
+/// `context` is the context element: its local name determines the tokenizer
+/// state and the insertion mode (a namespace prefix such as `"svg desc"` is
+/// ignored). The fragment's nodes are the children of the root `html` element
+/// of the returned document; serialize them with
+/// [`serialize_html5lib_fragment`].
+pub fn parse_fragment(context: &str, input: &str) -> ParseOutput {
+    parse_fragment_with_options(context, input, ParserOptions::default())
+}
+
+/// Parses a fragment with the given [`ParserOptions`]. See
+/// [`parse_fragment`].
+pub fn parse_fragment_with_options(
+    context: &str,
+    input: &str,
+    options: ParserOptions,
+) -> ParseOutput {
+    tree_builder::TreeBuilder::new_fragment(input, context, options).run()
 }

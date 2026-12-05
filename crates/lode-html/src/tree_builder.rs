@@ -13,8 +13,15 @@
 //! `noscript` element's contents are raw text and "in head noscript" is never
 //! entered.
 //!
+//! Fragment parsing (the "initialize an HTML fragment parser" algorithm of
+//! section 13.4) is supported: the context element only supplies its local
+//! name and attributes for the tokenizer state, the insertion mode and the
+//! form pointer. The root `html` element is created and pushed as for a
+//! document, so the fragment's nodes are its children.
+//!
 //! Known simplifications (see the crate docs for the full list):
-//! * No foreign content: `svg` and `math` are ordinary HTML elements.
+//! * No foreign content: `svg` and `math` are ordinary HTML elements, and
+//!   the context element's namespace is ignored.
 //! * A template contents fragment is a [`lode_dom::NodeData::TemplateContents`]
 //!   node inserted as the template element's only child: the parser and the
 //!   html5lib dump treat it as the fragment. Nodes in it are still part of the
@@ -380,6 +387,9 @@ pub(crate) struct TreeBuilder {
     text_element_pushed: bool,
     /// Whether a `selectedcontent` element was inserted (it is filled after parsing).
     saw_selectedcontent: bool,
+    /// The context element's local name when parsing a fragment (section 13.4);
+    /// `None` for a complete document.
+    context: Option<String>,
     /// The scripting flag: when set, `noscript` contents are raw text.
     scripting: bool,
     errors: Vec<ParseError>,
@@ -408,12 +418,27 @@ impl TreeBuilder {
             quirks: QuirksMode::NoQuirks,
             text_element_pushed: true,
             saw_selectedcontent: false,
+            context: None,
             scripting: options.scripting,
             errors: Vec::new(),
         }
     }
 
+    /// A tree builder for the fragment parsing algorithm (section 13.4) with
+    /// `context` the context element's local name.
+    pub(crate) fn new_fragment(input: &str, context: &str, options: ParserOptions) -> Self {
+        let mut builder = TreeBuilder::new(input, options);
+        // The context element's namespace is ignored, so "svg desc" is the
+        // local name "desc" (a documented deviation).
+        let local = context.rsplit([' ', '\t']).next().unwrap_or(context);
+        builder.context = Some(local.to_ascii_lowercase());
+        builder
+    }
+
     pub(crate) fn run(mut self) -> ParseOutput {
+        if let Some(context) = self.context.clone() {
+            self.start_fragment(&context);
+        }
         loop {
             let tok = self.tok.next_token();
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
@@ -433,6 +458,42 @@ impl TreeBuilder {
             document: self.doc,
             errors,
         }
+    }
+
+    /// The tokenizer state for a context element (section 13.4, step 11). The
+    /// namespace is ignored: only the local name matters.
+    fn fragment_state(context: &str, scripting: bool) -> TextState {
+        match context {
+            "title" | "textarea" => TextState::Rcdata,
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" => TextState::Rawtext,
+            "script" => TextState::Script,
+            "noscript" if scripting => TextState::Rawtext,
+            "plaintext" => TextState::Plaintext,
+            _ => TextState::Data,
+        }
+    }
+
+    /// "Initialize an HTML fragment parser" (section 13.4): set the tokenizer
+    /// state, create and push the root `html` element, push "in template" for a
+    /// template context and reset the insertion mode.
+    fn start_fragment(&mut self, context: &str) {
+        self.tok
+            .set_state(Self::fragment_state(context, self.scripting));
+        let root = self.doc.create_element("html", Vec::new());
+        let doc_root = self.doc.root();
+        let _ = self.doc.append_child(doc_root, root);
+        self.push_open(root, MAX_OPEN_ELEMENTS);
+        if context == "template" {
+            self.template_modes.push(Mode::InTemplate);
+        }
+        if context == "form" {
+            // The context element stands in for the form element pointer. It is
+            // detached: the API only passes the element's name, not its
+            // ancestors.
+            let form = self.doc.create_element("form", Vec::new());
+            self.form = Some(form);
+        }
+        self.reset_insertion_mode();
     }
 
     fn err(&mut self, message: &'static str) {
@@ -510,6 +571,20 @@ impl TreeBuilder {
         }
     }
 
+    /// Where comments and processing instructions that are children of the
+    /// document go: the document node, or the fragment's root `html` element
+    /// when parsing a fragment (its children are the fragment).
+    fn epilogue_parent(&self) -> NodeId {
+        if self.context.is_some() {
+            self.stack
+                .first()
+                .copied()
+                .unwrap_or_else(|| self.doc.root())
+        } else {
+            self.doc.root()
+        }
+    }
+
     fn current(&self) -> NodeId {
         self.stack
             .last()
@@ -525,8 +600,11 @@ impl TreeBuilder {
         names.contains(&self.name_of(self.current()))
     }
 
+    /// Whether the parser is parsing template contents: a `template` element is
+    /// on the stack, or the fragment context element is a template.
     fn has_template(&self) -> bool {
-        self.stack.iter().any(|&id| self.name_of(id) == "template")
+        self.context.as_deref() == Some("template")
+            || self.stack.iter().any(|&id| self.name_of(id) == "template")
     }
 
     fn in_scope(&self, targets: &[&str], kind: Scope) -> bool {
@@ -606,7 +684,14 @@ impl TreeBuilder {
     fn reset_insertion_mode(&mut self) {
         for (i, &id) in self.stack.iter().enumerate().rev() {
             let last = i == 0;
-            let mode = match self.name_of(id) {
+            // In the fragment case the bottom of the stack stands for the
+            // context element (section 13.4, step 18).
+            let name = if last {
+                self.context.as_deref().unwrap_or_else(|| self.name_of(id))
+            } else {
+                self.name_of(id)
+            };
+            let mode = match name {
                 "td" | "th" if !last => Mode::InCell,
                 "tr" => Mode::InRow,
                 "tbody" | "thead" | "tfoot" => Mode::InTableBody,
@@ -1741,6 +1826,12 @@ impl TreeBuilder {
                 self.frameset_ok = false;
             }
             "input" => {
+                // In a select fragment context the token is ignored (13.2.6.4.7,
+                // "fragment case").
+                if self.context.as_deref() == Some("select") {
+                    self.err("input-in-select");
+                    return None;
+                }
                 if self.in_scope(&["select"], Scope::Default) {
                     self.err("input-in-select");
                     self.pop_until(&["select"]);
@@ -1787,6 +1878,12 @@ impl TreeBuilder {
                 self.start_text_element(&name, attrs, TextState::Rawtext);
             }
             "select" => {
+                if self.context.as_deref() == Some("select")
+                    && !self.in_scope(&["select"], Scope::Default)
+                {
+                    self.err("nested-select");
+                    return None;
+                }
                 if self.in_scope(&["select"], Scope::Default) {
                     self.err("nested-select");
                     self.pop_until(&["select"]);
@@ -2630,12 +2727,12 @@ impl TreeBuilder {
     fn after_after_body(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Comment(c) => {
-                let root = self.doc.root();
+                let root = self.epilogue_parent();
                 self.insert_comment_in(root, c);
                 None
             }
             Token::ProcessingInstruction { target, data } => {
-                let root = self.doc.root();
+                let root = self.epilogue_parent();
                 self.insert_processing_instruction_in(root, target, data);
                 None
             }
@@ -2663,12 +2760,12 @@ impl TreeBuilder {
     fn after_after_frameset(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Comment(c) => {
-                let root = self.doc.root();
+                let root = self.epilogue_parent();
                 self.insert_comment_in(root, c);
                 None
             }
             Token::ProcessingInstruction { target, data } => {
-                let root = self.doc.root();
+                let root = self.epilogue_parent();
                 self.insert_processing_instruction_in(root, target, data);
                 None
             }
