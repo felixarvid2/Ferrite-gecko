@@ -818,14 +818,36 @@ struct TableCtx<'b> {
     /// How much narrower than the area the table is because of the collapsed columns.
     narrow: f32,
     grid_x: f32,
+    /// `direction: rtl`: column 0 is the rightmost, so the arrays above are mirrored (a column's
+    /// entry is where that column is, whatever its index).
+    rtl: bool,
 }
 
 impl TableCtx<'_> {
+    /// The spanned column that is leftmost on the page.
+    fn leftmost(&self, col: usize, colspan: usize) -> usize {
+        if self.rtl { col + colspan - 1 } else { col }
+    }
+
     /// x and width of the columns `cell` spans.
     fn cell_columns(&self, cell: &CellRef<'_>) -> (f32, f32) {
-        let last = cell.col + cell.colspan - 1;
-        let x = self.colx[cell.col];
-        (x, finite(self.colx[last] + self.colw[last] - x))
+        let left = self.leftmost(cell.col, cell.colspan);
+        let right = if self.rtl {
+            cell.col
+        } else {
+            cell.col + cell.colspan - 1
+        };
+        let x = self.colx[left];
+        (x, finite(self.colx[right] + self.colw[right] - x))
+    }
+}
+
+/// Mirrors the columns' left edges `xs` (`colw.len() + 1` entries, the last the right edge of
+/// the grid) within the grid, which starts at `grid_x`, for an `rtl` table. The last entry stays.
+fn mirror_columns(colw: &[f32], xs: &mut [f32], grid_x: f32) {
+    let total = xs.last().map_or(0.0, |&end| end - grid_x);
+    for (x, &w) in xs.iter_mut().zip(colw) {
+        *x = finite(grid_x + total - (*x - grid_x) - w);
     }
 }
 
@@ -977,7 +999,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         }
         colx.push(finite(x - sx));
         let (colc, rowc) = collapsed_tracks(b, &g, columns);
-        let (col_w, col_x, narrow) = collapse_columns(&colw, &colc, grid_x, sx, area);
+        let (col_w, mut col_x, narrow) = collapse_columns(&colw, &colc, grid_x, sx, area);
+        let rtl = b.style.direction == lode_css::Direction::Rtl;
+        if rtl {
+            mirror_columns(&colw, &mut colx, grid_x);
+            mirror_columns(&col_w, &mut col_x, grid_x);
+        }
         TableCtx {
             g,
             sy,
@@ -991,6 +1018,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             rowc,
             narrow,
             grid_x,
+            rtl,
         }
     }
 
@@ -1233,7 +1261,8 @@ fn table_assemble<'b>(
                 .sum::<f32>()
                 + ctx.sx * (vis_cols as f32 - 1.0).max(0.0),
         );
-        let dx = finite(ctx.col_x[cell.col] - ctx.colx[cell.col]);
+        let lead = ctx.leftmost(cell.col, cell.colspan);
+        let dx = finite(ctx.col_x[lead] - ctx.colx[lead]);
         let content = cell.layout.dimensions.content;
         let bb = cell.layout.dimensions.border_box();
         let free = non_negative(span_h - bb.height);
@@ -1492,6 +1521,8 @@ fn collapsed_lines(
     let (rows, cols) = (c.rows, c.cols);
     // A collapsed row or column paints none of its line segments; the lines around it stay as
     // resolved (no re-resolution against the neighbours), so they sit on top of each other.
+    // The grid's column of the column `k` counted from the left.
+    let phys = |k: usize| if c.rtl { cols - 1 - k } else { k };
     let gone = |flags: &[bool], i: usize| flags.get(i).copied().unwrap_or(false);
     let none = |l: Line| Line { width: 0.0, ..l };
     let v = |i: usize, r: usize| {
@@ -1500,10 +1531,19 @@ fn collapsed_lines(
     };
     let h = |j: usize, k: usize| {
         let l = c.horizontal[j * cols + k];
-        if gone(&ctx.colc, k) { none(l) } else { l }
+        if gone(&ctx.colc, phys(k)) { none(l) } else { l }
     };
-    let colx = &ctx.col_x;
-    for (i, &x) in colx.iter().enumerate().take(cols + 1) {
+    // The left edges of the columns from the left, the last entry the right edge of the grid.
+    let colx: Vec<f32> = (0..=cols)
+        .map(|k| {
+            if k == cols {
+                ctx.col_x[cols]
+            } else {
+                ctx.col_x[phys(k)]
+            }
+        })
+        .collect();
+    for (i, &x) in colx.iter().enumerate() {
         // The widest horizontal line at the vertex of vertical line `i` and horizontal line `j`.
         let meet = |j: usize| {
             let left = if i > 0 { h(j, i - 1).width } else { 0.0 };

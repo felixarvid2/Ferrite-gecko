@@ -128,7 +128,11 @@ pub(crate) struct FlexOutput<'b> {
 #[derive(Copy, Clone)]
 struct Axis {
     row: bool,
+    /// Main-start is at the far end (right or bottom): `row-reverse`, `column-reverse`, or a row
+    /// in an `rtl` container (but not both: `row-reverse` in `rtl` runs left to right).
     reverse: bool,
+    /// The container's `direction` is `rtl`. The cross axis of a column then starts on the right.
+    rtl: bool,
 }
 
 /// An item laid out with its margin box's top left corner at (0, 0) and auto margins 0.
@@ -234,15 +238,21 @@ fn physical(axis: Axis, ms: f32, me: f32, cs: f32, ce: f32) -> (f32, f32, f32, f
         (cs, r, ce, l)
     } else {
         let (t, b) = if axis.reverse { (me, ms) } else { (ms, me) };
-        (t, ce, b, cs)
+        let (l, r) = if axis.rtl { (ce, cs) } else { (cs, ce) };
+        (t, r, b, l)
     }
 }
 
 /// The justification of the main axis: (leading space, space between items) for `free` px.
-fn justify(j: JustifyContent, reverse: bool, free: f32, n: usize) -> (f32, f32) {
-    let j = match (j, reverse) {
-        (JustifyContent::Start, false) | (JustifyContent::End, true) => JustifyContent::FlexStart,
-        (JustifyContent::End, false) | (JustifyContent::Start, true) => JustifyContent::FlexEnd,
+/// `start` / `end` are the container's inline-start / end side (physical left / right for a
+/// row, the right / left in an `rtl` one); the leading space is measured from main-start, which
+/// is the far end when the axis is reversed.
+fn justify(j: JustifyContent, axis: Axis, free: f32, n: usize) -> (f32, f32) {
+    // A row's start side is the right one in `rtl`; a column's is always the top.
+    let start_far = axis.row && axis.rtl;
+    let j = match (j, axis.reverse == start_far) {
+        (JustifyContent::Start, true) | (JustifyContent::End, false) => JustifyContent::FlexStart,
+        (JustifyContent::End, true) | (JustifyContent::Start, false) => JustifyContent::FlexEnd,
         (j, _) => j,
     };
     let n = n as f32;
@@ -549,7 +559,13 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
     } else {
         main_origin + offset
     };
-    let across = cross_origin + f.line_pos + cross_offset;
+    let across = if axis.rtl && !axis.row {
+        // A column's cross-start is its right edge in `rtl`: the offsets above count from there.
+        let outer_cross = finite(it.cross + it.cross_pb + cs + ce);
+        cross_origin + f.area.width - f.line_pos - cross_offset - outer_cross
+    } else {
+        cross_origin + f.line_pos + cross_offset
+    };
     let (mt, mr, mb, ml) = physical(axis, ms, me, cs, ce);
     let (x, y) = if axis.row {
         (along, across)
@@ -738,15 +754,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area: FlexArea,
     ) -> FlexOutput<'b> {
         let cs = &container.style;
+        let row = matches!(
+            cs.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let rtl = cs.direction == lode_css::Direction::Rtl;
         let axis = Axis {
-            row: matches!(
-                cs.flex_direction,
-                FlexDirection::Row | FlexDirection::RowReverse
-            ),
+            row,
+            // CSS Flexbox §5.1: in an `rtl` container a row's main-start is the right edge, so
+            // `row` runs right to left and `row-reverse` left to right.
             reverse: matches!(
                 cs.flex_direction,
                 FlexDirection::RowReverse | FlexDirection::ColumnReverse
-            ),
+            ) != (row && rtl),
+            rtl,
         };
         let cbw = area.width;
         let wrap = cs.flex_wrap != FlexWrap::NoWrap;
@@ -903,12 +924,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         } else {
             let (ms, me) = if axis.reverse { (mb, mt) } else { (mt, mb) };
-            Margins {
-                ms,
-                me,
-                cs: ml,
-                ce: mr,
-            }
+            // Cross-start of a column is the right side in an `rtl` container.
+            let (cs, ce) = if axis.rtl { (mr, ml) } else { (ml, mr) };
+            Margins { ms, me, cs, ce }
         };
         let (main_pb, cross_pb) = if axis.row { (ph, pv) } else { (pv, ph) };
         let align = match st.align_self.unwrap_or(container.align_items) {
@@ -1064,7 +1082,7 @@ fn main_axis_frame(
     let (lead, between, auto_share) = if auto_main > 0 && free > 0.0 {
         (0.0, 0.0, free / auto_main as f32)
     } else {
-        let (lead, between) = justify(cs.justify_content, axis.reverse, free, items.len());
+        let (lead, between) = justify(cs.justify_content, axis, free, items.len());
         (lead, between, 0.0)
     };
     Frame {

@@ -20,6 +20,7 @@ mod counter_style;
 mod custom;
 mod filter;
 mod gradient;
+mod logical;
 mod mask;
 mod media;
 mod parser;
@@ -857,6 +858,18 @@ pub enum Float {
     Right,
 }
 
+/// `clear` (CSS 2.1 §9.5.2). Not inherited. It moves a block-level box down so that its top
+/// border edge is below the floats on the given side in the same block formatting context.
+/// `inline-start` and `inline-end` are invalid (there are no vertical writing modes).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 /// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
 /// for the current scroll position is applied by `lode_layout::apply_sticky`. `absolute` and `fixed`
 /// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
@@ -1606,6 +1619,13 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
+    /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
+    /// text whose family has no bold face.
+    pub font_synthesis_weight: bool,
+    /// Inherited. `font-synthesis-style: auto`: a synthetic oblique for `italic` / `oblique`.
+    pub font_synthesis_style: bool,
+    /// Inherited. `font-synthesis-small-caps: auto`: synthesized small capitals.
+    pub font_synthesis_small_caps: bool,
     /// Inherited.
     pub word_break: WordBreak,
     /// Inherited.
@@ -1706,6 +1726,9 @@ pub struct ComputedStyle {
     /// `float`: `none`, `left` or `right` (not inherited). Only block-level block boxes float
     /// in layout (see `lode_layout::block`); `inline-start` and `inline-end` are invalid.
     pub float: Float,
+    /// `clear`: `none`, `left`, `right` or `both` (not inherited). It only matters for
+    /// block-level boxes laid out in a block's flow (see `lode_layout::block`).
+    pub clear: Clear,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
@@ -1852,6 +1875,9 @@ impl Default for ComputedStyle {
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
+            font_synthesis_weight: true,
+            font_synthesis_style: true,
+            font_synthesis_small_caps: true,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             hyphens: Hyphens::Manual,
@@ -1902,6 +1928,7 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             position: Position::Static,
             float: Float::None,
+            clear: Clear::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
             flex_direction: FlexDirection::Row,
@@ -1957,6 +1984,16 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// The shear of the synthetic oblique for this style: [`FontStyle::skew`], or 0 when
+    /// `font-synthesis-style` is `none`.
+    pub fn synthetic_skew(&self) -> f32 {
+        if self.font_synthesis_style {
+            self.font_style.skew()
+        } else {
+            0.0
+        }
+    }
+
     /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
     /// `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
@@ -1981,6 +2018,9 @@ impl ComputedStyle {
             visibility: parent.visibility,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
+            font_synthesis_weight: parent.font_synthesis_weight,
+            font_synthesis_style: parent.font_synthesis_style,
+            font_synthesis_small_caps: parent.font_synthesis_small_caps,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             hyphens: parent.hyphens,
@@ -2188,6 +2228,11 @@ impl StyledDocument {
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
+                Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
+                Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
+                Prop::FontSynthesisSmallCaps => {
+                    s.font_synthesis_small_caps = fl.font_synthesis_small_caps
+                }
                 Prop::LetterSpacing => s.letter_spacing = fl.letter_spacing,
                 Prop::WordSpacing => s.word_spacing = fl.word_spacing,
                 Prop::TextUnderlineOffset => s.text_underline_offset = fl.text_underline_offset,

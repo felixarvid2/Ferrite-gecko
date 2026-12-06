@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Bidirectional text and font fallback</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.5}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.box{width:680px;background:#fff;border-radius:8px;padding:10px 14px;margin-bottom:8px}
+.row{display:flex;gap:12px;width:708px}
+.row .box{flex:1;width:auto}
+.tag{font-size:12px;color:#6b7a90;direction:ltr;unicode-bidi:isolate}
+b{color:#e63946}
+mark{background:#ffe8a3;padding:0 3px;border-radius:3px}
+ol{margin:0}
+.fb{font-family:monospace}
+</style></head><body>
+<h1>Bidirectional text and font fallback</h1>
+<p class="cap">The Unicode bidirectional algorithm per paragraph, with direction, unicode-bidi, the dir attribute, bdi and bdo, right-to-left shaping and per-line reordering, and per-cluster fallback across the bundled faces, rendered by Lodestone.</p>
+<h2>A right-to-left paragraph with embedded left-to-right words and numbers</h2>
+<div class="box" dir="rtl">שלום! זהו מנוע הדפדפן <b>Lodestone</b> בגרסה 0.1, הכתוב ב־Rust. המספר 2026 והטקסט <mark>CSS Writing Modes</mark> נשארים משמאל לימין בתוך השורה העברית, והשורה נשברת לפי סדר לוגי ואז מסודרת מחדש.</div>
+<div class="box" dir="rtl">مرحبا بالعالم! هذا نص عربي مع كلمة <b>English</b> ورقم 42 في وسط الجملة، والحروف متصلة بشكل صحيح.</div>
+<h2>dir=auto takes the direction from the first strong character</h2>
+<div class="row"><div class="box" dir="auto">Starts with Latin, so this is ltr: אבג</div><div class="box" dir="auto">מתחיל בעברית ולכן rtl: abc</div></div>
+<h2>bdo overrides, bdi isolates</h2>
+<div class="box">bdo dir=rtl: <bdo dir="rtl">Lodestone</bdo> &nbsp;·&nbsp; user <bdi>إيان</bdi>: 3 posts &nbsp;·&nbsp; user <bdi>Anna</bdi>: 5 posts</div>
+<h2>text-align: start and end follow the direction</h2>
+<div class="row"><div class="box" style="text-align:end">ltr, end</div><div class="box" dir="rtl" style="text-align:end">rtl, end</div><div class="box" dir="rtl" style="text-align:start">rtl, start</div></div>
+<h2>A right-to-left list and indented paragraph</h2>
+<div class="row"><div class="box" dir="rtl"><ol><li>ראשון</li><li>שני</li><li>שלישי</li></ol></div><div class="box" dir="rtl" style="text-indent:24px">פסקה עם הזחה בצד ההתחלה, כלומר מימין.</div></div>
+<h2>Font fallback: the monospace face lacks these, so they come from Sans</h2>
+<div class="box fb">Coptic letters Ϣ ϣ Ϥ ϥ Ϧ ϧ · Armenian Աբգ · Georgian აბგ · arrows ⇄ ⇆ · Mono for ASCII 0123</div>
+</body></html>

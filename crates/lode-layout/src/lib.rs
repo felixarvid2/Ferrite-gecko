@@ -243,6 +243,21 @@ pub struct InlineBoxFragment {
     pub opacity: f32,
     /// The element's `visibility` is `visible`.
     pub visible: bool,
+    /// The element's outline, drawn as one ring around this fragment (CSS UI 4 §4.1 allows a
+    /// ring per line fragment). Elements with an outline get a fragment even without a
+    /// background or border.
+    pub outline: Option<InlineOutline>,
+}
+
+/// The outline of an inline element, as painted around each of its line fragments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineOutline {
+    pub width: f32,
+    pub offset: f32,
+    pub style: lode_css::BorderStyle,
+    pub color: Color,
+    /// The element's `border-radius`, resolved against each fragment's border box.
+    pub radius: lode_css::BorderRadius,
 }
 
 /// An atomic inline-level box placed on a line.

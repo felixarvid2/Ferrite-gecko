@@ -104,9 +104,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) but
-  lines are not shortened around them yet, so text paints over them, and there is no `clear` or
-  float containment. (`relative`, `sticky`, `absolute` and
+- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) and
+  `clear` moves a box below the floats it clears in its own flow, but lines are not shortened
+  around floats yet, so text paints over them, and there is no float containment.
+  (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: no `column-span`, `break-*`, `orphans` / `widows`, and tables, flex
@@ -119,7 +120,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `list-style-image` is not supported.
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
-  `font-stretch`, no `@font-face`); italics are a synthetic oblique of the upright faces. Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block and inline layout; not supported: `direction` in flex, grid and table layout, logical properties, vertical writing modes.
+  `font-stretch`, no `@font-face`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: vertical writing modes.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the

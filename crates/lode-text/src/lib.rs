@@ -12,8 +12,10 @@
 //!   [`FontContext::shape`] and [`FALLBACK_ORDER_NOTE`]; characters no bundled face has render
 //!   as the `.notdef` glyph of the selected face. DejaVu covers Latin, Greek, Cyrillic and
 //!   much more, the monospace face less.
-//! - There is no bundled italic, and no bold for serif/monospace; those
-//!   queries fall back to the regular face (no synthetic bold). A synthetic
+//! - There is no bundled italic, and no bold for serif/monospace. [`FontContext::select_with`]
+//!   can ask for a synthetic bold of those ([`SYNTHETIC_BOLD_SERIF`], [`SYNTHETIC_BOLD_MONO`]):
+//!   the regular outlines grown by [`synthetic_bold_extra`] and the advances widened by the same
+//!   amount. [`FontContext::select`] never synthesizes, it returns the regular face. A synthetic
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
 use std::path::PathBuf;
@@ -31,11 +33,6 @@ pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
 
 mod system;
-
-/// The first [`FontId`] that is not built in. Ids below it are the bundled (and any virtual)
-/// faces; system faces are allocated from here on, in load order. The only place that knows
-/// how many built-in ids exist.
-pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = 4;
 #[cfg(test)]
 mod system_tests;
 use system::SystemFonts;
@@ -60,6 +57,26 @@ pub struct FontQuery {
 /// A face inside a [`FontContext`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u16);
+
+/// The synthetic bold of the serif face (see [`FontContext::select_with`]). Metrics, coverage
+/// and fallback are those of the regular serif face; only the outlines and advances differ.
+pub const SYNTHETIC_BOLD_SERIF: FontId = FontId(4);
+/// The synthetic bold of the monospace face.
+pub const SYNTHETIC_BOLD_MONO: FontId = FontId(5);
+
+/// The first [`FontId`] that is not built in. Ids below it are the bundled faces and the
+/// synthetic bolds; system faces are allocated from here on, in load order. The only place that
+/// knows how many built-in ids exist.
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = SYNTHETIC_BOLD_MONO.0 + 1;
+
+/// How much a synthetic bold widens each glyph at `size_px`, in px: the total stroke width, as
+/// Skia's fake bold uses it (`size / 24` up to 9 px text, `size / 32` from 36 px on, interpolated
+/// between). The outline grows by half of it on every side and the advance by all of it.
+pub fn synthetic_bold_extra(size_px: f32) -> f32 {
+    let size = sanitize_size(size_px);
+    let t = ((size - 9.0) / 27.0).clamp(0.0, 1.0);
+    size * (1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * t)
+}
 
 /// Vertical metrics scaled to a font size, in px. `descent` is positive (below the baseline).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -130,6 +147,149 @@ pub struct GlyphOutline {
 }
 
 impl GlyphOutline {
+    /// The outline grown by `amount` px on every side (FreeType-style: every point, control
+    /// points included, moves along the bisector of its two edges, with a limited miter). Ink
+    /// is taken to lie on the side the largest contour's winding says; holes shrink. A negative
+    /// or non-finite `amount` returns the outline unchanged.
+    pub fn emboldened(&self, amount: f32) -> GlyphOutline {
+        if !(amount.is_finite() && amount > 0.0) {
+            return self.clone();
+        }
+        // Every point in order, with the range of each contour.
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        let mut contours: Vec<(usize, usize)> = Vec::new();
+        let mut start = 0;
+        for c in &self.commands {
+            match *c {
+                PathCmd::MoveTo(x, y) => {
+                    if pts.len() > start {
+                        contours.push((start, pts.len()));
+                    }
+                    start = pts.len();
+                    pts.push((x, y));
+                }
+                PathCmd::LineTo(x, y) => pts.push((x, y)),
+                PathCmd::QuadTo(a, b, x, y) => pts.extend([(a, b), (x, y)]),
+                PathCmd::CurveTo(a, b, c, d, x, y) => pts.extend([(a, b), (c, d), (x, y)]),
+                PathCmd::Close => {}
+            }
+        }
+        if pts.len() > start {
+            contours.push((start, pts.len()));
+        }
+        let area = |r: &(usize, usize)| -> f32 {
+            let p = &pts[r.0..r.1];
+            (0..p.len())
+                .map(|i| {
+                    let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                    a.0 * b.1 - b.0 * a.1
+                })
+                .sum::<f32>()
+        };
+        let reference = contours
+            .iter()
+            .map(area)
+            .fold(0.0f32, |m, a| if a.abs() > m.abs() { a } else { m });
+        let k = if reference >= 0.0 { 1.0 } else { -1.0 };
+        let mut moved = pts.clone();
+        for &(lo, hi) in &contours {
+            let p = &pts[lo..hi];
+            // The closing point may repeat the first one.
+            let n = if p.len() > 1 && p[p.len() - 1] == p[0] {
+                p.len() - 1
+            } else {
+                p.len()
+            };
+            if n < 3 {
+                continue;
+            }
+            // Unit direction of the edge from point `a` to the next distinct point (`step` 1) or
+            // from the previous distinct point to `a` (`step` -1).
+            let dir = |a: usize, step: isize| -> Option<(f32, f32)> {
+                for j in 1..n {
+                    let b = (a as isize + step * j as isize).rem_euclid(n as isize) as usize;
+                    let (dx, dy) = (p[b].0 - p[a].0, p[b].1 - p[a].1);
+                    let len = dx.hypot(dy);
+                    if len > 1e-6 {
+                        let sign = step as f32;
+                        return Some((dx / len * sign, dy / len * sign));
+                    }
+                }
+                None
+            };
+            for i in 0..n {
+                let (Some(d0), Some(d1)) = (dir(i, -1), dir(i, 1)) else {
+                    continue;
+                };
+                // Normals of the incoming and outgoing edge, on the expanding side.
+                let n0 = (k * d0.1, -k * d0.0);
+                let n1 = (k * d1.1, -k * d1.0);
+                let m = (n0.0 + n1.0, n0.1 + n1.1);
+                let d = 1.0 + n0.0 * n1.0 + n0.1 * n1.1;
+                let ml = m.0.hypot(m.1);
+                if ml < 1e-6 {
+                    continue;
+                }
+                let scale = if d >= 0.5 {
+                    amount / d
+                } else {
+                    2.0 * amount / ml
+                };
+                moved[lo + i] = (p[i].0 + m.0 * scale, p[i].1 + m.1 * scale);
+                if i == 0 && n < p.len() {
+                    moved[hi - 1] = moved[lo];
+                }
+            }
+        }
+        let mut it = moved.into_iter();
+        let mut next = || it.next().unwrap_or((0.0, 0.0));
+        let commands = self
+            .commands
+            .iter()
+            .map(|c| match *c {
+                PathCmd::MoveTo(..) => {
+                    let (x, y) = next();
+                    PathCmd::MoveTo(x, y)
+                }
+                PathCmd::LineTo(..) => {
+                    let (x, y) = next();
+                    PathCmd::LineTo(x, y)
+                }
+                PathCmd::QuadTo(..) => {
+                    let (a, b) = next();
+                    let (x, y) = next();
+                    PathCmd::QuadTo(a, b, x, y)
+                }
+                PathCmd::CurveTo(..) => {
+                    let (a, b) = next();
+                    let (c, d) = next();
+                    let (x, y) = next();
+                    PathCmd::CurveTo(a, b, c, d, x, y)
+                }
+                PathCmd::Close => PathCmd::Close,
+            })
+            .collect();
+        GlyphOutline { commands }
+    }
+
+    /// The outline moved right by `dx` px.
+    pub fn shifted(&self, dx: f32) -> GlyphOutline {
+        let commands = self
+            .commands
+            .iter()
+            .map(|c| match *c {
+                PathCmd::MoveTo(x, y) => PathCmd::MoveTo(x + dx, y),
+                PathCmd::LineTo(x, y) => PathCmd::LineTo(x + dx, y),
+                PathCmd::QuadTo(a, b, x, y) => PathCmd::QuadTo(a + dx, b, x + dx, y),
+                PathCmd::CurveTo(a, b, c, d, x, y) => {
+                    PathCmd::CurveTo(a + dx, b, c + dx, d, x + dx, y)
+                }
+                PathCmd::Close => PathCmd::Close,
+            })
+            .collect();
+        GlyphOutline { commands }
+    }
+
     /// The outline sheared for a synthetic oblique: every point moves right by `skew` times its
     /// height above the baseline (`x' = x - skew * y` in the y-down outline space), so points
     /// on the baseline stay put. Advances are not part of an outline and stay unchanged. A
@@ -325,13 +485,21 @@ impl FontContext {
 
     /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
     fn face(&self, font: FontId) -> Option<FaceRef<'_>> {
-        if let Some(face) = self.faces.get(usize::from(font.0)) {
-            return Some(FaceRef::Bundled(face));
-        }
-        if let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0)) {
+        if font.0 >= FIRST_DYNAMIC_FONT_ID
+            && let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0))
+        {
             return Some(FaceRef::System(face));
         }
-        self.faces.first().map(FaceRef::Bundled)
+        self.faces.get(self.face_index(font)).map(FaceRef::Bundled)
+    }
+
+    /// The regular face a synthetic bold id is made from.
+    fn synthetic_base(&self, font: FontId) -> Option<usize> {
+        match font {
+            SYNTHETIC_BOLD_SERIF if self.faces.len() == 4 => Some(2),
+            SYNTHETIC_BOLD_MONO if self.faces.len() == 4 => Some(3),
+            _ => None,
+        }
     }
 
     /// Best face for the query; never fails (falls back to the regular sans face).
@@ -340,14 +508,24 @@ impl FontContext {
     /// italic request, use the regular face (no synthetic bold; an oblique is the
     /// painter's job, see [`GlyphOutline::skewed`]).
     pub fn select(&self, query: &FontQuery) -> FontId {
+        self.select_with(query, false)
+    }
+
+    /// As [`FontContext::select`]; with `synthesize_bold` a bold request (weight >= 600) for
+    /// serif or monospace, which have no bold face, gets [`SYNTHETIC_BOLD_SERIF`] /
+    /// [`SYNTHETIC_BOLD_MONO`] instead of the regular face (`font-synthesis-weight: auto`).
+    /// Sans has a real bold face and never synthesizes.
+    pub fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
         let bold = query.weight >= 600;
         let id = match query.family {
             Family::SansSerif if bold => 1,
             Family::SansSerif => 0,
+            Family::Serif if bold && synthesize_bold && self.faces.len() == 4 => 4,
+            Family::Monospace if bold && synthesize_bold && self.faces.len() == 4 => 5,
             Family::Serif => 2,
             Family::Monospace => 3,
         };
-        if usize::from(id) < self.faces.len() {
+        if usize::from(id) < self.faces.len() || (id >= 4 && self.faces.len() == 4) {
             FontId(id)
         } else {
             FontId(0)
@@ -360,13 +538,25 @@ impl FontContext {
     /// and its face is returned; with them off, or when no name matches, this is exactly
     /// `select(query)`, so the generic families keep their bundled faces.
     pub fn select_named<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> FontId {
+        self.select_named_with(query, names, false)
+    }
+
+    /// As [`FontContext::select_named`], and [`FontContext::select_with`] when no name matches.
+    /// A matched system family answers a bold request with its own bold face when it has one;
+    /// only the bundled serif and monospace fall back to a synthetic bold.
+    pub fn select_named_with<S: AsRef<str>>(
+        &self,
+        query: &FontQuery,
+        names: &[S],
+        synthesize_bold: bool,
+    ) -> FontId {
         if let Some(system) = &self.system
             && !names.is_empty()
             && let Some(id) = system.select_named(query, names)
         {
             return id;
         }
-        self.select(query)
+        self.select_with(query, synthesize_bold)
     }
 
     pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
@@ -399,6 +589,10 @@ impl FontContext {
     /// when the face has no such glyph.
     pub fn x_height(&self, font: FontId, size_px: f32) -> f32 {
         let size = sanitize_size(size_px);
+        // The unemboldened face: `ex` does not change with a synthetic bold.
+        let font = self
+            .synthetic_base(font)
+            .map_or(font, |i| FontId(u16::try_from(i).unwrap_or(0)));
         let top = self
             .shape(font, size, "x")
             .glyphs
@@ -535,14 +729,27 @@ impl FontContext {
         }
     }
 
+    fn face_index(&self, font: FontId) -> usize {
+        if let Some(base) = self.synthetic_base(font) {
+            return base;
+        }
+        let i = usize::from(font.0);
+        if i < self.faces.len() { i } else { 0 }
+    }
+
     /// `(byte offset, face)` runs of `text`. Empty or one entry on `font` when no fallback is
     /// needed; the first run always starts at 0.
     fn face_runs(&self, font: FontId, text: &str) -> Vec<(usize, FontId)> {
         let font = self.resolve(font);
-        // The requested face, the system faces matched by name, the bundled faces, then system
+        // The requested face (a synthetic bold stays synthetic), the system faces matched by name,
+        // the real bundled faces, then system
         // faces loaded as script fallbacks; failing all of them a new fallback is looked up.
         let mut order: Vec<FontId> = vec![font];
-        let bundled = (0..self.faces.len()).filter_map(|i| u16::try_from(i).ok());
+        // The real faces in id order, without the one a synthetic bold is made from.
+        let skip = self.synthetic_base(font);
+        let bundled = (0..self.faces.len())
+            .filter(move |&i| Some(i) != skip)
+            .filter_map(|i| u16::try_from(i).ok());
         match &self.system {
             Some(system) => order.extend(
                 system
@@ -644,12 +851,21 @@ impl FontContext {
         }
         let base = u32::try_from(base).unwrap_or(u32::MAX);
         let mut width = 0.0;
+        let extra = if self.synthetic_base(font).is_some() {
+            synthetic_bold_extra(size_px)
+        } else {
+            0.0
+        };
         let glyphs: Vec<ShapedGlyph> = buffer
             .glyph_infos()
             .iter()
             .zip(buffer.glyph_positions())
             .map(|(info, pos)| {
-                let x_advance = pos.x_advance as f32 * scale;
+                let mut x_advance = pos.x_advance as f32 * scale;
+                // Combining marks and other zero-width glyphs stay zero-width.
+                if x_advance > 0.0 {
+                    x_advance += extra;
+                }
                 width += x_advance;
                 ShapedGlyph {
                     font,
@@ -682,9 +898,16 @@ impl FontContext {
         if builder.commands.is_empty() {
             return None;
         }
-        Some(GlyphOutline {
+        let outline = GlyphOutline {
             commands: builder.commands,
-        })
+        };
+        if self.synthetic_base(font).is_some() {
+            // Grow by half the stroke on every side and move right by it, so the ink stays inside
+            // the (widened) advance box.
+            let e = synthetic_bold_extra(size_px) / 2.0;
+            return Some(outline.emboldened(e).shifted(e));
+        }
+        Some(outline)
     }
 }
 
@@ -1227,5 +1450,203 @@ mod tests {
         assert!(changes < MAX_FALLBACK_RUNS, "{changes}");
         // The tail has .notdef for the sans-only characters.
         assert_eq!(run.glyphs[run.glyphs.len() - 1].glyph_id, 0);
+    }
+    // ---- synthetic bold ----
+
+    fn bold_q(family: Family) -> FontQuery {
+        q(family, 700, false)
+    }
+
+    #[test]
+    fn select_with_synthesizes_bold_only_for_serif_and_monospace() {
+        let ctx = FontContext::with_bundled_fonts();
+        // `select` never synthesizes.
+        assert_eq!(ctx.select(&bold_q(Family::Serif)), FontId(2));
+        assert_eq!(ctx.select(&bold_q(Family::Monospace)), FontId(3));
+        assert_eq!(ctx.select_with(&bold_q(Family::Serif), false), FontId(2));
+        assert_eq!(
+            ctx.select_with(&bold_q(Family::Serif), true),
+            SYNTHETIC_BOLD_SERIF
+        );
+        assert_eq!(
+            ctx.select_with(&bold_q(Family::Monospace), true),
+            SYNTHETIC_BOLD_MONO
+        );
+        // Sans has a real bold face; regular weights are never synthesized.
+        assert_eq!(ctx.select_with(&bold_q(Family::SansSerif), true), FontId(1));
+        assert_eq!(
+            ctx.select_with(&q(Family::Serif, 599, false), true),
+            FontId(2)
+        );
+        assert_eq!(
+            ctx.select_with(&q(Family::Monospace, 400, true), true),
+            FontId(3)
+        );
+    }
+
+    #[test]
+    fn synthetic_bold_widens_advances_by_the_extra_and_keeps_metrics() {
+        let ctx = FontContext::with_bundled_fonts();
+        for (reg, bold) in [
+            (FontId(2), SYNTHETIC_BOLD_SERIF),
+            (FontId(3), SYNTHETIC_BOLD_MONO),
+        ] {
+            for size in [8.0f32, 16.0, 40.0, 100.0] {
+                let extra = synthetic_bold_extra(size);
+                assert!(extra > size / 33.0 && extra < size / 23.0, "{size} {extra}");
+                let (a, b) = (
+                    ctx.shape(reg, size, "Hamburg"),
+                    ctx.shape(bold, size, "Hamburg"),
+                );
+                assert_eq!(a.glyphs.len(), b.glyphs.len());
+                for (x, y) in a.glyphs.iter().zip(&b.glyphs) {
+                    assert_eq!(x.glyph_id, y.glyph_id);
+                    assert!((y.x_advance - x.x_advance - extra).abs() < 1e-3);
+                }
+                assert!((b.width - a.width - 7.0 * extra).abs() < 1e-2);
+                assert_eq!(ctx.metrics(reg, size), ctx.metrics(bold, size));
+                assert_eq!(
+                    ctx.decoration_metrics(reg, size),
+                    ctx.decoration_metrics(bold, size)
+                );
+                assert_eq!(ctx.x_height(reg, size), ctx.x_height(bold, size));
+            }
+        }
+        // Hostile sizes.
+        assert_eq!(synthetic_bold_extra(f32::NAN), 0.0);
+        assert_eq!(synthetic_bold_extra(-3.0), 0.0);
+        assert!(synthetic_bold_extra(1e30).is_finite());
+        assert_eq!(ctx.shape(SYNTHETIC_BOLD_SERIF, f32::NAN, "ab").width, 0.0);
+    }
+
+    #[test]
+    fn synthetic_bold_outline_is_bigger_and_stays_in_the_advance() {
+        let ctx = FontContext::with_bundled_fonts();
+        let bounds = |o: &GlyphOutline| {
+            let mut b = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for c in &o.commands {
+                let pts: &[(f32, f32)] = match *c {
+                    PathCmd::MoveTo(x, y) | PathCmd::LineTo(x, y) => &[(x, y)],
+                    PathCmd::QuadTo(a, b2, x, y) => &[(a, b2), (x, y)],
+                    PathCmd::CurveTo(a, b2, c2, d, x, y) => &[(a, b2), (c2, d), (x, y)],
+                    PathCmd::Close => &[],
+                };
+                for &(x, y) in pts {
+                    b = (b.0.min(x), b.1.max(x), b.2.min(y), b.3.max(y));
+                }
+            }
+            b
+        };
+        let size = 100.0;
+        let e = synthetic_bold_extra(size) / 2.0;
+        for ch in ["H", "o", "l"] {
+            let g = ctx.shape(FontId(2), size, ch).glyphs[0].glyph_id;
+            let reg = ctx.glyph_outline(FontId(2), g, size).unwrap();
+            let bold = ctx.glyph_outline(SYNTHETIC_BOLD_SERIF, g, size).unwrap();
+            let (r, b) = (bounds(&reg), bounds(&bold));
+            // Wider by 2e in x (and moved right by e), taller by 2e in y; miters may overshoot
+            // a little at sharp corners.
+            assert!((b.0 - (r.0)).abs() < 0.25 * e + 1e-3 + e, "{ch}");
+            assert!(
+                b.1 - b.0 > r.1 - r.0 + 1.6 * e && b.1 - b.0 < r.1 - r.0 + 3.0 * e,
+                "{ch} {r:?} {b:?}"
+            );
+            assert!(
+                b.3 - b.2 > r.3 - r.2 + 1.6 * e && b.3 - b.2 < r.3 - r.2 + 3.0 * e,
+                "{ch}"
+            );
+            // The ink stays inside the widened advance box.
+            let adv = ctx.shape(SYNTHETIC_BOLD_SERIF, size, ch).width;
+            assert!(b.1 <= adv + 0.5 * e, "{ch} {b:?} {adv}");
+            assert!(bold.commands.len() == reg.commands.len());
+        }
+        // Holes shrink: the counter of "o" is smaller after emboldening.
+        let g = ctx.shape(FontId(2), size, "o").glyphs[0].glyph_id;
+        let hole = |o: &GlyphOutline| {
+            let mut contours: Vec<Vec<f32>> = Vec::new();
+            for c in &o.commands {
+                match *c {
+                    PathCmd::MoveTo(x, _) => contours.push(vec![x]),
+                    PathCmd::LineTo(x, _)
+                    | PathCmd::QuadTo(_, _, x, _)
+                    | PathCmd::CurveTo(_, _, _, _, x, _) => {
+                        if let Some(c) = contours.last_mut() {
+                            c.push(x);
+                        }
+                    }
+                    PathCmd::Close => {}
+                }
+            }
+            let w = |c: &Vec<f32>| {
+                c.iter().cloned().fold(f32::MIN, f32::max)
+                    - c.iter().cloned().fold(f32::MAX, f32::min)
+            };
+            contours.iter().map(w).fold(f32::MAX, f32::min)
+        };
+        let reg = ctx.glyph_outline(FontId(2), g, size).unwrap();
+        let bold = ctx.glyph_outline(SYNTHETIC_BOLD_SERIF, g, size).unwrap();
+        assert!(
+            hole(&bold) < hole(&reg) - 1.2 * e,
+            "{} {}",
+            hole(&bold),
+            hole(&reg)
+        );
+    }
+
+    #[test]
+    fn emboldening_is_safe_on_degenerate_outlines() {
+        let o = GlyphOutline {
+            commands: vec![
+                PathCmd::MoveTo(0.0, 0.0),
+                PathCmd::LineTo(0.0, 0.0),
+                PathCmd::LineTo(0.0, 0.0),
+                PathCmd::Close,
+                PathCmd::MoveTo(1.0, 1.0),
+                PathCmd::LineTo(2.0, 2.0),
+                PathCmd::Close,
+                PathCmd::MoveTo(f32::NAN, 1.0),
+                PathCmd::QuadTo(1.0, f32::INFINITY, 3.0, 3.0),
+                PathCmd::LineTo(5.0, 5.0),
+                PathCmd::Close,
+            ],
+        };
+        let e = o.emboldened(2.0);
+        assert_eq!(e.commands.len(), o.commands.len());
+        let clean = GlyphOutline {
+            commands: o.commands[..3].to_vec(),
+        };
+        assert_eq!(clean.emboldened(0.0), clean);
+        assert_eq!(clean.emboldened(f32::NAN), clean);
+        assert_eq!(clean.emboldened(-1.0), clean);
+        assert_eq!(
+            GlyphOutline { commands: vec![] }
+                .emboldened(1.0)
+                .commands
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn synthetic_bold_keeps_fallback_and_zero_width_marks() {
+        let ctx = FontContext::with_bundled_fonts();
+        // A combining mark stays zero-width; a character the serif lacks falls back to a real face.
+        let run = ctx.shape(SYNTHETIC_BOLD_SERIF, 40.0, "x\u{301}");
+        assert!(run.glyphs.iter().any(|g| g.x_advance == 0.0));
+        let c = only_in(&ctx, 0, 2, 0x0370..0x3000);
+        let text = format!("a{c}a");
+        let reg = ctx.shape(FontId(2), 20.0, &text);
+        let bold = ctx.shape(SYNTHETIC_BOLD_SERIF, 20.0, &text);
+        let fonts = |r: &ShapedRun| r.glyphs.iter().map(|g| g.font).collect::<Vec<_>>();
+        assert_eq!(fonts(&reg), vec![FontId(2), FontId(0), FontId(2)]);
+        assert_eq!(
+            fonts(&bold),
+            vec![SYNTHETIC_BOLD_SERIF, FontId(0), SYNTHETIC_BOLD_SERIF]
+        );
+        // Outlines of fallback glyphs are fetched from the real face.
+        assert!(
+            ctx.glyph_outline(bold.glyphs[1].font, bold.glyphs[1].glyph_id, 20.0)
+                .is_some()
+        );
     }
 }

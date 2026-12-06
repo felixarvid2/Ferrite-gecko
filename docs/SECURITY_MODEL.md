@@ -65,6 +65,9 @@ In place or being built:
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
     skips at least one of them, which bounds the retries. Float widths, heights and margins are
     clamped finite like all layout coordinates.
+  - `clear`: a cleared box scans the floats of its own flow once (at most 128) for the lowest
+    bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
+    the bounded float scan. Clearances are clamped finite like all layout coordinates.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
@@ -295,7 +298,14 @@ In place or being built:
   round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
   most four coverage masks at a time, each the size of the target pixmap (the viewport or the
   clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
-  one display item per box with a bounded extent.
+  one display item per box with a bounded extent. The outline rings of inline elements (one per
+  line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
+  fragments get no outline. The fragments themselves are bounded by the line count.
+- Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
+  outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
+  cached like any glyph path; the added advance is a constant fraction of the font size, so no
+  size beyond the existing font-size limits is reachable. Non-finite or negative sizes give no
+  growth.
 - `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
   the rest dropped at parse time); the blur radius is capped at 100 CSS px
   (`lode_paint::MAX_SHADOW_BLUR`, larger values paint as 100, and the display-list extent uses the

@@ -11,7 +11,7 @@
 //! children's and it is never collapsed through (see [`establishes_bfc`]); the root does too.
 //! Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
-//! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
+//! had a bottom border). `min-height` above zero prevents collapsing through, and
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
 //! margin inside the box.
 //!
@@ -36,6 +36,12 @@
 //! paints over their place in the flow; a float reaches only the block containers that are
 //! laid out directly in its parent's flow.
 //!
+//! `clear` (CSS 2.1 §9.5.2) moves a block-level box down so that its top border edge is
+//! below the bottom margin edge of the floats it clears; its own top margin still collapses
+//! with the preceding margins above the clearance. A cleared float starts below the floats it
+//! clears. Deviation (like part 1b): only the floats of the box's own flow are considered, so
+//! an ancestor's floats do not move it.
+//!
 //! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
 //! items, table cells, out-of-flow boxes, floats, `overflow` other than `visible`/`clip`, `flow-root`
 //! and transformed boxes, see [`Flow`] and [`establishes_bfc`]) and flex containers (see [`crate::flex`]) never collapse margins with
@@ -47,8 +53,8 @@
 //! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    BoxSizing, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto, Overflow,
-    Position, SizeKeyword,
+    BoxSizing, Clear, ComputedStyle, Display, Float, LengthPercentage, LengthPercentageAuto,
+    Overflow, Position, SizeKeyword,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -196,6 +202,31 @@ impl Floats {
             bottom: finite(top + h),
         });
         (x, top)
+    }
+
+    /// The clearance a block-level box with `clear` whose hypothetical top border edge is at
+    /// `border_edge` needs so that its top border edge is below the floats it clears (CSS 2.1
+    /// §9.5.2), or 0 when it is already past them. Only the floats on the cleared side,
+    /// laid out before the box, are considered.
+    ///
+    /// The box only moves when the hypothetical position is not past a relevant float; the
+    /// amount then places its border edge at the bottom of the lowest such float, and its own
+    /// top margin still collapses with the preceding margins above the clearance.
+    fn clearance(&self, clear: Clear, border_edge: f32) -> f32 {
+        let border_edge = finite(border_edge);
+        let mut lowest = border_edge;
+        for f in &self.rects {
+            let cleared = match clear {
+                Clear::None => false,
+                Clear::Left => f.side == Float::Left,
+                Clear::Right => f.side == Float::Right,
+                Clear::Both => true,
+            };
+            if cleared {
+                lowest = lowest.max(finite(f.bottom));
+            }
+        }
+        non_negative(finite(lowest - border_edge))
     }
 }
 
@@ -494,8 +525,8 @@ impl<'b> Flowed<'b> {
         }
     }
 
-    /// Takes the layout of the next in-flow block child.
-    fn absorb(&mut self, r: BlockResult<'b>, child_cb: ContainingBlock) {
+    /// Takes the layout of the next in-flow block child, moved down by `clearance`.
+    fn absorb(&mut self, r: BlockResult<'b>, child_cb: ContainingBlock, clearance: f32) {
         self.abs.extend(r.abs);
         let mut child_box = r.layout;
         if r.baseline.is_some() {
@@ -506,6 +537,12 @@ impl<'b> Flowed<'b> {
             if self.content_y.is_none() {
                 self.content_y = Some(border_box.y);
             }
+            self.cursor = finite(border_box.y + border_box.height);
+            self.has_content = true;
+        } else if clearance > 0.0 {
+            // A collapsed-through box still moves down: the clearance above it is content
+            // of this flow and its bottom edge reaches the float it clears (CSS 2.1 §9.5.2).
+            let border_box = child_box.dimensions.border_box();
             self.cursor = finite(border_box.y + border_box.height);
             self.has_content = true;
         }
@@ -1133,17 +1170,38 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut floats = Floats::default();
         for (i, child) in boxes.iter().enumerate() {
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-            if is_float(child) && floats.rects.len() < MAX_FLOATS {
-                let y = finite(st.cursor + st.pending.resolve());
+            let floated = is_float(child) && floats.rects.len() < MAX_FLOATS;
+            // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its
+            // hypothetical top border edge is where it would be without `clear`: its top
+            // margin collapses with the preceding margins in flow, but not around a float.
+            let clearance = if child.style.clear == Clear::None {
+                0.0
+            } else {
+                let mt = resolve_margin(child.style.margin.top, child_cb.width).unwrap_or(0.0);
+                let hypothetical = if floated {
+                    finite(st.cursor + st.pending.resolve() + mt)
+                } else {
+                    finite(st.cursor + st.pending.join(mt).resolve())
+                };
+                floats.clearance(child.style.clear, hypothetical)
+            };
+            if floated {
+                let y = finite(st.cursor + st.pending.resolve() + clearance);
                 let r = self.layout_float(child, child_cb, y, &mut floats);
                 st.abs.extend(r.abs);
                 // Floats paint in tree order with the in-flow content (see `lode-paint`).
                 st.children.push(r.layout);
                 continue;
             }
+            if clearance > 0.0 && st.content_y.is_none() {
+                // The clearance is inside this flow: the content starts above it (the
+                // parent's own top margins resolve there), not at the moved child.
+                st.content_y = Some(finite(st.cursor + st.pending.resolve()));
+            }
             let flow = self.child_flow(child, child_cb);
-            let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
-            st.absorb(r, child_cb);
+            let y = finite(st.cursor + clearance);
+            let r = self.layout_block(child, child_cb, y, st.pending, flow);
+            st.absorb(r, child_cb, clearance);
         }
         st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
     }

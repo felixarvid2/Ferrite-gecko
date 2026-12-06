@@ -242,3 +242,31 @@ fn the_machines_system_fonts_when_it_has_any() {
     assert!(!run.glyphs.is_empty());
     assert!(c.system_faces_loaded() <= MAX_SYSTEM_FACES);
 }
+
+#[test]
+fn synthetic_bold_and_system_ids_do_not_collide() {
+    let dir = font_dir("synthetic");
+    let c = ctx(&dir, 64, MAX_FONT_FILE_BYTES);
+    let serif_bold = FontQuery {
+        family: Family::Serif,
+        weight: 700,
+        italic: false,
+    };
+    // No name matches: the bundled rules, including the synthetic bold, apply.
+    assert_eq!(
+        c.select_named_with(&serif_bold, &["No Such Font"], true),
+        SYNTHETIC_BOLD_SERIF
+    );
+    assert_eq!(
+        c.select_named_with(&serif_bold, &["No Such Font"], false),
+        FontId(2)
+    );
+    // A matched system family answers with a real system face, past the built-in ids.
+    let id = c.select_named_with(&serif_bold, &["DejaVu Sans"], true);
+    assert!(!c.is_bundled(id));
+    assert!(id.0 > SYNTHETIC_BOLD_MONO.0);
+    // A synthetic bold request keeps its id in the fallback order.
+    let run = c.shape(SYNTHETIC_BOLD_SERIF, 16.0, "ab");
+    assert!(run.glyphs.iter().all(|g| g.font == SYNTHETIC_BOLD_SERIF));
+    let _ = std::fs::remove_dir_all(dir);
+}

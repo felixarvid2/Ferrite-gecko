@@ -103,6 +103,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### CSS
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
+- CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
+  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`, `{,min-,max-}{inline,
+  block}-size` and the `inset` shorthand. Writing mode is always `horizontal-tb`: block-start/-end
+  are top/bottom, `inline-size` is `width`, and those names are rewritten when parsing. The inline
+  axis depends on `direction` (inline-start is left under `ltr`, right under `rtl`): the parser
+  keeps both physical readings (`DeclKind::Logical`) and the cascade picks one per element in
+  cascade order, so a later physical declaration beats an earlier logical one and vice versa, with
+  origin, layer, specificity and `!important` as for any declaration. `direction` is found first
+  in the same declaration set (the winning `direction`, or the parent's computed one if none;
+  `initial` is `ltr`; `inherit`/`unset` are the parent's). Limits: on `dir=auto` elements (and
+  `<bdi>`) without a declared `direction` the inherited direction is used, because their direction
+  is resolved from the text after the cascade; a `direction` set with `var()` counts as inherited;
+  a two-value logical shorthand with `var()` is split before substitution, so a `var()` holding
+  two values is invalid at computed-value time. Not supported: logical `overflow-*`,
+  `border-*-radius`, `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+- CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
+  the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
+  `place-items: auto` is invalid; `place-self` takes `auto`).
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
@@ -254,7 +272,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
   `ch` is the advance of "0" and `ex` the x-height of the bundled
   face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
-  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
   they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
@@ -388,7 +406,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   caseless letters keep the full size. The small and full size parts of a word are one text, so
   there is no break opportunity between them; widths (also min/max-content) use the small size.
   Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
-  small-cap glyphs, bold/italic synthesis adjustments, and an outside `::marker` (inside markers
+  small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
   applied after white-space processing and before shaping with Rust's full Unicode case mappings
@@ -456,8 +474,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
-  which now appears in Sans instead of tofu. There is no synthesized bold for serif and
-  monospace (they use the regular face); system fonts are opt-in (above).
+  which now appears in Sans instead of tofu. Serif and monospace have no bold face: a bold
+  request gets a synthetic bold (see `font-synthesis`); system fonts are opt-in (above).
 - Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
   rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
   plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
@@ -476,18 +494,42 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-align` `start` / `end` / `match-parent` and `text-align-last` resolve against `direction`
   at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
   is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
-  side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
-  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  side (the UA sheet pads `ul` / `ol` with `padding-inline-start`, so every list whose computed
+  `direction` is `rtl` gets the padding on the right). `direction: rtl` also applies to
+  flex, grid and table layout (horizontal writing mode only): a flex `row` runs right to left
+  (`row-reverse` left to right; `justify-content` `flex-start` / `start` pack at the right, auto
+  margins and `gap` mirror; a column's cross-start, so `align-items` `flex-start` / `start`, and
+  the order of its wrapped lines, is the right side), grid column line 1 is the rightmost (explicit
+  placement, areas, `justify-content` / `justify-items` / `justify-self` `start` / `end` and the
+  start margin mirror) and the first column of a table is the rightmost (`colspan`, collapsed
+  borders, column backgrounds and `visibility: collapse` follow); `text-overflow: ellipsis` on an
+  RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
-  `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
-  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
-  modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
-  physical right end), justification across reordered runs is per run as on LTR lines, the
+  `SECURITY_MODEL.md`). Not supported: vertical
+  writing modes and `text-orientation`, `justify-content: left | right` (invalid), the static
+  position of an out-of-flow child of an RTL flex or grid container (still the left start of the
+  content box), justification across
+  reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
   list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
   the direction it had before the first-strong resolution.
-- No synthesized bold for the serif and mono families.
+- Synthesized bold for the serif and mono families: **Implemented**. `FontContext::select_with`
+  returns `SYNTHETIC_BOLD_SERIF` / `SYNTHETIC_BOLD_MONO` (face ids 4 and 5 that share the regular
+  face's metrics, coverage and fallback) for `font-weight >= 600` when `font-synthesis-weight` is
+  `auto`; sans has a real bold face and never synthesizes. The outline grows by half of
+  `synthetic_bold_extra(size)` (Skia's fake bold: `size/24` up to 9px text, `size/32` from 36px) on
+  every side (FreeType-style bisector offset of every point, limited miter; holes shrink), shifted
+  right by that half, and every non-zero advance grows by the full amount, so layout and paint agree.
+  Glyphs taken from another face by fallback are not emboldened. `ex` / `ch` and the font metrics
+  are those of the regular face. Not done: emboldening glyphs from fallback faces, an optical
+  correction for very small sizes.
+- `font-synthesis` (CSS Fonts 4 §6.9): **Implemented** (partial; inherited). `none | [ weight || style
+  || small-caps ]` and the longhands `font-synthesis-weight`, `-style` and `-small-caps` (`auto |
+  none`) switch the synthetic bold, the synthetic oblique (`font-style: italic | oblique` then
+  draws upright) and the synthesized small capitals (the text then stays as it is). Invalid values
+  (`auto` in the shorthand, repeats, `none` with other keywords) are dropped. Not supported:
+  `font-synthesis-position` (invalid).
 
 ### Layout
 
@@ -641,7 +683,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (part 1a; part 1b shortens lines).
+- Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Partial**
+  (part 1a and part 2a; part 1b shortens lines, part 2b adds float containment).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
@@ -650,12 +693,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
   to the parent's intrinsic widths; at most 128 floats are laid out per block
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. Deviations (part 1a): lines
-  are not shortened around floats yet, so text paints over their place in the flow; a float only
-  reaches the block containers laid out directly in its parent's flow; only block-level block boxes
-  float (a floated flex container, grid or table is laid out in flow); float containment and
-  `clear` are not implemented (part 2).
-- Not supported: `clear`, float containment, `float` drop caps.
+  in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
+  both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
+  that its top border edge is below the bottom margin edge of the floats it clears, computed from
+  its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
+  with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
+  stay below it and the top border edge ends at the float's bottom, and the parent's height includes
+  the clearance. Deviations (part 1a and 2a): lines are not shortened around floats yet, so text
+  paints over their place in the flow; a float and a cleared box only reach the block containers
+  laid out directly in their parent's flow, so an ancestor's floats do not move them; only
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow); float
+  containment is not implemented (part 2b).
+- Not supported: float containment, `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -863,10 +912,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
   after the box's own background, border, content and descendants (and outside its `overflow`
-  clip, inside its opacity layer), so it covers them. **Deviations:** always rectangular, also with
-  `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
-  it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
-  clipped by ancestors beyond their own `overflow` clips.
+  clip, inside its opacity layer), so it covers them. It follows `border-radius` (CSS UI 4): the
+  curve is the border edge grown by the offset, a rounded corner's radii become `radius + offset +
+  width` (clamped at 0 for a negative offset, a square corner stays square) and `solid`, `dashed`,
+  `dotted` and `double` run along it (the rounded border painter). An inline (non-atomic) element
+  gets one ring per line fragment, painted after the content of its line, with the element's
+  `border-radius` resolved against the fragment (inline backgrounds and borders stay unrounded);
+  at most `MAX_INLINE_OUTLINES` (4096) such rings per display list. **Deviations:** `hidden` and
+  `invert` are invalid; it follows the same style painting rules as borders (so `groove` etc.
+  are solid) and is not clipped by ancestors beyond their own `overflow` clips; a ring is not
+  merged across the fragments of a block inside an inline.
 - Colour functions beyond `rgb()`/`hsl()` (CSS Color 4/5): **Implemented** (partial). `hwb()`, `lab()`,
   `lch()`, `oklab()`, `oklch()` in the modern space-separated syntax (`none`, percentages with the
   spec's reference ranges, hue units deg/rad/grad/turn, `/ alpha`) and `color-mix(in <space>, ...)`
@@ -1120,8 +1175,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
   ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
   behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; only the end edge of a left-to-right line (it is not bidi-aware: on an RTL line it truncates at the physical right end);
-  clusters are the shaper's, so ligature parts may separate.
+  text decoration; clusters are the shaper's, so ligature parts may separate. In a right-to-left block the end
+  edge is the left one: an overflowing line (aligned to its right edge) loses whole clusters from its
+  visual left end until the ellipsis fits to the left of what is left; mixed-direction lines are cut by
+  position, not by logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always

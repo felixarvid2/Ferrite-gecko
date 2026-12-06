@@ -9,11 +9,22 @@ use lode_text::{
 
 pub(crate) trait TextSystem {
     fn select(&self, query: &FontQuery) -> FontId;
-    /// As `select`, with the named `font-family` entries of the style. The default ignores the
-    /// names (text systems without system fonts).
-    fn select_named(&self, query: &FontQuery, names: &[String]) -> FontId {
-        let _ = names;
+    /// As `select`, synthesizing a bold for families without one when `synthesize_bold`. The
+    /// default (test text systems) never synthesizes.
+    fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
+        let _ = synthesize_bold;
         self.select(query)
+    }
+    /// As `select_with`, trying the named `font-family` entries of the style first (system
+    /// fonts). The default ignores the names (text systems without system fonts).
+    fn select_named_with(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+    ) -> FontId {
+        let _ = names;
+        self.select_with(query, synthesize_bold)
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
@@ -35,8 +46,16 @@ impl TextSystem for FontContext {
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
     }
-    fn select_named(&self, query: &FontQuery, names: &[String]) -> FontId {
-        FontContext::select_named(self, query, names)
+    fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
+        FontContext::select_with(self, query, synthesize_bold)
+    }
+    fn select_named_with(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+    ) -> FontId {
+        FontContext::select_named_with(self, query, names, synthesize_bold)
     }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
@@ -55,9 +74,14 @@ impl TextSystem for FontContext {
     }
 }
 
-/// The face for a computed style: its named families first (system fonts), then its generic one.
+/// The face for a computed style: its named families first (system fonts), then `font_query`,
+/// with a synthetic bold unless `font-synthesis-weight` is `none`.
 pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
-    text.select_named(&font_query(style), &style.font_family_names)
+    text.select_named_with(
+        &font_query(style),
+        &style.font_family_names,
+        style.font_synthesis_weight,
+    )
 }
 
 /// The font query for a computed style.

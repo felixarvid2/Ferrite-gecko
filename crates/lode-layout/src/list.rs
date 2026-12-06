@@ -226,7 +226,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 shadows: style.text_shadow.clone(),
                 opacity: 1.0,
                 visible: style.visibility == lode_css::Visibility::Visible,
-                skew: style.font_style.skew(),
+                skew: style.synthetic_skew(),
             }))
         }
     }

@@ -215,37 +215,83 @@ fn parse_one_declaration(toks: &[Token], diags: &mut Vec<String>, out: &mut Vec<
         important = true;
         rest.truncate(rest.len() - 2);
     }
-    if contains_var(&rest) {
+    match crate::logical::expand(&name, &rest) {
+        None => match physical_declarations(&name, &rest, important) {
+            Ok(decls) => out.extend(decls),
+            Err(e) => diags.push(e),
+        },
+        Some(Err(e)) => diags.push(e),
+        Some(Ok(subs)) => match logical_declarations(&subs, important) {
+            Ok(decls) => out.extend(decls),
+            Err(e) => diags.push(format!("{name}: {e}")),
+        },
+    }
+}
+
+/// The declarations of the physical (or shorthand) property `name`.
+fn physical_declarations(
+    name: &str,
+    rest: &[Token],
+    important: bool,
+) -> Result<Vec<Declaration>, String> {
+    if contains_var(rest) {
         // Valid at parse time if the property exists and the `var()` syntax is right; the
         // value is parsed after substitution, at computed-value time.
-        let Some(props) = longhands_of(&name) else {
-            diags.push(format!("unsupported property `{name}`"));
-            return;
+        let Some(props) = longhands_of(name) else {
+            return Err(format!("unsupported property `{name}`"));
         };
-        match parse_template(&rest) {
+        return match parse_template(rest) {
             Ok(Some(template)) => {
                 let pending = Arc::new(PendingValue {
                     property: name.into(),
                     template,
                 });
-                out.extend(props.into_iter().map(|p| Declaration {
-                    kind: DeclKind::Pending(p, pending.clone()),
-                    important,
-                }));
+                Ok(props
+                    .into_iter()
+                    .map(|p| Declaration {
+                        kind: DeclKind::Pending(p, pending.clone()),
+                        important,
+                    })
+                    .collect())
             }
-            Ok(None) => diags.push(format!("invalid value for `{name}`")),
-            Err(e) => diags.push(format!("invalid value for `{name}`: {e}")),
-        }
-        return;
+            Ok(None) => Err(format!("invalid value for `{name}`")),
+            Err(e) => Err(format!("invalid value for `{name}`: {e}")),
+        };
     }
     let mut longhands = Vec::new();
-    match parse_property(&name, &rest, &mut longhands) {
-        Ok(()) => out.extend(longhands.into_iter().map(|(prop, value)| Declaration {
+    parse_property(name, rest, &mut longhands)?;
+    Ok(longhands
+        .into_iter()
+        .map(|(prop, value)| Declaration {
             kind: DeclKind::Longhand(prop, value),
             important,
-        })),
-        Err(e) => diags.push(e),
+        })
+        .collect())
+}
+
+/// Declarations for the per-side parts of a logical declaration. A part whose physical name
+/// depends on `direction` becomes one [`DeclKind::Logical`] per longhand.
+fn logical_declarations(
+    subs: &[crate::logical::Sub],
+    important: bool,
+) -> Result<Vec<Declaration>, String> {
+    let mut all = Vec::new();
+    for sub in subs {
+        let ltr = physical_declarations(&sub.ltr, &sub.toks, important)?;
+        if sub.ltr == sub.rtl {
+            all.extend(ltr);
+            continue;
+        }
+        let rtl = physical_declarations(&sub.rtl, &sub.toks, important)?;
+        if ltr.len() != rtl.len() {
+            return Err("invalid value".into());
+        }
+        all.extend(ltr.into_iter().zip(rtl).map(|(l, r)| Declaration {
+            kind: DeclKind::Logical(Box::new((l.kind, r.kind))),
+            important,
+        }));
     }
+    Ok(all)
 }
 
 /// Parses `--name: value` (`toks` start after the name). The name keeps its case.

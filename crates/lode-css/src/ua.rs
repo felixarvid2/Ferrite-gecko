@@ -31,8 +31,7 @@ body { margin: 8px }
 p, dl, figure, ul, ol, pre { margin-top: 1em; margin-bottom: 1em }
 blockquote { margin: 1em 40px }
 dd { margin-left: 40px }
-ul, ol { padding-left: 40px }
-ul[dir=rtl i], ol[dir=rtl i] { padding-left: 0; padding-right: 40px }
+ul, ol { padding-inline-start: 40px }
 
 ul { list-style-type: disc }
 ol { list-style-type: decimal }
