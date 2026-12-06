@@ -80,10 +80,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Scripting: not planned for M1
 - Encoding sniffing: **partial.** `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
   `<meta charset>` / `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG HTML
-  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and windows-1252 (all their
-  Encoding-standard labels) with the standard decoders; `file:` loads use it and
-  `View::document_encoding()` reports the result. **Not supported:** every other encoding (its
-  label is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
+  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
+  (IBM866, ISO-8859-2..8/8-I/10/13..16, KOI8-R/U, macintosh, windows-874 and 1250..1258,
+  x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
+  `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from
+  `indexes.json`, regeneration command in its header) with the standard decoders; `file:` loads use it and
+  `View::document_encoding()` reports the result. **Not supported:** the multi-byte encodings
+  (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR), `x-user-defined`, encoders (a
+  label of these is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
   networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
   defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
