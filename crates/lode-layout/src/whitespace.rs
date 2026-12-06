@@ -507,7 +507,7 @@ impl Builder {
         };
         match ws {
             WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
-                let wrap = ws.wraps();
+                let wrap = style.wraps();
                 for (bi, c) in text.char_indices() {
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
                     if c == '\n' && ws == WhiteSpace::PreLine {
@@ -529,7 +529,7 @@ impl Builder {
                 }
             }
             WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
-                let wrap = ws.wraps();
+                let wrap = style.wraps();
                 for (bi, c) in text.char_indices() {
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
                     match c {
@@ -669,6 +669,11 @@ mod tests {
                     let node = doc.create_text(*t);
                     let style = ComputedStyle {
                         white_space: *ws,
+                        text_wrap_mode: if ws.wraps() {
+                            lode_css::TextWrapMode::Wrap
+                        } else {
+                            lode_css::TextWrapMode::Nowrap
+                        },
                         ..ComputedStyle::default()
                     };
                     InlineItem::Text {
@@ -822,6 +827,7 @@ mod tests {
         assert!(!ps[0].soft_end && ps[0].forced_end);
         let pre = ComputedStyle {
             white_space: WhiteSpace::Pre,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             ..ComputedStyle::default()
         };
         let node = d.create_text("ab\ncd");

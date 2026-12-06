@@ -1186,6 +1186,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
   no floats to contain), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
+- `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
+  (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
+  wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
+  and `nowrap` give `nowrap`, the others `wrap`) in declaration order, so `white-space: nowrap;
+  text-wrap-mode: wrap` collapses spaces and wraps, and `white-space: pre-wrap; text-wrap-mode:
+  nowrap` preserves spaces and does not wrap. `balance` applies to a block that breaks into 2 to 6
+  lines (`MAX_BALANCE_LINES`, the cap Chrome uses): the block is laid out again at the narrowest
+  width, found by 12 bisection steps, that keeps the line count (each trial stops once it has more
+  lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
+  also inside the range left beside floats. Over 6 lines, `text-align: justify`, a block with
+  atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
+  treated as `auto`), and so are the combined `white-space: <collapse> || <wrap-mode>` forms and
+  `white-space-collapse`.
+- `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
+  (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
+  lines, counted over its own lines and those of its in-flow block-level descendants in document
+  order; lines and boxes after line N are dropped (they take no space or paint), the content (with
+  `height: auto`) ends at the bottom of line N, boxes cut through lose their bottom padding, border
+  and margin, and line N ends in U+2026 (the `text-overflow` ellipsis code, forced: the line is cut
+  to make room; at the left end in a right-to-left block). With N at least the number of lines
+  nothing changes. `-webkit-line-clamp` applies only with `display: -webkit-box` and
+  `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
+  block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
+  makes the clamp inert). Not supported: `line-clamp: auto`, percentages and the block-ellipsis
+  forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
+  and floats that follow line N in the clamped block's own inline content stay.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
   inherited. A line whose content is wider than the content box loses whole shaping clusters from the

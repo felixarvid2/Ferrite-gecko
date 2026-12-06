@@ -42,9 +42,9 @@ use crate::{
     MaskLayerStyle, MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword,
     StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
     TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow,
-    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize,
-    TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport, Visibility,
-    WordBreak, accumulate_decorations,
+    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign,
+    Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1117,6 +1117,31 @@ fn compute_element(
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
     };
+    s.text_wrap_mode = match act(cascaded, Prop::TextWrapMode) {
+        Act::Inherit => parent.text_wrap_mode,
+        Act::Value(Value::TextWrapMode(v)) => *v,
+        Act::Initial | Act::Value(_) => TextWrapMode::Wrap,
+    };
+    s.text_wrap_style = match act(cascaded, Prop::TextWrapStyle) {
+        Act::Inherit => parent.text_wrap_style,
+        Act::Value(Value::TextWrapStyle(v)) => *v,
+        Act::Initial | Act::Value(_) => TextWrapStyle::Auto,
+    };
+    (s.line_clamp, s.line_clamp_legacy) = match act(cascaded, Prop::LineClamp) {
+        Act::Inherit => (parent.line_clamp, parent.line_clamp_legacy),
+        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy),
+        Act::Initial | Act::Value(_) => (None, false),
+    };
+    s.webkit_box = match act(cascaded, Prop::WebkitBox) {
+        Act::Inherit => parent.webkit_box,
+        Act::Value(Value::Flag(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
+    };
+    s.webkit_box_vertical = match act(cascaded, Prop::WebkitBoxOrient) {
+        Act::Inherit => parent.webkit_box_vertical,
+        Act::Value(Value::Flag(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
+    };
     s.word_break = match act(cascaded, Prop::WordBreak) {
         Act::Inherit => parent.word_break,
         Act::Initial => WordBreak::Normal,
@@ -1982,7 +2007,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 14] = [
+const MARKER_PROPS: [Prop; 15] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -1993,6 +2018,7 @@ const MARKER_PROPS: [Prop; 14] = [
     Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
     Prop::WhiteSpace,
+    Prop::TextWrapMode,
     Prop::TextTransform,
     Prop::LetterSpacing,
     Prop::WordSpacing,

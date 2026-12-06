@@ -1551,6 +1551,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         top_set: CollapsedMargin,
         mut st: Flowed<'b>,
     ) -> BlockResult<'b> {
+        // `line-clamp`: the content ends after line N.
+        if let Some(n) = b.style.effective_line_clamp()
+            && let Some(cut) = crate::line_clamp::clamp(
+                self.text,
+                (&b.style, b.node),
+                &mut st.children,
+                &mut st.lines,
+                n,
+            )
+        {
+            st.cursor = cut.bottom;
+            st.baseline = Some(cut.baseline);
+            st.pending = CollapsedMargin::default();
+        }
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
