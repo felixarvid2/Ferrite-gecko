@@ -40,12 +40,12 @@ use crate::{
     FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
     GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
     LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
-    Overflow, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
-    Visibility, WordBreak, accumulate_decorations,
+    Overflow, OverflowClipBox, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword,
+    StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
+    TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow,
+    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign,
+    Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1556,6 +1556,11 @@ fn compute_element(
         axis(Prop::OverflowX, parent.overflow_x),
         axis(Prop::OverflowY, parent.overflow_y),
     );
+    (s.overflow_clip_box, s.overflow_clip_margin) = match act(cascaded, Prop::OverflowClipMargin) {
+        Act::Inherit => (parent.overflow_clip_box, parent.overflow_clip_margin),
+        Act::Value(Value::OverflowClipMargin(b, l)) => (*b, clamp_non_negative(l.resolve(&ctx))),
+        _ => (OverflowClipBox::PaddingBox, 0.0),
+    };
     for (side, prop) in [
         (Side::Top, Prop::Top),
         (Side::Right, Prop::Right),

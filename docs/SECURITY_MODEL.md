@@ -228,6 +228,8 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `overflow-clip-margin`: the computed length is clamped to 1e7 px (non-negative, NaN is 0), so the
+    grown clip rectangle and corner radii stay finite; no loops or allocation.
   - `word-spacing` (like `letter-spacing`): the computed length is clamped to +-1e9 px
     (`MAX_LENGTH`), and every shaped advance and run width is clamped to the layout coordinate
     limit afterwards, so hostile values keep geometry finite. It adds one per-cluster check, no
