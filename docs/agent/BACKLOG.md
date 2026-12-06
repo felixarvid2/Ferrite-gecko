@@ -114,10 +114,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b (claimed: claude): lines shortened around floats: a line starts after the left floats and
+- [x] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
   ends before the right floats whose margin box contains its top edge, floats reach the nested
   blocks that do not establish a block formatting context, and a word that does not fit beside a
   float moves the line below it.
+  Done: `Floats` is shared per block formatting context in absolute coordinates; each line's
+  range excludes the margin boxes of the floats at its top (line height estimated from the
+  strut); a line whose first piece does not fit moves below the next float bottom; a float after
+  text goes beside its last line when it fits (re-layout capped at `MAX_FLOAT_RELAYOUTS` 256);
+  BFC boxes in flow are narrowed beside the floats at their top edge; `clear` sees ancestors'
+  floats. Not done: text after a float in the same paragraph starts a new line, BFC boxes avoid
+  only floats at their top edge. Tests: `crates/lode-layout/src/tests/float_lines.rs` (23),
+  `crates/lodestone/tests/float_lines.rs` (5).
 - [x] Floats, part 2 (split into 2a and 2b below): `clear` and the block formatting context
   that floats establish.
 - [x] Floats, part 2a: `clear` (`none | left | right | both`) on block-level boxes and floats:

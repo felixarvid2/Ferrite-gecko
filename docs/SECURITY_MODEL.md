@@ -60,12 +60,23 @@ In place or being built:
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
-  - Floats: at most 128 floats laid out per block (`lode_layout::block::MAX_FLOATS`); further
+  - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
     skips at least one of them, which bounds the retries. Float widths, heights and margins are
     clamped finite like all layout coordinates.
-  - `clear`: a cleared box scans the floats of its own flow once (at most 128) for the lowest
+  - Lines beside floats: the range of a line is a scan of the context's floats (at most 128),
+    so inline layout costs at most 128 steps per line; a line that does not fit beside the
+    floats moves to the next float bottom, which passes at least one float, so at most 128
+    moves per line start. A block that establishes a formatting context beside floats does the
+    same bounded scan once per float bottom. Emergency word breaking sizes the following lines
+    with one scan each. The work is therefore bounded by 128 x lines (plus 128 x 128 per
+    placed block). A float after text is laid out ahead and the text laid out a second time to
+    put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (256) times per layout
+    pass; further floats go below the text. Heights, widths and negative margins of floats are
+    finite and non-negative in the rectangles used, so a huge float only moves lines to a huge
+    but finite y. Pathological tests: 128 floats with 10 000 lines, huge heights, negative margins.
+  - `clear`: a cleared box scans the floats of its block formatting context once (at most 128) for the lowest
     bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
     the bounded float scan. Clearances are clamped finite like all layout coordinates.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,

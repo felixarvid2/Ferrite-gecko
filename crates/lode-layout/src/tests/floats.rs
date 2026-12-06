@@ -426,16 +426,15 @@ fn an_empty_cleared_block_makes_the_parent_tall_enough_for_the_float() {
 }
 
 #[test]
-fn clear_only_sees_the_floats_of_the_boxes_own_flow() {
+fn clear_sees_the_floats_of_an_ancestors_flow() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     d.el(body, "div", sized_float(Float::Left, 100.0, 100.0));
     let nested = d.el(body, "div", block());
     let clear = d.el(nested, "div", sized_clear(Clear::Left, 10.0));
     let t = d.layout();
-    // The outer float does not reach the nested flow (part 1b), so there is no
-    // clearance and the nested block overlaps it (documented deviation).
-    assert_eq!(rect(get(&t, clear)), (0.0, 0.0, 800.0, 10.0));
+    // The outer float reaches the nested block (part 1b): the cleared box is below it.
+    assert_eq!(rect(get(&t, clear)), (0.0, 100.0, 800.0, 10.0));
 }
 
 #[test]
