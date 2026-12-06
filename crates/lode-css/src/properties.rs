@@ -15,12 +15,12 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderCollapse, BorderStyle,
-    BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle, GenericFamily,
-    GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AUTO_TRACKS,
-    MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow, OverflowWrap, Position,
-    TextAlign, TextAlignLast, TextDecorationLine, TextOverflow, TextTransform, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
+    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
+    GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
+    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
+    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -147,9 +147,11 @@ pub(crate) enum Prop {
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
+    MixBlendMode,
+    Isolation,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Filter as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Isolation as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -348,6 +350,10 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `mix-blend-mode`.
+    MixBlendMode(BlendMode),
+    /// `isolation`: whether the box is `isolate`.
+    Isolation(bool),
 }
 
 /// A specified grid track breadth.
@@ -576,6 +582,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "mix-blend-mode" => vec![Prop::MixBlendMode],
+        "isolation" => vec![Prop::Isolation],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1957,6 +1965,18 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "mix-blend-mode" => {
+            let v = BlendMode::from_keyword(&kw(one()?)?)?;
+            spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
+        }
+        "isolation" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => false,
+                "isolate" => true,
+                _ => return None,
+            };
+            spec(out, Prop::Isolation, Value::Isolation(v));
+        }
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));

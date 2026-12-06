@@ -24,6 +24,16 @@
 //! it spreads the content) and composites the result; clips of ancestors apply to the result.
 //! The group is a stacking context, like a transform group.
 //!
+//! Blending: a box with `mix-blend-mode` other than `normal`, or with `isolation: isolate`, is
+//! wrapped in `PushBlend`/`PopBlend` (outermost: outside its opacity layer, transform and filter
+//! groups, so the faded, moved and filtered result is what blends). The group is painted into
+//! its own offscreen surface, which also isolates it: blended descendants blend only with what
+//! is inside that surface, never with the page (Compositing and Blending 1 §3.2). The surface
+//! is composited onto the surface below (the backdrop) with the mode. A group that does not fit
+//! the layer caps is painted straight into the surface below with normal blending, so its
+//! content shows, unblended and not isolated. `isolation: isolate` on a box that already has a
+//! group (opacity < 1, transform, filter) adds no extra surface.
+//!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
 //! `fixed`) are children of their containing block in the layout tree, so they paint after that
@@ -400,6 +410,18 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushFilter`] (groups share one stack, like
     /// [`DisplayItem::PopTransform`]).
     PopFilter,
+    /// Starts a blend group: everything painted until the matching [`DisplayItem::PopBlend`] is
+    /// painted into an offscreen surface (which isolates it, see the module docs) and composited
+    /// onto what is behind it with `mode`; `Normal` is a plain isolated group
+    /// (`isolation: isolate`). `bounds` covers everything the group paints; the surface covers
+    /// `bounds` limited to the visible region. A group that would exceed [`MAX_LAYER_PIXELS`]
+    /// or [`MAX_LAYER_DEPTH`] is painted with normal blending straight into the surface below.
+    PushBlend {
+        bounds: Rect,
+        mode: lode_css::BlendMode,
+    },
+    /// Ends the innermost open [`DisplayItem::PushBlend`] (groups share one stack).
+    PopBlend,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -622,6 +644,14 @@ impl ListBuilder {
         });
     }
 
+    fn push_blend(&mut self, mode: lode_css::BlendMode) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushBlend {
+            bounds: Rect::default(),
+            mode,
+        });
+    }
+
     fn push_transform(&mut self, matrix: [f32; 6]) {
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
@@ -742,6 +772,14 @@ impl ListBuilder {
                 *bounds = e.rect();
                 Some(*matrix)
             }
+            Some(DisplayItem::PushBlend { bounds, .. }) => {
+                *bounds = e.rect();
+                self.items.push(DisplayItem::PopBlend);
+                if let Some(parent) = self.open.last_mut() {
+                    parent.1 = Some(parent.1.map_or(e, |t| t.union(e)));
+                }
+                return;
+            }
             _ => return,
         };
         let outer = match matrix {
@@ -802,17 +840,22 @@ enum Work<'a> {
     PopLayer,
     PopTransform,
     PopFilter,
+    PopBlend,
     PopClip,
 }
 
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
 /// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
-/// (Filter Effects 1 §2).
+/// (Filter Effects 1 §2), or `mix-blend-mode` other than `normal` or `isolation: isolate`
+/// (Compositing and Blending 1 §3). Neither of those two is a containing block for positioned
+/// descendants (unlike `filter` and `transform`), so layout is unaffected.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
+        || b.style.mix_blend_mode != lode_css::BlendMode::Normal
+        || b.style.isolate
         || matches!(
             b.style.position,
             lode_css::Position::Sticky | lode_css::Position::Fixed
@@ -994,6 +1037,15 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                         None => continue,
                     }
                 };
+                // The blend group is outermost: the faded, transformed and filtered result is
+                // what blends. An `isolate` box that already has a group of its own isolates
+                // its content without another surface.
+                let grouped = opacity < 1.0 || matrix.is_some() || !b.style.filter.is_empty();
+                let mode = b.style.mix_blend_mode;
+                if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
+                    out.push_blend(mode);
+                    stack.push(Work::PopBlend);
+                }
                 if opacity < 1.0 {
                     out.push_layer(opacity);
                     stack.push(Work::PopLayer);
@@ -1077,7 +1129,9 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 };
                 out.push(item, extent);
             }
-            Work::PopLayer | Work::PopTransform | Work::PopFilter => out.pop_group(),
+            Work::PopLayer | Work::PopTransform | Work::PopFilter | Work::PopBlend => {
+                out.pop_group()
+            }
             Work::PopClip => out.pop_clip(),
         }
     }
@@ -2208,6 +2262,8 @@ struct Surface {
     /// Set for the surface of a filter group: the chain to run before compositing, and the
     /// device px per CSS px it runs at.
     filter: Option<(Vec<FilterFunction>, f32)>,
+    /// How the surface is composited onto the one below (`SourceOver` except for blend groups).
+    blend: tiny_skia::BlendMode,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -2330,6 +2386,7 @@ impl LayerStack {
                 opacity,
                 composite: None,
                 filter: None,
+                blend: tiny_skia::BlendMode::SourceOver,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2342,6 +2399,76 @@ impl LayerStack {
         self.skipping += 1;
         self.groups.push(Group::Skip);
         None
+    }
+
+    /// Opens a blend group: a surface covering `bounds` inside the surface below and the clip,
+    /// composited with `mode` when it closes. When it would not fit the caps the group is
+    /// flattened into the surface below (normal blending, no isolation); one wholly outside the
+    /// visible region paints nothing.
+    fn push_blend(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        mode: lode_css::BlendMode,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        let (x0, y0, x1, y1) = if finite {
+            let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+            let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+            (
+                (dx(bounds.x).floor() as i32).max(px0),
+                (dy(bounds.y).floor() as i32).max(py0),
+                (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+                (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+            )
+        } else {
+            (px0, py0, px1, py1)
+        };
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        if let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() {
+            self.live_pixels += pixels;
+            self.surfaces.push(Surface {
+                pm,
+                ox: x0,
+                oy: y0,
+                opacity: 1.0,
+                composite: None,
+                filter: None,
+                blend: blend_mode(mode),
+            });
+            self.groups.push(Group::Layer);
+        } else {
+            self.groups.push(Group::Flat(self.flat));
+        }
     }
 
     /// Opens a transform group: allocates its untransformed surface (the group's bounds
@@ -2441,6 +2568,7 @@ impl LayerStack {
                 view,
             }),
             filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2527,6 +2655,7 @@ impl LayerStack {
                 view,
             }),
             filter: Some((filters.to_vec(), scale)),
+            blend: tiny_skia::BlendMode::SourceOver,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2572,7 +2701,7 @@ impl LayerStack {
                     }
                     let paint = tiny_skia::PixmapPaint {
                         opacity: layer.opacity,
-                        blend_mode: tiny_skia::BlendMode::SourceOver,
+                        blend_mode: layer.blend,
                         quality: tiny_skia::FilterQuality::Nearest,
                     };
                     parent.draw_pixmap(
@@ -2587,6 +2716,30 @@ impl LayerStack {
                 true
             }
         }
+    }
+}
+
+/// The tiny-skia blend mode for a CSS `mix-blend-mode`.
+fn blend_mode(m: lode_css::BlendMode) -> tiny_skia::BlendMode {
+    use lode_css::BlendMode as M;
+    use tiny_skia::BlendMode as B;
+    match m {
+        M::Normal => B::SourceOver,
+        M::Multiply => B::Multiply,
+        M::Screen => B::Screen,
+        M::Overlay => B::Overlay,
+        M::Darken => B::Darken,
+        M::Lighten => B::Lighten,
+        M::ColorDodge => B::ColorDodge,
+        M::ColorBurn => B::ColorBurn,
+        M::HardLight => B::HardLight,
+        M::SoftLight => B::SoftLight,
+        M::Difference => B::Difference,
+        M::Exclusion => B::Exclusion,
+        M::Hue => B::Hue,
+        M::Saturation => B::Saturation,
+        M::Color => B::Color,
+        M::Luminosity => B::Luminosity,
     }
 }
 
@@ -3659,6 +3812,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopTransform
         | DisplayItem::PushFilter { .. }
         | DisplayItem::PopFilter
+        | DisplayItem::PushBlend { .. }
+        | DisplayItem::PopBlend
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -3968,7 +4123,15 @@ fn rasterize_inner(
                 layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
                 continue;
             }
-            DisplayItem::PopLayer | DisplayItem::PopTransform | DisplayItem::PopFilter => {
+            DisplayItem::PushBlend { bounds, mode } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_blend(&pm, *bounds, *mode, scale, (sx, sy), clip);
+                continue;
+            }
+            DisplayItem::PopLayer
+            | DisplayItem::PopTransform
+            | DisplayItem::PopFilter
+            | DisplayItem::PopBlend => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
                 clips.close_to(layers.surfaces.len());
@@ -4049,6 +4212,8 @@ fn rasterize_inner(
             | DisplayItem::PopTransform
             | DisplayItem::PushFilter { .. }
             | DisplayItem::PopFilter
+            | DisplayItem::PushBlend { .. }
+            | DisplayItem::PopBlend
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -4600,6 +4765,8 @@ mod tests {
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
                 DisplayItem::PopFilter => "popfilter".into(),
+                DisplayItem::PushBlend { .. } => "pushblend".into(),
+                DisplayItem::PopBlend => "popblend".into(),
             })
             .collect();
         assert_eq!(
@@ -7906,6 +8073,9 @@ mod stacking_tests;
 
 #[cfg(test)]
 mod filter_tests;
+
+#[cfg(test)]
+mod blend_tests;
 
 #[cfg(test)]
 mod shadow_tests;

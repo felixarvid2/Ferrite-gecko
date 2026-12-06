@@ -4932,3 +4932,106 @@ fn inline_grid_is_blockified_when_out_of_flow() {
     let s = one("display: inline-grid; position: absolute");
     assert_eq!(s.display, Display::Grid);
 }
+
+// ---------- mix-blend-mode and isolation ----------
+
+#[test]
+fn mix_blend_mode_keywords_parse_and_invalid_values_are_rejected() {
+    use lode_css::BlendMode as B;
+    for (kw, want) in [
+        ("normal", B::Normal),
+        ("multiply", B::Multiply),
+        ("screen", B::Screen),
+        ("overlay", B::Overlay),
+        ("darken", B::Darken),
+        ("lighten", B::Lighten),
+        ("color-dodge", B::ColorDodge),
+        ("color-burn", B::ColorBurn),
+        ("hard-light", B::HardLight),
+        ("soft-light", B::SoftLight),
+        ("difference", B::Difference),
+        ("exclusion", B::Exclusion),
+        ("hue", B::Hue),
+        ("saturation", B::Saturation),
+        ("color", B::Color),
+        ("luminosity", B::Luminosity),
+        ("MULTIPLY", B::Multiply),
+    ] {
+        assert_eq!(
+            one(&format!("mix-blend-mode: {kw}")).mix_blend_mode,
+            want,
+            "{kw}"
+        );
+    }
+    // Invalid declarations are dropped: the earlier one stays.
+    for bad in [
+        "plus-lighter",
+        "plus-darker",
+        "bogus",
+        "multiply screen",
+        "multiply,screen",
+        "1",
+        "",
+        "auto",
+    ] {
+        let decl = format!("mix-blend-mode: screen; mix-blend-mode: {bad}");
+        assert_eq!(one(&decl).mix_blend_mode, B::Screen, "{bad}");
+    }
+}
+
+#[test]
+fn isolation_keywords_parse_and_invalid_values_are_rejected() {
+    assert!(!one("color: red").isolate);
+    assert!(one("isolation: isolate").isolate);
+    assert!(one("isolation: ISOLATE").isolate);
+    assert!(!one("isolation: isolate; isolation: auto").isolate);
+    for bad in ["none", "isolate auto", "1", "", "isolated"] {
+        assert!(
+            one(&format!("isolation: isolate; isolation: {bad}")).isolate,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn blend_mode_and_isolation_are_not_inherited() {
+    use lode_css::BlendMode as B;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "mix-blend-mode: multiply; isolation: isolate")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "mix-blend-mode: inherit; isolation: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().mix_blend_mode, B::Multiply);
+    assert!(st.get(outer).unwrap().isolate);
+    assert_eq!(st.get(inner).unwrap().mix_blend_mode, B::Normal);
+    assert!(!st.get(inner).unwrap().isolate);
+    assert_eq!(st.get(inh).unwrap().mix_blend_mode, B::Multiply);
+    assert!(st.get(inh).unwrap().isolate);
+}
+
+#[test]
+fn blend_properties_are_true_in_supports_except_plus_lighter() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(mix-blend-mode: multiply)"));
+    assert!(red("(mix-blend-mode: normal)"));
+    assert!(red("(isolation: isolate)"));
+    assert!(red("(isolation: auto)"));
+    assert!(!red("(mix-blend-mode: plus-lighter)"));
+    assert!(!red("(isolation: nope)"));
+}

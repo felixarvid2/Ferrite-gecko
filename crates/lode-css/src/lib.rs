@@ -448,6 +448,54 @@ pub enum CaptionSide {
     Bottom,
 }
 
+/// `mix-blend-mode` (Compositing and Blending 1 §3.1): how an element's group is blended with
+/// what is behind it. `plus-lighter` is not supported (the parser rejects it).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    /// The mode named by a lower-case keyword, `None` for anything else.
+    pub(crate) fn from_keyword(k: &str) -> Option<BlendMode> {
+        Some(match k {
+            "normal" => BlendMode::Normal,
+            "multiply" => BlendMode::Multiply,
+            "screen" => BlendMode::Screen,
+            "overlay" => BlendMode::Overlay,
+            "darken" => BlendMode::Darken,
+            "lighten" => BlendMode::Lighten,
+            "color-dodge" => BlendMode::ColorDodge,
+            "color-burn" => BlendMode::ColorBurn,
+            "hard-light" => BlendMode::HardLight,
+            "soft-light" => BlendMode::SoftLight,
+            "difference" => BlendMode::Difference,
+            "exclusion" => BlendMode::Exclusion,
+            "hue" => BlendMode::Hue,
+            "saturation" => BlendMode::Saturation,
+            "color" => BlendMode::Color,
+            "luminosity" => BlendMode::Luminosity,
+            _ => return None,
+        })
+    }
+}
+
 /// `empty-cells` (CSS 2.1 §17.6.1.1).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum EmptyCells {
@@ -1169,6 +1217,10 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `mix-blend-mode` (not inherited).
+    pub mix_blend_mode: BlendMode,
+    /// `isolation: isolate` (not inherited).
+    pub isolate: bool,
     /// `content` (not inherited): the items of the generated content of a `::before` /
     /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
     /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
@@ -1283,6 +1335,8 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            mix_blend_mode: BlendMode::Normal,
+            isolate: false,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),

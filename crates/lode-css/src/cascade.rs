@@ -24,14 +24,14 @@ use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
-    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderCollapse, BorderStyle,
-    BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges,
-    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap, Gradient,
-    GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent, LengthPercentage,
-    LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap, Position,
-    PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine, TextOverflow,
-    TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
-    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
+    BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
+    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
+    Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
+    TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction,
+    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1251,6 +1251,16 @@ fn compute_element(
             y: resolve_lp(y, &ctx),
         },
         Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
+    };
+    s.mix_blend_mode = match act(cascaded, Prop::MixBlendMode) {
+        Act::Inherit => parent.mix_blend_mode,
+        Act::Value(Value::MixBlendMode(m)) => *m,
+        Act::Initial | Act::Value(_) => BlendMode::Normal,
+    };
+    s.isolate = match act(cascaded, Prop::Isolation) {
+        Act::Inherit => parent.isolate,
+        Act::Value(Value::Isolation(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
     };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
