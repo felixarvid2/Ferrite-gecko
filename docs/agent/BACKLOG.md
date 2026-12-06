@@ -423,7 +423,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
   side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
   expanded names; see SECURITY_MODEL.md.
-- [ ] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+- [ ] (claimed: claude) Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
   `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
   `start`.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
@@ -627,13 +627,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
   `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
   `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
-- [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+- [ ] (claimed: claude) `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
   inline-level boxes only, the properties the spec allows), one generated inline box per block.
   Tests with punctuation, `::before` content, nested blocks and an empty block.
 - [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
   windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
   WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
   access). Round-trip tests per encoding and label alias tests.
-- [ ] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+- [ ] (claimed: claude) Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
   fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
   the maximum and that percentages keep working.
