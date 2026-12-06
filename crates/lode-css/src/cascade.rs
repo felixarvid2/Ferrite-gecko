@@ -1038,6 +1038,45 @@ fn compute_element(
     };
     s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap, &ctx);
     s.column_gap = gap_value(act(cascaded, Prop::ColumnGap), parent.column_gap, &ctx);
+    s.column_count = match act(cascaded, Prop::ColumnCount) {
+        Act::Inherit => parent.column_count,
+        Act::Value(Value::ColumnCount(v)) => *v,
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.column_width = match act(cascaded, Prop::ColumnWidth) {
+        Act::Inherit => parent.column_width,
+        Act::Value(Value::ColumnWidth(Some(l))) => {
+            let px = clamp_non_negative(resolve_border_width(l, &ctx));
+            // A `calc()` that comes out at or below zero is not a usable width: `auto`.
+            (px > 0.0).then_some(px)
+        }
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.column_fill = match act(cascaded, Prop::ColumnFill) {
+        Act::Inherit => parent.column_fill,
+        Act::Value(Value::ColumnFill(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::ColumnFill::Balance,
+    };
+    s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
+        Act::Inherit => parent.column_rule_style,
+        Act::Value(Value::BorderStyle(v)) => *v,
+        Act::Initial | Act::Value(_) => BorderStyle::None,
+    };
+    s.column_rule_width = match act(cascaded, Prop::ColumnRuleWidth) {
+        Act::Inherit => parent.column_rule_width,
+        Act::Value(Value::BorderWidth(l)) => clamp_non_negative(resolve_border_width(l, &ctx)),
+        Act::Initial | Act::Value(_) => MEDIUM_BORDER_WIDTH,
+    };
+    // Like a border, the rule has no width where its style is `none` or `hidden`.
+    if !s.column_rule_style.paints() {
+        s.column_rule_width = 0.0;
+    }
+    s.column_rule_color = match act(cascaded, Prop::ColumnRuleColor) {
+        Act::Inherit => parent.column_rule_color,
+        Act::Initial | Act::Value(Value::Color(ColorValue::CurrentColor)) => s.color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => *c,
+        Act::Value(_) => s.color,
+    };
     (s.grid_template_columns, s.grid_columns_extra) = template(
         act(cascaded, Prop::GridTemplateColumns),
         (&parent.grid_template_columns, &parent.grid_columns_extra),

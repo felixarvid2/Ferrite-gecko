@@ -79,6 +79,19 @@ impl Length {
             Length::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
         }
     }
+    pub(crate) fn is_zero(self) -> bool {
+        match self {
+            Length::Px(v)
+            | Length::Em(v)
+            | Length::Rem(v)
+            | Length::Ch(v)
+            | Length::Ex(v)
+            | Length::Vw(v)
+            | Length::Vh(v)
+            | Length::Vmin(v)
+            | Length::Vmax(v) => v == 0.0,
+        }
+    }
     pub(crate) fn is_negative(self) -> bool {
         match self {
             Length::Px(v)

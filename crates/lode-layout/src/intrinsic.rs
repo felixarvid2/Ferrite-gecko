@@ -150,6 +150,41 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
+        let single = self.content_intrinsic_single(b);
+        let st = &b.style;
+        if !st.is_multicol()
+            || st.display.is_table()
+            || matches!(
+                st.display,
+                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+            )
+        {
+            return single;
+        }
+        // A multicol container: `column-count` columns of the content side by side with the
+        // gaps (the used `column-gap`, `normal` being 1em); with only a `column-width` it is
+        // at least one column wide. Approximate, like the other intrinsic widths here.
+        let gap = match st.column_gap {
+            Gap::Normal => non_negative(finite(st.font_size)),
+            g => gap_px(g),
+        };
+        match (st.column_count, st.column_width) {
+            (Some(n), w) => {
+                let n = n as f32;
+                let add = (n - 1.0) * gap;
+                let col = w.unwrap_or(0.0);
+                Intrinsic::new(
+                    non_negative(finite(n * single.min.max(col) + add)),
+                    non_negative(finite(n * single.max.max(col) + add)),
+                )
+            }
+            (None, Some(w)) => Intrinsic::new(single.min.max(w), single.max.max(w)),
+            (None, None) => single,
+        }
+    }
+
+    #[inline(never)]
+    fn content_intrinsic_single(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the

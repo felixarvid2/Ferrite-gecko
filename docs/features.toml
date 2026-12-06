@@ -278,6 +278,11 @@ note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, pe
 demo = "grid"
 
 [[category.feature]]
+name = "Multi-column layout"
+status = "partial"
+note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); not supported: `column-span`, `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
+
+[[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
 note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); no table wrapper box"

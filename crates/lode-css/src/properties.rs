@@ -68,6 +68,12 @@ pub(crate) enum Prop {
     OutlineStyle,
     OutlineColor,
     OutlineOffset,
+    ColumnCount,
+    ColumnWidth,
+    ColumnRuleWidth,
+    ColumnRuleStyle,
+    ColumnRuleColor,
+    ColumnFill,
     Width,
     Height,
     MinWidth,
@@ -391,6 +397,11 @@ pub(crate) enum Value {
     AlignContent(AlignContent),
     /// `row-gap` / `column-gap`: `None` is `normal`.
     Gap(Option<Lp>),
+    /// `column-count`: `None` is `auto`; clamped to `MAX_COLUMN_COUNT`.
+    ColumnCount(Option<u32>),
+    /// `column-width`: `None` is `auto`; otherwise a positive length.
+    ColumnWidth(Option<Lp>),
+    ColumnFill(crate::ColumnFill),
     Order(i32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
@@ -606,6 +617,18 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "outline-style" => vec![Prop::OutlineStyle],
         "outline-color" => vec![Prop::OutlineColor],
         "outline-offset" => vec![Prop::OutlineOffset],
+        "column-count" => vec![Prop::ColumnCount],
+        "column-width" => vec![Prop::ColumnWidth],
+        "columns" => vec![Prop::ColumnWidth, Prop::ColumnCount],
+        "column-rule-width" => vec![Prop::ColumnRuleWidth],
+        "column-rule-style" => vec![Prop::ColumnRuleStyle],
+        "column-rule-color" => vec![Prop::ColumnRuleColor],
+        "column-rule" => vec![
+            Prop::ColumnRuleWidth,
+            Prop::ColumnRuleStyle,
+            Prop::ColumnRuleColor,
+        ],
+        "column-fill" => vec![Prop::ColumnFill],
         "border" => border_all(),
         "border-top" => one_side(Side::Top),
         "border-right" => one_side(Side::Right),
@@ -834,6 +857,15 @@ fn outline_offset_one(toks: &[Token]) -> Option<Lp> {
 
 /// `outline` components in any order; omitted ones take their initial value.
 fn outline_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
+    line_components(toks, outline_style_one)
+}
+
+/// `<line-width> || <line-style> || <color>` with the given style parser (`outline`,
+/// `column-rule`).
+fn line_components(
+    toks: &[Token],
+    style_one: fn(&[Token]) -> Option<BorderStyle>,
+) -> Option<(Lp, BorderStyle, ColorValue)> {
     if toks.is_empty() {
         return None;
     }
@@ -852,7 +884,7 @@ fn outline_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
             continue;
         }
         if s.is_none()
-            && let Some(x) = outline_style_one(part)
+            && let Some(x) = style_one(part)
         {
             s = Some(x);
             i += len;
@@ -1338,6 +1370,31 @@ fn parse_gap(toks: &[Token]) -> Option<Option<Lp>> {
         return Some(None);
     }
     Some(Some(parse_lp(toks, false)?))
+}
+
+/// `column-count`: `auto` (`Some(None)`) or an integer >= 1, clamped to `MAX_COLUMN_COUNT`.
+/// The outer `None` is a parse failure.
+fn column_count(toks: &[Token]) -> Option<Option<u32>> {
+    match toks {
+        [t] if kw(t).as_deref() == Some("auto") => Some(None),
+        [Token::Number { value, is_int }] if *is_int && value.is_finite() && *value >= 1.0 => {
+            Some(Some(value.min(f64::from(crate::MAX_COLUMN_COUNT)) as u32))
+        }
+        _ => None,
+    }
+}
+
+/// `column-width`: `auto` (`Some(None)`) or a positive length (no percentage). The outer `None`
+/// is a parse failure.
+fn column_width(toks: &[Token]) -> Option<Option<Lp>> {
+    match toks {
+        [t] if kw(t).as_deref() == Some("auto") => Some(None),
+        [t] => match parse_length(t) {
+            Some(l) if !l.is_negative() && !l.is_zero() => Some(Some(Lp::Len(l))),
+            _ => None,
+        },
+        _ => parse_calc_lp(toks, false).map(Some),
+    }
 }
 
 /// A `<flex>` value (`1fr`): a non-negative number of `fr`.
@@ -2409,6 +2466,89 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::OutlineOffset,
             Value::BorderWidth(outline_offset_one(toks)?),
         ),
+        "column-count" => spec(
+            out,
+            Prop::ColumnCount,
+            Value::ColumnCount(column_count(toks)?),
+        ),
+        "column-width" => spec(
+            out,
+            Prop::ColumnWidth,
+            Value::ColumnWidth(column_width(toks)?),
+        ),
+        "columns" => {
+            // `<'column-width'> || <'column-count'>`, each possibly `auto`.
+            let parts = components(toks)?;
+            let (mut w, mut c) = (None, None);
+            if parts.is_empty() || parts.len() > 2 {
+                return None;
+            }
+            for part in parts {
+                let is_auto = matches!(part, [t] if kw(t).as_deref() == Some("auto"));
+                if is_auto {
+                    // `auto` fills whichever slot is still open (both when written twice).
+                    if w.is_none() {
+                        w = Some(None);
+                    } else if c.is_none() {
+                        c = Some(None);
+                    } else {
+                        return None;
+                    }
+                } else if c.is_none()
+                    && let Some(n) = column_count(part)
+                {
+                    c = Some(n);
+                } else if w.is_none()
+                    && let Some(x) = column_width(part)
+                {
+                    w = Some(x);
+                } else {
+                    return None;
+                }
+            }
+            spec(
+                out,
+                Prop::ColumnWidth,
+                Value::ColumnWidth(w.unwrap_or(None)),
+            );
+            spec(
+                out,
+                Prop::ColumnCount,
+                Value::ColumnCount(c.unwrap_or(None)),
+            );
+        }
+        "column-rule-width" => spec(
+            out,
+            Prop::ColumnRuleWidth,
+            Value::BorderWidth(border_width_one(toks)?),
+        ),
+        "column-rule-style" => spec(
+            out,
+            Prop::ColumnRuleStyle,
+            Value::BorderStyle(border_style_one(toks)?),
+        ),
+        "column-rule-color" => spec(
+            out,
+            Prop::ColumnRuleColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "column-rule" => {
+            let (w, s, c) = line_components(toks, border_style_one)?;
+            spec(out, Prop::ColumnRuleWidth, Value::BorderWidth(w));
+            spec(out, Prop::ColumnRuleStyle, Value::BorderStyle(s));
+            spec(out, Prop::ColumnRuleColor, Value::Color(c));
+        }
+        "column-fill" => {
+            let [t] = toks else {
+                return None;
+            };
+            let f = match kw(t)?.as_str() {
+                "balance" => crate::ColumnFill::Balance,
+                "auto" => crate::ColumnFill::Auto,
+                _ => return None,
+            };
+            spec(out, Prop::ColumnFill, Value::ColumnFill(f));
+        }
         "width" => spec(out, Prop::Width, parse_size(toks, false)?),
         "height" => spec(out, Prop::Height, parse_size(toks, false)?),
         "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false)?),

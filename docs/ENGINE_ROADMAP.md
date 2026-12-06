@@ -499,6 +499,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
+  Multi-column layout, part 1 (`lode_layout::multicol`, CSS Multicol 1): **partial**. `column-count` (integer >= 1, clamped
+  to 1000), `column-width` (positive length), `columns`, `column-gap` (shared with flex / grid; `normal` is 1em here),
+  `column-rule-width / -style / -color` and `column-rule` (painted by the border painter between two columns that both have
+  content, centred in the gap) and `column-fill: balance | auto`. A block container with a `column-count` or `column-width`
+  other than `auto` is a multicol container and establishes a block formatting context. The used count and width follow the
+  §3.4 pseudo-algorithm. There is no fragmentation engine: the content is laid out once as one column of the used width, then
+  cut between sibling blocks and between line boxes (never inside a line; tables, flex / grid containers, boxes with
+  `overflow` other than `visible`, transformed / filtered boxes, floats, out-of-flow boxes and inner multicol containers are
+  monolithic and move whole, and may overflow and be clipped at the column's bottom) and each slice is translated into its
+  column, which clips it vertically. `balance` (and `auto` with an auto height) bisects for the smallest column height that
+  fits `column-count` columns; with a `height` (or `max-height`) the columns are at most that tall: `auto` fills
+  sequentially, `balance` balances within it, and what does not fit goes into overflow columns to the inline end (1000
+  columns in all; the rest stays in the last one and is clipped). A box cut across a break is sliced like
+  `box-decoration-break: slice`: the cut edge loses its border, padding, margin and rounded corners; the margin at a break
+  and the last margin of the content are truncated; a list marker stays with the first fragment. Hit testing follows the
+  painted slices. Not supported: `column-span`, `break-before / after / inside`, `orphans` / `widows` (unknown properties,
+  dropped), fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
+  box-shadow or outline per fragment (they use the fragment's box), and the static position of an absolutely positioned child
+  with auto offsets (computed against the single column). Percentage `height`s inside a container with an auto height
+  resolve as `auto`; an `inline-block` / float / flex item multicol container with an auto width is sized from the single-column
+  content widths times `column-count` (approximate). `min-height` does not widen the columns.
   `overflow` clips of ancestors apply to the layered descendants. A flex or grid item (a child of a `flex`, `inline-flex`, `grid` or
   `inline-grid` container, in order-modified document order) with an integer `z-index` starts a stacking context even with
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
