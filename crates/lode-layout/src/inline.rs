@@ -87,9 +87,9 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, Direction, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize,
-    TextAlign, TextAlignLast, TextDecoration, TextDecorationThickness, TextUnderlineOffset,
-    TextUnderlinePosition, VerticalAlign, WordBreak,
+    ComputedStyle, Direction, LengthPercentage, LineBreak, LineHeight, Overflow, OverflowWrap,
+    TabSize, TextAlign, TextAlignLast, TextDecoration, TextDecorationThickness,
+    TextUnderlineOffset, TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -2226,6 +2226,23 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
             }
         }
     }
+    // `line-break: anywhere`: a soft wrap opportunity between any two grapheme clusters, also
+    // around punctuation and spaces (CSS Text 3 §5.3).
+    if p.runs
+        .iter()
+        .any(|r| r.wrap && r.line_break == LineBreak::Anywhere)
+    {
+        for o in text.grapheme_boundaries(&p.text) {
+            if o > 0
+                && o < len
+                && p.text.is_char_boundary(o)
+                && line_break_anywhere_at(p, o)
+                && wrap_allowed(p, o)
+            {
+                cuts.push((o, false));
+            }
+        }
+    }
     // CSS Text 3 §5.1: soft wrap opportunities before and after each atomic
     // inline. Not before a space that follows it: the opportunity after that
     // space serves, and a line never starts with a collapsible space.
@@ -2264,6 +2281,17 @@ fn break_all_at(p: &Paragraph, offset: usize) -> bool {
     match (p.run_at(offset - 1), p.run_at(offset)) {
         (Some(a), Some(b)) if a.item == b.item => all(a),
         (Some(a), Some(b)) => all(a) || all(b),
+        _ => false,
+    }
+}
+
+/// Whether `line-break: anywhere` applies at `offset`: the run before or after (the one that
+/// decides when both belong to one item) has it.
+fn line_break_anywhere_at(p: &Paragraph, offset: usize) -> bool {
+    let any = |r: &crate::whitespace::Run| r.line_break == LineBreak::Anywhere;
+    match (p.run_at(offset - 1), p.run_at(offset)) {
+        (Some(a), Some(b)) if a.item == b.item => any(a),
+        (Some(a), Some(b)) => any(a) || any(b),
         _ => false,
     }
 }

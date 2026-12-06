@@ -541,6 +541,7 @@ fn media_conditions_apply() {
     let wide = Viewport {
         width: 6000.0,
         height: 600.0,
+        device_pixel_ratio: 1.0,
     };
     let s = CounterStyles::from_sheets(&[&sheet], wide);
     assert_eq!(f(&s, "x", 1), "b");

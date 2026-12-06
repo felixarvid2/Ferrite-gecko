@@ -39,9 +39,9 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
     FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
     GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow,
-    OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
+    Overflow, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
     TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
     TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
@@ -667,11 +667,21 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
         value,
         lo: pair(&lo),
         hi: pair(&hi),
+        nl: c.nl.as_deref().map(|n| Nl {
+            op: n.op,
+            k: clamp_length(n.k as f32),
+            a: linear(&n.a, ctx),
+            b: linear(&n.b, ctx),
+        }),
     };
-    let has_percent = value.percent != 0.0 || lo.iter().chain(&hi).any(|l| l.percent != 0.0);
+    let has_percent = value.percent != 0.0
+        || lo.iter().chain(&hi).any(|l| l.percent != 0.0)
+        || calc
+            .nl
+            .is_some_and(|n| n.a.percent != 0.0 || n.b.percent != 0.0);
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 {
+    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
         Resolved::Percent(value.percent)
     } else {
         Resolved::Calc(calc)
@@ -1166,6 +1176,12 @@ fn compute_element(
         Act::Initial => OverflowWrap::Normal,
         Act::Value(Value::OverflowWrap(v)) => *v,
         Act::Value(_) => parent.overflow_wrap,
+    };
+    s.line_break = match act(cascaded, Prop::LineBreak) {
+        Act::Inherit => parent.line_break,
+        Act::Initial => LineBreak::Auto,
+        Act::Value(Value::LineBreak(v)) => *v,
+        Act::Value(_) => parent.line_break,
     };
     s.hyphens = match act(cascaded, Prop::Hyphens) {
         Act::Inherit => parent.hyphens,
@@ -2447,6 +2463,7 @@ fn run_with_budget(
     let vp = Viewport {
         width: sane_extent(vp.width),
         height: sane_extent(vp.height),
+        device_pixel_ratio: vp.device_pixel_ratio,
     };
     let mut out = StyledDocument::new(doc.len());
     out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));

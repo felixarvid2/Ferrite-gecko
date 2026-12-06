@@ -227,12 +227,49 @@ pub struct Calc {
     pub value: Linear,
     pub lo: [Option<Linear>; 2],
     pub hi: [Option<Linear>; 2],
+    /// An extra term added to `value` before the bounds apply.
+    pub nl: Option<Nl>,
+}
+
+/// The operation of an [`Nl`] term.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NlOp {
+    /// `round(nearest, a, b)`; a tie rounds up.
+    RoundNearest,
+    RoundUp,
+    RoundDown,
+    RoundToZero,
+    /// `mod(a, b)`: the result has the sign of `b`.
+    Mod,
+    /// `rem(a, b)`: the result has the sign of `a`.
+    Rem,
+    /// `abs(a)`; `b` is unused.
+    Abs,
+}
+
+/// `k * op(a, b)`, a `round()`, `mod()`, `rem()` or `abs()` of length-percentages: the basis
+/// is only known at layout time. A NaN result counts as 0 and an infinite one as the largest
+/// length, as for the rest of a [`Calc`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Nl {
+    pub op: NlOp,
+    pub k: f32,
+    pub a: Linear,
+    pub b: Linear,
+}
+
+impl Nl {
+    fn at(&self, base: f32) -> f32 {
+        let (a, b) = (f64::from(self.a.at(base)), f64::from(self.b.at(base)));
+        let r = calc::eval_nl(self.op, a, b) * f64::from(self.k);
+        if r.is_nan() { 0.0 } else { r as f32 }
+    }
 }
 
 impl Calc {
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
-        let mut v = self.value.at(base);
+        let mut v = self.value.at(base) + self.nl.map_or(0.0, |n| n.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }
@@ -962,6 +999,18 @@ pub enum WordBreak {
     BreakAll,
     KeepAll,
     BreakWord,
+}
+
+/// `line-break` (CSS Text 3 §5.3). Only `anywhere` changes layout; the other keywords are parsed
+/// and inherited but break like `auto` (UAX #14 default rules).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    #[default]
+    Auto,
+    Loose,
+    Normal,
+    Strict,
+    Anywhere,
 }
 
 /// `overflow-wrap` / `word-wrap` (CSS Text 3 §5.5).
@@ -1779,6 +1828,8 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     /// Inherited.
     pub overflow_wrap: OverflowWrap,
+    /// `line-break` (inherited).
+    pub line_break: LineBreak,
     /// Inherited.
     pub hyphens: Hyphens,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
@@ -2049,6 +2100,7 @@ impl Default for ComputedStyle {
             font_synthesis_small_caps: true,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            line_break: LineBreak::Auto,
             hyphens: Hyphens::Manual,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -2220,6 +2272,7 @@ impl ComputedStyle {
             font_synthesis_small_caps: parent.font_synthesis_small_caps,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
+            line_break: parent.line_break,
             hyphens: parent.hyphens,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
@@ -2848,11 +2901,13 @@ pub fn compute_styles_with_containers(
 }
 
 /// The size in CSS px that viewport units resolve against. Non-finite or negative components
-/// count as 0.
+/// count as 0. `device_pixel_ratio` (device pixels per CSS px, 1 by default) is what the
+/// `resolution` media feature measures; a non-finite or non-positive value counts as 1.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub width: f32,
     pub height: f32,
+    pub device_pixel_ratio: f32,
 }
 
 impl Default for Viewport {
@@ -2861,6 +2916,7 @@ impl Default for Viewport {
         Viewport {
             width: 800.0,
             height: 600.0,
+            device_pixel_ratio: 1.0,
         }
     }
 }
