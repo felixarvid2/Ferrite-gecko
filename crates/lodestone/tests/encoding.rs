@@ -102,3 +102,37 @@ fn string_documents_report_utf8_and_no_document_reports_none() {
     v.load_html("<title>x</title>", Url::parse("about:blank").unwrap());
     assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
 }
+
+#[test]
+fn single_byte_pages_decode_by_meta_label() {
+    // KOI8-R: a Russian word in the title and body.
+    let koi8 = [0xD0, 0xD2, 0xC9, 0xD7, 0xC5, 0xD4];
+    let mut bytes = b"<!DOCTYPE html><meta charset=koi8-r><title>".to_vec();
+    bytes.extend_from_slice(&koi8);
+    bytes.extend_from_slice(b"</title><p>");
+    bytes.extend_from_slice(&koi8);
+    let v = load_bytes(&bytes);
+    assert_eq!(v.document_encoding(), Some(Encoding::Koi8R));
+    assert_eq!(v.document_encoding().unwrap().name(), "KOI8-R");
+    assert_eq!(v.title().as_deref(), Some("привет"));
+    assert!(v.html_source().unwrap().ends_with("<p>привет"));
+
+    // ISO-8859-2 through an alias and http-equiv: 0xA1 is U+0104.
+    let v = load_bytes(
+        b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=latin2\"><title>\xA1</title>",
+    );
+    assert_eq!(v.document_encoding(), Some(Encoding::Iso8859_2));
+    assert_eq!(v.title().as_deref(), Some("\u{0104}"));
+
+    // windows-1251 (0xC6 is U+0416) and windows-874 (0xA1 is U+0E01).
+    let v = load_bytes(b"<meta charset=cp1251><title>\xC6</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1251));
+    assert_eq!(v.title().as_deref(), Some("\u{0416}"));
+    let v = load_bytes(b"<meta charset=dos-874><title>\xA1</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows874));
+    assert_eq!(v.title().as_deref(), Some("\u{0E01}"));
+
+    // A multi-byte label stays unsupported.
+    let v = load_bytes(b"<meta charset=gbk><title>a</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
+}
