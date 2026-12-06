@@ -42,7 +42,7 @@ use crate::inline::{
 use crate::text_system::{MAX_COORD, TextSystem, finite, font_size, non_negative, select_font};
 use crate::whitespace::{Paragraph, SMALL_CAPS_SCALE, process};
 use lode_css::{
-    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
+    ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, LineBreak, OverflowWrap,
 };
 
 /// Min-content and max-content widths (px, `min <= max`).
@@ -423,7 +423,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         // `overflow-wrap: anywhere` (and `word-break: break-word`) add soft wrap
                         // opportunities between clusters, so the run's min-content contribution
                         // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
-                        let min = if run.wrap && run.overflow_wrap == OverflowWrap::Anywhere {
+                        let min = if run.wrap
+                            && (run.overflow_wrap == OverflowWrap::Anywhere
+                                || run.line_break == LineBreak::Anywhere)
+                        {
                             let info =
                                 |_| (font, size, (style.letter_spacing, style.word_spacing), None);
                             cluster_widths(self.engine.text, p, lo..hi, info)

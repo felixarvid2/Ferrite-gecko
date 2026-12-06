@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3095 passed, 0
-  failed, 0 ignored. Per crate: lode-css 683, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 826, lode-net 98, lode-image 11, lode-paint 375, lode-text 35, lodestone 905,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3118 passed, 0
+  failed, 0 ignored. Per crate: lode-css 696, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 828, lode-net 98, lode-image 11, lode-paint 375, lode-text 36, lodestone 912,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -243,6 +243,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     are invalid; computed values are clamped to 1e7. Limits: `overflow-wrap` emergency breaks measure a tab as the
     font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
     measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
+  - `line-break` (`auto`, `loose`, `normal`, `strict`, `anywhere`), inherited (CSS Text 3 §5.3);
+    other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
+    grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
+    counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
+    `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
+    (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
     `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
     `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
@@ -285,8 +291,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, constants (`pi`, `infinity`), and
-  calc in non-length properties.
+  two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+- Math functions part 2 (CSS Values 4 §10): `round()` (`nearest` default, `up`, `down`, `to-zero`; the
+  step is optional only for numbers), `mod()`, `rem()`, `abs()`, `sign()` and the constants `e`, `pi`,
+  `infinity`, `-infinity`, `NaN`, in every context that takes `calc()`. **Implemented** with limits:
+  arguments must have the same type (number or length-percentage), otherwise the declaration is
+  invalid. Number arguments and all-px arguments fold at parse time; with em/vw/... units they fold at
+  computed-value time, and with a percentage the operation is evaluated at layout (`Calc::nl`).
+  Arguments of a length `round()`/`mod()`/`rem()`/`abs()` must be plain sums (no nested
+  `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
+  `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
+  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
+  value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
+  `exp()`.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
@@ -305,10 +322,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
-  `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
+  `pointer` and `any-pointer`; `color` (8), `color-index` (0) and `monochrome` (0) with `<integer>`
+  values; `color-gamut` (srgb), `prefers-contrast` (no-preference), `forced-colors` (none),
+  `inverted-colors` (none), `dynamic-range` and `video-dynamic-range` (standard); `resolution`
+  (the view's scale factor; `dpi`, `dpcm`, `dppx`, `x` and `infinite`). These display features are
+  false in `@container` conditions. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
   resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
-  supported: color and resolution features, and `@media` inside style rules.
+  supported: `scripting`, `update`, `display-mode`, `prefers-reduced-transparency` and other
+  newer features (false), and `@media` inside style rules.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).

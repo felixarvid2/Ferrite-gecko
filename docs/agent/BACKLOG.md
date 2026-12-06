@@ -989,20 +989,29 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 11
 
-- [ ] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
+- [x] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
   `rem()`, `abs()`, `sign()` and the constants `e`, `pi`, `infinity`, `-infinity`, `NaN` inside
   `calc()`, in every context that takes `calc()` today. Mixed units must resolve at the same stage
   as the existing `calc()` (percentages at layout). Results that are NaN or infinite are clamped as
   css-values-4 says (NaN becomes 0, infinity the largest value). Tests in lode-css for parsing and
   evaluation, plus one layout test through `lodestone`.
+  Done: `round()` (nearest/up/down/to-zero; step optional only for numbers), `mod()`, `rem()`,
+  `abs()`, `sign()` and `e`/`pi`/`infinity`/`-infinity`/`NaN` in the existing calc reducer;
+  percentages resolve at layout through `Calc::nl` (one non-linear term). NaN/infinity are
+  clamped where used. Invalid (not done): nested or summed non-linear terms, a non-linear term
+  inside `min()`/`max()`/`clamp()`, `sign()` of a mixed length, trig/`pow()`/`sqrt()`/`log()`.
 - [ ] `column-span: none | all` in multi-column layout: a spanning block splits the column
   content into a part before and a part after it, each balanced on its own, and the spanner takes
   the full width of the multicol container. Tests for heights and positions with one and two
   spanners, and a spanner inside a nested block.
-- [ ] `line-break: auto | loose | normal | strict | anywhere`, inherited. `anywhere` allows a
+- [x] `line-break: auto | loose | normal | strict | anywhere`, inherited. `anywhere` allows a
   break between any two grapheme clusters (even inside words, before punctuation), and is taken
   into account by min-content sizing. The other keywords behave like `auto` (document this). Tests
   for line counts with `anywhere` in a narrow box and its min-content width.
+  Done: `LineBreak` in lode-css (inherited); `anywhere` adds a soft wrap opportunity at every
+  grapheme boundary (`TextSystem::grapheme_boundaries`, UAX #29) in `break_cuts`, also around
+  punctuation and spaces, never under `nowrap`/`pre`, and min-content is the widest cluster.
+  `loose`/`normal`/`strict` break like `auto` (plain UAX #14, no CJK tailoring; documented).
 - [ ] `overflow-clip-margin: <visual-box> || <length>` for `overflow: clip`: the clip rectangle
   grows by the margin (border-radius grows with it). The margin is ignored for other `overflow`
   values. Pixel tests.
@@ -1020,8 +1029,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces |
   break-spaces` and the `white-space` shorthand's `<collapse> || <wrap-mode>` syntax, building on
   `text-wrap-mode`. Tests for each keyword's collapsing and the shorthand in declaration order.
-- [ ] Missing `@media` features: `color`, `color-index`, `monochrome`, `color-gamut`,
+- [x] Missing `@media` features: `color`, `color-index`, `monochrome`, `color-gamut`,
   `prefers-contrast`, `forced-colors`, `inverted-colors`, `dynamic-range` and `resolution` (with
   `dpi`, `dpcm`, `dppx`, `x`, using the view's device pixel ratio), whichever are not supported
   yet. The environment values are fixed and documented (a colour display, 8 bits per channel, srgb,
   no forced colours). Tests in `lode-css/src/media.rs`.
+  Done: `color`, `color-index`, `monochrome` (plain, min/max, range), `color-gamut`,
+  `prefers-contrast`, `forced-colors`, `inverted-colors`, `dynamic-range`, `video-dynamic-range`
+  and `resolution` (`dpi`/`dpcm`/`dppx`/`x`/`infinite`) from the new
+  `Viewport::device_pixel_ratio` (the view's scale factor). Unknown values make the query false.
+  Still unknown (false): `scripting`, `update`, `display-mode`, `prefers-reduced-transparency`.

@@ -134,7 +134,7 @@ demo = "queries"
 [[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
-note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; no constants or calc in non-length properties"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties"
 demo = "boxmodel"
 
 [[category.feature]]
@@ -161,7 +161,7 @@ demo = "color"
 [[category.feature]]
 name = "`@media` queries"
 status = "partial"
-note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; no color or resolution features"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); no `scripting`, `update`, `display-mode` or `prefers-reduced-transparency`"
 demo = "variables"
 
 [[category.feature]]
@@ -395,6 +395,12 @@ name = "`tab-size`"
 status = "supported"
 note = "number of spaces (fractions allowed, includes letter-spacing) or length, non-negative, inherited; `word-spacing` not added yet"
 demo = "typography"
+
+[[category.feature]]
+name = "`line-break`"
+status = "partial"
+note = "`anywhere` (a wrap opportunity between every two grapheme clusters, also in min-content), inherited; `auto`, `loose`, `normal`, `strict` parse but all break like `auto` (plain UAX #14, no strictness tailoring)"
+demo = "paint"
 
 [[category.feature]]
 name = "`overflow-wrap` / `word-wrap`, `word-break`"

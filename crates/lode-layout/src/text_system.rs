@@ -40,6 +40,10 @@ pub(crate) trait TextSystem {
     fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities_break_all(text)
     }
+    /// Grapheme cluster boundaries inside `text` (`line-break: anywhere`).
+    fn grapheme_boundaries(&self, text: &str) -> Vec<usize> {
+        lode_text::grapheme_boundaries(text)
+    }
 }
 
 impl TextSystem for FontContext {

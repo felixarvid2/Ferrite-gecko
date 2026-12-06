@@ -1741,6 +1741,7 @@ fn vp(w: f32, h: f32) -> Viewport {
     Viewport {
         width: w,
         height: h,
+        device_pixel_ratio: 1.0,
     }
 }
 
@@ -3684,6 +3685,39 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     let a = ComputedStyle::inherit_from(i);
     assert_eq!(a.word_break, WordBreak::BreakAll);
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
+}
+
+#[test]
+fn line_break_values_invalid_and_inheritance() {
+    assert_eq!(one("").line_break, LineBreak::Auto);
+    for (v, want) in [
+        ("auto", LineBreak::Auto),
+        ("loose", LineBreak::Loose),
+        ("normal", LineBreak::Normal),
+        ("strict", LineBreak::Strict),
+        ("anywhere", LineBreak::Anywhere),
+        ("ANYWHERE", LineBreak::Anywhere),
+    ] {
+        assert_eq!(one(&format!("line-break: {v}")).line_break, want, "{v}");
+    }
+    for bad in ["break-all", "none", "strict loose", "5", "", "break-word"] {
+        assert_eq!(
+            one(&format!("line-break: strict; line-break: {bad}")).line_break,
+            LineBreak::Strict,
+            "{bad}"
+        );
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "line-break: anywhere")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "line-break: initial")]);
+    let inherit = el(&mut d, reset, "span", &[("style", "line-break: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().line_break, LineBreak::Anywhere);
+    assert_eq!(st.get(reset).unwrap().line_break, LineBreak::Auto);
+    assert_eq!(st.get(inherit).unwrap().line_break, LineBreak::Auto);
+    let a = ComputedStyle::inherit_from(st.get(inner).unwrap());
+    assert_eq!(a.line_break, LineBreak::Anywhere);
 }
 
 #[test]

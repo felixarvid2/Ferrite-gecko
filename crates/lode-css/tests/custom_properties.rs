@@ -629,6 +629,7 @@ fn var_with_viewport_units() {
         Viewport {
             width: 1000.0,
             height: 500.0,
+            device_pixel_ratio: 1.0,
         },
     );
     assert_eq!(st.get(p).unwrap().width, px(100.0));
@@ -682,6 +683,7 @@ fn custom_properties_inside_media_rules() {
             Viewport {
                 width,
                 height: 300.0,
+                device_pixel_ratio: 1.0,
             },
         );
         st.get(p).unwrap().color
