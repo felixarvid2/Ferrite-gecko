@@ -233,6 +233,9 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "aspect-ratio:1e30/1e-30;width:1e30px;padding:1e9px;box-sizing:border-box",
         "display:inline-block;aspect-ratio:auto 1e-30/1e30;height:1e30px;max-width:5px",
         "aspect-ratio:2;width:50%;min-height:1e30px;max-height:0",
+        "clip-path:circle(1e30px at -1e30px 1e30%);opacity:.5;transform:rotate(3deg)",
+        "clip-path:polygon(evenodd,0 0,1e30px 5px,-1e30% 1e9px,50% 50%) padding-box;filter:blur(2px)",
+        "clip-path:inset(-1e9px 1e9% round 1e30px / 5px) content-box;overflow:hidden",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -499,6 +502,7 @@ const PROPS: &[&str] = &[
     "display",
     "border-spacing",
     "aspect-ratio",
+    "clip-path",
     "border-collapse",
     "caption-side",
     "empty-cells",

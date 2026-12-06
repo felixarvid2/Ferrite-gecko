@@ -546,6 +546,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
   `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
   at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
+- `clip-path` (CSS Masking 1 §5, CSS Shapes 1 §3): **Implemented** for basic shapes (not inherited).
+  `none | [<basic-shape> || <geometry-box>]` with `inset(<lp>{1,4} [round <border-radius>]?)`,
+  `circle([<radius>]? [at <position>]?)`, `ellipse([<radius>{2}]? [at <position>]?)` and
+  `polygon([nonzero|evenodd,]? <lp> <lp>#)`; a radius is a length-percentage, `closest-side` or
+  `farthest-side`; the geometry box (`border-box` by default, `padding-box`, `content-box`, `margin-box`)
+  may come before or after the shape and alone clips to that box. `url()`, `path()`, `rect()`, `xywh()` and
+  the SVG boxes `fill-box`, `stroke-box`, `view-box` make the declaration invalid; so does a polygon with
+  more than 1024 points. Percentages resolve against the reference box (the circle radius against
+  `sqrt(w^2 + h^2) / sqrt(2)`). A clipped box is a stacking context (not a containing block) and paints
+  into one offscreen group, inside its transform group and outside its filter group, cut by an
+  anti-aliased mask of the shape; descendants are clipped with it. Hit testing treats the shape as a clip.
+  `@supports` is true for the supported forms. **Deviations:** a group that does not fit the layer limits
+  (32 nested surfaces, 2^27 live pixels) paints nothing rather than showing unclipped content; `inset()`
+  whose opposite offsets exceed the box is the empty shape (hides the box); a lone `<geometry-box>` follows
+  `border-radius` only for `border-box`; `<position>` takes 1 or 2 values (no edge offsets);
+  non-atomic inline elements ignore `clip-path`; coordinates and radii are capped at 1e7 px.
 - `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
   `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
   hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to

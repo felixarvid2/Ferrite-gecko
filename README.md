@@ -114,7 +114,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   discovery, italics are a synthetic oblique of the upright faces, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
-  they are painted solid). Rounded corners, opacity, `filter`, 2D transforms, text decorations and `overflow: hidden` clipping (to the
+  they are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, 2D transforms, text decorations and `overflow: hidden` clipping (to the
   padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradients and images are not supported. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of

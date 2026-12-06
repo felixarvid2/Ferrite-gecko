@@ -5101,3 +5101,117 @@ fn aspect_ratio_clamps_hostile_values_and_is_not_inherited() {
     );
     assert_eq!(st.get(q).unwrap().aspect_ratio, None, "unset");
 }
+
+// ---------- clip-path ----------
+
+fn clip(decl: &str) -> Option<ClipPath> {
+    one(&format!("clip-path: {decl}"))
+        .clip_path
+        .map(|c| (*c).clone())
+}
+
+#[test]
+fn clip_path_initial_none_and_not_inherited() {
+    assert_eq!(one("color: red").clip_path, None);
+    assert_eq!(clip("none"), None);
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "clip-path: circle(5px)")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "clip-path: inherit")]);
+    let st = styled_only_style(&d);
+    assert!(st.get(outer).unwrap().clip_path.is_some());
+    assert_eq!(st.get(inner).unwrap().clip_path, None);
+    assert_eq!(
+        st.get(inh).unwrap().clip_path,
+        st.get(outer).unwrap().clip_path
+    );
+}
+
+#[test]
+fn clip_path_computes_shapes_and_boxes() {
+    let c = clip("inset(1em 10% round 2px) content-box").unwrap();
+    assert_eq!(c.geometry_box, GeometryBox::ContentBox);
+    let Some(BasicShape::Inset {
+        top, right, radius, ..
+    }) = c.shape
+    else {
+        panic!("not an inset");
+    };
+    assert_eq!(top, LengthPercentage::Px(16.0));
+    assert_eq!(right, LengthPercentage::Percent(10.0));
+    assert_eq!(radius.top_left.horizontal, LengthPercentage::Px(2.0));
+    let c = clip("margin-box").unwrap();
+    assert_eq!((c.shape, c.geometry_box), (None, GeometryBox::MarginBox));
+    let c = clip("circle(farthest-side at 10px 20%)").unwrap();
+    assert_eq!(c.geometry_box, GeometryBox::BorderBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Circle {
+            radius: ShapeRadius::FarthestSide,
+            x: LengthPercentage::Px(10.0),
+            y: LengthPercentage::Percent(20.0),
+        })
+    );
+    let Some(BasicShape::Polygon { evenodd, points }) =
+        clip("polygon(evenodd, 0 0, 1em 0, 50% 100%)")
+            .unwrap()
+            .shape
+    else {
+        panic!("not a polygon");
+    };
+    assert!(evenodd);
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[1].0, LengthPercentage::Px(16.0));
+}
+
+#[test]
+fn clip_path_invalid_declarations_are_dropped() {
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "clip-path: circle(5px); clip-path: url(#x)")],
+    );
+    let b = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "clip-path: circle(5px); clip-path: fill-box")],
+    );
+    let st = styled_only_style(&d);
+    assert!(st.get(a).unwrap().clip_path.is_some());
+    assert!(st.get(b).unwrap().clip_path.is_some());
+}
+
+#[test]
+fn clip_path_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "none",
+        "inset(5px)",
+        "inset(5px round 3px)",
+        "circle(50%)",
+        "ellipse(10px 20px at 5px 5px)",
+        "polygon(0 0, 10px 0, 5px 10px)",
+        "border-box",
+        "circle(5px) content-box",
+    ] {
+        assert!(red(&format!("(clip-path: {f})")), "{f}");
+    }
+    for f in [
+        "url(#a)",
+        "path('M0 0')",
+        "fill-box",
+        "view-box",
+        "polygon()",
+    ] {
+        assert!(!red(&format!("(clip-path: {f})")), "{f}");
+    }
+}

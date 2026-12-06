@@ -499,8 +499,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   it) and composites onto the surface below with the mode. Past the layer caps the group is painted
   with normal blending into the surface below. Tests: parser, stacking order, pixels (multiply,
   screen, difference, isolation, opacity group), e2e, nesting and sibling robustness.
-- [ ] (claimed: claude) `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+- [x] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
+  Done: `lode-css/src/clip_path.rs` parses `none | [<basic-shape> || <geometry-box>]` (`inset()` with
+  `round`, `circle()`, `ellipse()` with keyword radii and a 1 or 2 value `at` position, `polygon()` with
+  a fill rule, at most 1024 points; `url()`, `path()`, `fill-box`, `stroke-box`, `view-box` invalid; not
+  inherited; `@supports` true for the supported forms). Computed form `ClipPath` / `BasicShape` keeps
+  percentages for paint, where they resolve against the reference box (the circle radius against
+  `sqrt(w^2+h^2)/sqrt(2)`). A clipped box is a stacking context (no containing block) wrapped in
+  `PushClipPath`/`PopClipPath` (inside its transform group, outside its filter group); the rasterizer paints
+  the group into a surface limited to the shape's bounds and multiplies it by an anti-aliased tiny-skia
+  mask before compositing. A group past the layer caps paints nothing (never unclipped content). `HitMap`
+  records the shape as a clip (point in rect / rounded rect / ellipse / polygon with the fill rule), so
+  descendants outside it are not hit. Not supported: SVG references and boxes, the `<position>` edge-offset
+  forms (3 and 4 values), `rect()` / `xywh()`, clipping of non-atomic inline elements; a lone
+  `<geometry-box>` is rounded only for `border-box`. Tests: parser (invalid input, point cap, hostile
+  numbers), pixels (each shape, boxes, nesting, opacity, transform, filter, anti-aliasing bounds), hit
+  testing, e2e, 1000 points, huge radii, deep nesting on a 2 MiB stack.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`
   other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
   cells and absolutely positioned boxes establish a BFC, so their margins

@@ -8,6 +8,7 @@ use std::hash::RandomState;
 use std::sync::Arc;
 
 use crate::calc::{Lin, SCalc};
+use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
 use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
@@ -471,6 +472,62 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
             Resolved::Percent(p) => LengthPercentage::Percent(p),
             Resolved::Calc(c) => LengthPercentage::Calc(c),
         },
+    }
+}
+
+/// A computed `clip-path`: lengths resolved to px, percentages kept for the paint stage (they
+/// are of the reference box).
+fn resolve_clip_path(c: &SpecClipPath, ctx: &Ctx) -> crate::ClipPath {
+    use crate::{BasicShape, BorderRadius, ShapeRadius};
+    let radius = |r: &SpecRadius| match r {
+        SpecRadius::Len(l) => ShapeRadius::Length(resolve_radius(l, ctx)),
+        SpecRadius::ClosestSide => ShapeRadius::ClosestSide,
+        SpecRadius::FarthestSide => ShapeRadius::FarthestSide,
+    };
+    let shape = c.shape.as_ref().map(|s| match s {
+        SpecShape::Inset { offsets, radius: r } => BasicShape::Inset {
+            top: resolve_lp(&offsets[0], ctx),
+            right: resolve_lp(&offsets[1], ctx),
+            bottom: resolve_lp(&offsets[2], ctx),
+            left: resolve_lp(&offsets[3], ctx),
+            radius: Box::new(match r {
+                None => BorderRadius::ZERO,
+                Some([tl, tr, br, bl]) => {
+                    let corner = |(h, v): &(Lp, Lp)| CornerRadius {
+                        horizontal: resolve_radius(h, ctx),
+                        vertical: resolve_radius(v, ctx),
+                    };
+                    BorderRadius {
+                        top_left: corner(tl),
+                        top_right: corner(tr),
+                        bottom_right: corner(br),
+                        bottom_left: corner(bl),
+                    }
+                }
+            }),
+        },
+        SpecShape::Circle { radius: r, at } => BasicShape::Circle {
+            radius: radius(r),
+            x: resolve_lp(&at.0, ctx),
+            y: resolve_lp(&at.1, ctx),
+        },
+        SpecShape::Ellipse { radii, at } => BasicShape::Ellipse {
+            rx: radius(&radii.0),
+            ry: radius(&radii.1),
+            x: resolve_lp(&at.0, ctx),
+            y: resolve_lp(&at.1, ctx),
+        },
+        SpecShape::Polygon { evenodd, points } => BasicShape::Polygon {
+            evenodd: *evenodd,
+            points: points
+                .iter()
+                .map(|(x, y)| (resolve_lp(x, ctx), resolve_lp(y, ctx)))
+                .collect(),
+        },
+    });
+    crate::ClipPath {
+        shape,
+        geometry_box: c.geometry_box,
     }
 }
 
@@ -1292,6 +1349,11 @@ fn compute_element(
                 .collect()
         }
         Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.clip_path = match act(cascaded, Prop::ClipPath) {
+        Act::Inherit => parent.clip_path.clone(),
+        Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
+        Act::Initial | Act::Value(_) => None,
     };
     let corners = [
         &mut s.border_radius.top_left,

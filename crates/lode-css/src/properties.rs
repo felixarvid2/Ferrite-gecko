@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
+use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
@@ -150,9 +151,10 @@ pub(crate) enum Prop {
     MixBlendMode,
     Isolation,
     AspectRatio,
+    ClipPath,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::AspectRatio as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ClipPath as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -351,6 +353,8 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `clip-path`: `None` for `none`.
+    ClipPath(Option<SpecClipPath>),
     /// `mix-blend-mode`.
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
@@ -585,6 +589,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "clip-path" => vec![Prop::ClipPath],
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
@@ -609,7 +614,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
 /// Expands a 1..=4 value box shorthand (`margin`, `padding`, `border-width`, ...).
 /// `border-radius` shorthand: 1..=4 horizontal radii, optionally `/` and 1..=4 vertical radii.
 /// Returns the corners in top-left, top-right, bottom-right, bottom-left order.
-fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
+pub(crate) fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
     let parts = components(toks)?;
     let slash = parts.iter().position(|p| matches!(p, [Token::Delim('/')]));
     let radii = |ps: &[&[Token]]| -> Option<[Lp; 4]> {
@@ -1969,6 +1974,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "mix-blend-mode" => {
             let v = BlendMode::from_keyword(&kw(one()?)?)?;
             spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
