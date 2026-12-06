@@ -63,6 +63,13 @@
 //! pseudo-class `(0,1,0)`; the implicit `:scope` of a relative selector inside `@scope` counts
 //! nothing.
 //!
+//! Form control states, read from the attributes of the document (see `lode_dom::forms`, which
+//! documents the scan caps): `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
+//! `:default`, `:indeterminate` (radio groups without a checked member, `progress` without
+//! `value`; a checkbox's script-only `indeterminate` is never set), `:read-only`, `:read-write`,
+//! `:required` and `:optional`. Each is a pseudo-class `(0,1,0)`. There is no `:valid` /
+//! `:invalid` / `:in-range` (no constraint validation) and no `:user-valid`.
+//!
 //! Everything else (other pseudo-classes, other pseudo-elements, namespaces, other attribute
 //! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
 //! drops the whole rule (the parser records a diagnostic).
@@ -225,6 +232,24 @@ pub(crate) enum State {
     FocusVisible,
     /// The focused element and its ancestors.
     FocusWithin,
+    /// The form control states, read from the attributes in the document
+    /// ([`lode_dom::forms`]): `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
+    /// `:default`, `:indeterminate`, `:read-only`, `:read-write`, `:required`, `:optional`.
+    Form(FormState),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FormState {
+    Checked,
+    Disabled,
+    Enabled,
+    PlaceholderShown,
+    Default,
+    Indeterminate,
+    ReadOnly,
+    ReadWrite,
+    Required,
+    Optional,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +447,20 @@ fn parse_compound(
                         "focus" => Some(Pseudo::State(State::Focus)),
                         "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
                         "focus-within" => Some(Pseudo::State(State::FocusWithin)),
+                        "checked" => Some(Pseudo::State(State::Form(FormState::Checked))),
+                        "disabled" => Some(Pseudo::State(State::Form(FormState::Disabled))),
+                        "enabled" => Some(Pseudo::State(State::Form(FormState::Enabled))),
+                        "placeholder-shown" => {
+                            Some(Pseudo::State(State::Form(FormState::PlaceholderShown)))
+                        }
+                        "default" => Some(Pseudo::State(State::Form(FormState::Default))),
+                        "indeterminate" => {
+                            Some(Pseudo::State(State::Form(FormState::Indeterminate)))
+                        }
+                        "read-only" => Some(Pseudo::State(State::Form(FormState::ReadOnly))),
+                        "read-write" => Some(Pseudo::State(State::Form(FormState::ReadWrite))),
+                        "required" => Some(Pseudo::State(State::Form(FormState::Required))),
+                        "optional" => Some(Pseudo::State(State::Form(FormState::Optional))),
                         other => return Err(format!("unsupported pseudo-class `:{other}`")),
                     };
                     c.pseudos.extend(pseudo);
@@ -1719,6 +1758,25 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             el.doc.focus_visible() && el.doc.focus() == Some(el.node)
         }
         Pseudo::State(State::FocusWithin) => el.doc.in_chain_of(el.node, el.doc.focus()),
+        Pseudo::State(State::Form(f)) => {
+            use lode_dom::forms as form;
+            let (doc, n) = (el.doc, el.node);
+            match f {
+                FormState::Checked => form::is_checked(doc, n),
+                FormState::Disabled => form::is_disabled(doc, n),
+                FormState::Enabled => form::is_enabled(doc, n),
+                FormState::PlaceholderShown => form::is_placeholder_shown(doc, n),
+                FormState::Default => form::is_default(doc, n),
+                FormState::Indeterminate => form::is_indeterminate(doc, n),
+                FormState::ReadWrite => form::is_read_write(doc, n),
+                // Every HTML element that is not read-write (Selectors 4 / HTML §4.16.3).
+                FormState::ReadOnly => {
+                    el.data.namespace == lode_dom::Namespace::Html && !form::is_read_write(doc, n)
+                }
+                FormState::Required => form::matches_required(doc, n, true),
+                FormState::Optional => form::matches_required(doc, n, false),
+            }
+        }
         Pseudo::State(State::Link) => {
             (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }

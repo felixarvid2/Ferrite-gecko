@@ -1802,7 +1802,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 children: st.children,
                 lines: st.lines,
                 marker,
-                replaced: b.replaced().cloned(),
+                replaced: b.paint_content(),
             },
             baseline: st.baseline,
             margin_out,

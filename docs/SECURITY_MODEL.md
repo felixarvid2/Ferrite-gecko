@@ -733,6 +733,25 @@ Planned, for the phases that need them:
 - The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
   it has no subresources and no script, and uses only the document's own inline style.
 
+### Form controls (`lode-dom::forms`, `lode-css`, `lode-layout`, part 1: rendering)
+
+- Controls are rendered from attributes only; no value, selection or checked state is stored, and
+  nothing is submitted or sent anywhere. A password's characters are never painted (U+2022 per
+  character); the value stays in the DOM attribute as for any other attribute.
+- Text a control paints is capped at `MAX_CONTROL_CHARS` (2000 characters) per value, placeholder,
+  label or textarea content, taken lazily from the attribute or text nodes (a 300 KB value costs 2000
+  characters of shaping).
+- Every scan of the DOM that a form pseudo-class or a control needs is bounded: at most
+  `MAX_SCAN_NODES` (512) nodes per query (the options of a select, the members of a radio group, the
+  buttons of a form, the text of an option) and `MAX_ANCESTOR_STEPS` (512) ancestors (form owner,
+  disabled fieldset, `contenteditable`). Options or radios beyond the cap are not seen by the query.
+  The worst case is still linear in the number of controls times the cap (for example 100000 radio
+  buttons cost about 5 x 10^7 node visits for `:indeterminate`), measured in the tests with 5000 options
+  and 3000 radios.
+- `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
+  `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
+  or a wrapped text: no new layout recursion.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

@@ -1524,6 +1524,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
   `HttpFetcher` (platform verifier, no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)),
   reachable from `View` through an embedder-supplied fetcher and the shell's `--allow-network`. The `file:` gate and size limit are **Implemented**.
+- Form controls, phase C part 1 (rendering only, `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`):
+  **Done** (partial; editing, toggling and submission are part 2). `<input>` types text, password,
+  search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden (`display: none`);
+  every other `type` (including `file`, `color`, `date`, `range`, `image`) acts as text. `<textarea>`,
+  `<button>` (lays out its children), `<select>` are inline-block boxes with UA styles (13.333px
+  sans-serif, `2px inset` borders, `1px 2px` padding, a grey button face, the font not inherited).
+  Intrinsic sizes: a text field is `size` characters wide (default 20, as `width: <n>ch`, a
+  presentational hint below author rules; browsers use the average character width, `ch` is the
+  advance of `0`), a textarea `cols` x `rows` (default 20 x 2, line-height 1.2), checkbox and radio
+  13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
+  "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
+  U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` in grey
+  (#757575), one line clipped to the content box; a textarea shows its text, wrapped; an empty
+  control keeps one line (a no-break space). Checkbox and radio are replaced boxes
+  (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
+  when checked, grey when disabled; a select draws a four-row arrow (`BoxExtra::Decor`). A select shows
+  the last `selected` option, else the first that is not disabled. Selectors: `:checked`, `:disabled`,
+  `:enabled` (including a disabled `fieldset` except its first `legend`), `:placeholder-shown`,
+  `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
+  `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
+  attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
+  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
+  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
+  (an author background or border on a checkbox is drawn around the mark, not instead of it), the
+  `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

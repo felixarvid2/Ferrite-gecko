@@ -93,6 +93,12 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link; there is no text input
   and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
+- Form controls only render: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
+  `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
+  `:required` and the other form pseudo-classes match. Not supported: typing, a caret, toggling,
+  focusing controls, form submission, validation (`:valid` / `:invalid`), list boxes (`multiple`,
+  `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
+  `<progress>`, `<meter>`, `<datalist>`.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder

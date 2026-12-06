@@ -46,16 +46,38 @@ pub type ImageMap = HashMap<NodeId, Arc<DecodedImage>>;
 pub struct ReplacedContent {
     /// The image; `None` for a broken image (nothing paints).
     pub image: Option<Arc<DecodedImage>>,
+    /// The mark of a form control that paints itself (see [`ControlMark`]); `None` for an image.
+    pub control: Option<ControlMark>,
+}
+
+/// What a form control paints that has no content to lay out: the box of a checkbox or radio
+/// button (a replaced box sized by the UA stylesheet, 13 x 13 px) and the arrow of a `select`
+/// (HTML §15.5). The state comes from the attributes; `disabled` greys the mark.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ControlMark {
+    Checkbox {
+        checked: bool,
+        disabled: bool,
+    },
+    Radio {
+        checked: bool,
+        disabled: bool,
+    },
+    /// The drop-down arrow at the right edge of a `select` box.
+    SelectArrow {
+        disabled: bool,
+    },
 }
 
 impl PartialEq for ReplacedContent {
     /// Images compare by identity: they are immutable and shared.
     fn eq(&self, other: &Self) -> bool {
-        match (&self.image, &other.image) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        self.control == other.control
+            && match (&self.image, &other.image) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
