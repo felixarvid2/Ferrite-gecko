@@ -18,6 +18,7 @@ use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
 mod bfc;
 mod generated;
+mod grid_tests;
 mod table;
 mod table_part2;
 
@@ -3098,6 +3099,8 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         Display::InlineBlock,
         Display::Flex,
         Display::InlineFlex,
+        Display::Grid,
+        Display::InlineGrid,
         Display::Block,
         Display::Table,
         Display::InlineTable,

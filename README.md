@@ -104,7 +104,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  grid and no replaced elements (images). Tables have no `table-layout: fixed`, percentage column
+  replaced elements (images). Grid (part 1) supports explicit tracks, line and `span` placement
+  and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Tables have no `table-layout: fixed`, percentage column
   widths or `<col>` / `<colgroup>` styling (`colspan` / `rowspan`, `border-collapse`,
   `caption-side`, `vertical-align` in cells and `empty-cells` are supported).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).

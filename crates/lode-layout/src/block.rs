@@ -169,6 +169,7 @@ struct Geometry {
     /// The used content height when it is definite.
     specified_height: Option<f32>,
     is_flex: bool,
+    is_grid: bool,
     /// A table box: its `height` is a minimum applied by the table module (CSS 2.1 §17.5.3).
     is_table: bool,
     table_height: Option<f32>,
@@ -235,6 +236,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         max_h,
         specified_height: None,
         is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
+        is_grid: matches!(style.display, Display::Grid | Display::InlineGrid),
         is_table: style.display.is_table(),
         table_height: None,
         separated_top: false,
@@ -257,7 +259,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     };
     // A box that establishes a block formatting context does not collapse its margins with its
     // children's (CSS 2.1 §8.3.1), nor is it collapsed through.
-    let bfc = is_root || g.is_flex || g.is_table || establishes_bfc(style);
+    let bfc = is_root || g.is_flex || g.is_grid || g.is_table || establishes_bfc(style);
     g.separated_top = bfc || pt > 0.0 || bt > 0.0;
     g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
     // A `filter` also makes the box the containing block of absolute and fixed descendants
@@ -377,11 +379,17 @@ pub(crate) struct BlockLayout<'a, T> {
     /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
     pub flex_budget: std::cell::Cell<usize>,
     /// Work done so far in this pass (boxes laid out, plus the text of their lines); the flex
-    /// re-layouts are charged by it.
+    /// and grid re-layouts are charged by it.
     pub block_layouts: Cell<usize>,
     /// Work the flex item re-layouts may still spend
     /// ([`crate::flex::MAX_FLEX_RELAYOUT_WORK`]).
     pub flex_relayout_work: Cell<usize>,
+    /// Work the re-layouts of stretched grid items may still spend
+    /// ([`crate::grid::MAX_GRID_RELAYOUT_WORK`]).
+    pub grid_relayout_work: Cell<usize>,
+    /// Tracks grid containers may still create in this layout pass
+    /// ([`crate::grid::MAX_GRID_TRACK_BUDGET`]).
+    pub grid_track_budget: Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
     /// Content intrinsic widths by box address ([`Self::content_intrinsic`]), so that every box
@@ -676,10 +684,45 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st: &mut Flowed<'b>,
     ) {
         match &b.content {
+            BoxContent::Blocks(boxes) if g.is_grid => self.flow_grid(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
             BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
         }
+    }
+
+    /// The grid items of `b`.
+    #[inline(never)]
+    fn flow_grid<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        y: f32,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st.content_y.unwrap_or(y);
+        st.record_abs(b, g, usize::MAX, start);
+        let out = self.layout_grid(
+            b,
+            boxes,
+            FlexArea {
+                x: g.h.content_x,
+                y: start,
+                width: g.h.width,
+                height: g.specified_height,
+                min_height: g.min_h,
+                max_height: g.max_h,
+            },
+        );
+        st.abs.extend(out.abs);
+        st.children = out.children;
+        st.first_baseline = out.first_baseline;
+        st.baseline = out.first_baseline;
+        st.content_y = Some(start);
+        st.cursor = finite(start + out.height);
+        st.pending = CollapsedMargin::default();
+        st.has_content = true;
     }
 
     /// The flex items of `b`.

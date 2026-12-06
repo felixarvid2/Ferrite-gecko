@@ -381,12 +381,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS and layout, part 4
 
-- [ ] (claimed: claude) Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
+- [x] Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
   `grid-template-rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`,
   `minmax()`, `repeat()` with an integer count), line-number placement (`grid-column`, `grid-row`,
   `span`), row-major auto-placement (`grid-auto-flow: row`, sparse), `grid-auto-rows` /
   `grid-auto-columns`, `gap`, and `justify-items` / `align-items` / `justify-self` / `align-self`
-  (CSS Grid 1 §7, §8, §11 track sizing).
+  (CSS Grid 1 §7, §8, §11 track sizing). Done: `crates/lode-layout/src/grid.rs` (placement, §11
+  track sizing with documented simplifications, alignment, intrinsic sizing; items follow `order`
+  for layout, paint and hit testing), parsing in lode-css (new public `TrackSize`, `GridLine`,
+  `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
+  now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
+  ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
 - [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.

@@ -11,6 +11,8 @@
 //! - An atomic inline contributes its outer min-content width to the
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
+//! - A grid container is as wide as its columns sized under a min-content / max-content
+//!   constraint (see [`crate::grid`]).
 //! - Block content: the widest outer contribution of the child boxes. A flex container in a row
 //!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
 //!   not considered); a wrapping one is only as narrow as its widest item.
@@ -159,6 +161,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     acc = Intrinsic::new(min, acc.max + o.max + g);
                 }
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
+            }
+            BoxContent::Blocks(children)
+                if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
+            {
+                self.grid_intrinsic(b, children)
             }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
                 acc.union(outer(&c.style, || self.content_intrinsic(c)))
