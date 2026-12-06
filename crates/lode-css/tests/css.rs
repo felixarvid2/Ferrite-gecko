@@ -3688,6 +3688,39 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
 }
 
 #[test]
+fn line_break_values_invalid_and_inheritance() {
+    assert_eq!(one("").line_break, LineBreak::Auto);
+    for (v, want) in [
+        ("auto", LineBreak::Auto),
+        ("loose", LineBreak::Loose),
+        ("normal", LineBreak::Normal),
+        ("strict", LineBreak::Strict),
+        ("anywhere", LineBreak::Anywhere),
+        ("ANYWHERE", LineBreak::Anywhere),
+    ] {
+        assert_eq!(one(&format!("line-break: {v}")).line_break, want, "{v}");
+    }
+    for bad in ["break-all", "none", "strict loose", "5", "", "break-word"] {
+        assert_eq!(
+            one(&format!("line-break: strict; line-break: {bad}")).line_break,
+            LineBreak::Strict,
+            "{bad}"
+        );
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "line-break: anywhere")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "line-break: initial")]);
+    let inherit = el(&mut d, reset, "span", &[("style", "line-break: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().line_break, LineBreak::Anywhere);
+    assert_eq!(st.get(reset).unwrap().line_break, LineBreak::Auto);
+    assert_eq!(st.get(inherit).unwrap().line_break, LineBreak::Auto);
+    let a = ComputedStyle::inherit_from(st.get(inner).unwrap());
+    assert_eq!(a.line_break, LineBreak::Anywhere);
+}
+
+#[test]
 fn hyphens_values_auto_invalid_and_inheritance() {
     assert_eq!(one("").hyphens, Hyphens::Manual);
     assert_eq!(one("hyphens: none").hyphens, Hyphens::None);

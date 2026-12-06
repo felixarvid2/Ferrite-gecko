@@ -24,12 +24,12 @@ use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
     FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
-    GridLine, GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType,
-    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents, Position,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
-    TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
+    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents,
+    Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
+    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign,
+    Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -134,6 +134,7 @@ pub(crate) enum Prop {
     BoxShadow,
     WordBreak,
     OverflowWrap,
+    LineBreak,
     Hyphens,
     BackgroundImage,
     VerticalAlign,
@@ -303,6 +304,7 @@ impl Prop {
                 | Prop::Cursor
                 | Prop::WordBreak
                 | Prop::OverflowWrap
+                | Prop::LineBreak
                 | Prop::Hyphens
                 | Prop::TextShadow
                 | Prop::BorderSpacing
@@ -461,6 +463,7 @@ pub(crate) enum Value {
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
+    LineBreak(LineBreak),
     Hyphens(Hyphens),
     FontVariantCaps(FontVariantCaps),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
@@ -891,6 +894,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "grid-row" => vec![Prop::GridRowStart, Prop::GridRowEnd],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
+        "line-break" => vec![Prop::LineBreak],
         "hyphens" => vec![Prop::Hyphens],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
@@ -3416,6 +3420,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
+        }
+        "line-break" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => LineBreak::Auto,
+                "loose" => LineBreak::Loose,
+                "normal" => LineBreak::Normal,
+                "strict" => LineBreak::Strict,
+                "anywhere" => LineBreak::Anywhere,
+                _ => return None,
+            };
+            spec(out, Prop::LineBreak, Value::LineBreak(v));
         }
         // `auto` needs hyphenation dictionaries: invalid.
         "hyphens" => {

@@ -397,6 +397,12 @@ note = "number of spaces (fractions allowed, includes letter-spacing) or length,
 demo = "typography"
 
 [[category.feature]]
+name = "`line-break`"
+status = "partial"
+note = "`anywhere` (a wrap opportunity between every two grapheme clusters, also in min-content), inherited; `auto`, `loose`, `normal`, `strict` parse but all break like `auto` (plain UAX #14, no strictness tailoring)"
+demo = "paint"
+
+[[category.feature]]
 name = "`overflow-wrap` / `word-wrap`, `word-break`"
 status = "supported"
 note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`, `word-break: break-word`; breaks between shaped clusters, never under `nowrap` or `pre`"

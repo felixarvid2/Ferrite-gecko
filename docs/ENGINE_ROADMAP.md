@@ -243,6 +243,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     are invalid; computed values are clamped to 1e7. Limits: `overflow-wrap` emergency breaks measure a tab as the
     font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
     measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
+  - `line-break` (`auto`, `loose`, `normal`, `strict`, `anywhere`), inherited (CSS Text 3 §5.3);
+    other values are invalid. Partial: `anywhere` adds a soft wrap opportunity between every two
+    grapheme clusters (UAX #29), also around punctuation and spaces, unlike `break-all`, and
+    counts in min-content (the widest cluster, not the widest word); never under `nowrap`/`pre`.
+    `auto`, `loose`, `normal` and `strict` are parsed and inherited but all break like `auto`
+    (plain UAX #14, no per-strictness tailoring of small kana, iteration marks or punctuation).
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
     `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
     `break-word` and `anywhere` break a word that does not fit a line of its own between shaped

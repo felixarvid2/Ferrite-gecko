@@ -5554,6 +5554,73 @@ mod word_breaking {
         (bx.dimensions.content.width, bx.lines.len())
     }
 
+    fn lb_style(lb: lode_css::LineBreak, w: f32) -> ComputedStyle {
+        ComputedStyle {
+            line_break: lb,
+            width: LPA::Px(w),
+            ..block()
+        }
+    }
+
+    #[test]
+    fn line_break_anywhere_breaks_between_clusters_and_around_punctuation() {
+        use lode_css::LineBreak;
+        let lines = |lb, w, text: &str| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = d.el(body, "p", lb_style(lb, w));
+            d.text(p, text);
+            let t = d.layout();
+            line_texts(get(&t, p))
+        };
+        // Unlike `overflow-wrap: anywhere`, a word that fits is still split to fill the line.
+        assert_eq!(
+            lines(LineBreak::Anywhere, 40.0, "ab cdefgh"),
+            ["ab cd", "efgh"]
+        );
+        assert_eq!(lines(LineBreak::Auto, 40.0, "ab cdefgh"), ["ab", "cdefgh"]);
+        // Also between a letter and punctuation, which UAX #14 keeps together.
+        assert_eq!(lines(LineBreak::Anywhere, 24.0, "a.b)c"), ["a.b", ")c"]);
+        assert_eq!(lines(LineBreak::Auto, 24.0, "a.b)c"), ["a.b)c"]);
+        // Other keywords behave like auto.
+        for lb in [LineBreak::Loose, LineBreak::Normal, LineBreak::Strict] {
+            assert_eq!(lines(lb, 40.0, "ab cdefgh"), ["ab", "cdefgh"]);
+        }
+        // A combining sequence is one cluster.
+        assert_eq!(
+            lines(LineBreak::Anywhere, 32.0, "e\u{301}e\u{301}e\u{301}"),
+            ["e\u{301}e\u{301}", "e\u{301}"]
+        );
+        // No wrapping, no breaks.
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut s = lb_style(LineBreak::Anywhere, 16.0);
+        s.white_space = WhiteSpace::Nowrap;
+        s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
+        let p = d.el(body, "p", s);
+        d.text(p, "abcdef");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, p)), ["abcdef"]);
+    }
+
+    #[test]
+    fn line_break_anywhere_counts_in_min_content() {
+        use lode_css::LineBreak;
+        let ib = |lb| {
+            let mut d = Doc::new();
+            let (_, body) = d.html_body();
+            let p = para(&mut d, body, Some(4.0));
+            let b = d.el(p, "span", ib_with(|s| s.line_break = lb));
+            d.text(b, "abcdefghij klm");
+            let t = d.layout();
+            let bx = get_any(&t, b);
+            (bx.dimensions.content.width, bx.lines.len())
+        };
+        assert_eq!(ib(LineBreak::Auto).0, 80.0);
+        assert_eq!(ib(LineBreak::Strict).0, 80.0);
+        assert_eq!(ib(LineBreak::Anywhere), (8.0, 13));
+    }
+
     #[test]
     fn anywhere_counts_in_min_content_but_break_word_does_not() {
         let n = WordBreak::Normal;
