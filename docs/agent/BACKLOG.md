@@ -1012,9 +1012,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   grapheme boundary (`TextSystem::grapheme_boundaries`, UAX #29) in `break_cuts`, also around
   punctuation and spaces, never under `nowrap`/`pre`, and min-content is the widest cluster.
   `loose`/`normal`/`strict` break like `auto` (plain UAX #14, no CJK tailoring; documented).
-- [ ] `overflow-clip-margin: <visual-box> || <length>` for `overflow: clip`: the clip rectangle
+- [x] `overflow-clip-margin: <visual-box> || <length>` for `overflow: clip`: the clip rectangle
   grows by the margin (border-radius grows with it). The margin is ignored for other `overflow`
   values. Pixel tests.
+  Done: `<visual-box> || <length>` parsed (non-negative, clamped to 1e7 px); lode-paint's
+  `overflow: clip` rectangle starts at the chosen box and grows by the margin on each clipped
+  axis, and rounded corners grow with it. Ignored for `hidden`/`scroll`/`auto`. Percentages and
+  `calc()` are invalid.
 - [ ] `text-emphasis-style` (`none`, `filled | open` × `dot | circle | double-circle | triangle |
   sesame`, or a `<string>`), `text-emphasis-color`, `text-emphasis-position` (`over | under` with
   `right | left`) and the `text-emphasis` shorthand, inherited. Marks are drawn centred above or
@@ -1026,9 +1030,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   shaping cache key must include the features. Tests that `"liga" 0` / `no-common-ligatures`
   changes the glyph count for a string that the bundled face ligates, if one does (otherwise test
   the shaper input), and that `tabular-nums` changes advances when the face supports it.
-- [ ] `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces |
+- [x] `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces |
   break-spaces` and the `white-space` shorthand's `<collapse> || <wrap-mode>` syntax, building on
   `text-wrap-mode`. Tests for each keyword's collapsing and the shorthand in declaration order.
+  Done: `WhiteSpaceCollapse` longhand (inherited); `white-space` is a shorthand of
+  `white-space-collapse` and `text-wrap-mode` (legacy keywords or either order); layout reads
+  the longhands, `preserve-spaces` turns segment breaks into spaces. `white-space-trim` is not
+  supported.
 - [x] Missing `@media` features: `color`, `color-index`, `monochrome`, `color-gamut`,
   `prefers-contrast`, `forced-colors`, `inverted-colors`, `dynamic-range` and `resolution` (with
   `dpi`, `dpcm`, `dppx`, `x`, using the view's device pixel ratio), whichever are not supported
