@@ -79,6 +79,7 @@ pub(crate) enum Prop {
     ColumnRuleStyle,
     ColumnRuleColor,
     ColumnFill,
+    ColumnSpan,
     Width,
     Height,
     MinWidth,
@@ -495,6 +496,7 @@ pub(crate) enum Value {
     /// `column-width`: `None` is `auto`; otherwise a positive length.
     ColumnWidth(Option<Lp>),
     ColumnFill(crate::ColumnFill),
+    ColumnSpan(crate::ColumnSpan),
     Order(i32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
@@ -809,6 +811,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::ColumnRuleColor,
         ],
         "column-fill" => vec![Prop::ColumnFill],
+        "column-span" => vec![Prop::ColumnSpan],
         "border" => {
             // `border` resets the `border-image-*` longhands too (CSS Backgrounds 3 §4.4).
             let mut v = border_all();
@@ -2952,6 +2955,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::ColumnFill, Value::ColumnFill(f));
+        }
+        "column-span" => {
+            let [t] = toks else {
+                return None;
+            };
+            let v = match kw(t)?.as_str() {
+                "none" => crate::ColumnSpan::None,
+                "all" => crate::ColumnSpan::All,
+                _ => return None,
+            };
+            spec(out, Prop::ColumnSpan, Value::ColumnSpan(v));
         }
         "width" => spec(out, Prop::Width, parse_size(toks, false)?),
         "height" => spec(out, Prop::Height, parse_size(toks, false)?),

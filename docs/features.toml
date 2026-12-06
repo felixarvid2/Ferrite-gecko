@@ -321,7 +321,7 @@ demo = "layout"
 [[category.feature]]
 name = "Multi-column layout"
 status = "partial"
-note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); not supported: `column-span`, `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
+note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); `column-span: none | all` on direct block children of the container (up to 64 spanners; a spanner nested in a block is not promoted, unlike browsers); not supported: `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
 demo = "columns"
 
 [[category.feature]]

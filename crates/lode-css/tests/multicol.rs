@@ -213,3 +213,40 @@ fn unsupported_multicol_properties_are_ignored() {
     let s = one("column-span: all; break-inside: avoid; orphans: 3; widows: 3; columns: 2");
     assert_eq!(s.column_count, Some(2));
 }
+
+#[test]
+fn column_span_parses_none_and_all() {
+    assert_eq!(one("color: red").column_span, ColumnSpan::None);
+    assert_eq!(one("column-span: all").column_span, ColumnSpan::All);
+    assert_eq!(one("column-span: ALL").column_span, ColumnSpan::All);
+    assert_eq!(
+        one("column-span: all; column-span: none").column_span,
+        ColumnSpan::None
+    );
+    for bad in [
+        "column-span: 2",
+        "column-span: auto",
+        "column-span: all none",
+        "column-span:",
+    ] {
+        assert_eq!(
+            one(&format!("column-span: all; {bad}")).column_span,
+            ColumnSpan::All,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn column_span_is_not_inherited_but_inherit_works() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let body = el(&mut d, html, "body", &[]);
+    let p = el(&mut d, body, "div", &[("style", "column-span: all")]);
+    let c = el(&mut d, p, "div", &[]);
+    let i = el(&mut d, p, "div", &[("style", "column-span: inherit")]);
+    let styles = compute_styles(&d, &[]);
+    assert_eq!(styles.get(c).unwrap().column_span, ColumnSpan::None);
+    assert_eq!(styles.get(i).unwrap().column_span, ColumnSpan::All);
+}

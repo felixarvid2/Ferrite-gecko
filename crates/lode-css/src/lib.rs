@@ -548,6 +548,17 @@ pub enum ColumnFill {
     Auto,
 }
 
+/// `column-span` (CSS Multicol 1 §6.1). Not inherited. `all` only has an effect on a block-level
+/// in-flow direct child of a multicol container (see `lode-layout`'s multicol module).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ColumnSpan {
+    /// The box stays in its column (initial).
+    #[default]
+    None,
+    /// The box spans all the columns and splits the column content around it.
+    All,
+}
+
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
 /// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
 /// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
@@ -2039,6 +2050,8 @@ pub struct ComputedStyle {
     /// `column-rule-color` with `currentcolor` resolved.
     pub column_rule_color: Color,
     pub column_fill: ColumnFill,
+    /// `column-span` (not inherited).
+    pub column_span: ColumnSpan,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -2254,6 +2267,7 @@ impl Default for ComputedStyle {
             column_rule_style: BorderStyle::None,
             column_rule_color: Color::BLACK,
             column_fill: ColumnFill::Balance,
+            column_span: ColumnSpan::None,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,

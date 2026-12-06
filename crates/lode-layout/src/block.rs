@@ -1005,6 +1005,11 @@ fn is_float(child: &BoxNode) -> bool {
         )
 }
 
+/// A block-level in-flow child with `column-span: all` (a float is not a spanner).
+fn is_spanner(child: &BoxNode) -> bool {
+    child.style.column_span == lode_css::ColumnSpan::All && child.style.float == Float::None
+}
+
 /// The used content width of the floating block `child` in a containing block `cbw` wide
 /// (CSS 2.1 §10.3.5): the declared width or shrink-to-fit `min(max(min-content,
 /// available), max-content)`, clamped by `min-width` / `max-width`. Auto horizontal margins
@@ -1285,6 +1290,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         );
         let mut one = g.clone();
         one.h.width = columns.width;
+        if let BoxContent::Blocks(boxes) = &b.content
+            && boxes.iter().any(is_spanner)
+        {
+            self.flow_multicol_spans(b, boxes, (g, &one), (columns, gap), st);
+            return;
+        }
         match &b.content {
             BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, &one, st),
             BoxContent::Inline(items) => self.flow_inline(b, items, &one, y, top_set, st),
@@ -1315,6 +1326,65 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.has_content = true;
     }
 
+    /// A multicol container with `column-span: all` children: the children before, between and
+    /// after the (at most [`crate::multicol::MAX_SPANNERS`]) spanners are each laid out in
+    /// columns and balanced on their own (`height` does not apply to them), and each spanner is
+    /// laid out at the full content width between them.
+    #[inline(never)]
+    fn flow_multicol_spans<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        (g, one): (&Geometry, &Geometry),
+        (columns, gap): (crate::multicol::Columns, f32),
+        st: &mut Flowed<'b>,
+    ) {
+        let spanners: Vec<usize> = (0..boxes.len())
+            .filter(|&i| is_spanner(&boxes[i]))
+            .take(crate::multicol::MAX_SPANNERS)
+            .collect();
+        let mut start = 0;
+        for end in spanners.iter().copied().chain([boxes.len()]) {
+            if start < end {
+                let outer_top = st.content_y.take();
+                let mark = st.children.len();
+                self.flow_blocks_range(b, boxes, start..end, one, st);
+                let seg_top = st.content_y.take();
+                st.content_y = outer_top.or(seg_top);
+                let children = st.children.split_off(mark);
+                if let Some(top) = seg_top
+                    && !children.is_empty()
+                {
+                    let out = crate::multicol::layout_columns(
+                        &b.style,
+                        crate::multicol::Input {
+                            children,
+                            lines: Vec::new(),
+                            x: g.h.content_x,
+                            top,
+                            bottom: st.cursor,
+                            columns,
+                            gap,
+                            height: None,
+                        },
+                    );
+                    st.children.extend(out.children);
+                    st.cursor = finite(top + out.height);
+                    // The margin after the last column content is truncated.
+                    st.pending = CollapsedMargin::default();
+                    st.has_content = true;
+                } else {
+                    st.children.extend(children);
+                }
+            }
+            if end < boxes.len() {
+                self.flow_blocks_range(b, boxes, end..end + 1, g, st);
+            }
+            start = end + 1;
+        }
+        st.has_content = true;
+    }
+
     /// The block-level children of `b`.
     ///
     /// Floats and `clear` use the floats of the block formatting context ([`Self::floats`]), so
@@ -1337,6 +1407,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         g: &Geometry,
         st: &mut Flowed<'b>,
     ) {
+        self.flow_blocks_range(b, boxes, 0..boxes.len(), g, st);
+    }
+
+    /// [`Self::flow_blocks`] for the children `range` of `boxes` only (the segments of a multicol
+    /// container around its spanners). Pending absolute boxes anchored after the range are left
+    /// for the next call; the last range records the rest.
+    #[inline(never)]
+    fn flow_blocks_range<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        range: std::ops::Range<usize>,
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+    ) {
+        let last_range = range.end >= boxes.len();
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
@@ -1344,7 +1430,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         // A float laid out ahead of its turn, with the index of its box.
         let mut ready: Option<(usize, Box<BlockResult<'b>>)> = None;
-        for (i, child) in boxes.iter().enumerate() {
+        for (i, child) in boxes.iter().enumerate().take(range.end).skip(range.start) {
             st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
             let floated = is_float(child) && self.floats.borrow().len() < MAX_FLOATS;
             // `clear` moves the box below the floats it clears (CSS 2.1 §9.5.2). Its
@@ -1410,7 +1496,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             st.absorb(r, child_cb, clearance);
         }
-        st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
+        if last_range {
+            st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
+        }
     }
 
     /// When `next`, the float after the anonymous block `child` whose layout is `r`, fits beside
