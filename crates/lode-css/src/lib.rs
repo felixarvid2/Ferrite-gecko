@@ -20,6 +20,7 @@ mod counter_style;
 mod custom;
 mod filter;
 mod gradient;
+mod logical;
 mod mask;
 mod media;
 mod parser;

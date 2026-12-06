@@ -2123,12 +2123,51 @@ fn cascade_declarations(
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+    // Logical properties (`margin-inline-start`, ...) depend on the element's `direction`,
+    // which is itself a cascaded value. It is taken from the winning `direction` declaration of
+    // this same set of rules (no logical property sets `direction`, so there is no cycle) and
+    // otherwise inherited from the parent. A `direction` that is `inherit`/`unset` is the
+    // parent's; `initial` is `ltr`; one set with `var()` is not known yet and counts as the
+    // parent's. `dir=auto` is resolved from the text after the cascade, so on such an element
+    // logical properties see the direction the element would have without it.
+    let rtl = if applicable
+        .iter()
+        .any(|(_, d)| matches!(d.kind, DeclKind::Logical(_)))
+    {
+        let dir = applicable
+            .iter()
+            .rev()
+            .find_map(|(_, d)| match &d.kind {
+                DeclKind::Longhand(Prop::Direction, v) => Some(match v {
+                    DeclValue::Specified(Value::Direction(d)) => *d,
+                    DeclValue::Initial => Direction::Ltr,
+                    _ => env.parent.direction,
+                }),
+                DeclKind::Pending(Prop::Direction, _) => Some(env.parent.direction),
+                _ => None,
+            })
+            .unwrap_or(env.parent.direction);
+        dir == Direction::Rtl
+    } else {
+        false
+    };
     for (_, d) in &applicable {
-        match &d.kind {
+        let kind = match &d.kind {
+            DeclKind::Logical(pair) => {
+                if rtl {
+                    &pair.1
+                } else {
+                    &pair.0
+                }
+            }
+            k => k,
+        };
+        match kind {
             DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
-                winners[*p as usize] = Some(&d.kind);
+                winners[*p as usize] = Some(kind);
             }
             DeclKind::Custom(name, v) => custom.push((name, v)),
+            DeclKind::Logical(_) => {}
         }
     }
     // Registered properties (`@property`): non-inheriting ones start from their initial value,
@@ -2173,7 +2212,7 @@ fn cascade_declarations(
     for (slot, winner) in cascaded.iter_mut().zip(winners) {
         let Some(winner) = winner else { continue };
         *slot = match winner {
-            DeclKind::Custom(..) => continue,
+            DeclKind::Custom(..) | DeclKind::Logical(_) => continue,
             DeclKind::Longhand(_, v) => Some(v.clone()),
             DeclKind::Pending(p, pending) => {
                 if !budget_started {

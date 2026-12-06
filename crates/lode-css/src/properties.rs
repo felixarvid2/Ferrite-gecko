@@ -613,6 +613,10 @@ pub(crate) enum DeclKind {
     Pending(Prop, Arc<PendingValue>),
     /// A custom property (`--name`, case-sensitive).
     Custom(Arc<str>, CustomValue),
+    /// A flow-relative property on the inline axis (`margin-inline-start`, ...): the longhand
+    /// (a `Longhand` or `Pending`) to apply under `direction: ltr` and the one under `rtl`.
+    /// The cascade picks one by the element's computed direction, in declaration order.
+    Logical(Box<(DeclKind, DeclKind)>),
 }
 
 type Out = Vec<(Prop, DeclValue)>;
@@ -860,6 +864,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "position" => vec![Prop::Position],
         "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
+        "inset" => vec![Prop::Top, Prop::Right, Prop::Bottom, Prop::Left],
+        "place-items" => vec![Prop::AlignItems, Prop::JustifyItems],
+        "place-content" => vec![Prop::AlignContent, Prop::JustifyContent],
+        "place-self" => vec![Prop::AlignSelf, Prop::JustifySelf],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
         "bottom" => vec![Prop::Bottom],
@@ -2465,6 +2473,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             for s in SIDES {
                 spec(out, Prop::margin(s), Value::Lpa(v[s as usize].clone()));
             }
+        }
+        "inset" => {
+            let v = box_values(toks, |t| parse_lpa(t, true))?;
+            for (p, v) in [Prop::Top, Prop::Right, Prop::Bottom, Prop::Left]
+                .into_iter()
+                .zip(v)
+            {
+                spec(out, p, Value::Lpa(v));
+            }
+        }
+        "place-items" | "place-content" | "place-self" => {
+            // `<align-*> <justify-*>?`: one value is used for both axes, and must be valid
+            // for both longhands (`place-items: auto` is invalid, `align-items` has no `auto`).
+            let (align, justify) = match name {
+                "place-items" => ("align-items", "justify-items"),
+                "place-content" => ("align-content", "justify-content"),
+                _ => ("align-self", "justify-self"),
+            };
+            let parts = components(toks)?;
+            let (a, j) = match parts.as_slice() {
+                [a] => (*a, *a),
+                [a, j] => (*a, *j),
+                _ => return None,
+            };
+            parse_specified(align, a, out)?;
+            parse_specified(justify, j, out)?;
         }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
