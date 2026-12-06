@@ -327,6 +327,32 @@ fn grow_rows(rows: &mut [f32], target: f32, gap: f32) {
     }
 }
 
+/// `min-width` / `max-width` of a cell, `<col>` or `<colgroup>` as border-box px bounds
+/// (`None`: not set). Percentages, mixed `calc()` and the intrinsic keywords are treated as
+/// `auto`, since they would need the table's width; `width: <percentage>` is unaffected.
+fn px_limits(style: &ComputedStyle, edges: f32) -> (Option<f32>, Option<f32>) {
+    let one = |v: LengthPercentageAuto| match SizeSpec::of(v) {
+        SizeSpec::Px(px) if !matches!(v, LengthPercentageAuto::Auto) => {
+            content_size(LengthPercentageAuto::Px(px), None, edges, style.box_sizing)
+                .map(|w| finite(w + edges))
+        }
+        _ => None,
+    };
+    (one(style.min_width), one(style.max_width))
+}
+
+/// Applies a column's / cell's `min-width` and `max-width` (border-box px) to the bounds `min`
+/// and `max`: the minimum raises both, the maximum caps `max`, and the minimum wins over the
+/// maximum (CSS 2.1 §10.4, §17.5.2.2).
+fn apply_limits(min: f32, max: f32, (lo, hi): (Option<f32>, Option<f32>)) -> (f32, f32) {
+    let min = lo.map_or(min, |l| min.max(l));
+    let mut max = max.max(min);
+    if let Some(h) = hi {
+        max = max.min(h);
+    }
+    (min, max.max(min))
+}
+
 /// The width bounds of one cell as a border box.
 #[derive(Copy, Clone, Debug)]
 struct CellWidths {
@@ -381,6 +407,9 @@ fn table_metrics_of(
             SizeSpec::Pct(p) => col.pct = Some(col.pct.map_or(p, |q| q.max(p))),
             SizeSpec::Auto => {}
         }
+        let (min, max) = apply_limits(col.min, col.max, col_limits(g.col_defs.get(i)));
+        col.min = min;
+        col.max = max;
     }
     cut_percentages(&mut columns);
     // Narrow spans first, so that wider ones see the widths the narrow ones asked for.
@@ -414,6 +443,19 @@ fn column_spec(def: Option<&ColDef<'_>>) -> SizeSpec {
         (Some((col, _)), _) => SizeSpec::of(col.style.width),
         (None, Some((group, _))) => SizeSpec::of(group.style.width),
         (None, None) => SizeSpec::Auto,
+    }
+}
+
+/// `min-width` / `max-width` of the `<col>` of `def`, or of its `<colgroup>` for a column
+/// without `col` element (as [`column_spec`]).
+fn col_limits(def: Option<&ColDef<'_>>) -> (Option<f32>, Option<f32>) {
+    let Some(def) = def else {
+        return (None, None);
+    };
+    match (def.col, def.group) {
+        (Some((col, _)), _) => px_limits(&col.style, 0.0),
+        (None, Some((group, _))) => px_limits(&group.style, 0.0),
+        (None, None) => (None, None),
     }
 }
 
@@ -464,20 +506,43 @@ fn fixed_applies(style: &ComputedStyle) -> bool {
     style.table_layout == TableLayout::Fixed && !matches!(style.width, LengthPercentageAuto::Auto)
 }
 
+/// A specified px width clamped by `min-width` / `max-width` (the minimum wins); other specs
+/// (`auto`, percentages) are unchanged: the limits only apply to the widths the fixed algorithm
+/// takes from the first row and the columns.
+fn clamp_spec(spec: SizeSpec, (lo, hi): (Option<f32>, Option<f32>)) -> SizeSpec {
+    match spec {
+        SizeSpec::Px(w) => {
+            let capped = hi.map_or(w, |h| w.min(h));
+            SizeSpec::Px(finite(lo.map_or(capped, |l| capped.max(l))))
+        }
+        other => other,
+    }
+}
+
 /// The columns of a `table-layout: fixed` table (§17.5.2.1): from the `<col>` elements first,
 /// then from the cells of the first row, whose `width` plus padding and border is shared equally
 /// by the columns they span. Nothing is measured.
 fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
     let n = g.columns;
-    let mut specs: Vec<SizeSpec> = (0..n).map(|i| column_spec(g.col_defs.get(i))).collect();
+    let mut specs: Vec<SizeSpec> = (0..n)
+        .map(|i| {
+            let def = g.col_defs.get(i);
+            clamp_spec(column_spec(def), col_limits(def))
+        })
+        .collect();
     let first = g.groups.iter().flat_map(|gr| &gr.rows).next();
     for cell in first.iter().flat_map(|r| &r.cells) {
         let cs = &cell.node.style;
         let share = match SizeSpec::of(cs.width) {
             SizeSpec::Px(_) => {
                 let edges = horizontal_edges(cs, 0.0);
-                content_size(cs.width, None, edges, cs.box_sizing)
-                    .map(|w| SizeSpec::Px(finite(w + edges) / cell.colspan as f32))
+                content_size(cs.width, None, edges, cs.box_sizing).map(|w| {
+                    let total = clamp_spec(SizeSpec::Px(finite(w + edges)), px_limits(cs, edges));
+                    match total {
+                        SizeSpec::Px(t) => SizeSpec::Px(t / cell.colspan as f32),
+                        other => other,
+                    }
+                })
             }
             SizeSpec::Pct(p) => Some(SizeSpec::Pct(p / cell.colspan as f32)),
             SizeSpec::Auto => None,
@@ -717,6 +782,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             max = finite(w + edges).max(min);
             fixed = true;
         }
+        let (min, max) = apply_limits(min, max, px_limits(style, edges));
         CellWidths {
             min,
             max,

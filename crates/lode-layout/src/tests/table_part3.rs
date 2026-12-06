@@ -31,20 +31,20 @@ const GREEN: Color = Color {
     a: 255,
 };
 
-fn disp(display: Display) -> ComputedStyle {
+pub(super) fn disp(display: Display) -> ComputedStyle {
     ComputedStyle {
         display,
         ..ComputedStyle::default()
     }
 }
 
-fn with(mut s: ComputedStyle, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+pub(super) fn with(mut s: ComputedStyle, f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     f(&mut s);
     s
 }
 
 /// A table with no spacing and `width` (`auto` when `None`).
-fn table(width: Option<LPA>, fixed: bool) -> ComputedStyle {
+pub(super) fn table(width: Option<LPA>, fixed: bool) -> ComputedStyle {
     with(disp(Display::Table), |s| {
         s.border_spacing = (0.0, 0.0);
         s.width = width.unwrap_or(LPA::Auto);
@@ -54,7 +54,7 @@ fn table(width: Option<LPA>, fixed: bool) -> ComputedStyle {
     })
 }
 
-fn px_table(width: f32, fixed: bool) -> ComputedStyle {
+pub(super) fn px_table(width: f32, fixed: bool) -> ComputedStyle {
     table(Some(LPA::Px(width)), fixed)
 }
 
@@ -64,7 +64,7 @@ const WIDE: Size = Size {
     height: 600.0,
 };
 
-fn width_of(w: LPA) -> ComputedStyle {
+pub(super) fn width_of(w: LPA) -> ComputedStyle {
     with(disp(Display::TableCell), |s| s.width = w)
 }
 
@@ -72,7 +72,7 @@ fn bg(color: Color) -> ComputedStyle {
     with(disp(Display::TableCell), |s| s.background_color = color)
 }
 
-fn el_attrs(
+pub(super) fn el_attrs(
     d: &mut Doc,
     parent: NodeId,
     name: &str,
@@ -86,11 +86,11 @@ fn el_attrs(
     n
 }
 
-fn tr(d: &mut Doc, parent: NodeId) -> NodeId {
+pub(super) fn tr(d: &mut Doc, parent: NodeId) -> NodeId {
     d.el(parent, "tr", disp(Display::TableRow))
 }
 
-fn td(d: &mut Doc, row: NodeId, text: &str, style: ComputedStyle) -> NodeId {
+pub(super) fn td(d: &mut Doc, row: NodeId, text: &str, style: ComputedStyle) -> NodeId {
     let n = d.el(row, "td", style);
     if !text.is_empty() {
         d.text(n, text);
@@ -98,7 +98,12 @@ fn td(d: &mut Doc, row: NodeId, text: &str, style: ComputedStyle) -> NodeId {
     n
 }
 
-fn col(d: &mut Doc, parent: NodeId, attrs: &[(&str, &str)], style: ComputedStyle) -> NodeId {
+pub(super) fn col(
+    d: &mut Doc,
+    parent: NodeId,
+    attrs: &[(&str, &str)],
+    style: ComputedStyle,
+) -> NodeId {
     el_attrs(
         d,
         parent,
@@ -108,7 +113,12 @@ fn col(d: &mut Doc, parent: NodeId, attrs: &[(&str, &str)], style: ComputedStyle
     )
 }
 
-fn colgroup(d: &mut Doc, parent: NodeId, attrs: &[(&str, &str)], style: ComputedStyle) -> NodeId {
+pub(super) fn colgroup(
+    d: &mut Doc,
+    parent: NodeId,
+    attrs: &[(&str, &str)],
+    style: ComputedStyle,
+) -> NodeId {
     el_attrs(
         d,
         parent,
@@ -118,7 +128,7 @@ fn colgroup(d: &mut Doc, parent: NodeId, attrs: &[(&str, &str)], style: Computed
     )
 }
 
-fn col_style(w: LPA) -> ComputedStyle {
+pub(super) fn col_style(w: LPA) -> ComputedStyle {
     with(disp(Display::TableColumn), |s| s.width = w)
 }
 
@@ -126,16 +136,20 @@ fn col_bg(color: Color) -> ComputedStyle {
     with(disp(Display::TableColumn), |s| s.background_color = color)
 }
 
-fn content(t: &LayoutTree, n: NodeId) -> Rect {
+pub(super) fn content(t: &LayoutTree, n: NodeId) -> Rect {
     get(t, n).dimensions.content
 }
 
-fn assert_close(a: f32, b: f32) {
+pub(super) fn assert_close(a: f32, b: f32) {
     assert!(approx(a, b), "{a} != {b}");
 }
 
 /// A one-row table of `texts` in `style`, directly under the body.
-fn one_row(d: &mut Doc, style: ComputedStyle, texts: &[&str]) -> (NodeId, NodeId, Vec<NodeId>) {
+pub(super) fn one_row(
+    d: &mut Doc,
+    style: ComputedStyle,
+    texts: &[&str],
+) -> (NodeId, NodeId, Vec<NodeId>) {
     let (_, body) = d.html_body();
     let t = d.el(body, "table", style);
     let r = tr(d, t);
@@ -147,11 +161,11 @@ fn one_row(d: &mut Doc, style: ComputedStyle, texts: &[&str]) -> (NodeId, NodeId
 }
 
 /// The widths of the cells.
-fn widths(t: &LayoutTree, cells: &[NodeId]) -> Vec<f32> {
+pub(super) fn widths(t: &LayoutTree, cells: &[NodeId]) -> Vec<f32> {
     cells.iter().map(|c| content(t, *c).width).collect()
 }
 
-fn assert_widths(t: &LayoutTree, cells: &[NodeId], want: &[f32]) {
+pub(super) fn assert_widths(t: &LayoutTree, cells: &[NodeId], want: &[f32]) {
     let got = widths(t, cells);
     assert_eq!(got.len(), want.len());
     for (g, w) in got.iter().zip(want) {
