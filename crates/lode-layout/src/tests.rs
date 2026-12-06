@@ -5087,6 +5087,144 @@ mod white_space_values {
     }
 }
 
+// ---------------------------------------------------------------- soft hyphens
+//
+// Fake metrics at 16px: 8px per character; the fake font has a glyph for U+2010.
+
+mod soft_hyphens {
+    use super::*;
+    use lode_css::Hyphens;
+
+    fn lines(h: Hyphens, ws: WhiteSpace, w: f32, text: &str) -> Vec<String> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ComputedStyle {
+                hyphens: h,
+                white_space: ws,
+                width: LPA::Px(w),
+                ..block()
+            },
+        );
+        d.text(p, text);
+        let t = d.layout();
+        line_texts(get(&t, p))
+    }
+
+    fn manual(w: f32, text: &str) -> Vec<String> {
+        lines(Hyphens::Manual, WhiteSpace::Normal, w, text)
+    }
+
+    #[test]
+    fn breaks_at_a_soft_hyphen_and_shows_the_hyphen() {
+        assert_eq!(
+            manual(56.0, "extra\u{AD}ordinary"),
+            ["extra\u{2010}", "ordinary"]
+        );
+        assert_eq!(
+            manual(40.0, "ab\u{AD}cdef\u{AD}gh"),
+            ["ab\u{2010}", "cdef\u{2010}", "gh"]
+        );
+    }
+
+    #[test]
+    fn the_hyphen_counts_towards_the_line_width() {
+        // "ab cd-" is exactly 48 wide; "ef" does not follow.
+        assert_eq!(manual(48.0, "ab cd\u{AD}ef"), ["ab cd\u{2010}", "ef"]);
+        // Only 46 wide: "cd" and its hyphen do not fit after "ab ", so the break moves before
+        // "cd", and then "cdef" fits whole without a hyphen.
+        assert_eq!(manual(46.0, "ab cd\u{AD}ef"), ["ab", "cdef"]);
+    }
+
+    #[test]
+    fn an_unbroken_soft_hyphen_is_invisible_and_zero_width() {
+        assert_eq!(manual(800.0, "a\u{AD}b"), ["ab"]);
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(800.0));
+        let b = d.el(p, "span", ib_with(|_| {}));
+        d.text(b, "a\u{AD}b\u{AD}");
+        let t = d.layout();
+        assert_eq!(get_any(&t, b).dimensions.content.width, 16.0);
+    }
+
+    #[test]
+    fn none_never_breaks_and_stays_invisible() {
+        assert_eq!(
+            lines(
+                Hyphens::None,
+                WhiteSpace::Normal,
+                56.0,
+                "extra\u{AD}ordinary"
+            ),
+            ["extraordinary"]
+        );
+        assert_eq!(
+            lines(Hyphens::None, WhiteSpace::Normal, 56.0, "ab\u{AD} cd"),
+            ["ab cd"]
+        );
+    }
+
+    #[test]
+    fn pre_and_nowrap_do_not_break_at_soft_hyphens() {
+        for ws in [WhiteSpace::Pre, WhiteSpace::Nowrap] {
+            assert_eq!(
+                lines(Hyphens::Manual, ws, 40.0, "extra\u{AD}ordinary"),
+                ["extraordinary"],
+                "{ws:?}"
+            );
+        }
+        // `pre-wrap` wraps, so it does.
+        assert_eq!(
+            lines(
+                Hyphens::Manual,
+                WhiteSpace::PreWrap,
+                56.0,
+                "extra\u{AD}ordinary"
+            ),
+            ["extra\u{2010}", "ordinary"]
+        );
+    }
+
+    #[test]
+    fn soft_hyphens_next_to_spaces_or_edges_are_not_break_points() {
+        assert_eq!(manual(8.0, "\u{AD}ab"), ["ab"]);
+        assert_eq!(manual(8.0, "ab\u{AD}"), ["ab"]);
+        assert_eq!(manual(8.0, "ab\u{AD} cd"), ["ab", "cd"]);
+    }
+
+    fn ib_min(h: Hyphens, text: &str) -> f32 {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        // Available 4px: shrink-to-fit gives the min-content width.
+        let p = para(&mut d, body, Some(4.0));
+        let b = d.el(p, "span", ib_with(|s| s.hyphens = h));
+        d.text(b, text);
+        let t = d.layout();
+        get_any(&t, b).dimensions.content.width
+    }
+
+    #[test]
+    fn min_content_splits_at_soft_hyphens_under_manual_only() {
+        // "extraor-" is 64 wide, "dinary" 48.
+        assert_eq!(ib_min(Hyphens::Manual, "extraor\u{AD}dinary"), 64.0);
+        assert_eq!(ib_min(Hyphens::None, "extraor\u{AD}dinary"), 104.0);
+    }
+
+    #[test]
+    fn max_content_ignores_soft_hyphens() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, Some(800.0));
+        let b = d.el(p, "span", ib_with(|_| {}));
+        d.text(b, "extraor\u{AD}dinary");
+        let t = d.layout();
+        assert_eq!(get_any(&t, b).dimensions.content.width, 104.0);
+    }
+}
+
 // ---------------------------------------------------------------- overflow-wrap / word-break
 //
 // Fake metrics at 16px: 8px per character (also for ideographs).

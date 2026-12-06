@@ -668,11 +668,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 6
 
-- [ ] (claimed: claude) Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
+- [x] Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
   under `manual` (the initial value) that shows a hyphen glyph only when the line breaks there,
   and is never a break opportunity under `none`; it is invisible otherwise and adds no width.
   `hyphens: auto` stays invalid (no dictionaries). Tests for both values, intrinsic widths, `pre`
   and the hyphen glyph in the painted line.
+  Done: `hyphens: manual | none` (inherited), U+00AD kept out of the paragraph text and recorded as a
+  break offset; a line broken there gets a U+2010 (or `-`) piece counted in the fit, min-content
+  includes it, max-content and unbroken lines do not. `auto` is invalid. Tests in lode-layout,
+  lode-css and `crates/lodestone/tests/soft_hyphens.rs` (line texts via the layout tree, `&shy;`
+  entity). Not done: the hyphen is not painted-checked by pixel; no hyphen for `overflow-wrap`
+  emergency breaks. No new caps.
 - [ ] `font-variant-caps: normal | small-caps | all-small-caps` and the `small-caps` value in the
   `font` / `font-variant` shorthands, synthesized by uppercasing lowercase letters at 0.7em when the
   font has no `smcp` feature. Tests for widths, mixed-case text, `text-transform` interaction and

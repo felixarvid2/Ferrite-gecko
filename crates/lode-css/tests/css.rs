@@ -3656,6 +3656,32 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
 
+#[test]
+fn hyphens_values_auto_invalid_and_inheritance() {
+    assert_eq!(one("").hyphens, Hyphens::Manual);
+    assert_eq!(one("hyphens: none").hyphens, Hyphens::None);
+    assert_eq!(one("hyphens: MANUAL").hyphens, Hyphens::Manual);
+    // `auto` needs dictionaries and is invalid, as is everything else.
+    for bad in ["auto", "none manual", "5", "", "all"] {
+        assert_eq!(
+            one(&format!("hyphens: none; hyphens: {bad}")).hyphens,
+            Hyphens::None,
+            "{bad}"
+        );
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "hyphens: none")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "hyphens: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().hyphens, Hyphens::None);
+    assert_eq!(st.get(reset).unwrap().hyphens, Hyphens::Manual);
+    assert_eq!(
+        ComputedStyle::inherit_from(st.get(inner).unwrap()).hyphens,
+        Hyphens::None
+    );
+}
+
 // ---------- transform / transform-origin ----------
 
 use TransformFunction as TF;

@@ -36,7 +36,9 @@ use lode_text::FontId;
 
 use crate::block::{BlockLayout, clamp_size, horizontal_edges, resolve_margin, width_sizes};
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
-use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent, tabbed_width};
+use crate::inline::{
+    break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
+};
 use crate::text_system::{MAX_COORD, TextSystem, finite, font_query, font_size, non_negative};
 use crate::whitespace::{Paragraph, process};
 use lode_css::{
@@ -208,10 +210,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             for (end, mandatory) in break_cuts(self.text, p) {
                 let s = m.segment(p, start, end, line);
                 start = end;
-                let min = if first {
-                    finite(indent + s.body_min)
+                // A line broken at a soft hyphen ends in a hyphen: it widens the min-content
+                // contribution of the segment (not the max-content one: no break there).
+                let hyphen = if !mandatory && p.is_shy_cut(end) {
+                    m.hyphen_width(p, end)
                 } else {
-                    s.body_min
+                    0.0
+                };
+                let min = if first {
+                    finite(indent + s.body_min + hyphen)
+                } else {
+                    finite(s.body_min + hyphen)
                 };
                 out = out.union(Intrinsic::new(min, finite(line + s.body_max)));
                 first = false;
@@ -287,6 +296,19 @@ impl<T: TextSystem> Measure<'_, '_, T> {
             *slot = Some(f);
         }
         f
+    }
+
+    /// Width of the hyphen shown when a line breaks at the soft hyphen at `offset`.
+    fn hyphen_width(&mut self, p: &Paragraph, offset: usize) -> f32 {
+        let Some(item) = p.run_at(offset - 1).map(|r| r.item) else {
+            return 0.0;
+        };
+        let Some(InlineItem::Text { style, .. }) = self.items.get(item) else {
+            return 0.0;
+        };
+        let (font, size) = self.font(item, style);
+        let spacing = (style.letter_spacing, style.word_spacing);
+        finite(hyphen_run(self.engine.text, font, size, spacing).1.width)
     }
 
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing

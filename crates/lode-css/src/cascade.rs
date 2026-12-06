@@ -29,7 +29,7 @@ use crate::{
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
+    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
     Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
     TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
@@ -780,6 +780,12 @@ fn compute_element(
         Act::Initial => OverflowWrap::Normal,
         Act::Value(Value::OverflowWrap(v)) => *v,
         Act::Value(_) => parent.overflow_wrap,
+    };
+    s.hyphens = match act(cascaded, Prop::Hyphens) {
+        Act::Inherit => parent.hyphens,
+        Act::Initial => Hyphens::Manual,
+        Act::Value(Value::Hyphens(v)) => *v,
+        Act::Value(_) => parent.hyphens,
     };
     s.text_transform = match act(cascaded, Prop::TextTransform) {
         Act::Inherit => parent.text_transform,
