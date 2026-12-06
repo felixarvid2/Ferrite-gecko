@@ -103,6 +103,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### CSS
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
+- CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
+  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`, `{,min-,max-}{inline,
+  block}-size` and the `inset` shorthand. Writing mode is always `horizontal-tb`: block-start/-end
+  are top/bottom, `inline-size` is `width`, and those names are rewritten when parsing. The inline
+  axis depends on `direction` (inline-start is left under `ltr`, right under `rtl`): the parser
+  keeps both physical readings (`DeclKind::Logical`) and the cascade picks one per element in
+  cascade order, so a later physical declaration beats an earlier logical one and vice versa, with
+  origin, layer, specificity and `!important` as for any declaration. `direction` is found first
+  in the same declaration set (the winning `direction`, or the parent's computed one if none;
+  `initial` is `ltr`; `inherit`/`unset` are the parent's). Limits: on `dir=auto` elements (and
+  `<bdi>`) without a declared `direction` the inherited direction is used, because their direction
+  is resolved from the text after the cascade; a `direction` set with `var()` counts as inherited;
+  a two-value logical shorthand with `var()` is split before substitution, so a `var()` holding
+  two values is invalid at computed-value time. Not supported: logical `overflow-*`,
+  `border-*-radius`, `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+- CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
+  the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
+  `place-items: auto` is invalid; `place-self` takes `auto`).
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
@@ -461,11 +479,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-align` `start` / `end` / `match-parent` and `text-align-last` resolve against `direction`
   at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
   is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
-  side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
-  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  side (the UA sheet pads `ul` / `ol` with `padding-inline-start`, so every list whose computed
+  `direction` is `rtl` gets the padding on the right). Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
   `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
-  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
+  or column reversal), vertical writing
   modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
   physical right end), justification across reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,

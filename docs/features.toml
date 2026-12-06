@@ -308,6 +308,12 @@ note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, pe
 demo = "grid"
 
 [[category.feature]]
+name = "Logical properties and place-* shorthands"
+status = "partial"
+note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`. On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `scroll-*`, `contain-intrinsic-*` or `*-inline`/`-block` forms of other properties, no vertical writing modes"
+demo = "layout"
+
+[[category.feature]]
 name = "Multi-column layout"
 status = "partial"
 note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); not supported: `column-span`, `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
@@ -411,7 +417,7 @@ demo = "typography"
 [[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
-note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end. Not in flex, grid and tables; no logical properties or vertical text"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end. Not in flex, grid and tables; no vertical text"
 
 [[category]]
 name = "Painting"
