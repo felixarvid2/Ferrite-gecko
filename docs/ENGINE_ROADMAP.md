@@ -120,7 +120,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
     as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
     **Implemented** (partial: no `of S` on `*-of-type`).
-  - Not supported: complex selectors in `of S`, `:has`, other
+  - `:has()` (Selectors 4): relative selector lists (`:has(p)`, `:has(> p)`, `:has(+ p)`,
+    `:has(~ p)`, compound and complex arguments such as `:has(> ul li.active)`, comma lists),
+    matched forward from the anchor. Specificity of the most specific argument; allowed inside
+    `:is()`/`:where()`/`:not()`; not forgiving (any invalid argument invalidates the rule);
+    nested `:has()` and pseudo-elements inside are invalid. Cap: each node visited spends a
+    per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
+    match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
+    deviation). Styles are computed once, so there is no invalidation. **Implemented**.
+  - Not supported: complex selectors in `of S`, other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
