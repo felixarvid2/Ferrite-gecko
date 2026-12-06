@@ -3656,6 +3656,32 @@ fn word_break_and_overflow_wrap_inherit_and_reset() {
     assert_eq!(a.overflow_wrap, OverflowWrap::Anywhere);
 }
 
+#[test]
+fn hyphens_values_auto_invalid_and_inheritance() {
+    assert_eq!(one("").hyphens, Hyphens::Manual);
+    assert_eq!(one("hyphens: none").hyphens, Hyphens::None);
+    assert_eq!(one("hyphens: MANUAL").hyphens, Hyphens::Manual);
+    // `auto` needs dictionaries and is invalid, as is everything else.
+    for bad in ["auto", "none manual", "5", "", "all"] {
+        assert_eq!(
+            one(&format!("hyphens: none; hyphens: {bad}")).hyphens,
+            Hyphens::None,
+            "{bad}"
+        );
+    }
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "hyphens: none")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "hyphens: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().hyphens, Hyphens::None);
+    assert_eq!(st.get(reset).unwrap().hyphens, Hyphens::Manual);
+    assert_eq!(
+        ComputedStyle::inherit_from(st.get(inner).unwrap()).hyphens,
+        Hyphens::None
+    );
+}
+
 // ---------- transform / transform-origin ----------
 
 use TransformFunction as TF;
@@ -5964,5 +5990,136 @@ fn decoration_style_is_not_inherited_but_decorations_keep_theirs() {
     assert_eq!(
         st.get(inner).unwrap().text_decoration_style,
         TextDecorationStyle::Solid
+    );
+}
+
+// ---------- text-underline-offset / -position ----------
+
+#[test]
+fn underline_offset_parses_and_computes() {
+    use TextUnderlineOffset as O;
+    assert_eq!(one("color: red").text_underline_offset, O::Auto);
+    let cases = [
+        ("auto", O::Auto),
+        ("4px", O::Px(4.0)),
+        ("-3px", O::Px(-3.0)),
+        ("0", O::Px(0.0)),
+        ("0.5em", O::Px(8.0)),
+        ("25%", O::Em(0.25)),
+        ("-50%", O::Em(-0.5)),
+        ("calc(1px + 2px)", O::Px(3.0)),
+        ("calc(2px - 5px)", O::Px(-3.0)),
+    ];
+    for (v, o) in cases {
+        assert_eq!(
+            one(&format!("text-underline-offset: {v}")).text_underline_offset,
+            o,
+            "{v}"
+        );
+    }
+    // Hostile values are clamped to a finite range.
+    for v in ["1e30px", "-1e30px", "1e30%"] {
+        match one(&format!("text-underline-offset: {v}")).text_underline_offset {
+            O::Px(p) | O::Em(p) => assert!(p.is_finite(), "{v}"),
+            O::Auto => panic!("{v}"),
+        }
+    }
+}
+
+#[test]
+fn invalid_underline_offset_and_position_drop_the_declaration() {
+    for v in [
+        "",
+        "10",
+        "10deg",
+        "from-font",
+        "under",
+        "1px 2px",
+        "none",
+        "px",
+    ] {
+        let s = one(&format!(
+            "text-underline-offset: 7px; text-underline-offset: {v}"
+        ));
+        assert_eq!(
+            s.text_underline_offset,
+            TextUnderlineOffset::Px(7.0),
+            "{v:?}"
+        );
+    }
+    for v in [
+        "",
+        "from-font",
+        "left",
+        "under left",
+        "right",
+        "below",
+        "1px",
+        "auto auto",
+    ] {
+        let s = one(&format!(
+            "text-underline-position: under; text-underline-position: {v}"
+        ));
+        assert_eq!(
+            s.text_underline_position,
+            TextUnderlinePosition::Under,
+            "{v:?}"
+        );
+    }
+    assert_eq!(
+        one("text-underline-position: under; text-underline-position: auto")
+            .text_underline_position,
+        TextUnderlinePosition::Auto
+    );
+}
+
+#[test]
+fn underline_offset_and_position_inherit_and_travel_with_the_decoration() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[(
+            "style",
+            "text-underline-offset: 5px; text-underline-position: under; text-decoration: underline",
+        )],
+    );
+    let u = el(&mut d, p, "u", &[]);
+    let s = styled_only_style(&d);
+    let su = s.get(u).unwrap();
+    assert_eq!(su.text_underline_offset, TextUnderlineOffset::Px(5.0));
+    assert_eq!(su.text_underline_position, TextUnderlinePosition::Under);
+    let dec = su.text_decorations[0];
+    assert_eq!(dec.underline_offset, TextUnderlineOffset::Px(5.0));
+    assert_eq!(dec.underline_position, TextUnderlinePosition::Under);
+}
+
+#[test]
+fn decoration_offset_comes_from_the_decorating_element() {
+    let (mut d, _, _, body) = skeleton("");
+    let p = el(
+        &mut d,
+        body,
+        "p",
+        &[(
+            "style",
+            "text-decoration: underline; text-underline-offset: 5px",
+        )],
+    );
+    let span = el(
+        &mut d,
+        p,
+        "span",
+        &[("style", "text-underline-offset: 9px")],
+    );
+    let s = styled_only_style(&d);
+    let ss = s.get(span).unwrap();
+    assert_eq!(ss.text_underline_offset, TextUnderlineOffset::Px(9.0));
+    // The propagated underline keeps the offset of the element that declared it.
+    assert_eq!(ss.text_decorations.len(), 1);
+    assert_eq!(
+        ss.text_decorations[0].underline_offset,
+        TextUnderlineOffset::Px(5.0)
     );
 }

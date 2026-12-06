@@ -668,18 +668,30 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 6
 
-- [ ] (claimed: claude) Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
+- [x] Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
   under `manual` (the initial value) that shows a hyphen glyph only when the line breaks there,
   and is never a break opportunity under `none`; it is invisible otherwise and adds no width.
   `hyphens: auto` stays invalid (no dictionaries). Tests for both values, intrinsic widths, `pre`
   and the hyphen glyph in the painted line.
+  Done: `hyphens: manual | none` (inherited), U+00AD kept out of the paragraph text and recorded as a
+  break offset; a line broken there gets a U+2010 (or `-`) piece counted in the fit, min-content
+  includes it, max-content and unbroken lines do not. `auto` is invalid. Tests in lode-layout,
+  lode-css and `crates/lodestone/tests/soft_hyphens.rs` (line texts via the layout tree, `&shy;`
+  entity). Not done: the hyphen is not painted-checked by pixel; no hyphen for `overflow-wrap`
+  emergency breaks. No new caps.
 - [ ] `font-variant-caps: normal | small-caps | all-small-caps` and the `small-caps` value in the
   `font` / `font-variant` shorthands, synthesized by uppercasing lowercase letters at 0.7em when the
   font has no `smcp` feature. Tests for widths, mixed-case text, `text-transform` interaction and
   invalid values.
-- [ ] (claimed: claude) `text-underline-offset` (`auto`, lengths, percentages of 1em) and
+- [x] `text-underline-offset` (`auto`, lengths, percentages of 1em) and
   `text-underline-position: auto | under`. Pixel tests that the underline moves and that
-  overlines and line-throughs do not.
+  overlines and line-throughs do not. Done: both properties are inherited; the decorating
+  element's values travel with its `TextDecoration` (a descendant's own value does not move a
+  propagated underline); a given offset is measured from the baseline (negative moves up), `under`
+  measures from the font's descent, `auto` keeps the font's underline position; `calc()`, `em` and
+  `%` of 1em; offsets are clamped (`MAX_LENGTH` in style, 1000 px in layout). `from-font`, `left`
+  and `right` are rejected; `::first-letter` takes them by inheritance only. Pixel tests in
+  `crates/lodestone/tests/text_underline_offset.rs`.
 - [ ] `:has()` with relative selectors (`:has(> p)`, `:has(+ x)`, `:has(~ x)`, descendants), with a
   documented cap on matching work per element (and invalidation is not an issue: styles are
   computed once). Nested `:has()` is invalid as the spec says. Tests for each combinator,

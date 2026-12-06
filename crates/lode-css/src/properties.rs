@@ -20,11 +20,12 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, JustifyContent, ListStylePosition,
-    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent,
+    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
+    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextDecorationStyle, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub(crate) enum Prop {
     BoxShadow,
     WordBreak,
     OverflowWrap,
+    Hyphens,
     BackgroundImage,
     VerticalAlign,
     Content,
@@ -161,9 +163,11 @@ pub(crate) enum Prop {
     Isolation,
     AspectRatio,
     ClipPath,
+    TextUnderlineOffset,
+    TextUnderlinePosition,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ClipPath as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::TextUnderlinePosition as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -237,12 +241,15 @@ impl Prop {
                 | Prop::Visibility
                 | Prop::WordBreak
                 | Prop::OverflowWrap
+                | Prop::Hyphens
                 | Prop::TextShadow
                 | Prop::BorderSpacing
                 | Prop::BorderCollapse
                 | Prop::CaptionSide
                 | Prop::EmptyCells
                 | Prop::Quotes
+                | Prop::TextUnderlineOffset
+                | Prop::TextUnderlinePosition
         )
     }
 }
@@ -348,6 +355,9 @@ pub(crate) enum Value {
     TextDecorationLine(TextDecorationLine),
     TextDecorationStyle(TextDecorationStyle),
     TextDecorationThickness(ThicknessValue),
+    /// `None` is `auto`.
+    TextUnderlineOffset(Option<Lp>),
+    TextUnderlinePosition(crate::TextUnderlinePosition),
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
@@ -366,6 +376,7 @@ pub(crate) enum Value {
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
+    Hyphens(Hyphens),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
     Number(f32),
@@ -669,6 +680,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "grid-row" => vec![Prop::GridRowStart, Prop::GridRowEnd],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
+        "hyphens" => vec![Prop::Hyphens],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
@@ -682,6 +694,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-color" => vec![Prop::TextDecorationColor],
         "text-decoration-style" => vec![Prop::TextDecorationStyle],
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
+        "text-underline-offset" => vec![Prop::TextUnderlineOffset],
+        "text-underline-position" => vec![Prop::TextUnderlinePosition],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -1956,6 +1970,17 @@ fn parse_decoration_thickness(toks: &[Token]) -> Option<ThicknessValue> {
     parse_lp(toks, false).map(ThicknessValue::Lp)
 }
 
+/// `text-underline-offset`: `auto`, or a length, percentage (of 1em) or `calc()`, negative
+/// allowed. `None` is `auto`.
+fn parse_underline_offset(toks: &[Token]) -> Option<Option<Lp>> {
+    if let [t] = toks
+        && let Some(k) = kw(t)
+    {
+        return (k == "auto").then_some(None);
+    }
+    parse_lp(toks, true).map(Some)
+}
+
 type DecorationShorthand = (
     TextDecorationLine,
     ColorValue,
@@ -2598,6 +2623,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
         }
+        // `auto` needs hyphenation dictionaries: invalid.
+        "hyphens" => {
+            let h = match kw(one()?)?.as_str() {
+                "manual" => Hyphens::Manual,
+                "none" => Hyphens::None,
+                _ => return None,
+            };
+            spec(out, Prop::Hyphens, Value::Hyphens(h));
+        }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
         "vertical-align" => {
             let v = match toks {
@@ -2649,6 +2683,20 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::TextDecorationThickness,
             Value::TextDecorationThickness(parse_decoration_thickness(toks)?),
+        ),
+        "text-underline-offset" => spec(
+            out,
+            Prop::TextUnderlineOffset,
+            Value::TextUnderlineOffset(parse_underline_offset(toks)?),
+        ),
+        "text-underline-position" => spec(
+            out,
+            Prop::TextUnderlinePosition,
+            Value::TextUnderlinePosition(match kw(one()?)?.as_str() {
+                "auto" => crate::TextUnderlinePosition::Auto,
+                "under" => crate::TextUnderlinePosition::Under,
+                _ => return None,
+            }),
         ),
         "text-decoration" => {
             let (line, color, style, thickness) = parse_text_decoration(toks)?;

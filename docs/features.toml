@@ -323,6 +323,12 @@ note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`,
 demo = "paint"
 
 [[category.feature]]
+name = "`hyphens` and soft hyphens (`&shy;`)"
+status = "partial"
+note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity under `manual` that shows U+2010 (else `-`) counted in the line width only when the line breaks there, invisible and zero-width otherwise, min-content includes the hyphen; `hyphens: auto` is invalid (no dictionaries); no break next to spaces or hyphens, no hyphen inside `overflow-wrap` emergency breaks"
+demo = "text"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"
@@ -331,6 +337,12 @@ demo = "text"
 name = "`word-spacing`"
 status = "supported"
 note = "`normal` or a length (negative allowed, also `calc()`); added to every word separator in breaking, intrinsic widths and painted advances; percentages are invalid"
+demo = "text"
+
+[[category.feature]]
+name = "`text-underline-offset`, `text-underline-position`"
+status = "partial"
+note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto or under only (no from-font, left, right); only underlines move"
 demo = "text"
 
 [[category.feature]]

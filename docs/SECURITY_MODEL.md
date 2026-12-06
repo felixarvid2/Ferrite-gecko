@@ -236,7 +236,10 @@ In place or being built:
   dots, dashes and wave steps, so the display list holds at most 512 items per decoration line
   and fragment whatever the width or thickness. `text-decoration-thickness` is capped at
   1000 px in layout and non-finite or negative values become 0 or 1 px. At most 8 decorations
-  (distinct colour, style and thickness) propagate to a text (`MAX_TEXT_DECORATIONS`).
+  (distinct colour, style, thickness, underline offset and position) propagate to a text
+  (`MAX_TEXT_DECORATIONS`). `text-underline-offset` is clamped to the style length bound
+  (`MAX_LENGTH`) when computed and to +-1000 px in layout (non-finite becomes 0), so underline
+  geometry stays finite.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements

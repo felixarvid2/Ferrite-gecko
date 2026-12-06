@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1930 passed,
-  0 failed, 0 ignored. Per crate: lode-css 407, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 654, lode-paint 329, lode-text 13, lodestone 407, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1954 passed,
+  0 failed, 0 ignored. Per crate: lode-css 412, lode-dom 9, lode-fuzz 19, lode-html 79,
+  lode-layout 662, lode-paint 329, lode-text 13, lodestone 418, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -186,8 +186,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     removes the breaks between two letters/digits, which this line breaker only has between
     ideographs, kana and Hangul. Deviations: chunks of a broken word are chosen from single-cluster
     widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
-    counted when choosing breaks, hyphens are not inserted, and nothing breaks when `white-space`
+    counted when choosing breaks, and nothing breaks when `white-space`
     is `nowrap` or `pre`.
+  - `hyphens: manual | none` (inherited; initial `manual`; `auto` is invalid, there are no
+    hyphenation dictionaries) and soft hyphens (CSS Text 3 §5.4). U+00AD never stays in the
+    text. Under `manual` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
+    space or a hyphen character, not at the start or end of a paragraph): a line broken there ends
+    in U+2010 (U+002D when the font has no glyph for it), shaped in the font of the preceding text
+    and counted in the fit (so a word part only fits if its hyphen does); otherwise it is
+    invisible and zero-width, also in max-content. Min-content includes the hyphen of a part that
+    ends at a soft hyphen. Under `none` it is dropped. Deviations: no hyphen is added by
+    `overflow-wrap` emergency breaks.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
     excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
     `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
@@ -615,6 +624,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
   shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
+- `text-underline-offset` (`auto`, lengths, percentages of 1em, `calc()`, negative allowed) and
+  `text-underline-position` (`auto`, `under`): **Implemented**, both inherited. The decorating
+  element's values are used for its underline, also on descendants. A given offset is measured
+  from the baseline (from the font's descent with `under`); `auto` is the font's underline
+  position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
+  invalid); only underlines move; they also apply in `::first-letter` rules.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.

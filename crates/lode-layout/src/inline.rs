@@ -68,7 +68,8 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize, TextAlign,
-    TextAlignLast, TextDecoration, TextDecorationThickness, VerticalAlign, WordBreak,
+    TextAlignLast, TextDecoration, TextDecorationThickness, TextUnderlineOffset,
+    TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -88,6 +89,9 @@ use crate::{
 
 /// Largest `text-decoration-thickness` kept, px.
 const MAX_DECORATION_THICKNESS: f32 = 1000.0;
+
+/// Largest distance `text-underline-offset` moves an underline from its base position, px (both ways).
+const MAX_UNDERLINE_OFFSET: f32 = 1000.0;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -437,7 +441,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return Vec::new();
         }
         let dm = self.text.decoration_metrics(f.font, f.size);
-        let ascent = finite(self.text.metrics(f.font, f.size).ascent);
+        let fm = self.text.metrics(f.font, f.size);
+        let ascent = finite(fm.ascent);
+        let descent = finite(fm.descent);
         let mut out = Vec::new();
         for d in decorations {
             // `auto` and `from-font` use the font's metric of the kind of line; lengths are
@@ -459,7 +465,22 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             };
             if d.line.underline {
-                let top = baseline + finite(dm.underline_offset);
+                // `auto` offset: the font's underline position (below the descent for
+                // `under`). A given offset is measured from the baseline, or from the
+                // descent for `under`; positive moves the line down, negative up.
+                let under = d.underline_position == TextUnderlinePosition::Under;
+                let given = match d.underline_offset {
+                    TextUnderlineOffset::Auto => None,
+                    TextUnderlineOffset::Px(v) => Some(v),
+                    TextUnderlineOffset::Em(v) => Some(v * f.size),
+                };
+                let given =
+                    given.map(|v| finite(v).clamp(-MAX_UNDERLINE_OFFSET, MAX_UNDERLINE_OFFSET));
+                let top = match (under, given) {
+                    (false, None) => baseline + finite(dm.underline_offset),
+                    (false, Some(v)) => baseline + v,
+                    (true, v) => baseline + descent + v.unwrap_or(0.0),
+                };
                 out.push(line(DecorationKind::Underline, top, dm.underline_thickness));
             }
             if d.line.overline {
@@ -491,6 +512,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let mut line: Vec<Piece> = Vec::new();
         let mut line_width = 0.0f32;
         let mut start = 0;
+        // The item of a soft hyphen the line built so far ends at: shown when the line breaks.
+        let mut pending_hyphen: Option<usize> = None;
         // Whether any run may break inside a word that overflows (`overflow-wrap`).
         let emergency = p
             .runs
@@ -504,7 +527,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let origin = finite(self.line_indent() + line_width);
             let mut segment = self.shape_segment(p, start..end, origin);
             let mut body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
-            if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
+            // A segment ending at a soft hyphen needs room for the hyphen it shows if the line
+            // ends there.
+            let shy_item = (!mandatory && p.is_shy_cut(end))
+                .then(|| p.run_at(end - 1).map(|r| r.item))
+                .flatten();
+            let hyphen = shy_item.map_or(0.0, |item| self.hyphen_piece(item).width);
+            if !line.is_empty() && line_width + body + hyphen > self.line_width() + FIT_EPSILON {
+                if let Some(item) = pending_hyphen.take() {
+                    let h = self.hyphen_piece(item);
+                    insert_hyphen(&mut line, h);
+                }
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);
                 line_width = line.iter().map(|p| p.width).sum();
@@ -530,6 +563,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let full: f32 = segment.iter().map(|s| s.width).sum();
             line.extend(segment);
             line_width += full;
+            pending_hyphen = shy_item;
             if mandatory {
                 self.finish_line(std::mem::take(&mut line), false);
                 line_width = 0.0;
@@ -605,6 +639,26 @@ impl<T: TextSystem> InlineContext<'_, T> {
         *line_width = line.iter().map(|p| p.width).sum();
         let origin = self.origin_after(line);
         Some(self.shape_segment(p, from..range.end, origin))
+    }
+
+    /// The hyphen shown at the end of a line that breaks at a soft hyphen (CSS Text 3 §5.4.1),
+    /// in the font and spacing of `item`.
+    fn hyphen_piece(&mut self, item: usize) -> Piece {
+        let f = self.item_font(item);
+        let spacing = self
+            .item_style(item)
+            .map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
+        let (text, shaped) = hyphen_run(self.text, f.font, f.size, spacing);
+        Piece {
+            edge: Edge::None,
+            item,
+            text,
+            width: non_negative(shaped.width),
+            glyphs: shaped.glyphs,
+            hang: false,
+            keep: false,
+            hung: false,
+        }
     }
 
     /// Where the next piece goes on the line holding `line`, from the content edge (tab stops are
@@ -1512,6 +1566,32 @@ fn justify(pieces: &mut [Piece], avail: f32) {
     }
 }
 
+/// The hyphen of a soft hyphen break: U+2010 if the font has a glyph for it, else U+002D.
+pub(crate) fn hyphen_run<T: TextSystem>(
+    text: &T,
+    font: FontId,
+    size_px: f32,
+    spacing: (f32, f32),
+) -> (String, lode_text::ShapedRun) {
+    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing);
+    if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
+        return ("\u{2010}".to_string(), first);
+    }
+    (
+        "-".to_string(),
+        shape_spaced(text, font, size_px, "-", spacing),
+    )
+}
+
+/// Puts the hyphen `h` after the last content of `line`, before trailing element edges.
+fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
+    let at = line
+        .iter()
+        .rposition(|p| p.edge == Edge::None)
+        .map_or(line.len(), |k| k + 1);
+    line.insert(at, h);
+}
+
 /// The cuts of a paragraph: allowed break offsets in increasing order (`true`
 /// marks a mandatory break), ending with the paragraph end.
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
@@ -1524,6 +1604,12 @@ pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, 
         }
         if bo.mandatory || (wrap_allowed(p, o) && !kept_together(p, o)) {
             cuts.push((o, bo.mandatory));
+        }
+    }
+    // Soft hyphens (`hyphens: manual`).
+    for &o in &p.shy {
+        if o > 0 && o < len && p.is_shy_cut(o) && wrap_allowed(p, o) {
+            cuts.push((o, false));
         }
     }
     // `word-break: break-all`: letters and digits break like ideographs.
