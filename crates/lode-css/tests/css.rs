@@ -1060,8 +1060,9 @@ fn linear_gradient_invalid() {
         "linear-gradient(red, 20%, 30%, blue)",
         "linear-gradient(red, banana)",
         "linear-gradient(red, blue) red",
-        "linear-gradient(red, blue), none, url(a.png)",
-        "url(a.png)",
+        // `url()` is a valid image now (see background_layers.rs); a malformed one is not.
+        "linear-gradient(red, blue), none, url()",
+        "url()",
         "linear-gradient(red, blue) linear-gradient(red, blue)",
         "red",
         "none none",

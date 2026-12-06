@@ -1521,8 +1521,9 @@ pub enum BackgroundSize {
 /// `at <position>`); `GradientPoint` is reused for its four numbers.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackgroundLayerStyle {
-    /// Whether this layer has an image; the images of the layers that have one are the
-    /// entries of [`ComputedStyle::background_image`], in the same order.
+    /// Whether this layer has a gradient image; the gradients of the layers that have one are
+    /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
+    /// is `false` here and listed in [`ComputedStyle::background_urls`].
     pub has_image: bool,
     pub size: BackgroundSize,
     pub position: GradientPoint,
@@ -1694,9 +1695,14 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
-    /// `background-image` layers, top-most first (`none` layers are dropped). Gradients are the
-    /// only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    /// `background-image` gradient layers, top-most first (`none` and `url()` layers are
+    /// dropped; see [`ComputedStyle::background_urls`]); at most [`MAX_BACKGROUND_LAYERS`].
     pub background_image: Vec<Gradient>,
+    /// The `url()` of each [`ComputedStyle::background_layers`] entry that is an image
+    /// reference (same indexing; a layer with a gradient or `none` has `None`, and a layer has
+    /// at most one of gradient and URL). Not resolved: the string as written in the style
+    /// sheet, escapes decoded.
+    pub background_urls: Vec<Option<std::sync::Arc<str>>>,
     /// One entry per `background-image` layer (`none` layers included), top-most first, with
     /// `background-size`, `-position`, `-repeat`, `-origin` and `-clip` already repeated or
     /// truncated to the layer count (CSS Backgrounds 3 §3). Never empty after the cascade.
@@ -1939,6 +1945,7 @@ impl Default for ComputedStyle {
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
+            background_urls: Vec::new(),
             background_layers: Vec::new(),
             background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
@@ -2354,6 +2361,7 @@ impl StyledDocument {
         if background {
             s.background_color = fl.background_color;
             s.background_image = fl.background_image.clone();
+            s.background_urls = fl.background_urls.clone();
             s.background_layers = fl.background_layers.clone();
             s.background_color_clip = fl.background_color_clip;
         }

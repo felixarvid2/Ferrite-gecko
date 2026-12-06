@@ -1587,24 +1587,41 @@ fn compute_element(
 
     // Background layers (CSS Backgrounds 3 §3): the image list sets the layer count, the other
     // lists repeat or are truncated to it.
-    let images: Vec<Option<Gradient>> = match act(cascaded, Prop::BackgroundImage) {
+    enum Img {
+        Gradient(Gradient),
+        Url(std::sync::Arc<str>),
+    }
+    let images: Vec<Option<Img>> = match act(cascaded, Prop::BackgroundImage) {
         Act::Inherit => {
             let mut gradients = parent.background_image.iter();
             parent
                 .background_layers
                 .iter()
-                .map(|l| {
+                .enumerate()
+                .map(|(i, l)| {
                     if l.has_image {
-                        gradients.next().cloned()
+                        gradients.next().cloned().map(Img::Gradient)
                     } else {
-                        None
+                        parent
+                            .background_urls
+                            .get(i)
+                            .cloned()
+                            .flatten()
+                            .map(Img::Url)
                     }
                 })
                 .collect()
         }
-        Act::Value(Value::BackgroundImage(layers)) => layers
+        Act::Value(Value::BgImage(layers)) => layers
             .iter()
-            .map(|g| g.as_ref().map(|g| g.compute(&ctx, s.color)))
+            .map(|g| {
+                g.as_ref().map(|g| match g {
+                    crate::background::SpecImg::Gradient(g) => {
+                        Img::Gradient(g.compute(&ctx, s.color))
+                    }
+                    crate::background::SpecImg::Url(u) => Img::Url(u.as_str().into()),
+                })
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -1653,7 +1670,7 @@ fn compute_element(
             let (x_percent, x_px) = at(&xs, i, (0.0, 0.0));
             let (y_percent, y_px) = at(&ys, i, (0.0, 0.0));
             BackgroundLayerStyle {
-                has_image: images.get(i).is_some_and(Option::is_some),
+                has_image: matches!(images.get(i), Some(Some(Img::Gradient(_)))),
                 size: at(
                     &sizes,
                     i,
@@ -1679,7 +1696,20 @@ fn compute_element(
         })
         .collect();
     s.background_color_clip = at(&clips, count - 1, BackgroundBox::BorderBox);
-    s.background_image = images.into_iter().flatten().collect();
+    s.background_urls = images
+        .iter()
+        .map(|i| match i {
+            Some(Img::Url(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .collect();
+    s.background_image = images
+        .into_iter()
+        .filter_map(|i| match i {
+            Some(Img::Gradient(g)) => Some(g),
+            _ => None,
+        })
+        .collect();
 
     (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
         Act::Inherit => (parent.width, parent.size_keywords.width),

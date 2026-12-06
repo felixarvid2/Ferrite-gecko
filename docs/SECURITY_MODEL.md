@@ -416,7 +416,14 @@ In place or being built:
   `-clip` take at most 16 comma-separated layers like the image list (more is invalid); a
   computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
   size paints no image, and `round` / `space` only compute a tile count with floating-point
-  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap.
+  `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
+  through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
+  512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each
+  restyle); a layer that is not loaded paints nothing. `repeat` and `round` are one repeating
+  shader (no tile loop, so the tile count does not cost anything); `space` paints at most
+  `lode_paint::MAX_BACKGROUND_IMAGE_TILES` (10 000) tiles per layer, then only the first tile;
+  the tile size is capped at `MAX_TILE_SIZE` like gradients, and non-finite geometry is skipped. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
   Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
   gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the

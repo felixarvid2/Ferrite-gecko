@@ -11,7 +11,7 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
+use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
 use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -483,9 +483,10 @@ pub(crate) enum Value {
     GridAreas(Option<GridTemplateAreas>),
     GridAutoFlow(GridAutoFlow),
     GridLine(GridLine),
-    /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
-    /// that is not supported in the shorthand's `url()`, which paints nothing).
+    /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
     BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `background-image` layers, top-most first; `None` is a `none` layer.
+    BgImage(Vec<Option<background::SpecImg>>),
     /// `background-size` layers.
     BgSize(Vec<SpecBgSize>),
     /// `background-repeat` layers.
@@ -2478,7 +2479,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "background-image" => spec(
             out,
             Prop::BackgroundImage,
-            Value::BackgroundImage(parse_background_image(toks)?),
+            Value::BgImage(background::parse_bg_image(toks)?),
         ),
         "background-size" => spec(
             out,
@@ -2530,7 +2531,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(
                 out,
                 Prop::BackgroundImage,
-                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+                Value::BgImage(l.iter().map(|x| x.image.clone()).collect()),
             );
             spec(
                 out,

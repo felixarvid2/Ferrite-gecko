@@ -621,9 +621,12 @@ impl Page {
                 x: 0.0,
                 y: scroll_y,
             };
-            lode_paint::build_display_list_with_hits(&lode_layout::apply_sticky(&self.layout, at))
+            lode_paint::build_display_list_with_images(
+                &lode_layout::apply_sticky(&self.layout, at),
+                &self.images.backgrounds,
+            )
         } else {
-            lode_paint::build_display_list_with_hits(&self.layout)
+            lode_paint::build_display_list_with_images(&self.layout, &self.images.backgrounds)
         };
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
     }
@@ -1576,7 +1579,7 @@ impl View {
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let images = images::load(&document, &url, self.engine_config.allow_file_urls);
+        let mut images = images::load(&document, &url, self.engine_config.allow_file_urls);
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
@@ -1587,6 +1590,12 @@ impl View {
             self.viewport.css_size(),
             None,
             (&layout_cache, &images.by_node),
+        );
+        images::load_backgrounds(
+            &mut images,
+            &layout,
+            &url,
+            self.engine_config.allow_file_urls,
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
@@ -1679,6 +1688,12 @@ impl View {
             .0;
         }
         self.counters.relayouts += 1;
+        images::load_backgrounds(
+            &mut page.images,
+            &page.layout,
+            &page.url,
+            self.engine_config.allow_file_urls,
+        );
         page.has_sticky = lode_layout::has_sticky(&page.layout);
         self.clamp_scroll();
         let scroll_y = self.scroll_y;

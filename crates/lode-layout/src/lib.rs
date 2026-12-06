@@ -497,6 +497,27 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
     out
 }
 
+/// The distinct `background-image: url()` strings of the boxes of `tree` (as written in the
+/// styles, see [`lode_css::ComputedStyle::background_urls`]), in tree order. At most `max`
+/// are returned (the rest is dropped). Iterative.
+pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
+    let mut out: Vec<std::sync::Arc<str>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        for url in b.style.background_urls.iter().flatten() {
+            if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
+                out.push(std::sync::Arc::clone(url));
+            }
+        }
+        for line in &b.lines {
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
 /// CSS Overflow 3 §3.3: the root's `overflow` (else, for an HTML root, the `<body>`'s) belongs
 /// to the viewport, which is the only thing that scrolls here, so the box that supplied it
 /// computes to `visible` in this tree and does not clip.
