@@ -114,7 +114,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [x] `text-decoration-line: underline | overline | line-through` (color and thickness from font
   metrics). Done: underline, overline, line-through, `text-decoration-color` and the shorthand;
-  decorations propagate per CSS Text Decoration 3; other styles are painted solid.
+  decorations propagate per CSS Text Decoration 3; style and thickness came later (see below).
 - [x] `overflow: hidden` clipping (a clip stack in the display list). Done: PushClip/PopClip, MAX_CLIP_DEPTH 256; overflow-x/-y and scrolling remain open.
 - [x] `opacity` (layer compositing in tiny-skia). Done: offscreen layers, 32-layer nesting cap and
   2^27-pixel budget; inline opacity is applied per text fragment (documented deviation).
@@ -582,10 +582,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 5
 
-- [ ] (claimed: claude) `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
+- [x] `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
   `text-decoration-thickness` (`auto`, `from-font`, lengths, percentages of 1em), plus the style
   and thickness in the `text-decoration` shorthand. Today every style paints solid. Pixel tests per
   style; cap the wavy segment count per decoration and document it in `docs/SECURITY_MODEL.md`.
+  Done: all five styles and `auto | from-font | <length> | <percentage>` thickness, longhands and
+  shorthand (thickness there is one length/percentage token); style and thickness are per
+  decoration (merged only when colour, style and thickness are equal); at most 512 rectangles per
+  dotted/dashed/wavy line (`MAX_DECORATION_SEGMENTS`), thickness capped at 1000 px; `from-font` is
+  the same as `auto`; dots are squares; text-shadow of non-solid lines is solid.
 - [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
   `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
   values (invalid) and inheritance.

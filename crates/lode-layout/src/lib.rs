@@ -157,6 +157,9 @@ pub enum DecorationKind {
 pub struct DecorationLine {
     pub kind: DecorationKind,
     pub color: Color,
+    /// `text-decoration-style`. `thickness` is the thickness of one stroke; a `Double` line
+    /// occupies three times it (two strokes and a gap), a `Wavy` one about three times it.
+    pub style: lode_css::TextDecorationStyle,
     /// Absolute y of the line's top edge, whole px.
     pub y: f32,
     /// At least 1 px, whole px.

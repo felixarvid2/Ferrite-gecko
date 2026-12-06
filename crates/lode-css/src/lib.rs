@@ -924,17 +924,45 @@ impl TextDecorationLine {
     }
 }
 
+/// `text-decoration-style`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextDecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
+/// 1em of the font the line is drawn with); lengths compute to px.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum TextDecorationThickness {
+    /// The UA default (the font's underline thickness).
+    #[default]
+    Auto,
+    /// The font's own thickness metric (the same as `auto` here).
+    FromFont,
+    Px(f32),
+    /// A fraction of 1em (`50%` is `Em(0.5)`).
+    Em(f32),
+}
+
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
 /// the element that set it).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub line: TextDecorationLine,
     pub color: Color,
+    pub style: TextDecorationStyle,
+    pub thickness: TextDecorationThickness,
 }
 
 /// At most this many distinct decorations (distinct colours) are kept in
 /// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
-/// nested decorated markup. Decorations of equal colour are merged and never count twice.
+/// nested decorated markup. Decorations of equal colour, style and thickness are merged and
+/// never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
 /// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
@@ -1339,6 +1367,10 @@ pub struct ComputedStyle {
     pub text_decoration_line: TextDecorationLine,
     /// `text-decoration-color` with `currentcolor` resolved (not inherited).
     pub text_decoration_color: Color,
+    /// `text-decoration-style` of this element itself (not inherited).
+    pub text_decoration_style: TextDecorationStyle,
+    /// `text-decoration-thickness` of this element itself (not inherited).
+    pub text_decoration_thickness: TextDecorationThickness,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -1442,7 +1474,10 @@ pub(crate) fn accumulate_decorations(
     if own.line.is_none() {
         return v;
     }
-    if let Some(d) = v.iter_mut().find(|d| d.color == own.color) {
+    if let Some(d) = v
+        .iter_mut()
+        .find(|d| d.color == own.color && d.style == own.style && d.thickness == own.thickness)
+    {
         d.line = d.line.union(own.line);
     } else if v.len() < MAX_TEXT_DECORATIONS {
         v.push(own);
@@ -1503,6 +1538,8 @@ impl Default for ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             text_decoration_line: TextDecorationLine::NONE,
             text_decoration_color: Color::BLACK,
+            text_decoration_style: TextDecorationStyle::Solid,
+            text_decoration_thickness: TextDecorationThickness::Auto,
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,

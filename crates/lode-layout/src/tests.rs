@@ -2631,6 +2631,8 @@ fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
             line_through: l,
         },
         color,
+        style: lode_css::TextDecorationStyle::Solid,
+        thickness: lode_css::TextDecorationThickness::Auto,
     }
 }
 

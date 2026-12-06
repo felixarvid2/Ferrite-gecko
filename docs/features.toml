@@ -322,9 +322,9 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
-name = "`text-decoration` (underline, overline, line-through, color)"
+name = "`text-decoration` (line, color, style, thickness)"
 status = "supported"
-note = "Styles other than solid are painted solid"
+note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
 demo = "text"
 
 [[category.feature]]
