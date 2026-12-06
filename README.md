@@ -118,7 +118,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
   `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
-  discovery, italics are a synthetic oblique of the upright faces. Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block and inline layout; not supported: `direction` in flex, grid and table layout, logical properties, vertical writing modes.
+  discovery, italics are a synthetic oblique of the upright faces. Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: logical properties, vertical writing modes.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the

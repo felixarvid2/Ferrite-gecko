@@ -462,12 +462,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
   is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
   side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
-  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  sheet; other lists need the author to set the padding). `direction: rtl` also applies to
+  flex, grid and table layout (horizontal writing mode only): a flex `row` runs right to left
+  (`row-reverse` left to right; `justify-content` `flex-start` / `start` pack at the right, auto
+  margins and `gap` mirror; a column's cross-start, so `align-items` `flex-start` / `start`, and
+  the order of its wrapped lines, is the right side), grid column line 1 is the rightmost (explicit
+  placement, areas, `justify-content` / `justify-items` / `justify-self` `start` / `end` and the
+  start margin mirror) and the first column of a table is the rightmost (`colspan`, collapsed
+  borders, column backgrounds and `visibility: collapse` follow); `text-overflow: ellipsis` on an
+  RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
-  `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
-  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
-  modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
-  physical right end), justification across reordered runs is per run as on LTR lines, the
+  `SECURITY_MODEL.md`). Not supported: logical properties (`margin-inline-start` etc.), vertical
+  writing modes and `text-orientation`, `justify-content: left | right` (invalid), the static
+  position of an out-of-flow child of an RTL flex or grid container (still the left start of the
+  content box), justification across
+  reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
   list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
@@ -1106,8 +1115,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
   ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
   behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; only the end edge of a left-to-right line (it is not bidi-aware: on an RTL line it truncates at the physical right end);
-  clusters are the shaper's, so ligature parts may separate.
+  text decoration; clusters are the shaper's, so ligature parts may separate. In a right-to-left block the end
+  edge is the left one: an overflowing line (aligned to its right edge) loses whole clusters from its
+  visual left end until the ellipsis fits to the left of what is left; mixed-direction lines are cut by
+  position, not by logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
