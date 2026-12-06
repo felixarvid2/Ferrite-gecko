@@ -310,8 +310,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   intrinsic sizing with a per-table cache; `colspan` / `rowspan` attributes are ignored (every
   span is 1), percentage cell widths act as `auto`, column elements generate no box. Caps:
   1000 cells per row, 65 534 rows per table (SECURITY_MODEL.md).
-- [ ] (claimed: claude) Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
-  resolution), `caption-side`, `vertical-align` in cells.
+- [x] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
+  resolution), `caption-side`, `vertical-align` in cells. Done: new `table_grid` module (the HTML
+  slot grid with overlapping cells and the row-group boundary, `colspan` 1..=1000, `rowspan`
+  0..=65 534, caps of 1000 columns, 65 534 rows and 262 144 slots); spanning cells spread their
+  widths and heights over the columns / rows they span; `border-collapse` (inherited), resolved
+  at box generation by §17.6.2.1 (`hidden`, width, style, cell > row > group > table, left / top
+  first), each cell holds half of every line and the table paints the lines as merged boxes at
+  the grid lines (outer half spills into the margin); `border-style: hidden` is a real value now;
+  `caption-side`; `vertical-align` `top | middle | bottom | baseline` in cells (other values act
+  as baseline; the UA style sheet makes rows `middle`, cells inherit); `empty-cells`. Cells are
+  still laid out once and moved to their final row afterwards. Not done: `table-layout: fixed`
+  and `<col>` styling (part 3).
 - [x] `position: sticky` (offset within the scrollport and the containing block, painted at the
   sticky position for the current scroll offset). Done: layout places the box in flow like
   `relative` and makes it a containing block and a stacking context; `lode_layout::apply_sticky`

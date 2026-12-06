@@ -259,6 +259,10 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
         "border:5px solid red;padding:1e9px",
         "position:absolute;width:calc(100% - 1px)",
         "height:100px;table-layout:fixed;border-collapse:collapse",
+        "border-collapse:collapse;border:1e30px solid red;width:1e30px",
+        "border-collapse:collapse;border:5px double red;caption-side:bottom;height:1e30px",
+        "border-collapse:collapse;border-spacing:1e30px;border-style:hidden dotted dashed",
+        "caption-side:bottom;empty-cells:hide;height:300px",
     ]);
     let cell = *rng.pick(&[
         "",
@@ -267,6 +271,12 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
         " style=\"height:1e30px;border:1px solid\"",
         " style=\"display:block\"",
         " colspan=1000 rowspan=70000",
+        " colspan=99999999999999999999 rowspan=0",
+        " colspan=-1 rowspan=abc",
+        " colspan=+3 rowspan=2x",
+        " rowspan=0 style=\"vertical-align:bottom;border:3px hidden\"",
+        " colspan=2 style=\"vertical-align:baseline;border:1e9px solid blue;padding:1e9px\"",
+        " style=\"vertical-align:middle;border-left:2px dashed red;empty-cells:hide\"",
         " style=\"position:absolute;left:1px\"",
     ]);
     let cols = *rng.pick(&[1u32, 4, 30, 1100]);
@@ -282,7 +292,13 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
     if rng.chance(40) {
         out.push_str("<caption>c</caption>");
     }
-    for part in ["tfoot", "thead", "tbody", ""] {
+    // A wide table is only one group: laid out many times (flex re-layouts) it must stay cheap.
+    let parts: &[&str] = if cols > 30 {
+        &[""]
+    } else {
+        &["tfoot", "thead", "tbody", ""]
+    };
+    for &part in parts {
         if !part.is_empty() && rng.chance(40) {
             continue;
         }
@@ -477,6 +493,9 @@ const PROPS: &[&str] = &[
     "color",
     "display",
     "border-spacing",
+    "border-collapse",
+    "caption-side",
+    "empty-cells",
     "font-family",
     "font-size",
     "font-style",
@@ -573,6 +592,13 @@ const VALUES: &[&str] = &[
     "table-row-group",
     "table-header-group",
     "table-caption",
+    "collapse",
+    "separate",
+    "bottom",
+    "show",
+    "hide",
+    "middle",
+    "3px double hidden",
     "2px 3px",
     "flex",
     "inline-flex",

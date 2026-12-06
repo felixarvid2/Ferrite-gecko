@@ -64,6 +64,7 @@ mod intrinsic;
 mod list;
 mod sticky;
 mod table;
+mod table_grid;
 mod text_system;
 mod whitespace;
 

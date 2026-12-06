@@ -47,14 +47,15 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use lode_css::{
-    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position, PseudoElement,
-    StyledDocument, VerticalAlign, WhiteSpace,
+    BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+    PseudoElement, StyledDocument, VerticalAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{MarkerSpec, list_info, marker_spec};
+use crate::table_grid::collapse_table;
 use crate::whitespace::is_collapsible_ws;
 
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
@@ -69,11 +70,22 @@ pub(crate) struct BoxNode {
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
     pub style: Box<ComputedStyle>,
     pub content: BoxContent,
-    /// The outside list marker of a `list-item`, if any.
-    pub marker: Option<MarkerSpec>,
+    /// The outside list marker of a `list-item` or the resolved borders of a collapsed table.
+    /// One boxed field for both: `BoxNode` is moved through the recursive frames of box
+    /// generation, so it stays small.
+    pub extra: Option<Box<BoxExtra>>,
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+}
+
+/// What only some boxes have (see [`BoxNode::extra`]).
+#[derive(Debug)]
+pub(crate) enum BoxExtra {
+    /// The marker of a `list-item`.
+    Marker(MarkerSpec),
+    /// The resolved borders of a `border-collapse: collapse` table (see [`crate::table_grid`]).
+    Collapsed(crate::table_grid::CollapsedBorders),
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -217,7 +229,7 @@ impl Builder<'_> {
             node: Some(el),
             style: boxed_clone(style),
             content,
-            marker: None,
+            extra: None,
             abs,
         }
     }
@@ -238,14 +250,18 @@ impl Builder<'_> {
         if level == Level::Table {
             order_table_children(&mut boxes);
         }
-        BoxNode {
+        let mut node = BoxNode {
             kind,
             node: Some(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(boxes),
-            marker: None,
+            extra: None,
             abs,
+        };
+        if level == Level::Table && style.border_collapse == BorderCollapse::Collapse {
+            collapse_table(&mut node, self.doc);
         }
+        node
     }
 
     /// A flex container (CSS Flexbox 1 §4): its in-flow children are the flex items, each
@@ -304,7 +320,7 @@ impl Builder<'_> {
             node: Some(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
-            marker: None,
+            extra: None,
             abs,
         }
     }
@@ -377,7 +393,8 @@ impl Builder<'_> {
         };
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
         if cs.display == Display::ListItem {
-            b.marker = marker_spec(cs.list_style_type, ordinal);
+            b.extra =
+                marker_spec(cs.list_style_type, ordinal).map(|m| Box::new(BoxExtra::Marker(m)));
         }
         b
     }
@@ -444,7 +461,8 @@ impl Builder<'_> {
                         }
                         Display::ListItem => {
                             let mut b = self.block(c, cs, depth + 1);
-                            b.marker = marker_spec(cs.list_style_type, ordinal);
+                            b.extra = marker_spec(cs.list_style_type, ordinal)
+                                .map(|m| Box::new(BoxExtra::Marker(m)));
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
@@ -569,7 +587,7 @@ impl Builder<'_> {
                     style,
                     content,
                     abs,
-                    marker: None,
+                    extra: None,
                 };
                 out.push(if internal {
                     Child::Table(b)
@@ -586,7 +604,7 @@ impl Builder<'_> {
                     style: boxed_clone(ps),
                     content,
                     abs,
-                    marker: None,
+                    extra: None,
                 };
                 // A generated `inline-table` holds only text: it is an `inline-block`.
                 node.style.display = Display::InlineBlock;
@@ -615,7 +633,7 @@ impl Builder<'_> {
                     style: boxed_clone(ps),
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
-                    marker: None,
+                    extra: None,
                 };
                 if ps.display == Display::Flex {
                     out.push(Child::Block(node));
@@ -760,7 +778,7 @@ fn group(
             node: None,
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
-            marker: None,
+            extra: None,
             abs: Vec::new(),
         });
         for i in pending {
@@ -813,7 +831,7 @@ fn flush_anonymous(
         node: None,
         style: boxed_inherit(style),
         content: BoxContent::Inline(taken),
-        marker: None,
+        extra: None,
         abs: Vec::new(),
     });
 }
@@ -877,7 +895,7 @@ fn anonymous_table_box(
         node: None,
         style: s,
         content,
-        marker: None,
+        extra: None,
         abs,
     }
 }
@@ -983,12 +1001,11 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
         let after = content.split_off(trailing);
         let (mut boxes, abs) = fix_children(Level::Table, content, style, doc);
         order_table_children(&mut boxes);
-        out.push(Child::Block(anonymous_table_box(
-            Display::Table,
-            style,
-            BoxContent::Blocks(boxes),
-            abs,
-        )));
+        let mut table = anonymous_table_box(Display::Table, style, BoxContent::Blocks(boxes), abs);
+        if style.border_collapse == BorderCollapse::Collapse {
+            collapse_table(&mut table, doc);
+        }
+        out.push(Child::Block(table));
         out.extend(kept);
         out.extend(after);
     };
