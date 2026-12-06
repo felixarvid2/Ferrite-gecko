@@ -122,7 +122,28 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
             let mut v: Vec<u8> = match rng.below(4) {
                 0 => b"\xEF\xBB\xBF".to_vec(),
                 1 => b"\xFF\xFE".to_vec(),
-                2 => b"<meta charset=latin1 ".to_vec(),
+                2 => {
+                    // A meta with a label of any decoder family, so each decoder is chosen by
+                    // the real prescan path and fed random bytes.
+                    const LABELS: [&str; 14] = [
+                        "latin1",
+                        "shift_jis",
+                        "euc-jp",
+                        "iso-2022-jp",
+                        "gbk",
+                        "gb18030",
+                        "big5",
+                        "euc-kr",
+                        "x-user-defined",
+                        "iso-2022-kr",
+                        "koi8-r",
+                        "windows-1251",
+                        "utf-16",
+                        "utf-8",
+                    ];
+                    let label = LABELS[rng.below(LABELS.len() as u32) as usize];
+                    format!("<meta charset={label} ").into_bytes()
+                }
                 _ => Vec::new(),
             };
             if rng.chance(50) {
