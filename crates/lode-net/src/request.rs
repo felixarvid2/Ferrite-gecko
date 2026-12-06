@@ -130,6 +130,10 @@ pub enum FetchError {
     },
     /// A transport failure (DNS, connection, TLS, protocol).
     Network(String),
+    /// More than the allowed number of redirect hops ([`crate::limits::MAX_REDIRECTS`]).
+    TooManyRedirects,
+    /// A redirect response with a missing, empty or unparsable `Location`.
+    BadRedirect(String),
     /// A local I/O failure.
     Io(String),
 }
@@ -142,6 +146,8 @@ impl fmt::Display for FetchError {
             FetchError::TimedOut => f.write_str("timed out"),
             FetchError::TooLarge { limit } => write!(f, "body larger than {limit} bytes"),
             FetchError::Network(e) => write!(f, "network error: {e}"),
+            FetchError::TooManyRedirects => f.write_str("too many redirects"),
+            FetchError::BadRedirect(e) => write!(f, "bad redirect: {e}"),
             FetchError::Io(e) => write!(f, "I/O error: {e}"),
         }
     }

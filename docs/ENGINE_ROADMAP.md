@@ -19,7 +19,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1 done: `lode-net` policy, origins, `data:`, `file:` loader, `Fetcher` trait and `MockFetcher`; no transport and no engine wiring yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; no engine wiring (M3.2) and no shell `--allow-network` yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -1211,11 +1211,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. Not built yet: the redirect driver (M3.3), async navigation and wiring into `View`
-  (M3.2), any HTTP transport (M3.4).
+  `MockFetcher`. M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
+  policy and an embedder hook per hop) and a MIME sniffing subset (`nosniff`, HTML and image
+  signatures). M3.4 is **Implemented** as library code: `HttpFetcher` (ureq 3, rustls with ring and
+  the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`, no way to
+  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy. Not built yet: async
+  navigation and wiring into `View` (M3.2), the shell's `--allow-network` flag.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
-  yet applied by the engine. TLS verification: **Planned** (M3.4, see
-  [SECURITY_MODEL.md](SECURITY_MODEL.md)). The `file:` gate and size limit are **Implemented**.
+  yet applied by the engine. TLS verification: **Implemented** in `HttpFetcher` (platform verifier,
+  no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)), not yet reachable from `View`. The `file:` gate and size limit are **Implemented**.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

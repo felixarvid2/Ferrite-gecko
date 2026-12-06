@@ -230,8 +230,38 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
 | M3.0 | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped |
 | M3.1 | **Done.** `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
 | M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
-| M3.3 | Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
-| M3.4 | `ureq` fetcher, shell `--allow-network` | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
+| M3.3 | **Done.** Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
+| M3.4 | **Done** for the fetcher (`HttpFetcher`, feature `http-client`); the shell `--allow-network` flag is **not done** | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
+
+**M3.3 as built** (`lode_net::redirect`, `lode_net::sniff`; not wired into `View`, that is M3.2):
+`fetch_with_redirects(fetcher, request, PolicyContext, hook, FetchLimits) -> FinalResponse`.
+Deviations and details:
+- The hook is a closure `FnMut(&RedirectHop) -> HopDecision` (the stand-in for `ResourcePolicy` and
+  `navigation_request`); it runs for redirect hops only, after URL policy and after a mixed-content
+  upgrade, so it sees the URL that would be requested. A veto is `Blocked(BlockReason::Embedder)`.
+- URL policy also runs on the first URL (an `http:` image on an `https:` page is upgraded there).
+- Redirect targets must be `http(s)` (Fetch Standard), so a redirect to `file:` is
+  `Blocked(FileAccess)` even when the embedder started the request, and `data:`, `javascript:`
+  and others are `Blocked(UnsupportedScheme)`.
+- A 3xx without a usable `Location` is `FetchError::BadRedirect` (the Fetch Standard returns the
+  3xx as is). New `FetchError::TooManyRedirects` after 20 followed hops (the loop detector).
+- The fragment is inherited when `Location` has none. `Referer` is recomputed per hop from
+  `PolicyContext::referrer_source`. `GET` is the only method, so 303 changes nothing.
+- `FinalResponse` has `url`, `chain` (URLs requested before it) and `read_body()` under the
+  fetch's size limit, deadline and cancel token.
+- Sniffing subset: `nosniff`; documents (declared `text/html` and `text/plain` as declared, a
+  missing or unknown type sniffed: HTML signatures, image signatures, text-or-binary); images
+  (PNG, JPEG, GIF, WebP, BMP signatures; under `nosniff` the declared type must match); stylesheets
+  (`text/css`, or no type without `nosniff`). Not done: audio/video/font/archive/PDF/XML
+  signatures, quirks-mode stylesheet leniency.
+
+**M3.4 as built** (`lode_net::HttpFetcher`, cargo feature `http-client`, off by default):
+ureq 3 with `rustls-no-provider`, rustls 0.23 with `ring` and `rustls-platform-verifier`; no
+`webpki-roots`, no `aws-lc-rs`. Redirects, proxies and cookies are off in ureq. gzip, deflate (zlib
+or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decompressor` instead of
+ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
+decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
+certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
 | M3.5 | History scroll restore, fragments, error pages, `load_html` origin | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
 | M3.7 | Images, limits, replaced inline layout, `Image` item (M3.7b block images) | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
