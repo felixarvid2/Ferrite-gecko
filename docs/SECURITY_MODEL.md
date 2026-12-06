@@ -152,7 +152,11 @@ In place or being built:
     - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
     - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
   - Clip stack (`overflow: hidden`): at most 256 nested clip entries (`MAX_CLIP_DEPTH`); deeper clips
-    are intersected into the innermost entry, so the stack stays bounded.
+    are intersected into the innermost entry, so the stack stays bounded. A rounded `overflow` clip
+    (`border-radius` with `overflow` clipping on both axes) additionally opens a clip-path group,
+    an offscreen surface limited to the padding box and the visible region, so it is subject to
+    the layer caps (`MAX_LAYER_DEPTH` 32 nested groups, `MAX_LAYER_PIXELS`): a group beyond them
+    paints nothing (content is lost, never shown outside the clip).
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
@@ -248,7 +252,10 @@ In place or being built:
 
 - Border painting: at most 10 000 dashes or dots per border side
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
-  built per side stays bounded whatever the box size. Outlines reuse the border painter and add
+  built per side stays bounded whatever the box size. A rounded border counts the dashes or dots
+  round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
+  most four coverage masks at a time, each the size of the target pixmap (the viewport or the
+  clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
   one display item per box with a bounded extent.
 - `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
   the rest dropped at parse time); the blur radius is capped at 100 CSS px

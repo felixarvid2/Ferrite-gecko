@@ -199,6 +199,10 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
     let style = *rng.pick(&[
         "overflow:hidden;opacity:.5",
         "overflow:hidden;border-radius:1e30px",
+        "overflow:hidden;border-radius:30px 5% / 1e9px 2px;border:3px solid blue;padding:1px",
+        "overflow:clip;border-radius:50%;border:1px dotted red;opacity:.99",
+        "border:9px double red;border-radius:1e30px 3px;overflow:scroll",
+        "border:2px dashed red dotted blue;border-radius:50%;overflow:auto;width:1e9px;height:40px",
         "position:relative;top:1e30px;left:-1e30px",
         "opacity:0.99;border-radius:50%;border:2px solid red;padding:1px",
         "box-shadow:1e30px 5px 1e9px 1e30px red,inset 0 0 99px -9px blue;border-radius:30px",

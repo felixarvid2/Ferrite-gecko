@@ -239,7 +239,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
     excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
     `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
-  - Border styles other than `none` and `hidden` are drawn solid.
+  - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
@@ -667,9 +667,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
   ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
   double = two lines of a third of the width, solid below 3px). Sides with different styles or
-  colours are cut on the corner diagonal. **Deviations:** on rounded corners (`border-radius` > 0)
-  every style is painted solid; `groove`, `ridge`, `inset` and `outset` are parsed but painted
-  solid (no shading); at most 10 000 dashes or dots per side, beyond that the side is solid.
+  colours are cut on the corner diagonal. On rounded corners (`border-radius` > 0) the pattern
+  follows the curve: dashed and dotted are strokes along the border's centre line (the border box
+  inset by half of each border width, radii reduced likewise; dots are round caps), with the
+  count stretched to a whole number round the closed path; double is two nested rings (thirds of
+  the width, filled even-odd). When all four sides agree the pattern runs unbroken round the
+  corners; when sides differ in colour, style or width each side's pattern is cut to its own
+  mitre trapezoid (the diagonal from the outer to the inner corner), so patterns of different
+  sides meet on that diagonal and may be out of phase there. **Deviations:** `groove`, `ridge`,
+  `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
+  most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a
+  double border under 3px is solid.
 - `outline` (`outline-width`, `outline-style` incl. `auto` as solid, `outline-color` defaulting to
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
@@ -700,7 +708,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   100 px, at most 16 layers (extra ones dropped), a shadow needing more than 2^26 mask pixels is
   not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
   box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
-  inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
+  inline (non-atomic) element is not painted.
 - `text-shadow` (`none | [<color>? && <length>{2,3}]#`, inherited, colour defaulting to
   `currentcolor`, `calc()` and all supported units): **Implemented**. Each layer paints the glyphs
   and the decoration lines (underline, overline, line-through) of the fragment, moved by the offset
@@ -875,13 +883,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
-  Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
-  clipped to the rounded shape.
+  Rounded backgrounds and borders (solid, dashed, dotted and double; see "Border styles"). Mixed
+  side colours are clipped per side. Descendants of a box with `overflow` other than `visible` on
+  both axes are clipped to the rounded padding edge (inner radius = outer radius minus the border
+  width, floored at 0; CSS Backgrounds 3 §5.3), also for layered descendants and nested rounded
+  clips (they intersect), and hit testing honours it. With `overflow` clipping one axis only the
+  clip stays rectangular.
 - `overflow` / `overflow-x` / `overflow-y` clipping: **Implemented**. `overflow` is a shorthand for the
   two longhands (`visible | hidden | clip | scroll | auto`, one or two values, x first) with the CSS
   Overflow 3 §3.1 computed rule (`visible` next to `hidden`/`scroll`/`auto` computes to `auto`, `clip` to
   `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
-  unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+  unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
