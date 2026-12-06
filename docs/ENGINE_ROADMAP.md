@@ -1213,6 +1213,11 @@ Milestone 2 so far:
   iterations, 0 failures).
 - **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
   Not implemented yet: every change still means a full restyle and relayout.
+- **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
+  time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
+  cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB
+  page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
+  processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
 Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
 input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).

@@ -562,6 +562,7 @@ pub(crate) fn process_with(
     doc: &Document,
     styling: Styling,
 ) -> Vec<Paragraph> {
+    let _t = crate::timing::scope(crate::timing::Stage::Whitespace);
     let mut b = Builder {
         paragraphs: Vec::new(),
         current: Paragraph::default(),

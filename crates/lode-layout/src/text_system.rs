@@ -124,7 +124,10 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     spacing: (f32, f32),
     rtl: bool,
 ) -> ShapedRun {
-    let mut run = text.shape_dir(font, size_px, s, rtl);
+    let mut run = {
+        let _t = crate::timing::scope(crate::timing::Stage::Shaping);
+        text.shape_dir(font, size_px, s, rtl)
+    };
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));
     if spacing == 0.0 && word == 0.0 {
         return run;

@@ -276,6 +276,16 @@ In place or being built:
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
     1..=1000; larger values are rejected before any page is generated (local test tool).
+  - `lode-shell --timings [BYTES]`: BYTES limited to 1000..=67 108 864, `--timings-iterations` to
+    1..=100, `--resize-width` at least 1; larger values are rejected before any page is generated
+    (local test tool).
+  - `LayoutCache` (shaped text kept by a `View` across resizes): at most
+    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 64
+    bytes per entry). Past the cap the cache stops storing and lookups go on, so the cost is
+    shaping as before, never an error. An entry is used only if its stored text, font, size,
+    spacing and direction equal the ones being shaped, so a stale entry cannot change output.
+    A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
+    is not stored. The cache is dropped with the page (a rebuild starts empty).
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
