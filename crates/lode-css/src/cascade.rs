@@ -590,12 +590,17 @@ pub(crate) enum Resolved {
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
+    let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
     let px = l.px
         + l.em * fs
         + l.ch * f64::from(ctx.ch)
         + l.ex * f64::from(ctx.ex)
         + l.rem * rem
-        + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0;
+        + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
+        + l.cqw * cqw
+        + l.cqh * cqh
+        + l.cqmin * cqw.min(cqh)
+        + l.cqmax * cqw.max(cqh);
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
@@ -937,6 +942,7 @@ struct VarEnv<'a> {
     parent: &'a ComputedStyle,
     rem: f32,
     vp: Viewport,
+    cq: crate::container::CqUnits,
 }
 
 /// Computes the style of one element from its cascaded declarations and its parent's style.
@@ -946,6 +952,7 @@ fn compute_element(
     pextra: &Extra,
     rem: f32,
     vp: Viewport,
+    cq: crate::container::CqUnits,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
@@ -957,7 +964,8 @@ fn compute_element(
         vp,
         parent.font_family,
         parent.font_weight,
-    );
+    )
+    .with_cq(cq);
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
@@ -1009,7 +1017,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v)) => *v,
         Act::Value(_) => parent.font_family,
     };
-    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight);
+    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
@@ -2087,7 +2095,8 @@ fn cascade_declarations(
         if !env.reg.is_empty() {
             let p = env.parent;
             let parent_ctx =
-                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight);
+                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight)
+                    .with_cq(env.cq);
             // A `font-size` set with `var()` is not known yet: its em is the parent's.
             let fs = match winners[Prop::FontSize as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
@@ -2096,13 +2105,9 @@ fn cascade_declarations(
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
             };
-            rc.ctx = Some(Ctx::with_font(
-                fs,
-                env.rem,
-                env.vp,
-                p.font_family,
-                p.font_weight,
-            ));
+            rc.ctx = Some(
+                Ctx::with_font(fs, env.rem, env.vp, p.font_family, p.font_weight).with_cq(env.cq),
+            );
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
     };
@@ -2175,7 +2180,7 @@ fn run_with_budget(
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();
     let mut rem = MEDIUM_FONT_SIZE;
-    let mut cq = crate::container::CqState::new(containers, sheets, doc.len());
+    let mut cq = crate::container::CqState::new(containers, sheets, doc);
 
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
@@ -2245,11 +2250,12 @@ fn run_with_budget(
                 parent,
                 rem,
                 vp,
+                cq: cq.units(vp),
             },
             &hasher,
             &mut var_budget,
         );
-        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
+        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp));
         if Some(el) == root_el {
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
@@ -2284,6 +2290,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2302,7 +2309,7 @@ fn run_with_budget(
                 fl_total += 1;
                 fl_used.push(1);
                 is_first_line_root = true;
-                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 Some(FirstLineFrame {
                     style: fs,
                     extra: fx,
@@ -2324,9 +2331,9 @@ fn run_with_budget(
                 fl_total += 1;
                 fl_used[pf.root] += 1;
                 let (fs, fx) = if inline {
-                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp)
+                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp, cq.units(vp))
                 } else {
-                    compute_element(&pf.decls, &style, &extra, rem, vp)
+                    compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp))
                 };
                 Some(FirstLineFrame {
                     style: fs,
@@ -2361,11 +2368,12 @@ fn run_with_budget(
                     parent: &style,
                     rem,
                     vp,
+                    cq: cq.units(vp),
                 },
                 &hasher,
                 &mut var_budget,
             );
-            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
+            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp));
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
                 continue;
@@ -2380,7 +2388,7 @@ fn run_with_budget(
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp);
+                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp));
                 out.set_first_line_pseudo(el, which, fps);
             }
             out.set_pseudo(el, which, ps);
@@ -2403,6 +2411,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2411,7 +2420,7 @@ fn run_with_budget(
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }
-                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 let cost: usize = ps
                     .content
                     .iter()
@@ -2458,6 +2467,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2470,11 +2480,11 @@ fn run_with_budget(
                         declared.push(*p);
                     }
                 }
-                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 // On the first line the letter inherits from the first-line style.
-                let in_line = frame
-                    .as_ref()
-                    .map(|f| compute_element(&allowed, &f.style, &f.extra, rem, vp).0);
+                let in_line = frame.as_ref().map(|f| {
+                    compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp)).0
+                });
                 out.set_first_letter(el, ps, in_line, declared);
             }
         }

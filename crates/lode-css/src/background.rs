@@ -63,7 +63,8 @@ pub(crate) fn parse_dim(t: &Token) -> Option<SpecDim> {
         SpecPos::Len(l) => {
             let negative = matches!(l, Length::Px(v) | Length::Em(v) | Length::Rem(v)
                 | Length::Ch(v) | Length::Ex(v) | Length::Vw(v) | Length::Vh(v)
-                | Length::Vmin(v) | Length::Vmax(v) if v < 0.0);
+                | Length::Vmin(v) | Length::Vmax(v) | Length::Cqw(v) | Length::Cqh(v)
+                | Length::Cqmin(v) | Length::Cqmax(v) if v < 0.0);
             (!negative).then_some(SpecDim::Len(l))
         }
         SpecPos::Percent(p) => (p >= 0.0).then_some(SpecDim::Percent(p)),

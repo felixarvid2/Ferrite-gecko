@@ -2243,6 +2243,8 @@ pub struct Stylesheet {
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@property` rules in source order.
     pub(crate) properties: Vec<registered::SheetProperty>,
+    /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
+    pub(crate) cq_units: bool,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -2256,6 +2258,7 @@ impl Default for Stylesheet {
             layer_events: Vec::new(),
             counter_styles: Vec::new(),
             properties: Vec::new(),
+            cq_units: false,
             diagnostics: Vec::new(),
         }
     }
@@ -2295,6 +2298,10 @@ impl Stylesheet {
         self.media
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
+    }
+    /// Whether the sheet's source may use a container query length unit (`cqw` ...).
+    pub fn uses_cq_units(&self) -> bool {
+        self.cq_units
     }
     /// Number of `@counter-style` rules that were kept.
     pub fn counter_style_count(&self) -> usize {
@@ -2347,8 +2354,37 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         layer_events: parsed.layer_events,
         counter_styles: parsed.counter_styles,
         properties: parsed.properties,
+        cq_units: mentions_cq_units(source),
         diagnostics,
     }
+}
+
+/// Whether `text` contains `cq` (ASCII case-insensitive): a cheap, conservative test for the
+/// container query length units (`cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`). A false
+/// positive only costs a restyle pass when the document also has query containers.
+pub(crate) fn mentions_cq_units(text: &str) -> bool {
+    text.as_bytes()
+        .windows(2)
+        .any(|w| w[0].eq_ignore_ascii_case(&b'c') && w[1].eq_ignore_ascii_case(&b'q'))
+}
+
+/// Whether styling `doc` with `sheets` depends on the sizes of query containers, so that a
+/// first style and layout pass has to be followed by one that knows them: an `@container` rule
+/// or a container query length unit in a sheet or in a `style` attribute. A document for which
+/// this is false is styled exactly once.
+pub fn needs_container_pass(doc: &Document, sheets: &[&Stylesheet]) -> bool {
+    sheets
+        .iter()
+        .any(|s| s.has_container_queries() || s.uses_cq_units())
+        || style_attrs_use_cq_units(doc)
+}
+
+fn style_attrs_use_cq_units(doc: &Document) -> bool {
+    doc.descendants(doc.root()).any(|n| {
+        doc.element(n)
+            .and_then(|e| e.attr("style"))
+            .is_some_and(mentions_cq_units)
+    })
 }
 
 /// The built-in user-agent stylesheet (display of HTML elements, default margins, headings, ...).

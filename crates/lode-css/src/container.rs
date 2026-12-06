@@ -37,6 +37,14 @@ struct Container {
     font_size: f32,
 }
 
+/// What the container query length units of one element resolve against: the full width and
+/// height in px of its nearest eligible query containers, or of the viewport.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct CqUnits {
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
 pub(crate) struct CqState<'a> {
     sizes: &'a ContainerSizes,
     /// Whether any sheet has an `@container` rule; if not, nothing here does any work.
@@ -48,10 +56,15 @@ pub(crate) struct CqState<'a> {
 }
 
 impl<'a> CqState<'a> {
-    pub(crate) fn new(sizes: &'a ContainerSizes, sheets: &[&Stylesheet], nodes: usize) -> Self {
+    pub(crate) fn new(
+        sizes: &'a ContainerSizes,
+        sheets: &[&Stylesheet],
+        doc: &lode_dom::Document,
+    ) -> Self {
+        let nodes = doc.len();
         CqState {
             sizes,
-            enabled: sheets.iter().any(|s| s.has_container_queries()),
+            enabled: crate::needs_container_pass(doc, sheets),
             stack: Vec::new(),
             cache: HashMap::new(),
             budget: EVAL_BUDGET_BASE.saturating_add(EVAL_BUDGET_PER_NODE * nodes as u64),
@@ -84,6 +97,35 @@ impl<'a> CqState<'a> {
             font_size: style.font_size,
         });
         self.cache.clear();
+    }
+
+    /// What `cqw`, `cqh`, `cqi`, `cqb`, `cqmin` and `cqmax` resolve against for the current
+    /// element (CSS Containment 3 §6): per axis the nearest ancestor container that is
+    /// eligible for it (`inline-size` or `size` for the width, `size` for the height) and has a
+    /// recorded size from the previous pass, else the viewport (the small viewport unit; the
+    /// engine has no dynamic toolbars, so `svw`/`svh` are `vw`/`vh`). At most
+    /// [`MAX_CONTAINER_SCAN`] containers are searched.
+    pub(crate) fn units(&self, vp: Viewport) -> CqUnits {
+        let mut u = CqUnits {
+            w: vp.width,
+            h: vp.height,
+        };
+        if !self.enabled || self.stack.is_empty() {
+            return u;
+        }
+        // Every container on the stack is `inline-size` or `size`, so the nearest one is
+        // eligible for the width; the height needs the nearest `size` container.
+        let scan = || self.stack.iter().rev().take(MAX_CONTAINER_SCAN);
+        if let Some((w, _)) = scan().next().and_then(|c| self.sizes.get(c.node)) {
+            u.w = w;
+        }
+        if let Some((_, h)) = scan()
+            .find(|c| c.ty == ContainerType::Size)
+            .and_then(|c| self.sizes.get(c.node))
+        {
+            u.h = h;
+        }
+        u
     }
 
     /// Removes the rules from `matched` whose enclosing `@container` conditions are false for

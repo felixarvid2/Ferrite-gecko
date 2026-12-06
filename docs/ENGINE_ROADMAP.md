@@ -317,9 +317,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to flex, grid or table items' own sizing algorithms or to margin
-  collapsing through the container; the container query length units (`cqw`, `cqh`, `cqi`,
-  `cqb`, `cqmin`, `cqmax`) and `container-type: scroll-state` are not supported (invalid).
+  containment is not applied to table cells' own sizing algorithms or to margin
+  collapsing through the container; `container-type: scroll-state` is not supported (invalid).
+  **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
+  and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
+  `font-size`, custom properties and `style` attributes). 1cqw / 1cqi is 1% of the content-box
+  width of the nearest ancestor container with `container-type: inline-size | size`; 1cqh / 1cqb
+  needs the nearest `size` container; `cqmin` / `cqmax` take the smaller / larger of the two.
+  Each axis falls back to the viewport (`svw` / `svh`, which the engine does not distinguish from
+  `vw` / `vh`) when no container is eligible for it or its size is not recorded (the first pass).
+  An element never resolves the units against itself, a pseudo-element's nearest container may be
+  its originating element. The container sizes are those of the previous pass, as for
+  `@container`; a document that uses the units but has no `@container` rule is restyled when its
+  first pass shows containers (`lode_css::needs_container_pass`: the sheets' source or a `style`
+  attribute mentions `cq`; a false positive costs nothing without containers). Horizontal writing
+  mode only, so `cqi` is `cqw` and `cqb` is `cqh`. Units in an `@container` condition resolve
+  against the viewport, not the parent container. **Size containment in flex and grid:** flex
+  items' flex basis and content-based minimum size, grid items' track contributions and the
+  intrinsic inline size of a contained flex or grid container all come from the empty-box
+  intrinsic size, and a `size` container's `auto` height is 0 for flex and grid boxes too (tests
+  in `crates/lodestone/tests/container_units.rs`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`). System font keywords are not

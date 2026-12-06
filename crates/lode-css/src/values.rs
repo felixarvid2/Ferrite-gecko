@@ -1,7 +1,7 @@
 //! Specified-value types and value parsers (lengths, colours).
 //!
 //! All parsers work on whitespace-free token slices. Lengths accept `px em rem vw vh vmin vmax
-//! ch ex pt pc in cm mm q` and the math functions of [`crate::calc`].
+//! cqw cqh cqi cqb cqmin cqmax ch ex pt pc in cm mm q` and the math functions of [`crate::calc`].
 
 use std::sync::Arc;
 
@@ -22,6 +22,11 @@ pub(crate) struct Ctx {
     pub rem: f32,
     pub vw: f32,
     pub vh: f32,
+    /// 1% of the width / height of the nearest eligible query container, in px (the viewport
+    /// width / height without one; see [`crate::container`]). Horizontal writing mode only, so
+    /// `cqi` is `cqw` and `cqb` is `cqh`.
+    pub cqw: f32,
+    pub cqh: f32,
 }
 
 impl Ctx {
@@ -44,7 +49,15 @@ impl Ctx {
             rem,
             vw: vp.width,
             vh: vp.height,
+            cqw: vp.width / 100.0,
+            cqh: vp.height / 100.0,
         }
+    }
+    /// This context with `cq` units resolving against `cq` instead of the viewport.
+    pub(crate) fn with_cq(mut self, cq: crate::container::CqUnits) -> Ctx {
+        self.cqw = cq.w / 100.0;
+        self.cqh = cq.h / 100.0;
+        self
     }
 }
 
@@ -64,6 +77,12 @@ pub(crate) enum Length {
     Vh(f32),
     Vmin(f32),
     Vmax(f32),
+    /// 1% of the query container's width / height / smaller side / larger side (`cqi`/`cqb`
+    /// parse as `cqw`/`cqh`: horizontal writing mode only).
+    Cqw(f32),
+    Cqh(f32),
+    Cqmin(f32),
+    Cqmax(f32),
 }
 
 impl Length {
@@ -78,6 +97,10 @@ impl Length {
             Length::Vh(v) => v * ctx.vh / 100.0,
             Length::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
             Length::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
+            Length::Cqw(v) => v * ctx.cqw,
+            Length::Cqh(v) => v * ctx.cqh,
+            Length::Cqmin(v) => v * ctx.cqw.min(ctx.cqh),
+            Length::Cqmax(v) => v * ctx.cqw.max(ctx.cqh),
         }
     }
     pub(crate) fn is_zero(self) -> bool {
@@ -90,7 +113,11 @@ impl Length {
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
-            | Length::Vmax(v) => v == 0.0,
+            | Length::Vmax(v)
+            | Length::Cqw(v)
+            | Length::Cqh(v)
+            | Length::Cqmin(v)
+            | Length::Cqmax(v) => v == 0.0,
         }
     }
     pub(crate) fn is_negative(self) -> bool {
@@ -103,7 +130,11 @@ impl Length {
             | Length::Vw(v)
             | Length::Vh(v)
             | Length::Vmin(v)
-            | Length::Vmax(v) => v < 0.0,
+            | Length::Vmax(v)
+            | Length::Cqw(v)
+            | Length::Cqh(v)
+            | Length::Cqmin(v)
+            | Length::Cqmax(v) => v < 0.0,
         }
     }
 }
@@ -187,6 +218,22 @@ pub(crate) fn unit_lin(v: f64, unit: &str) -> Option<Lin> {
             vmax: v,
             ..Lin::default()
         },
+        "cqw" | "cqi" => Lin {
+            cqw: v,
+            ..Lin::default()
+        },
+        "cqh" | "cqb" => Lin {
+            cqh: v,
+            ..Lin::default()
+        },
+        "cqmin" => Lin {
+            cqmin: v,
+            ..Lin::default()
+        },
+        "cqmax" => Lin {
+            cqmax: v,
+            ..Lin::default()
+        },
         _ => return None,
     })
 }
@@ -205,6 +252,10 @@ pub(crate) fn parse_length(tok: &Token) -> Option<Length> {
                 "vh" => Length::Vh(v),
                 "vmin" => Length::Vmin(v),
                 "vmax" => Length::Vmax(v),
+                "cqw" | "cqi" => Length::Cqw(v),
+                "cqh" | "cqb" => Length::Cqh(v),
+                "cqmin" => Length::Cqmin(v),
+                "cqmax" => Length::Cqmax(v),
                 "ch" => Length::Ch(v),
                 "ex" => Length::Ex(v),
                 "pt" => Length::Px(finite(v * 4.0 / 3.0)),
@@ -231,6 +282,10 @@ fn lp_from_calc(c: SCalc) -> Lp {
         Some((4, v)) => Lp::Len(Length::Vh(f(v))),
         Some((5, v)) => Lp::Len(Length::Vmin(f(v))),
         Some((6, v)) => Lp::Len(Length::Vmax(f(v))),
+        Some((10, v)) => Lp::Len(Length::Cqw(f(v))),
+        Some((11, v)) => Lp::Len(Length::Cqh(f(v))),
+        Some((12, v)) => Lp::Len(Length::Cqmin(f(v))),
+        Some((13, v)) => Lp::Len(Length::Cqmax(f(v))),
         Some((8, v)) => Lp::Len(Length::Ch(f(v))),
         Some((9, v)) => Lp::Len(Length::Ex(f(v))),
         Some((_, v)) => Lp::Percent(f(v)),
