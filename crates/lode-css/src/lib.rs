@@ -24,6 +24,7 @@ mod media;
 mod parser;
 mod properties;
 mod registered;
+mod scope;
 mod selector;
 mod supports;
 mod tokenizer;
@@ -2239,6 +2240,11 @@ pub struct Stylesheet {
     pub(crate) layers: Vec<parser::LayerNode>,
     /// Layer occurrences in source order (they establish the layer order).
     pub(crate) layer_events: Vec<parser::LayerEvent>,
+    /// The `@scope` blocks of the sheet; style rules refer to them by index.
+    pub(crate) scopes: Vec<parser::ScopeBlock>,
+    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
+    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
+    pub(crate) scope_owner: Option<lode_dom::NodeId>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@property` rules in source order.
@@ -2256,6 +2262,8 @@ impl Default for Stylesheet {
             media: Vec::new(),
             layers: Vec::new(),
             layer_events: Vec::new(),
+            scopes: Vec::new(),
+            scope_owner: None,
             counter_styles: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
@@ -2352,6 +2360,8 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         media: parsed.media,
         layers: parsed.layers,
         layer_events: parsed.layer_events,
+        scopes: parsed.scopes,
+        scope_owner: None,
         counter_styles: parsed.counter_styles,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
@@ -2400,7 +2410,12 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
     doc.descendants(doc.root())
         .filter(|&n| doc.is_element(n, "style") && !doc.in_template_contents(n))
-        .map(|n| parse_stylesheet(&doc.text_content(n), Origin::Author))
+        .map(|n| {
+            let mut sheet = parse_stylesheet(&doc.text_content(n), Origin::Author);
+            // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
+            sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
+            sheet
+        })
         .collect()
 }
 

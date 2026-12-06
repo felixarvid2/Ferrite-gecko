@@ -176,6 +176,12 @@ note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!impor
 demo = "layout"
 
 [[category.feature]]
+name = "`@scope`"
+status = "supported"
+note = "`@scope [(<scope-start>)] [to (<scope-end>)] { rules }` with selector lists, donut scopes, the prelude-less form (rooted at the `<style>` parent), `:scope`, implicit relative selectors, nesting in `@media`/`@supports`/`@layer`/`@scope`, and scope proximity after specificity; proximity counts generations only; no `&` (the engine has no CSS Nesting yet), at most 64 `@scope` blocks per sheet, 8 levels, 8 roots per scope"
+demo = "layout"
+
+[[category.feature]]
 name = "`@font-face`"
 status = "unsupported"
 

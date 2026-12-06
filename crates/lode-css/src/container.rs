@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use lode_dom::NodeId;
 
+use crate::cascade::Hit;
 use crate::media::ContainerEnv;
 use crate::parser::BlockCond;
-use crate::selector::Specificity;
 use crate::{ComputedStyle, ContainerSizes, ContainerType, Stylesheet, Viewport};
 
 /// Query container ancestors searched for one query; a farther match is not found (the query
@@ -133,14 +133,14 @@ impl<'a> CqState<'a> {
     pub(crate) fn filter(
         &mut self,
         sheets: &[&Stylesheet],
-        matched: &mut Vec<(usize, usize, Specificity)>,
+        matched: &mut Vec<Hit>,
         vp: Viewport,
         root_font_size: f32,
     ) {
         if !self.enabled {
             return;
         }
-        matched.retain(|&(si, ri, _)| {
+        matched.retain(|&(si, ri, _, _)| {
             let sheet = sheets[si];
             let mut block = sheet.rules[ri].media;
             while let Some(b) = block {

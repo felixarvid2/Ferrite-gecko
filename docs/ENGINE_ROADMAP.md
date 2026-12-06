@@ -107,7 +107,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
   `+` and `~` combinators. **Implemented**.
-  - Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
+  - Pseudo-classes: `:root`, `:scope` (see `@scope`), `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
     `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
     `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with complex-selector
     arguments (descendant, `>`, `+`, `~`, nesting up to 8; each argument is matched against the
@@ -296,6 +296,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
+- `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
+  (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
+  prelude-less form (scoping root = parent element of the `<style>` element, or the document
+  element for a sheet without an owner node), `:scope` (a pseudo-class `(0,1,0)`; outside
+  `@scope` it matches the document element). Style rules inside match the root and its
+  descendants minus the limit elements (and their subtrees; a root inside a limit starts a new
+  scope); selectors without `:scope` get an implicit `:scope ` descendant combinator (specificity
+  zero, so the root itself only matches through `:scope`), and a leading `>`, `+` or `~` is
+  relative to the root. The scope-start selector adds nothing to the specificity. Scope
+  proximity (generations to the nearest root the selector matches through) sorts after layers
+  and specificity and before order of appearance; unscoped rules have infinite proximity. Nests
+  in `@media`, `@supports`, `@layer`, `@container` and itself (an inner `@scope` is rooted at
+  elements in the outer scope and its start is relative to the outer root). Not supported: `&`
+  (the engine has no CSS Nesting at this point), sibling hops in proximity, CSSOM
+  (`CSSScopeRule`). Caps: 64 `@scope` blocks per sheet (256 tracked per document), 8 nested
+  levels, 8 roots remembered per scope and element, and a match/evaluation budget (see
+  `SECURITY_MODEL.md`).
 - `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
