@@ -2411,6 +2411,8 @@ pub struct Stylesheet {
     pub(crate) properties: Vec<registered::SheetProperty>,
     /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
     pub(crate) cq_units: bool,
+    /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
+    pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -2427,6 +2429,7 @@ impl Default for Stylesheet {
             counter_styles: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
+            imports: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -2439,6 +2442,12 @@ impl Stylesheet {
     }
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+    /// The `@import` rules found at the top of the sheet (before any other rule), in source
+    /// order. The sheet itself does not load them: a loader parses each target with
+    /// [`parse_stylesheet_gated`] and orders the sheets before this one in the cascade.
+    pub fn imports(&self) -> &[ImportRule] {
+        &self.imports
     }
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
@@ -2505,15 +2514,45 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
     }
 }
 
+/// A media query list that gates a whole stylesheet (`<link media>`, `@import ... <media>`),
+/// evaluated like an `@media` prelude against the viewport at every style computation.
+#[derive(Clone, Debug)]
+pub struct MediaCondition(pub(crate) media::MediaQueryList);
+
+impl MediaCondition {
+    /// Parses a media query list such as `screen and (min-width: 600px)`. Malformed queries
+    /// never match (`not all`), as in `@media`; a list over the query caps never matches. The
+    /// empty text matches everything.
+    pub fn parse(text: &str) -> MediaCondition {
+        MediaCondition(
+            media::parse_media_query_list(&tokenizer::tokenize(text))
+                .unwrap_or_else(|_| media::MediaQueryList::never()),
+        )
+    }
+}
+
+pub use parser::{ImportRule, MAX_IMPORTS_PER_SHEET};
+
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
 ///
 /// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
-/// by [`compute_styles_with_viewport`]. Other at-rules (`@import`, `@font-face`, ...) are
-/// consumed correctly but skipped.
+/// by [`compute_styles_with_viewport`]. `@import` rules before all other rules are recorded
+/// ([`Stylesheet::imports`]) but not loaded; other at-rules (`@font-face`, ...) are consumed
+/// correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
+    parse_stylesheet_gated(source, origin, &[])
+}
+
+/// [`parse_stylesheet`] for a sheet that applies only while every condition of `gates` matches
+/// (the sheet behaves as if wrapped in one `@media` block per gate).
+pub fn parse_stylesheet_gated(
+    source: &str,
+    origin: Origin,
+    gates: &[MediaCondition],
+) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let parsed = parser::parse_rules(source, &mut diagnostics);
+    let parsed = parser::parse_rules(source, &mut diagnostics, gates);
     Stylesheet {
         origin,
         rules: parsed.rules,
@@ -2525,6 +2564,7 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         counter_styles: parsed.counter_styles,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
+        imports: parsed.imports,
         diagnostics,
     }
 }
@@ -2566,17 +2606,34 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 /// Author stylesheets from the document's `<style>` elements, in tree order.
 /// `<style>` elements inside template contents are inert and are skipped.
 ///
-/// `<link rel=stylesheet>` is not supported (there is no network layer yet).
+/// `<link>` elements contribute nothing here; see [`author_stylesheets_with`].
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
-    doc.descendants(doc.root())
-        .filter(|&n| doc.is_element(n, "style") && !doc.in_template_contents(n))
-        .map(|n| {
+    author_stylesheets_with(doc, |_| Vec::new())
+}
+
+/// [`author_stylesheets`] that also visits the `<link>` elements (outside template contents) in
+/// tree order, interleaved with the `<style>` elements: `link` gets each `<link>` node and
+/// returns the sheets it contributes at that position (none for a link that is not a usable
+/// stylesheet). It is the loader's job to check `rel`, `media` and the rest.
+pub fn author_stylesheets_with(
+    doc: &Document,
+    mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
+) -> Vec<Stylesheet> {
+    let mut out = Vec::new();
+    for n in doc.descendants(doc.root()) {
+        if doc.in_template_contents(n) {
+            continue;
+        }
+        if doc.is_element(n, "style") {
             let mut sheet = parse_stylesheet(&doc.text_content(n), Origin::Author);
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
             sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
-            sheet
-        })
-        .collect()
+            out.push(sheet);
+        } else if doc.is_element(n, "link") {
+            out.extend(link(n));
+        }
+    }
+    out
 }
 
 /// Runs selector matching, the cascade (including `style` attributes) and

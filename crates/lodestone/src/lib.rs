@@ -49,9 +49,11 @@
 //! `about:blank`; session history (back/forward/reload); resizing; vertical
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (no redirects yet). Not yet: event dispatch, pointer and keyboard input,
-//! JavaScript, subresources (images, external stylesheets).
+//! JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets (`<link rel=stylesheet>`,
+//! `@import`; `data:`, `file:` and the fetcher, loaded synchronously, see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod images;
+mod stylesheets;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -75,6 +77,7 @@ use lode_text::FontContext;
 pub use images::ImageStats;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
+pub use stylesheets::StylesheetStats;
 pub use url::Url;
 
 /// Engine-wide configuration.
@@ -537,6 +540,15 @@ pub enum ViewEvent {
         url: String,
         error: LoadError,
     },
+    /// The embedder's [`ResourcePolicy`] blocked a subresource of the page (an external
+    /// stylesheet or a sheet it imports), once per URL and page. `nav` is the navigation that
+    /// created the page. Sent after `TitleChanged` and before `Diagnostics`, or, for a sheet
+    /// first requested by a later DOM change, when that change is rendered.
+    ResourceBlocked {
+        nav: NavigationId,
+        url: Url,
+        destination: Destination,
+    },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
     /// Non-fatal problems found while loading (HTML parse errors, CSS errors).
@@ -587,13 +599,21 @@ struct Page {
     /// The encoding the source was decoded with.
     encoding: Encoding,
     document: lode_dom::Document,
-    /// The document's `<style>` sheets, kept to recompute styles when the viewport changes
+    /// The document's `<style>` and `<link>` sheets (and their imports) in cascade order, kept to recompute styles when the viewport changes
     /// (viewport units depend on its size).
     author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
+    /// Fetched external stylesheets by URL, kept so that rebuilding `author` does not fetch
+    /// again (see [`stylesheets`]).
+    sheet_cache: stylesheets::SheetCache,
+    sheet_stats: StylesheetStats,
+    /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
+    nav: Option<NavigationId>,
+    /// Sheets the resource policy blocked while the page was built, reported by the commit.
+    blocked_at_build: Vec<Url>,
     /// Shaped text kept across relayouts of this document (a resize); dropped with the page, so
     /// a rebuild starts empty.
     layout_cache: lode_layout::LayoutCache,
@@ -1277,6 +1297,15 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// What loading the current page's external stylesheets (`<link rel=stylesheet>` and
+    /// `@import`) did (all zero without a page).
+    pub fn stylesheet_stats(&self) -> StylesheetStats {
+        self.page
+            .as_ref()
+            .map(|p| p.sheet_stats)
+            .unwrap_or_default()
+    }
+
     /// The source of the current document, if any (for view-source style tooling).
     pub fn html_source(&self) -> Option<&str> {
         self.page.as_ref().map(|p| &*p.html)
@@ -1541,7 +1570,9 @@ impl View {
     /// Builds and installs the page for `nav` and queues the commit events.
     fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
         let old_title = self.title();
-        let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
+        let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
+        page.nav = Some(nav);
+        let blocked = std::mem::take(&mut page.blocked_at_build);
         // Browsers create about:blank without running the HTML parser, so the
         // parser's missing-doctype error for the empty source is not reported.
         if url.scheme() == "about" && url.path() == "blank" {
@@ -1557,6 +1588,7 @@ impl View {
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
         }
+        self.queue_blocked(nav, blocked);
         if html_errors > 0 || css_errors > 0 {
             self.events.push_back(ViewEvent::Diagnostics {
                 html_errors,
@@ -1567,13 +1599,35 @@ impl View {
         self.events.push_back(ViewEvent::LoadFinished { nav, url });
     }
 
+    /// Queues a `ResourceBlocked` event for each stylesheet the resource policy blocked.
+    fn queue_blocked(&mut self, nav: NavigationId, urls: Vec<Url>) {
+        for url in urls {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Style,
+            });
+        }
+    }
+
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
         let mut document = parsed.document;
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
-        let author = lode_css::author_stylesheets(&document);
+        let mut sheet_cache = stylesheets::SheetCache::default();
+        let loaded = stylesheets::author_sheets(
+            &document,
+            &stylesheets::SheetServices {
+                document_url: &url,
+                allow_file: self.engine_config.allow_file_urls,
+                fetcher: self.net.fetcher.as_ref(),
+                policy: self.net.policy.as_ref(),
+            },
+            &mut sheet_cache,
+        );
+        let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
         let images = images::load(&document, &url, self.engine_config.allow_file_urls);
@@ -1601,6 +1655,10 @@ impl View {
             styles,
             layout,
             images,
+            sheet_cache,
+            sheet_stats: loaded.stats,
+            nav: None,
+            blocked_at_build: Vec::new(),
             layout_cache,
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
@@ -1612,6 +1670,7 @@ impl View {
             dirty: DirtySet::default(),
             title,
         };
+        page.blocked_at_build = loaded.newly_blocked;
         page.rebuild_paint(0.0);
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -1647,9 +1706,28 @@ impl View {
             return;
         }
         page.layout_cache.forget_nodes(&page.dirty.take_text());
+        let mut blocked = Vec::new();
         if page.dirty.sheets_dirty() {
-            page.author = lode_css::author_stylesheets(&page.document);
+            let loaded = stylesheets::author_sheets(
+                &page.document,
+                &stylesheets::SheetServices {
+                    document_url: &page.url,
+                    allow_file: self.engine_config.allow_file_urls,
+                    fetcher: self.net.fetcher.as_ref(),
+                    policy: self.net.policy.as_ref(),
+                },
+                &mut page.sheet_cache,
+            );
+            page.author = loaded.sheets;
+            page.sheet_stats = loaded.stats;
+            blocked = loaded.newly_blocked;
         }
+        if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
+            self.queue_blocked(nav, blocked);
+        }
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
         let restyle = page.dirty.needs_restyle();
         page.dirty.clear();
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];

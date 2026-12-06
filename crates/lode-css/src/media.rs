@@ -346,6 +346,17 @@ pub(crate) struct MediaQueryList {
 }
 
 impl MediaQueryList {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.queries.is_empty()
+    }
+
+    /// A list that never matches (`not all`).
+    pub(crate) fn never() -> MediaQueryList {
+        MediaQueryList {
+            queries: vec![Query::NotAll],
+        }
+    }
+
     pub(crate) fn matches(&self, vp: Viewport) -> bool {
         self.queries.is_empty() || self.queries.iter().any(|q| q.matches(vp))
     }

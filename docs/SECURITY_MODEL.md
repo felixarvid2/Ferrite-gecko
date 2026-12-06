@@ -586,9 +586,18 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
+External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
+imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
+(`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
+128 MiB of sheet text per page, and 2 s in total for the network fetches of one page build (`BLOCKING_TIMEOUT`; a late
+sheet is dropped). An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
+only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
+request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
+Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.
+
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
 enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
-subresource totals (1024 URLs, 128 MiB) apply to images only so far. The concurrency limits wait
+subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (256 sheets, 128 MiB). The concurrency limits wait
 for M3.2.
 
 ### Images (`lode-image`, phase 6 M3.7 part 1)

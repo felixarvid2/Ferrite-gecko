@@ -301,8 +301,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
   `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
-  resize. Not supported: color and resolution features, `<link media>`, and `@media` inside style
-  rules.
+  resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
+  supported: color and resolution features, and `@media` inside style rules.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
@@ -314,7 +314,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
   reverses it (earlier layers win, layered important beats unlayered important), `style`
   attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
-  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
+  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()` (the import is dropped),
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
@@ -431,8 +431,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
-  `<link rel=stylesheet>`.
+- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@font-face`, `@import ... layer()` / `supports()`.
+- External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
+  token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
+  ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
+  list) load from `data:`, `file:` (when `EngineConfig::allow_file_urls`, only from a `file:` document) and, for
+  `http(s)`, the view's `Fetcher` through the redirect driver. `lode_net::policy` (destination `Style`) and the
+  embedder's `ResourcePolicy` (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked`.
+  Sheets apply in tree order with `<style>` elements, a sheet's imports in place before its own rules. `media` on a
+  link or import gates the sheet like an `@media` block: the sheet is loaded either way and follows the viewport. At
+  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`. **Deviations
+  from the design:** loading is synchronous inside the page build (and again for new URLs when a `<link>` is changed by
+  a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
+  fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
+  embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
+  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); no `<base href>`; no
+  `@import layer()` / `supports()`; no `<link>` `integrity` / `crossorigin` / `blocking`; no alternate style sets.
 - Further selectors and properties: **Planned**
 
 ### Text
@@ -1293,8 +1307,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   loading with relayout on arrival, `object-fit`.
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not
-  consulted until subresources, M3.6), the fixed worker pool, async document navigation,
+  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (consulted for
+  stylesheets since M3.6), the fixed worker pool, async document navigation,
   cancellation and limits; redirects are not followed yet (3xx fails with
   `LoadError::RedirectNotSupported`), only `text/html` renders (M3.3 adds sniffing and
   `text/plain`). M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL

@@ -27,7 +27,8 @@ pub struct ViewServices {
     /// navigations fail with [`LoadError::UnsupportedScheme`].
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// Decides subresource requests on worker threads. `None` allows everything. Nothing
-    /// consults it yet: subresources arrive in M3.6 (documents never go through it).
+    /// consults it for external stylesheets (documents never go through it); `<img>` does not
+    /// ask it yet.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
@@ -72,7 +73,8 @@ pub enum ResourceDecision {
     Block,
 }
 
-/// Decides subresource requests (the ad-block hook). Called on worker threads, once per hop, so
+/// Decides subresource requests (the ad-block hook). Meant for worker threads (external stylesheets
+/// currently call it on the embedder thread, during the page build), once per hop, so
 /// it must be `Send + Sync` and fast, and must not call into the view or block on the embedder
 /// thread. Documents are decided by [`EmbedderDelegate::navigation_request`] instead.
 pub trait ResourcePolicy: Send + Sync {
@@ -214,8 +216,6 @@ pub(crate) struct NetResult {
 pub(crate) struct NetState {
     pool: Arc<WorkerPool>,
     pub fetcher: Option<Arc<dyn Fetcher>>,
-    /// Read once subresources exist (M3.6).
-    #[allow(dead_code)]
     pub policy: Option<Arc<dyn ResourcePolicy>>,
     pub hub: Arc<WakeHub>,
     results_tx: Sender<NetResult>,

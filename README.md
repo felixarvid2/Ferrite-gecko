@@ -88,8 +88,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   scrolling is handled. `View::hit_test` finds the topmost element under a point (no
   `pointer-events`, no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
-  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images and
-  external stylesheets are not loaded (no transport yet), and a broken image shows nothing (no alt
+  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are not loaded (no transport yet), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an
+  embedder `Fetcher`, and a broken image shows nothing (no alt
   text). Not supported: `object-fit`, `object-position`, `srcset` / `<picture>`, animated GIFs
   (first frame only), background images (`url()`), `list-style-image`, `border-image` and `mask`
   image sources, SVG images.
@@ -106,10 +106,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:nth-child(An+B of S)` takes a complex selector list. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
-  `@import`,
+  `@import layer()`,
   `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
-  has no color or resolution features and no `<link media>`. See the roadmap for the full list.
+  has no color or resolution features. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and `clear` moves a box below the floats it
