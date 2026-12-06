@@ -18,6 +18,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D7 | Licence MIT OR Apache-2.0 | Accepted |
 | D8 | cargo-deny bans on browser engine and WebView crates | Accepted |
 | D9 | Dependency policy | Accepted |
+| D10 | `unicode-bidi` for UAX #9 | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -142,3 +143,20 @@ licence from the allowlist, and no framework that takes over core browser behavi
 
 **Consequences.** Fewer dependencies and a clearer record of why each one exists. Adding a
 dependency takes more review time.
+
+## D10: unicode-bidi for UAX #9
+
+Date: 2026-12-06
+
+**Context.** Right-to-left text needs the Unicode Bidirectional Algorithm (UAX #9): explicit
+embeddings and isolates, weak and neutral type resolution, bracket pairing and the Unicode class
+tables.
+
+**Decision.** Use the `unicode-bidi` crate (0.3, `MIT OR Apache-2.0`, no required dependencies, with only
+its `std` and `hardcoded-data` features). Lodestone builds the
+crate's input (CSS `unicode-bidi` / `direction` become explicit formatting characters, CSS Writing
+Modes 3 §2.4) and does the visual reordering of runs (L2) itself. Reimplementing the class tables
+and the W, N and I rules was not worth the risk of subtle errors.
+
+**Consequences.** One small, widely used dependency (also in `lode-css` for the first strong
+character of `dir=auto`). The algorithm's embedding depth cap (125) comes with it.

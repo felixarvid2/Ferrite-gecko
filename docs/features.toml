@@ -404,7 +404,8 @@ demo = "typography"
 
 [[category.feature]]
 name = "Bidirectional text (RTL)"
-status = "unsupported"
+status = "partial"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end. Not in flex, grid and tables; no logical properties or vertical text"
 
 [[category]]
 name = "Painting"

@@ -22,13 +22,13 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, Float,
-    FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens,
-    JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS,
-    MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea,
-    Overflow, OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
-    TextDecorationStyle, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak,
+    BorderStyle, BoxSizing, CaptionSide, Direction, Display, EmptyCells, FlexDirection, FlexWrap,
+    Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas,
+    Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
+    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
+    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
+    UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -191,9 +191,11 @@ pub(crate) enum Prop {
     BorderImageRepeat,
     ContainerType,
     ContainerName,
+    Direction,
+    UnicodeBidi,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::ContainerName as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::UnicodeBidi as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -265,6 +267,7 @@ impl Prop {
                 | Prop::LineHeight
                 | Prop::TextAlign
                 | Prop::TextAlignLast
+                | Prop::Direction
                 | Prop::WhiteSpace
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
@@ -384,6 +387,8 @@ pub(crate) enum Value {
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
     TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
+    Direction(Direction),
+    UnicodeBidi(UnicodeBidi),
     WhiteSpace(WhiteSpace),
     Visibility(Visibility),
     ListStyleType(ListStyleType),
@@ -752,6 +757,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
         "text-align-last" => vec![Prop::TextAlignLast],
+        "direction" => vec![Prop::Direction],
+        "unicode-bidi" => vec![Prop::UnicodeBidi],
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
         "box-shadow" => vec![Prop::BoxShadow],
@@ -2766,12 +2773,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::LineHeight(parse_line_height(toks)?),
         ),
         "text-align" => {
-            // Only ltr exists, so `start`/`end` are `left`/`right` at parse time (and so is
-            // `match-parent`'s resolution of them against the parent). `<string>` alignment
-            // is not supported and stays invalid.
+            // `start` / `end` stay symbolic and resolve against `direction` in layout;
+            // `match-parent` resolves in the cascade. `<string>` alignment is not supported
+            // and stays invalid.
             let a = match kw(one()?)?.as_str() {
-                "left" | "start" => TextAlign::Left,
-                "right" | "end" => TextAlign::Right,
+                "left" => TextAlign::Left,
+                "right" => TextAlign::Right,
+                "start" => TextAlign::Start,
+                "end" => TextAlign::End,
                 "center" => TextAlign::Center,
                 "justify" => TextAlign::Justify,
                 "match-parent" => {
@@ -2797,13 +2806,35 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "text-align-last" => {
             let a = match kw(one()?)?.as_str() {
                 "auto" => TextAlignLast::Auto,
-                "left" | "start" => TextAlignLast::Left,
-                "right" | "end" => TextAlignLast::Right,
+                "left" => TextAlignLast::Left,
+                "right" => TextAlignLast::Right,
+                "start" => TextAlignLast::Start,
+                "end" => TextAlignLast::End,
                 "center" => TextAlignLast::Center,
                 "justify" => TextAlignLast::Justify,
                 _ => return None,
             };
             spec(out, Prop::TextAlignLast, Value::TextAlignLast(a));
+        }
+        "direction" => {
+            let d = match kw(one()?)?.as_str() {
+                "ltr" => Direction::Ltr,
+                "rtl" => Direction::Rtl,
+                _ => return None,
+            };
+            spec(out, Prop::Direction, Value::Direction(d));
+        }
+        "unicode-bidi" => {
+            let b = match kw(one()?)?.as_str() {
+                "normal" => UnicodeBidi::Normal,
+                "embed" => UnicodeBidi::Embed,
+                "isolate" => UnicodeBidi::Isolate,
+                "bidi-override" => UnicodeBidi::BidiOverride,
+                "isolate-override" => UnicodeBidi::IsolateOverride,
+                "plaintext" => UnicodeBidi::Plaintext,
+                _ => return None,
+            };
+            spec(out, Prop::UnicodeBidi, Value::UnicodeBidi(b));
         }
         "white-space" => {
             let w = match kw(one()?)?.as_str() {

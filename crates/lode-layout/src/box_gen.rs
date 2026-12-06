@@ -848,8 +848,9 @@ fn is_column(display: Display) -> bool {
 
 /// Whether an inline element needs its own box in the item list: it paints a background or
 /// border, takes horizontal space with padding or margin (vertical padding and margin alone
-/// have no effect on an inline box), or has a `vertical-align` other than `baseline` (the
-/// content in it is shifted relative to the element's baseline).
+/// have no effect on an inline box), has a `vertical-align` other than `baseline` (the
+/// content in it is shifted relative to the element's baseline), or sets up a bidi embedding,
+/// isolate or override (`unicode-bidi` other than `normal`).
 pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
     let zero_m = |v: LengthPercentageAuto| {
@@ -858,6 +859,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     };
     let b = s.border_width;
     s.vertical_align != VerticalAlign::Baseline
+        // An embedding, isolate or override is a bidi boundary inside the paragraph.
+        || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()
         || b.top > 0.0
         || b.right > 0.0
@@ -900,6 +903,16 @@ fn boxed_anonymous(style: &ComputedStyle) -> Box<ComputedStyle> {
     let mut s = ComputedStyle::inherit_from(style);
     if style.overflow_x != lode_css::Overflow::Visible {
         s.text_overflow = style.text_overflow;
+    }
+    // A block's override and `plaintext` act on its inline content, which an anonymous block
+    // holds (`embed` and `isolate` have no effect on a block's own content).
+    if matches!(
+        style.unicode_bidi,
+        lode_css::UnicodeBidi::BidiOverride
+            | lode_css::UnicodeBidi::IsolateOverride
+            | lode_css::UnicodeBidi::Plaintext
+    ) {
+        s.unicode_bidi = style.unicode_bidi;
     }
     Box::new(s)
 }

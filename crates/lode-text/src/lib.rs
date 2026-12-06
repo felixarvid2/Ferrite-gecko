@@ -312,8 +312,15 @@ impl FontContext {
         }
     }
 
-    /// Shapes `text` (one line, no line breaking) at `size_px`. Left-to-right only.
+    /// Shapes `text` (one line, no line breaking) at `size_px`, left to right.
     pub fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
+        self.shape_dir(font, size_px, text, false)
+    }
+
+    /// Shapes `text` as [`FontContext::shape`] does, right to left when `rtl`: the glyphs come
+    /// in visual (left to right) order, so their clusters descend, and mirrored characters
+    /// (brackets) get their mirrored glyphs (UAX #9 L4). `text` must be one bidi run (one level).
+    pub fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
         let empty = ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
@@ -328,7 +335,11 @@ impl FontContext {
         let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(harfrust::Direction::LeftToRight);
+        buffer.set_direction(if rtl {
+            harfrust::Direction::RightToLeft
+        } else {
+            harfrust::Direction::LeftToRight
+        });
         // Shaping runs in font units; advances and offsets are scaled below.
         let shaper_font = harfrust::ShaperFont::new(&face.font);
         if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
