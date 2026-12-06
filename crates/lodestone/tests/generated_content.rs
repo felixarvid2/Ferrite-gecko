@@ -137,12 +137,13 @@ fn inline_generated_box_paints_background_and_border() {
 #[test]
 fn unsupported_content_values_generate_nothing() {
     for content in [
-        "counter(a)",
-        "attr(id)",
+        "counter(a, bogus)",
+        "attr(id string)",
+        "attr(id, 'x')",
         "url(x.png)",
         "none",
         "normal",
-        "'x' attr(id)",
+        "'x' attr(id string)",
     ] {
         let f = render(
             &page(

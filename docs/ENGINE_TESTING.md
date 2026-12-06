@@ -2,33 +2,36 @@
 
 ## Status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1448 passed,
   0 failed, 0 ignored.
-  - lode-css 291 (75 unit, 131 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
-    `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 8,
-    lode-fuzz 18 (3 unit, 15 in `tests/regressions.rs`), lode-html 59 (24 unit, 34 robustness, 1
-    html5lib conformance harness), lode-layout 319, lode-paint 189, lode-text 12, lode-shell 13 (6
-    unit, 7 CLI), lodestone 182 (61 API tests, 6 in `tests/absolute_position.rs`, 12 in
-    `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/font_units.rs`, 7 in
-    `tests/generated_content.rs`, 14 in `tests/gradients.rs`, 15 in `tests/hit_test.rs`, 3 in
-    `tests/justify.rs`, 6 in `tests/overflow.rs`, 3 in `tests/text_overflow.rs`, 18 in
-    `tests/transforms.rs`, 7 in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 7 in
-    `tests/z_index.rs`, and 1 reftest harness over 5 pages).
+  - lode-css 340 (75 unit, 156 in `tests/css.rs`, 13 in `tests/background_layers.rs`, 22 in
+    `tests/calc.rs`, 11 in `tests/counters.rs`, 40 in `tests/custom_properties.rs`, 13 in
+    `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 9, lode-fuzz 19 (3 unit, 16 in
+    `tests/regressions.rs`), lode-html 67 (27 unit, 39 robustness, 1 html5lib conformance
+    harness), lode-layout 442, lode-paint 267, lode-text 13, lode-shell 13 (6 unit, 7 CLI),
+    lodestone 278 (64 API tests, 6 in `tests/absolute_position.rs`, 13 in
+    `tests/background_layers.rs`, 12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 16 in
+    `tests/counters.rs`, 16 in `tests/filters.rs`, 3 in `tests/font_units.rs`, 7 in
+    `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 15 in `tests/hit_test.rs`, 3 in
+    `tests/justify.rs`, 6 in `tests/oblique.rs`, 7 in `tests/overflow.rs`, 7 in `tests/sticky.rs`,
+    19 in `tests/tables.rs`, 3 in `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 18 in
+    `tests/transforms.rs`, 7 in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 7
+    in `tests/z_index.rs`, and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
-  web-platform-tests, plus 46 hand-written cases. Result: 1577 passed, 0 failed, 298 skipped.
+  web-platform-tests, plus 48 hand-written cases. Result: 1877 passed, 0 failed, 0 skipped.
 - Reftests (rendered PNG vs committed reference): **Implemented** (5 pages)
-- Robustness tests (random and malformed input, deep nesting): **Implemented** (34 tests in
-  `lode-html`, including fragment parsing; see Robustness below)
+- Robustness tests (random and malformed input, deep nesting): **Implemented** (39 tests in
+  `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
 - Focused WPT subset: **Planned**, only for supported areas
 - CI workflow (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check):
   **Implemented**
-- Last recorded run: 2026-12-05, command above. Results are recorded here only after the command
+- Last recorded run: 2026-12-06, command above. Results are recorded here only after the command
   has actually run.
 
 ## Test types
@@ -42,21 +45,23 @@ Each crate has unit tests for its own behaviour. Run with `cargo test --workspac
 The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
 `tests/conformance/` and `tests/html5lib/`. The upstream tree-construction files (55 `.dat` files from web-platform-tests
 `html/syntax/parsing/resources/`) are vendored in `crates/lode-html/tests/html5lib/` (see its
-README), with 46 hand-written cases in `crates/lode-html/tests/conformance/`.
+README), with 48 hand-written cases in `crates/lode-html/tests/conformance/`.
 
-Result: 1577 passed, 0 failed, 298 skipped. Skipped cases are those whose expected tree contains
-an SVG or MathML element, or fragment cases whose context element is an SVG or MathML element
-(foreign content is not implemented). `#document-fragment` cases with an HTML context element run
-through `parse_fragment_with_options`, serialized with `serialize_html5lib_fragment`. `#script-on`
-cases are parsed with `ParserOptions { scripting: true }` instead of being skipped. The four
-processing-instruction cases that used to fail now pass; see
-`crates/lode-html/tests/html5lib/FAILURES.md`.
+Result: 1877 passed, 0 failed, 0 skipped. Cases whose expected tree contains SVG or MathML
+elements run, and so do `#document-fragment` cases whose context element is an SVG or MathML
+element (an optional `svg`/`math` prefix, section 13.2.6.5, with optional attributes such as
+`encoding="text/html"`). `#document-fragment` cases run through
+`parse_fragment_with_options`, serialized with `serialize_html5lib_fragment`. `#script-on` cases are
+parsed with `ParserOptions { scripting: true }`. The processing-instruction cases that used to fail
+now pass; see `crates/lode-html/tests/html5lib/FAILURES.md`.
 
-The tree builder is checked with a pass-count floor (`BASELINE = 1577`): the number of passing cases
+The tree builder is checked with a pass-count floor (`BASELINE = 1877`): the number of passing cases
 must not drop below the recorded value. The floor is raised when the count rises. History: 951, then
 1017, then 1319, then 1325, then 1337, then 1457 (the `template.dat` cases and one `tests18.dat`
 template case now run), then 1577 (the 120 `#document-fragment` cases with an HTML context element
-now run). This is a non-regression check, not a claim of conformance. No other WPT
+run), then 1875 (the 298 SVG/MathML foreign-content cases, including the foreign fragment
+contexts, now run), then 1877 (two hand-written `annotation-xml` context cases with and without
+an `encoding` attribute). This is a non-regression check, not a claim of conformance. No other WPT
 tests are run yet.
 
 ### Reftests
@@ -74,6 +79,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 - Random and malformed input must not panic. Parsers are fed random bytes and strings.
 - Deep nesting must not overflow the stack. The DOM iterators are iterative, and CSS block
   parsing is non-recursive.
+- Foreign content is bounded: breakout tags pop until an HTML element or an integration point,
+  the foreign end-tag walk visits each open element at most once per token (the stack is capped at
+  512), and CDATA sections and NULL characters cannot recurse. `foreign_content_is_bounded` covers
+  2 048 nested SVG elements, 10 000 breakout tags, unterminated CDATA and huge foreign attribute
+  sets under a 20 s budget.
 - Measured in release builds (2026-12-05, architecture review). HTML and CSS parsing stays linear:
   1M unclosed `(` in 0.23 s, 1M stray end tags in 0.14 s, 200k nested divs in 0.44 s.
 - Regressions found and fixed in the review, each with a measured before and after:
@@ -83,6 +93,11 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
     ancestor counting Bloom filter and budgets (see [SECURITY_MODEL.md](SECURITY_MODEL.md)).
   - Each frame cost as much as the whole document. Rendering now translates and culls; it is still
     linear in the number of display items per frame.
+  - Intrinsic sizing re-measured every subtree once per nesting level: 150 nested wrapping flex
+    containers with 600 nested flex spans (750 boxes) took 3.6 s, above the fuzz check's 2 s
+    threshold. Each `BoxNode` now memoizes its content measure, so the same input takes about
+    410 ms in a release fuzz run; `nested_wrapping_flex_measures_each_box_once` is the regression
+    test.
 - Adversarial pages can hit the matching budget. Selectors that still need an ancestor walk then
   stop matching. This is a deliberate deviation that affects only such pages.
 - The `~` combinator scans at most 512 sibling steps per match. `a ~ b` does not match when the

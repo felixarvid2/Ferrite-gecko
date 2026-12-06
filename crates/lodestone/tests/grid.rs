@@ -198,12 +198,12 @@ fn hostile_grid_css_renders_without_blowing_up() {
 }
 
 #[test]
-fn supports_grid_is_true_and_unimplemented_table_is_false() {
+fn supports_grid_is_true_and_unknown_display_is_false() {
     let f = render(
         "<style>.x{background:#f00}@supports (display:grid){.x{background:#0f0}}\
          @supports (display:inline-grid){.y{background:#00f}}\
          @supports (grid-template-columns:repeat(2,1fr)){.z{background:#0f0}}\
-         @supports not (display:table){.w{background:#0f0}}</style>\
+         @supports not (display:ruby){.w{background:#0f0}}</style>\
          <div class=x style='height:10px'></div><div class='y' style='height:10px'></div>\
          <div class=z style='height:10px'></div><div class=w style='height:10px'></div>",
     );

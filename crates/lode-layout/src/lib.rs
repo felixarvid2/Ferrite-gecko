@@ -8,8 +8,9 @@
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
 //! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
-//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`), `display: grid | inline-grid` by
-//! [`grid`] (CSS Grid 1, part 1); [`intrinsic`] computes the min-/max-content widths
+//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`) `display: grid | inline-grid` boxes by [`grid`] (CSS Grid 1, part 1) and `display: table | inline-table` boxes by
+//! [`table`] (CSS 2.1 §17, separated borders, automatic layout; `colspan` / `rowspan` are
+//! ignored); [`intrinsic`] computes the min-/max-content widths
 //! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
@@ -41,12 +42,13 @@
 //! out-of-flow boxes do not grow `document_height`; at most `block::MAX_ABS_BOXES` per document.
 //!
 //! Overflow: `overflow-x`/`overflow-y` are carried in the computed style and painted as a clip
-//! to the padding box on each clipping axis (see lode-paint); layout itself is unaffected (no
-//! BFC modelling), the root's and (for an HTML root) the `<body>`'s values are reset to
-//! `visible` as they belong to the viewport. There are no
+//! to the padding box on each clipping axis (see lode-paint); a box with `overflow` other than
+//! `visible` or `clip` establishes a block formatting context (its margins do not collapse with
+//! its children's, see [`block`]) but is otherwise laid out as before. The root's and (for an
+//! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-table` (computes to `inline`), tables,
+//! Not supported in milestone 1: floats, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
@@ -55,12 +57,15 @@
 
 mod block;
 mod box_gen;
+mod counters;
 mod flex;
 mod grid;
 mod inline;
 mod intrinsic;
 mod list;
 mod sticky;
+mod table;
+mod table_grid;
 mod text_system;
 mod whitespace;
 
@@ -178,11 +183,18 @@ pub struct TextFragment {
     /// a 1 px minimum. Simplification: a decoration set on an ancestor uses each fragment's
     /// own font and size rather than the decorating box's.
     pub decorations: Vec<DecorationLine>,
+    /// `text-shadow` layers in effect (inherited), first (topmost) to last; they also cover
+    /// the decorations. A `None` colour is `currentcolor`, the fragment's `color`.
+    pub shadows: Vec<lode_css::TextShadow>,
     /// Product of the `opacity` of the inline elements around this text (1 outside any); the
     /// opacity of block-level boxes is applied by the painter as a group.
     pub opacity: f32,
     /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
     pub visible: bool,
+    /// Horizontal shear of a synthetic oblique (`font-style: italic | oblique`, see
+    /// `FontStyle::skew`); 0 for upright text. Advances and `width` are those of the upright
+    /// glyphs; painting skews the outlines about the baseline.
+    pub skew: f32,
 }
 
 /// One line box of an inline formatting context.
@@ -313,8 +325,10 @@ pub(crate) fn layout_with<T: TextSystem>(
             text,
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
-            intrinsics: Default::default(),
             block_layouts: std::cell::Cell::new(0),
+            flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
+            table_cache: Default::default(),
+            intrinsics: Default::default(),
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };

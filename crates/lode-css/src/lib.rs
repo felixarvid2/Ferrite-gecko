@@ -6,9 +6,12 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod background;
 mod calc;
 mod cascade;
+mod content;
 mod custom;
+mod filter;
 mod gradient;
 mod media;
 mod parser;
@@ -23,6 +26,11 @@ mod values;
 mod var_tests;
 mod varmap;
 
+pub use content::{
+    ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
+    MAX_QUOTE_PAIRS, Quotes,
+};
+pub use filter::MAX_FILTER_FUNCTIONS;
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
@@ -186,10 +194,27 @@ impl Calc {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
+    /// `flow-root` (CSS Display 3 §2.7): a block-level box that always establishes a new block
+    /// formatting context; otherwise it lays out like `block`.
+    FlowRoot,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
-    /// context. `inline-table` is not supported and still computes to `Inline`.
+    /// context.
     InlineBlock,
+    /// A block-level table (CSS 2.1 §17; see `lode-layout`'s `table` module).
+    Table,
+    /// An atomic inline-level table.
+    InlineTable,
+    TableRowGroup,
+    TableHeaderGroup,
+    TableFooterGroup,
+    TableRow,
+    /// `table-column-group` and `table-column` generate no box (their `width` and background
+    /// have no effect yet).
+    TableColumnGroup,
+    TableColumn,
+    TableCell,
+    TableCaption,
     /// A block-level flex container (CSS Flexbox 1).
     Flex,
     /// An atomic inline-level flex container (laid out like `inline-block`).
@@ -201,6 +226,28 @@ pub enum Display {
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
+}
+
+impl Display {
+    /// A table-internal display: row group, row, column (group), cell or caption.
+    pub fn is_table_internal(self) -> bool {
+        matches!(
+            self,
+            Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+                | Display::TableRow
+                | Display::TableColumnGroup
+                | Display::TableColumn
+                | Display::TableCell
+                | Display::TableCaption
+        )
+    }
+
+    /// `table` or `inline-table`.
+    pub fn is_table(self) -> bool {
+        matches!(self, Display::Table | Display::InlineTable)
+    }
 }
 
 /// `flex-direction` (CSS Flexbox 1 §5.1).
@@ -363,6 +410,9 @@ pub enum FlexBasis {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BorderStyle {
     None,
+    /// Like `none`, but in a collapsed table border it also suppresses every other border at
+    /// the same grid line (CSS 2.1 §17.6.2.1); elsewhere it paints nothing.
+    Hidden,
     Solid,
     Dashed,
     Dotted,
@@ -373,6 +423,37 @@ pub enum BorderStyle {
     Ridge,
     Inset,
     Outset,
+}
+
+impl BorderStyle {
+    /// Whether a border of this style paints (`none` and `hidden` do not).
+    pub fn paints(self) -> bool {
+        !matches!(self, BorderStyle::None | BorderStyle::Hidden)
+    }
+}
+
+/// `border-collapse` (CSS 2.1 §17.6).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BorderCollapse {
+    #[default]
+    Separate,
+    Collapse,
+}
+
+/// `caption-side` (CSS 2.1 §17.4.1): `top` and `bottom` only.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CaptionSide {
+    #[default]
+    Top,
+    Bottom,
+}
+
+/// `empty-cells` (CSS 2.1 §17.6.1.1).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum EmptyCells {
+    #[default]
+    Show,
+    Hide,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -410,10 +491,38 @@ pub fn font_unit_ratios(family: GenericFamily, weight: u16) -> FontUnitRatios {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// `font-style`. Lodestone bundles no italic faces, so both `italic` and `oblique` are drawn
+/// as a synthetic oblique (see [`FontStyle::skew`]).
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum FontStyle {
     Normal,
+    /// `italic`, and `oblique` without an angle (which means 14deg).
     Italic,
+    /// `oblique <angle>`: the angle in degrees, within -90..=90 (the parser rejects others).
+    Oblique(f32),
+}
+
+impl FontStyle {
+    /// The angle of `oblique` without one (CSS Fonts 4 §2.3), in degrees.
+    pub const DEFAULT_OBLIQUE_DEG: f32 = 14.0;
+    /// Largest angle (degrees, either direction) a synthesized oblique is skewed by. The
+    /// specified angle may be up to 90deg, but browsers clamp synthesis to a smaller range
+    /// because a near-horizontal skew only smears glyphs; this is Lodestone's own limit.
+    pub const MAX_SYNTHETIC_OBLIQUE_DEG: f32 = 30.0;
+
+    /// Horizontal shear for synthesizing this style: how far outlines move right per unit
+    /// above the baseline. 0 for `normal`; otherwise `tan` of the angle clamped to
+    /// [`Self::MAX_SYNTHETIC_OBLIQUE_DEG`]. Always finite.
+    pub fn skew(self) -> f32 {
+        let deg = match self {
+            FontStyle::Normal => return 0.0,
+            FontStyle::Italic => Self::DEFAULT_OBLIQUE_DEG,
+            FontStyle::Oblique(a) if a.is_finite() => a,
+            FontStyle::Oblique(_) => 0.0,
+        };
+        let max = Self::MAX_SYNTHETIC_OBLIQUE_DEG;
+        deg.clamp(-max, max).to_radians().tan()
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -689,6 +798,34 @@ impl TransformOrigin {
     };
 }
 
+/// One computed `filter` function (Filter Effects 1 §5). Amounts are already validated and
+/// clamped by the parser: never negative, and at most 1 for `grayscale`, `sepia`, `invert` and
+/// `opacity`. Lengths are in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FilterFunction {
+    /// Standard deviation of the Gaussian blur; never negative. Not capped here; the painter
+    /// caps it.
+    Blur(f32),
+    Brightness(f32),
+    Contrast(f32),
+    Grayscale(f32),
+    /// Degrees.
+    HueRotate(f32),
+    Invert(f32),
+    Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    /// A blurred, offset, tinted copy of the alpha, painted below the content (no spread).
+    DropShadow {
+        offset_x: f32,
+        offset_y: f32,
+        /// Standard deviation; never negative.
+        blur: f32,
+        /// `None` is `currentcolor`, resolved against the box's own `color` when painting.
+        color: Option<Color>,
+    },
+}
+
 /// One computed `box-shadow` layer (CSS Backgrounds 3 §7.1), lengths in px.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BoxShadow {
@@ -703,7 +840,18 @@ pub struct BoxShadow {
     pub inset: bool,
 }
 
-/// At most this many colour stops in one `linear-gradient()` (a two-position stop counts as
+/// One computed `text-shadow` layer (CSS Text Decoration 3 §4.1), lengths in px.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextShadow {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Never negative. Not capped here; the painter caps it.
+    pub blur: f32,
+    /// `None` is `currentcolor`, resolved against the text's own `color` when painting.
+    pub color: Option<Color>,
+}
+
+/// At most this many colour stops in one gradient function (a two-position stop counts as
 /// two); a gradient with more is invalid.
 pub const MAX_GRADIENT_STOPS: usize = 256;
 
@@ -743,11 +891,128 @@ pub enum GradientDirection {
     Corner { right: bool, bottom: bool },
 }
 
-/// A computed `linear-gradient()` (CSS Images 3 §3.1). At least two `Stop`s, at most
-/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other.
+/// A point of a gradient (`at <position>`) as `percent * size + px` on each axis, relative to
+/// the gradient box's top-left corner: `right 10px` is `x_percent: 100, x_px: -10`. Finite.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct GradientPoint {
+    pub x_percent: f32,
+    pub x_px: f32,
+    pub y_percent: f32,
+    pub y_px: f32,
+}
+
+impl GradientPoint {
+    /// `center`, the default position.
+    pub const CENTER: GradientPoint = GradientPoint {
+        x_percent: 50.0,
+        x_px: 0.0,
+        y_percent: 50.0,
+        y_px: 0.0,
+    };
+}
+
+/// A `background-origin` / `background-clip` box (CSS Backgrounds 3 §3.7, §3.8).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundBox {
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+/// One axis of `background-repeat` (CSS Backgrounds 3 §3.4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BackgroundRepeatStyle {
+    Repeat,
+    NoRepeat,
+    Space,
+    Round,
+}
+
+/// `background-repeat` of one layer: the horizontal and vertical style.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundRepeat {
+    pub x: BackgroundRepeatStyle,
+    pub y: BackgroundRepeatStyle,
+}
+
+/// One dimension of a `background-size`, computed: non-negative and finite.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BackgroundSizeDim {
+    Auto,
+    Px(f32),
+    /// Of the background positioning area's size on that axis (`50.0` is half).
+    Percent(f32),
+}
+
+/// `background-size` of one layer (CSS Backgrounds 3 §3.9).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BackgroundSize {
+    Cover,
+    Contain,
+    /// Width and height; a single specified value has `Auto` height.
+    Dims(BackgroundSizeDim, BackgroundSizeDim),
+}
+
+/// The per-layer properties other than the image of one background layer. The position is
+/// `percent * (area - image) + px` on each axis (not `percent * size`, unlike a gradient's
+/// `at <position>`); `GradientPoint` is reused for its four numbers.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct BackgroundLayerStyle {
+    /// Whether this layer has an image; the images of the layers that have one are the
+    /// entries of [`ComputedStyle::background_image`], in the same order.
+    pub has_image: bool,
+    pub size: BackgroundSize,
+    pub position: GradientPoint,
+    pub repeat: BackgroundRepeat,
+    pub origin: BackgroundBox,
+    pub clip: BackgroundBox,
+}
+
+/// Which side or corner a `radial-gradient()` keyword size ends at (CSS Images 3 §3.2.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RadialExtent {
+    ClosestSide,
+    FarthestSide,
+    ClosestCorner,
+    FarthestCorner,
+}
+
+/// The ending shape and size of a `radial-gradient()`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum RadialSize {
+    /// A keyword size, as a circle (`circle: true`) or an ellipse.
+    Extent { circle: bool, extent: RadialExtent },
+    /// A circle of this radius in px (not negative).
+    Circle(f32),
+    /// An ellipse of horizontal and vertical radius: px, or a percentage of the box's width
+    /// and height (not negative).
+    Ellipse(GradientPosition, GradientPosition),
+}
+
+/// The geometry of a gradient function.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum GradientKind {
+    /// `linear-gradient()` and `repeating-linear-gradient()`.
+    Linear(GradientDirection),
+    /// `radial-gradient()` and `repeating-radial-gradient()`.
+    Radial {
+        size: RadialSize,
+        center: GradientPoint,
+    },
+    /// `conic-gradient()` and `repeating-conic-gradient()`: `from` is the start angle in
+    /// degrees clockwise from "up" (finite). Stop positions are percentages of a full turn.
+    Conic { from: f32, center: GradientPoint },
+}
+
+/// A computed gradient image (CSS Images 3 §3, Images 4 §3.3): at least two `Stop`s, at most
+/// [`MAX_GRADIENT_STOPS`]; hints never come first, last or next to each other. Conic stops are
+/// always `Percent` (angles are converted); linear and radial stops are px or percentages of
+/// the gradient line / ray.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LinearGradient {
-    pub direction: GradientDirection,
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// `repeating-*-gradient()`: the stop pattern repeats.
+    pub repeating: bool,
     pub items: Vec<GradientItem>,
 }
 
@@ -778,6 +1043,14 @@ pub struct ComputedStyle {
     pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
+    /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
+    pub border_spacing: (f32, f32),
+    /// Inherited; applies to tables.
+    pub border_collapse: BorderCollapse,
+    /// Inherited; applies to table captions.
+    pub caption_side: CaptionSide,
+    /// Inherited; applies to table cells.
+    pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
@@ -787,9 +1060,15 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
-    /// `background-image` layers, top-most first (`none` layers are dropped). `linear-gradient()`
-    /// is the only image type; at most [`MAX_BACKGROUND_LAYERS`].
-    pub background_image: Vec<LinearGradient>,
+    /// `background-image` layers, top-most first (`none` layers are dropped). Gradients are the
+    /// only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    pub background_image: Vec<Gradient>,
+    /// One entry per `background-image` layer (`none` layers included), top-most first, with
+    /// `background-size`, `-position`, `-repeat`, `-origin` and `-clip` already repeated or
+    /// truncated to the layer count (CSS Backgrounds 3 §3). Never empty after the cascade.
+    pub background_layers: Vec<BackgroundLayerStyle>,
+    /// The `background-clip` of the last layer, which also clips `background-color`.
+    pub background_color_clip: BackgroundBox,
     pub margin: Edges<LengthPercentageAuto>,
     pub padding: Edges<LengthPercentage>,
     /// px; already 0 where the side's style is `none`.
@@ -809,6 +1088,9 @@ pub struct ComputedStyle {
     /// `box-shadow` layers, first (topmost) to last; empty for `none`; at most
     /// [`MAX_BOX_SHADOWS`] (not inherited).
     pub box_shadow: Vec<BoxShadow>,
+    /// `text-shadow` layers, first (topmost) to last; empty for `none`; at most
+    /// [`MAX_BOX_SHADOWS`] (inherited).
+    pub text_shadow: Vec<TextShadow>,
     pub width: LengthPercentageAuto,
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -884,10 +1166,20 @@ pub struct ComputedStyle {
     pub transform: Vec<TransformFunction>,
     /// `transform-origin` (not inherited).
     pub transform_origin: TransformOrigin,
-    /// `content` (not inherited): the generated text of a `::before` / `::after`, `None` for
-    /// `normal` and `none`. Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
-    /// on elements it is computed but has no effect.
-    pub content: Option<Arc<str>>,
+    /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
+    /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
+    pub filter: Vec<FilterFunction>,
+    /// `content` (not inherited): the items of the generated content of a `::before` /
+    /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
+    /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
+    pub content: Option<Arc<[ContentItem]>>,
+    /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
+    /// order by box generation, which evaluates counters in document order.
+    pub counter_reset: Vec<CounterOp>,
+    pub counter_increment: Vec<CounterOp>,
+    pub counter_set: Vec<CounterOp>,
+    /// `quotes` (inherited).
+    pub quotes: Quotes,
     /// `text-overflow` (not inherited).
     pub text_overflow: TextOverflow,
 }
@@ -927,12 +1219,18 @@ impl Default for ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
+            border_spacing: (0.0, 0.0),
+            border_collapse: BorderCollapse::Separate,
+            caption_side: CaptionSide::Top,
+            empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
+            background_layers: Vec::new(),
+            background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
             padding: Edges::all(LengthPercentage::Px(0.0)),
             border_width: Edges::all(0.0),
@@ -944,6 +1242,7 @@ impl Default for ComputedStyle {
             outline_color: Color::BLACK,
             outline_offset: 0.0,
             box_shadow: Vec::new(),
+            text_shadow: Vec::new(),
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
@@ -983,7 +1282,12 @@ impl Default for ComputedStyle {
             overflow_y: Overflow::Visible,
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
+            filter: Vec::new(),
             content: None,
+            counter_reset: Vec::new(),
+            counter_increment: Vec::new(),
+            counter_set: Vec::new(),
+            quotes: Quotes::Auto,
             text_overflow: TextOverflow::Clip,
         }
     }
@@ -1008,10 +1312,16 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
+            border_spacing: parent.border_spacing,
+            border_collapse: parent.border_collapse,
+            caption_side: parent.caption_side,
+            empty_cells: parent.empty_cells,
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,
+            quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
+            text_shadow: parent.text_shadow.clone(),
             ..ComputedStyle::default()
         }
     }

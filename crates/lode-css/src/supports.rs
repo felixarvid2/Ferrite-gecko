@@ -10,7 +10,7 @@
 //! Support is decided by the same code that the cascade uses: a declaration is supported when
 //! [`parse_declarations`] keeps it (known property, valid value, custom properties, `var()`
 //! templates) and its value is not in the table of accepted-but-unimplemented keywords
-//! (`display: table`, ...; see `properties::UNIMPLEMENTED_KEYWORDS`).
+//! (none at the moment; see `properties::UNIMPLEMENTED_KEYWORDS`).
 //! A selector is supported when [`parse_selector_list`] accepts exactly one complex selector. The
 //! answer is static, so the condition is evaluated once at parse time and the parser either
 //! parses the block's rules into the enclosing list or skips them.
@@ -179,7 +179,7 @@ mod tests {
         assert!(t("(display: flex)"));
         assert!(t("(display: grid)"));
         assert!(t("(display: inline-grid)"));
-        assert!(f("(display: table)"));
+        assert!(f("(display: ruby)"));
         assert!(t("(display: inline-flex)"));
         assert!(t("(flex-direction: column)"));
         assert!(t("(flex: 1 1 0%)"));
@@ -196,7 +196,11 @@ mod tests {
         assert!(t("(column-gap: normal)"));
         assert!(f("(gap: -1px)"));
         assert!(f("(justify-content: left)"));
-        assert!(f("(display: table-cell)"));
+        assert!(t("(display: table-cell)"));
+        assert!(t("(display: inline-table)"));
+        assert!(t("(border-spacing: 2px 3px)"));
+        assert!(f("(border-spacing: -1px)"));
+        assert!(f("(border-spacing: 5%)"));
         assert!(t("(position: absolute)"));
         assert!(t("(position: fixed)"));
         assert!(t("(position: sticky)"));
@@ -228,7 +232,7 @@ mod tests {
     fn combinators() {
         assert!(t("not (frobnicate: 1)"));
         assert!(f("not (display: grid)"));
-        assert!(t("not (display: table)"));
+        assert!(t("not (display: ruby)"));
         assert!(f("not (color: red)"));
         assert!(t("(color: red) and (display: block)"));
         assert!(f("(color: red) and (frobnicate: 1)"));

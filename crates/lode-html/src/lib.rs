@@ -3,8 +3,9 @@
 //!
 //! # Supported
 //! * The full tokenizer state machine including the script-data escape states,
-//!   except comment nesting errors and CDATA sections (bogus comments, as
-//!   outside foreign content). Processing instructions (`<?target data?>`),
+//!   CDATA sections (when the adjusted current node is not an HTML element;
+//!   otherwise `<![CDATA[` is a bogus comment) and the NULL character token
+//!   that foreign content turns into U+FFFD. Processing instructions (`<?target data?>`),
 //!   including the `xml`/`xml-stylesheet` targets that the spec turns into
 //!   bogus comments, produce a `ProcessingInstruction` DOM node.
 //! * Character references: all numeric forms with the spec replacement rules
@@ -19,19 +20,25 @@
 //!   (markers, Noah's Ark clause, reconstruction), the adoption agency
 //!   algorithm, foster parenting with text merging, quirks-mode detection
 //!   from the DOCTYPE, ruby implied end tags and the current `select` parsing
-//!   (in body, no "in select" modes). The scripting flag is a
+//!   (in body, no "in select" modes). Foreign content (section 13.2.6.5) is
+//!   parsed: `svg` and `math` create elements in the SVG and MathML
+//!   namespaces, with the SVG tag-name and attribute adjustments, the MathML
+//!   `definitionurl` adjustment, the adjusted foreign attributes (`xlink:`,
+//!   `xml:` and `xmlns`), breakout start tags (and `br`/`p` end tags) and
+//!   the MathML text and HTML integration points. The scripting flag is a
 //!   [`ParserOptions`] field, off by default: when it is off, `noscript`
 //!   contents are parsed as markup; when it is on, they are raw text.
 //!   `selectedcontent` elements are filled with a copy of the selected option
 //!   after parsing.
 //! * Fragment parsing ([`parse_fragment`], section 13.4): the context element
-//!   supplies its local name (the namespace is ignored) for the tokenizer
-//!   state, the insertion mode and the form element pointer. The result is the
-//!   root `html` element's children.
+//!   supplies its namespace, local name and attributes for the tokenizer state,
+//!   the insertion mode, the form element pointer and the HTML integration
+//!   point checks (a MathML `annotation-xml` with an `encoding` attribute).
+//!   The result is the root `html` element's children.
 //!
 //! # Not supported (yet)
-//! * SVG/MathML namespaces and foreign content (`svg`/`math` are ordinary
-//!   elements), encoding sniffing.
+//! * SVG and MathML layout and rendering (the elements are parsed but laid out
+//!   as ordinary boxes), encoding sniffing.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -118,10 +125,16 @@ pub fn parse_with_options(input: &str, options: ParserOptions) -> Document {
 /// Parses a fragment (`innerHTML`-style, section 13.4) with the default
 /// options (scripting off).
 ///
-/// `context` is the context element: its local name determines the tokenizer
-/// state and the insertion mode (a namespace prefix such as `"svg desc"` is
-/// ignored). The fragment's nodes are the children of the root `html` element
-/// of the returned document; serialize them with
+/// `context` names the context element: an optional namespace prefix (`svg`
+/// or `math`), the local name and optionally attributes, e.g.
+/// `"svg foreignObject"`, `"math mtext"` or
+/// `"math annotation-xml encoding=\"text/html\""`. The attributes follow the
+/// tokenizer's start-tag syntax (quoted or unquoted values, character
+/// references, duplicates dropped, at most 512 kept). The context element
+/// determines the tokenizer state, the insertion mode and the form element
+/// pointer; its `encoding` attribute makes a MathML `annotation-xml` an HTML
+/// integration point. The fragment's nodes are the children of the root
+/// `html` element of the returned document; serialize them with
 /// [`serialize_html5lib_fragment`].
 pub fn parse_fragment(context: &str, input: &str) -> ParseOutput {
     parse_fragment_with_options(context, input, ParserOptions::default())

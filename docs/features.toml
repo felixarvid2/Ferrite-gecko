@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-05"
+updated = "2026-12-06"
 
 [[category]]
 name = "HTML parsing"
@@ -22,7 +22,7 @@ note = "All states, including script-data escapes and processing instructions; 2
 [[category.feature]]
 name = "WHATWG tree construction"
 status = "supported"
-note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; scripting flag; html5lib: 1577 passed, 0 failed"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby, SVG/MathML foreign content; scripting flag; html5lib: 1877 passed, 0 failed"
 
 [[category.feature]]
 name = "`<template>`"
@@ -32,12 +32,12 @@ note = "Parsed with the \"in template\" insertion mode; contents are a separate 
 [[category.feature]]
 name = "Fragment parsing (`innerHTML`-style)"
 status = "supported"
-note = "`parse_fragment(context, html)` for HTML context elements: the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; SVG/MathML contexts are not supported"
+note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix and optional start-tag attributes): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; an `annotation-xml` context with an `encoding` attribute is an HTML integration point"
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
-status = "planned"
-note = "`<![CDATA[` is a bogus comment until then"
+status = "partial"
+note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling; laid out and painted as ordinary boxes (no SVG or MathML rendering)"
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
@@ -89,7 +89,7 @@ note = "No input handling yet"
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
 status = "partial"
-note = "`::before` and `::after` with string `content` only (no counter(), attr(), images); no `::marker`, `::first-line`, `::first-letter`"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); no `::marker`, `::first-line`, `::first-letter`"
 
 [[category]]
 name = "CSS cascade and values"
@@ -169,6 +169,11 @@ status = "supported"
 demo = "boxmodel"
 
 [[category.feature]]
+name = "`display: flow-root` and block formatting contexts"
+status = "partial"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. No floats yet, so a BFC does not contain or avoid floats; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+
+[[category.feature]]
 name = "Margin, padding, border widths"
 status = "supported"
 demo = "boxmodel"
@@ -198,8 +203,14 @@ note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "disc, circle, square, decimal, roman, alpha; outside position only; no `list-style-image`"
+note = "disc, circle, square, decimal, roman, alpha; outside position only; no `list-style-image`; markers are the `list-item` counter"
 demo = "lists"
+
+[[category.feature]]
+name = "CSS counters, `attr()` and quotes in `content`"
+status = "partial"
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; no `reversed()`, typed `attr()` or `@counter-style`; documented caps"
+demo = "tables"
 
 [[category.feature]]
 name = "`position: relative`"
@@ -221,7 +232,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky` and `transform` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (filter, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (will-change, ...), paint order of floats (none exist)"
 demo = "layout"
 
 [[category.feature]]
@@ -243,7 +254,7 @@ status = "planned"
 [[category.feature]]
 name = "`vertical-align`"
 status = "supported"
-note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; no table cells"
+note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; in table cells `top`, `middle`, `bottom`, `baseline` (other values act as baseline)"
 
 [[category.feature]]
 name = "Flexbox"
@@ -259,8 +270,9 @@ demo = "layout"
 
 [[category.feature]]
 name = "Tables (CSS table layout)"
-status = "unsupported"
-note = "Parsed into the DOM correctly, but laid out as blocks"
+status = "partial"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups; no `table-layout: fixed`, percentage column widths, `<col>` widths"
+demo = "tables"
 
 [[category]]
 name = "Text and fonts"
@@ -282,8 +294,9 @@ demo = "text"
 
 [[category.feature]]
 name = "Italic and system fonts"
-status = "unsupported"
-note = "No italic face is bundled; no system font discovery"
+status = "partial"
+note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled and there is no system font discovery"
+demo = "tables"
 
 [[category.feature]]
 name = "`text-align`"
@@ -349,6 +362,11 @@ note = "matrix, translate, scale, rotate, skew; painted through an offscreen sur
 demo = "layout"
 
 [[category.feature]]
+name = "`filter` (blur, colour matrices, drop-shadow)"
+status = "supported"
+note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"
@@ -370,14 +388,22 @@ note = "Blur is three box passes approximating a Gaussian, capped at 100px; at m
 demo = "paint"
 
 [[category.feature]]
+name = "`text-shadow` (offset, blur, colour, several layers)"
+status = "supported"
+note = "Inherited; covers underlines and the ellipsis; blur capped at 100px, at most 16 layers"
+demo = "tables"
+
+[[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, padding-box image repeated into the border box with border-radius clipping; max 256 stops and 16 layers. No repeating/radial/conic gradients, url() images or background-size/position/repeat/origin/clip; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. No url() images, background-attachment or calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]
 name = "Radial, conic and repeating gradients"
-status = "planned"
+status = "partial"
+note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
+demo = "tables"
 
 [[category.feature]]
 name = "Images (`<img>`, background images)"

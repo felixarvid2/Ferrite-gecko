@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use lode_css::{Color, ComputedStyle, Display, LengthPercentage as LP, PseudoElement};
+use lode_css::{Color, ComputedStyle, ContentItem, Display, LengthPercentage as LP, PseudoElement};
 
 use super::*;
 
 fn gen_style(display: Display, text: &str) -> ComputedStyle {
     ComputedStyle {
         display,
-        content: Some(Arc::from(text)),
+        content: Some(Arc::from([ContentItem::Text(Arc::from(text))])),
         ..ComputedStyle::default()
     }
 }

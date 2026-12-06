@@ -12,26 +12,26 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1091 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1448 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
 
 | Crate | Purpose | Status |
 |---|---|---|
-| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (8 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (59 tests: 24 unit, 34 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 291 tests) |
-| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 12 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed`, single-line flexbox | **Implemented** (minimal scope; 319 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 189 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 182 tests) |
+| `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (67 tests: 27 unit, 39 robustness, 1 html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 340 tests) |
+| `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, tables | **Implemented** (minimal scope; 442 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 267 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 278 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
@@ -87,31 +87,39 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   scrolling is handled. `View::hit_test` finds the topmost element under a point (no
   `pointer-events`, no `opacity: 0` targets).
 - No subresources: images and external stylesheets are not loaded.
-- HTML: no SVG or MathML (foreign content), no encoding sniffing (input is UTF-8, invalid bytes
-  become U+FFFD). Fragment parsing (section 13.4) is implemented for HTML context elements; a
-  foreign context element (SVG or MathML) is not supported. A `template` element's contents are an
-  arena node in the document tree, not a fragment with its own owner document.
+- HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
+  integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
+  ordinary boxes. No encoding sniffing (input is UTF-8, invalid bytes become U+FFFD). Fragment
+  parsing (section 13.4) is implemented for HTML and foreign context elements, including their
+  attributes (an `annotation-xml` context with an `encoding` attribute is an HTML integration
+  point). A `template` element's contents are an arena node in the document tree, not a fragment
+  with its own owner document.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements (only `::before` and
-  `::after` with string `content`, no `counter()`, `attr()` or images, are supported). `@import`,
-  `@font-face`, `@property`, `url()` background images (only `linear-gradient()` backgrounds exist),
-  `env()` and `attr()` are not supported. `@media`
+  `::after` with `content` made of strings, counters, `attr()` and quotes, no images, are supported).
+  `@import`,
+  `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
+  `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  tables, no replaced elements (images). Grid (part 1) supports explicit tracks, line and `span` placement and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Flexbox supports `flex-wrap`, `order`
-  and `gap` (baseline alignment in rows only). `list-style-image` is not supported.
+  replaced elements (images). Grid (part 1) supports explicit tracks, line and `span` placement
+  and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Tables have no `table-layout: fixed`, percentage column
+  widths or `<col>` / `<colgroup>` styling (`colspan` / `rowspan`, `border-collapse`,
+  `caption-side`, `vertical-align` in cells and `empty-cells` are supported).
+  Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
+  `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
-  discovery, no italics, no bidi.
+  discovery, italics are a synthetic oblique of the upright faces, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
-  they are painted solid). Rounded corners, opacity, 2D transforms, text decorations and `overflow: hidden` clipping (to the
-  padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) are implemented; gradients and images are not supported. `overflow-x`/`-y`
+  they are painted solid). Rounded corners, opacity, `filter`, 2D transforms, text decorations and `overflow: hidden` clipping (to the
+  padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradients and images are not supported. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
-  html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases
-  in the same format: 1577 passed, 0 failed, 298 skipped; see the testing document). No other
+  html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
+  in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other
   WPT tests are run yet.
 
 ## Security

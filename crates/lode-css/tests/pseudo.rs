@@ -32,12 +32,23 @@ fn px(v: f32) -> LengthPercentageAuto {
     LengthPercentageAuto::Px(v)
 }
 
+/// The text of a `content` made of strings only.
+fn text(items: &Option<std::sync::Arc<[ContentItem]>>) -> Option<String> {
+    items.as_ref().map(|c| {
+        c.iter()
+            .map(|i| match i {
+                ContentItem::Text(t) => t.to_string(),
+                other => panic!("not a string item: {other:?}"),
+            })
+            .collect()
+    })
+}
+
 fn content_of(css: &str, which: PseudoElement) -> Option<String> {
     let (mut d, body) = skeleton();
     let p = el(&mut d, body, "p", &[("class", "x")]);
     let st = only(&d, css);
-    st.pseudo(p, which)
-        .and_then(|s| s.content.as_ref().map(|c| c.to_string()))
+    st.pseudo(p, which).and_then(|s| text(&s.content))
 }
 
 #[test]
@@ -79,10 +90,7 @@ fn pseudo_element_boxes_need_a_string_content() {
     let st = only(&d, "p { content: 'zz' } p::after { content: 'q' }");
     assert!(st.pseudo(p, PseudoElement::Before).is_none());
     assert_eq!(
-        st.pseudo(p, PseudoElement::After)
-            .unwrap()
-            .content
-            .as_deref(),
+        text(&st.pseudo(p, PseudoElement::After).unwrap().content).as_deref(),
         Some("q")
     );
 }
@@ -91,14 +99,22 @@ fn pseudo_element_boxes_need_a_string_content() {
 fn invalid_content_values_drop_the_declaration() {
     let b = PseudoElement::Before;
     for bad in [
-        "counter(n)",
-        "'a' counter(n)",
-        "attr(title)",
-        "'a' attr(title)",
+        "counter()",
+        "counter(n, upper-greek)",
+        "counter(n, decimal, x)",
+        "counter(none)",
+        "counters(n)",
+        "counters(n, 5)",
+        "counters(n, '.', nope)",
+        "attr()",
+        "attr(title, 'x')",
+        "attr(title string)",
+        "attr(title, string)",
+        "attr(ns|title)",
         "url(x.png)",
         "url('x.png')",
         "linear-gradient(red, blue)",
-        "open-quote",
+        "open-quotes",
         "'a' none",
         "none 'a'",
         "normal normal",
@@ -110,7 +126,7 @@ fn invalid_content_values_drop_the_declaration() {
         // The invalid declaration is dropped, so the earlier valid one stays.
         assert_eq!(content_of(&css, b).as_deref(), Some("ok"), "{bad}");
     }
-    let s = author("p::before { content: ; content: counter(a) }");
+    let s = author("p::before { content: ; content: counter(a, nope) }");
     assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
 }
 
@@ -157,10 +173,7 @@ fn pseudo_element_cascade_and_specificity() {
     // `p::before` does not style the element; its `color` rule is the element's.
     assert_eq!(st.get(p).unwrap().color, Color::rgb(6, 6, 6));
     assert_eq!(
-        st.pseudo(p, PseudoElement::After)
-            .unwrap()
-            .content
-            .as_deref(),
+        text(&st.pseudo(p, PseudoElement::After).unwrap().content).as_deref(),
         Some("z")
     );
     // Specificity decides between pseudo-element rules (class beats type).
@@ -244,7 +257,7 @@ fn content_with_var_and_custom_properties_on_the_pseudo_element() {
          p::after { content: var(--missing) }",
     );
     let b = st.pseudo(p, PseudoElement::Before).unwrap();
-    assert_eq!(b.content.as_deref(), Some("hi there"));
+    assert_eq!(text(&b.content).as_deref(), Some("hi there"));
     assert_eq!(b.color, Color::rgb(10, 11, 12));
     assert!(st.pseudo(p, PseudoElement::After).is_none());
 }

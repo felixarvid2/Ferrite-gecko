@@ -46,7 +46,7 @@ pub(crate) fn font_query(style: &ComputedStyle) -> FontQuery {
             GenericFamily::Monospace => Family::Monospace,
         },
         weight: style.font_weight.clamp(100, 900),
-        italic: style.font_style == FontStyle::Italic,
+        italic: style.font_style != FontStyle::Normal,
     }
 }
 

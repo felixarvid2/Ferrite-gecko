@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 
+use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
-use crate::gradient::{SpecGradient, parse_background_image, parse_gradient_call, split_commas};
+use crate::filter::{SpecFilter, parse_filter};
+use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
@@ -13,12 +15,12 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxSizing, Display, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
-    MAX_BACKGROUND_LAYERS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast,
-    TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak,
+    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderCollapse, BorderStyle,
+    BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle, GenericFamily,
+    GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AUTO_TRACKS,
+    MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow, OverflowWrap, Position,
+    TextAlign, TextAlignLast, TextDecorationLine, TextOverflow, TextTransform, VerticalAlign,
+    Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -129,9 +131,25 @@ pub(crate) enum Prop {
     Transform,
     TransformOrigin,
     TextOverflow,
+    TextShadow,
+    BorderSpacing,
+    BorderCollapse,
+    CaptionSide,
+    EmptyCells,
+    CounterReset,
+    CounterIncrement,
+    CounterSet,
+    Quotes,
+    BackgroundSize,
+    BackgroundRepeat,
+    BackgroundOrigin,
+    BackgroundClip,
+    BackgroundPositionX,
+    BackgroundPositionY,
+    Filter,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextOverflow as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::Filter as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -203,6 +221,12 @@ impl Prop {
                 | Prop::Visibility
                 | Prop::WordBreak
                 | Prop::OverflowWrap
+                | Prop::TextShadow
+                | Prop::BorderSpacing
+                | Prop::BorderCollapse
+                | Prop::CaptionSide
+                | Prop::EmptyCells
+                | Prop::Quotes
         )
     }
 }
@@ -243,6 +267,8 @@ pub(crate) enum Value {
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
+    /// Horizontal and vertical `border-spacing`; lengths only, never negative.
+    Spacing(Lp, Lp),
     /// A length; percentages are not allowed.
     BorderWidth(Lp),
     BorderStyle(BorderStyle),
@@ -269,7 +295,13 @@ pub(crate) enum Value {
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
+    /// `text-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries (spread and inset
+    /// are always unset).
+    TextShadow(Vec<ShadowSpec>),
     WordBreak(WordBreak),
+    BorderCollapse(BorderCollapse),
+    CaptionSide(CaptionSide),
+    EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
@@ -291,17 +323,31 @@ pub(crate) enum Value {
     GridTracks(Vec<SpecTrack>),
     GridAutoFlow(GridAutoFlow),
     GridLine(GridLine),
-    /// `background-image` layers, top-most first.
-    BackgroundImage(Vec<SpecGradient>),
+    /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
+    /// that is not supported in the shorthand's `url()`, which paints nothing).
+    BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `background-size` layers.
+    BgSize(Vec<SpecBgSize>),
+    /// `background-repeat` layers.
+    BgRepeat(Vec<BackgroundRepeat>),
+    /// `background-origin` / `background-clip` layers.
+    BgBox(Vec<BackgroundBox>),
+    /// One axis of `background-position`, per layer.
+    BgPosAxis(Vec<SpecAxis>),
     /// A `vertical-align` keyword; a length or percentage is a [`Value::Lp`].
     VerticalAlign(VerticalAlign),
     /// `content`: `None` for `normal` and `none`, else the concatenated strings (at most
     /// [`MAX_CONTENT_BYTES`]).
-    Content(Option<Arc<str>>),
+    Content(Option<Arc<[crate::ContentItem]>>),
+    /// `counter-reset` / `counter-increment` / `counter-set`: empty for `none`.
+    CounterOps(Vec<crate::CounterOp>),
+    Quotes(crate::Quotes),
     /// `transform`: empty for `none`.
     Transform(Vec<SpecFn>),
     /// `transform-origin` (x, y).
     TransformOrigin(Lp, Lp),
+    /// `filter`: empty for `none`.
+    Filter(Vec<SpecFilter>),
 }
 
 /// A specified grid track breadth.
@@ -398,9 +444,29 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
+        "counter-reset" => vec![Prop::CounterReset],
+        "counter-increment" => vec![Prop::CounterIncrement],
+        "counter-set" => vec![Prop::CounterSet],
+        "quotes" => vec![Prop::Quotes],
         "text-overflow" => vec![Prop::TextOverflow],
         "background-image" => vec![Prop::BackgroundImage],
-        "background" => vec![Prop::BackgroundColor, Prop::BackgroundImage],
+        "background-size" => vec![Prop::BackgroundSize],
+        "background-repeat" => vec![Prop::BackgroundRepeat],
+        "background-origin" => vec![Prop::BackgroundOrigin],
+        "background-clip" => vec![Prop::BackgroundClip],
+        "background-position-x" => vec![Prop::BackgroundPositionX],
+        "background-position-y" => vec![Prop::BackgroundPositionY],
+        "background-position" => vec![Prop::BackgroundPositionX, Prop::BackgroundPositionY],
+        "background" => vec![
+            Prop::BackgroundColor,
+            Prop::BackgroundImage,
+            Prop::BackgroundSize,
+            Prop::BackgroundRepeat,
+            Prop::BackgroundOrigin,
+            Prop::BackgroundClip,
+            Prop::BackgroundPositionX,
+            Prop::BackgroundPositionY,
+        ],
         "margin" => all(Prop::margin),
         "margin-top" => vec![Prop::MarginTop],
         "margin-right" => vec![Prop::MarginRight],
@@ -460,8 +526,13 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "white-space" => vec![Prop::WhiteSpace],
         "visibility" => vec![Prop::Visibility],
         "box-shadow" => vec![Prop::BoxShadow],
+        "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
+        "border-spacing" => vec![Prop::BorderSpacing],
+        "border-collapse" => vec![Prop::BorderCollapse],
+        "caption-side" => vec![Prop::CaptionSide],
+        "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
@@ -504,6 +575,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
+        "filter" => vec![Prop::Filter],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -590,7 +662,8 @@ fn border_style_one(toks: &[Token]) -> Option<BorderStyle> {
         return None;
     };
     match kw(tok)?.as_str() {
-        "none" | "hidden" => Some(BorderStyle::None),
+        "none" => Some(BorderStyle::None),
+        "hidden" => Some(BorderStyle::Hidden),
         "solid" => Some(BorderStyle::Solid),
         "dashed" => Some(BorderStyle::Dashed),
         "dotted" => Some(BorderStyle::Dotted),
@@ -673,6 +746,16 @@ pub const MAX_BOX_SHADOWS: usize = 16;
 /// `<shadow> = <color>? && [<length>{2} <length [0,∞]>? <length>?] && inset?`: the lengths
 /// are contiguous, colour and `inset` may come before or after them, each at most once.
 fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    parse_shadow_list(toks, false)
+}
+
+/// `text-shadow: none | [<color>? && <length>{2,3}]#` (CSS Text Decoration 3 §4.1): like
+/// `box-shadow` without `inset` and spread; the shadow count is capped like `box-shadow`'s.
+fn parse_text_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
+    parse_shadow_list(toks, true)
+}
+
+fn parse_shadow_list(toks: &[Token], text: bool) -> Option<Vec<ShadowSpec>> {
     let parts = components(toks)?;
     if let [[t]] = parts.as_slice()
         && kw(t).as_deref() == Some("none")
@@ -681,7 +764,7 @@ fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
     }
     let mut out = Vec::new();
     for layer in parts.split(|p| matches!(p, [Token::Comma])) {
-        let spec = parse_shadow_layer(layer)?;
+        let spec = parse_shadow_layer(layer, text)?;
         if out.len() < MAX_BOX_SHADOWS {
             out.push(spec);
         }
@@ -689,13 +772,14 @@ fn parse_box_shadow(toks: &[Token]) -> Option<Vec<ShadowSpec>> {
     Some(out)
 }
 
-fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
+pub(crate) fn parse_shadow_layer(parts: &[&[Token]], text: bool) -> Option<ShadowSpec> {
     let (mut color, mut inset) = (None, false);
     let mut lens: Vec<Lp> = Vec::new();
     // Whether the length run has ended (a colour or `inset` came after it).
     let mut closed = false;
     for part in parts {
         if let [t] = part
+            && !text
             && kw(t).as_deref() == Some("inset")
         {
             if inset {
@@ -714,7 +798,7 @@ fn parse_shadow_layer(parts: &[&[Token]]) -> Option<ShadowSpec> {
                 [t] => parse_length(t).map(Lp::Len),
                 _ => parse_calc_lp(part, false),
             }?;
-            if closed || lens.len() == 4 {
+            if closed || lens.len() == if text { 3 } else { 4 } {
                 return None;
             }
             lens.push(lp);
@@ -787,119 +871,7 @@ fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
     ))
 }
 
-const BG_KEYWORDS: &[&str] = &[
-    "repeat",
-    "repeat-x",
-    "repeat-y",
-    "no-repeat",
-    "space",
-    "round",
-    "scroll",
-    "fixed",
-    "local",
-    "border-box",
-    "padding-box",
-    "content-box",
-    "left",
-    "right",
-    "top",
-    "bottom",
-    "center",
-    "auto",
-    "cover",
-    "contain",
-];
-
-const BG_FUNCTIONS: &[&str] = &[
-    "url",
-    "linear-gradient",
-    "radial-gradient",
-    "conic-gradient",
-    "repeating-linear-gradient",
-    "repeating-radial-gradient",
-    "repeating-conic-gradient",
-];
-
-/// `background`: the colour and the `linear-gradient()` layers (top-most first) are honoured.
-/// Other components (`url()`, the other gradient kinds, position, size, repeat, attachment,
-/// origin and clip) must parse but are ignored; a layer with such an image paints no image.
-/// Each layer has at most one image.
-fn parse_background(toks: &[Token]) -> Option<(ColorValue, Vec<SpecGradient>)> {
-    let mut color = None;
-    let mut layers = 1;
-    let mut i = 0;
-    let mut layer_has_tokens = false;
-    let mut images: Vec<SpecGradient> = Vec::new();
-    // Whether the current layer has its image: `Some(true)` for a gradient we keep.
-    let mut layer_image: Option<bool> = None;
-    while i < toks.len() {
-        let t = &toks[i];
-        match t {
-            Token::Comma => {
-                if !layer_has_tokens {
-                    return None;
-                }
-                layers += 1;
-                if layers > MAX_BACKGROUND_LAYERS {
-                    return None;
-                }
-                layer_has_tokens = false;
-                layer_image = None;
-                i += 1;
-                continue;
-            }
-            Token::Function(name) if BG_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str()) => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                if name.eq_ignore_ascii_case("linear-gradient") {
-                    let (g, end) = parse_gradient_call(toks, i)?;
-                    images.push(g);
-                    layer_image = Some(true);
-                    i = end;
-                } else {
-                    layer_image = Some(false);
-                    i = crate::parser::skip_block(toks, i).0;
-                }
-            }
-            Token::Url(_) => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                layer_image = Some(false);
-                i += 1;
-            }
-            Token::Ident(k) if k.eq_ignore_ascii_case("none") => {
-                if layer_image.is_some() {
-                    return None;
-                }
-                layer_image = Some(false);
-                i += 1;
-            }
-            Token::Ident(k) if BG_KEYWORDS.contains(&k.to_ascii_lowercase().as_str()) => i += 1,
-            Token::Percentage(_) | Token::Delim('/') => i += 1,
-            Token::Number { value, .. } if *value == 0.0 => i += 1,
-            Token::Dimension { .. } if parse_length(t).is_some() => i += 1,
-            _ => {
-                let (c, n) = parse_color(&toks[i..])?;
-                color = Some((c, layers));
-                i += n;
-            }
-        }
-        layer_has_tokens = true;
-    }
-    if !layer_has_tokens {
-        return None;
-    }
-    match color {
-        // A colour is only allowed in the final layer.
-        Some((c, l)) if l == layers => Some((c, images)),
-        Some(_) => None,
-        None => Some((ColorValue::Color(crate::Color::TRANSPARENT), images)),
-    }
-}
-
-fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
+pub(crate) fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
     Some(match k {
         "none" => ListStyleType::None,
         "disc" => ListStyleType::Disc,
@@ -999,6 +971,17 @@ fn parse_font_weight(tok: &Token) -> Option<FontWeightValue> {
     }
 }
 
+/// The angle of `oblique <angle>` in degrees. It must carry a unit (a unitless `0` is not
+/// accepted) and lie within -90..=90 (CSS Fonts 4 §2.3); anything else is invalid.
+fn oblique_angle(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Dimension { .. } => {
+            crate::gradient::parse_angle(tok).filter(|a| (-90.0..=90.0).contains(a))
+        }
+        _ => None,
+    }
+}
+
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
 /// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
 /// most once; `normal` stands for any of them. `font-variant` (`small-caps`) and
@@ -1012,14 +995,22 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     let mut normals = 0;
     let mut i = 0;
     while let Some(t) = toks.get(i) {
-        if i == 4 {
+        if i >= 4 {
             break;
         }
         if let Some(k) = kw(t) {
             match k.as_str() {
                 "normal" => normals += 1,
-                "italic" | "oblique" if style.is_none() => {
-                    style = Some(FontStyle::Italic);
+                "italic" if style.is_none() => style = Some(FontStyle::Italic),
+                "oblique" if style.is_none() => {
+                    // An angle directly after `oblique` belongs to it.
+                    style = Some(match toks.get(i + 1).and_then(oblique_angle) {
+                        Some(a) => {
+                            i += 1;
+                            FontStyle::Oblique(a)
+                        }
+                        None => FontStyle::Italic,
+                    });
                 }
                 "small-caps" if !variant => variant = true,
                 "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
@@ -1599,47 +1590,11 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables) and `outline-style: auto`.
-const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[(
-    "display",
-    &[
-        "table",
-        "inline-table",
-        "table-row",
-        "table-cell",
-        "table-row-group",
-        "table-header-group",
-        "table-footer-group",
-        "table-column",
-        "table-column-group",
-        "table-caption",
-    ],
-)];
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
 /// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
 pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
-
-/// `content` for pseudo-elements (CSS Generated Content 3 §2): `normal`, `none` or one or more
-/// strings, which concatenate. `counter()`, `attr()`, `url()`, quotes keywords and everything
-/// else make the declaration invalid. `None` means no box is generated.
-fn parse_content(toks: &[Token]) -> Option<Option<Arc<str>>> {
-    if let [t] = toks
-        && matches!(kw(t).as_deref(), Some("normal" | "none"))
-    {
-        return Some(None);
-    }
-    let mut text = String::new();
-    for t in toks {
-        let Token::String(s) = t else { return None };
-        let room = MAX_CONTENT_BYTES - text.len();
-        let mut cut = s.len().min(room);
-        while !s.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        text.push_str(&s[..cut]);
-    }
-    (!toks.is_empty()).then(|| Some(Arc::from(text)))
-}
 
 /// Whether `value` (the tokens after the colon, `!important` removed, whitespace allowed) is a
 /// single keyword listed in [`UNIMPLEMENTED_KEYWORDS`] for `name`.
@@ -1687,14 +1642,23 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
-                "block" | "table" | "table-row" | "table-cell" | "table-row-group"
-                | "table-header-group" | "table-footer-group" | "table-column"
-                | "table-column-group" | "table-caption" | "flow-root" => Display::Block,
-                "flex" => Display::Flex,
-                "inline-flex" => Display::InlineFlex,
+                "block" => Display::Block,
                 "grid" => Display::Grid,
                 "inline-grid" => Display::InlineGrid,
-                "inline" | "inline-table" => Display::Inline,
+                "flow-root" => Display::FlowRoot,
+                "table" => Display::Table,
+                "inline-table" => Display::InlineTable,
+                "table-row-group" => Display::TableRowGroup,
+                "table-header-group" => Display::TableHeaderGroup,
+                "table-footer-group" => Display::TableFooterGroup,
+                "table-row" => Display::TableRow,
+                "table-column-group" => Display::TableColumnGroup,
+                "table-column" => Display::TableColumn,
+                "table-cell" => Display::TableCell,
+                "table-caption" => Display::TableCaption,
+                "flex" => Display::Flex,
+                "inline-flex" => Display::InlineFlex,
+                "inline" => Display::Inline,
                 "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
@@ -1713,10 +1677,88 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::BackgroundImage,
             Value::BackgroundImage(parse_background_image(toks)?),
         ),
+        "background-size" => spec(
+            out,
+            Prop::BackgroundSize,
+            Value::BgSize(background::parse_size(toks)?),
+        ),
+        "background-repeat" => spec(
+            out,
+            Prop::BackgroundRepeat,
+            Value::BgRepeat(background::parse_repeat(toks)?),
+        ),
+        "background-origin" => spec(
+            out,
+            Prop::BackgroundOrigin,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "background-clip" => spec(
+            out,
+            Prop::BackgroundClip,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "background-position-x" => spec(
+            out,
+            Prop::BackgroundPositionX,
+            Value::BgPosAxis(background::parse_position_axis(toks, true)?),
+        ),
+        "background-position-y" => spec(
+            out,
+            Prop::BackgroundPositionY,
+            Value::BgPosAxis(background::parse_position_axis(toks, false)?),
+        ),
+        "background-position" => {
+            let v = background::parse_position_list(toks)?;
+            spec(
+                out,
+                Prop::BackgroundPositionX,
+                Value::BgPosAxis(v.iter().map(|p| p.x).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionY,
+                Value::BgPosAxis(v.iter().map(|p| p.y).collect()),
+            );
+        }
         "background" => {
-            let (color, images) = parse_background(toks)?;
-            spec(out, Prop::BackgroundColor, Value::Color(color));
-            spec(out, Prop::BackgroundImage, Value::BackgroundImage(images));
+            let b = background::parse_shorthand(toks)?;
+            let l = &b.layers;
+            spec(out, Prop::BackgroundColor, Value::Color(b.color));
+            spec(
+                out,
+                Prop::BackgroundImage,
+                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundSize,
+                Value::BgSize(l.iter().map(|x| x.size).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundRepeat,
+                Value::BgRepeat(l.iter().map(|x| x.repeat).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundOrigin,
+                Value::BgBox(l.iter().map(|x| x.origin).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundClip,
+                Value::BgBox(l.iter().map(|x| x.clip).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionX,
+                Value::BgPosAxis(l.iter().map(|x| x.position.x).collect()),
+            );
+            spec(
+                out,
+                Prop::BackgroundPositionY,
+                Value::BgPosAxis(l.iter().map(|x| x.position.y).collect()),
+            );
         }
         "margin" => {
             let v = box_values(toks, |t| parse_lpa(t, true))?;
@@ -1858,9 +1900,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::FontWeight(parse_font_weight(one()?)?),
         ),
         "font-style" => {
-            let s = match kw(one()?)?.as_str() {
-                "normal" => FontStyle::Normal,
-                "italic" | "oblique" => FontStyle::Italic,
+            let s = match (kw(toks.first()?)?.as_str(), toks.len()) {
+                ("normal", 1) => FontStyle::Normal,
+                ("italic" | "oblique", 1) => FontStyle::Italic,
+                ("oblique", 2) => FontStyle::Oblique(oblique_angle(&toks[1])?),
                 _ => return None,
             };
             spec(out, Prop::FontStyle, Value::FontStyle(s));
@@ -1913,6 +1956,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::Transform,
             Value::Transform(parse_transform(toks)?),
         ),
+        "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
@@ -1921,6 +1965,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             out,
             Prop::BoxShadow,
             Value::BoxShadow(parse_box_shadow(toks)?),
+        ),
+        "text-shadow" => spec(
+            out,
+            Prop::TextShadow,
+            Value::TextShadow(parse_text_shadow(toks)?),
         ),
         "visibility" => {
             // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
@@ -1950,6 +1999,45 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "border-spacing" => {
+            // One or two non-negative lengths (CSS 2.1 §17.6.1); a single value is both axes.
+            let parts = components(toks)?;
+            let length = |t: &[Token]| match t {
+                [Token::Percentage(_)] => None,
+                [_] => parse_lp(t, false),
+                _ => parse_calc_lp(t, false),
+            };
+            let (h, v) = match parts.as_slice() {
+                [a] => (length(a)?, length(a)?),
+                [a, b] => (length(a)?, length(b)?),
+                _ => return None,
+            };
+            spec(out, Prop::BorderSpacing, Value::Spacing(h, v));
+        }
+        "border-collapse" => {
+            let v = match kw(one()?)?.as_str() {
+                "separate" => BorderCollapse::Separate,
+                "collapse" => BorderCollapse::Collapse,
+                _ => return None,
+            };
+            spec(out, Prop::BorderCollapse, Value::BorderCollapse(v));
+        }
+        "caption-side" => {
+            let v = match kw(one()?)?.as_str() {
+                "top" => CaptionSide::Top,
+                "bottom" => CaptionSide::Bottom,
+                _ => return None,
+            };
+            spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "empty-cells" => {
+            let v = match kw(one()?)?.as_str() {
+                "show" => EmptyCells::Show,
+                "hide" => EmptyCells::Hide,
+                _ => return None,
+            };
+            spec(out, Prop::EmptyCells, Value::EmptyCells(v));
         }
         "word-break" => {
             let w = match kw(one()?)?.as_str() {
@@ -2048,7 +2136,31 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Overflow(overflow_keyword(t)?));
         }
-        "content" => spec(out, Prop::Content, Value::Content(parse_content(toks)?)),
+        "content" => spec(
+            out,
+            Prop::Content,
+            Value::Content(crate::content::parse_content(toks)?),
+        ),
+        "counter-reset" => spec(
+            out,
+            Prop::CounterReset,
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+        ),
+        "counter-increment" => spec(
+            out,
+            Prop::CounterIncrement,
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 1)?),
+        ),
+        "counter-set" => spec(
+            out,
+            Prop::CounterSet,
+            Value::CounterOps(crate::content::parse_counter_ops(toks, 0)?),
+        ),
+        "quotes" => spec(
+            out,
+            Prop::Quotes,
+            Value::Quotes(crate::content::parse_quotes(toks)?),
+        ),
         "flex-direction" => {
             let d = flex_direction_kw(kw(one()?)?.as_str())?;
             spec(out, Prop::FlexDirection, Value::FlexDirection(d));
