@@ -365,12 +365,16 @@ pub enum DisplayItem {
         gradient_repeat: bool,
         stops: Vec<ColorStop>,
     },
-    /// A replaced element's image (`<img>`), drawn into `rect` (the element's content box, in
-    /// document px) stretched to fill it, with bilinear filtering and the box's opacity. `radii`
-    /// round the corners the way the box's `border-radius` rounds its content edge (zero for
-    /// square corners). See the `image` module.
+    /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
+    /// element's content box, in document px); `dest` is the image's place inside the box from
+    /// `object-fit` and `object-position` (equal to `rect` for `fill`). Drawn with `rendering`
+    /// (bilinear with a box-filtered reduction for big shrinks, or nearest neighbour) and the
+    /// box's opacity. `radii` round the corners the way the box's `border-radius` rounds its
+    /// content edge (zero for square corners). See the `image` module.
     Image {
         rect: Rect,
+        dest: Rect,
+        rendering: lode_css::ImageRendering,
         image: std::sync::Arc<lode_image::DecodedImage>,
         radii: CornerRadii,
     },
@@ -1502,6 +1506,13 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
             out.push(
                 DisplayItem::Image {
                     rect: content,
+                    dest: image::placement(
+                        content,
+                        (image.width() as f32, image.height() as f32),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    rendering: b.style.image_rendering,
                     image: std::sync::Arc::clone(image),
                     radii,
                 },
@@ -5335,7 +5346,13 @@ fn rasterize_inner(
                     fonts,
                 );
             }
-            DisplayItem::Image { rect, image, radii } => {
+            DisplayItem::Image {
+                rect,
+                dest,
+                rendering,
+                image,
+                radii,
+            } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
@@ -5344,9 +5361,11 @@ fn rasterize_inner(
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
                     Place::Skip => {}
-                    Place::Direct => image::draw(target, ts, *rect, image, radii, flat),
+                    Place::Direct => {
+                        image::draw(target, ts, (*rect, *dest), image, radii, *rendering, flat);
+                    }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        image::draw(pm, ts, *rect, image, radii, flat);
+                        image::draw(pm, ts, (*rect, *dest), image, radii, *rendering, flat);
                     }),
                 }
             }

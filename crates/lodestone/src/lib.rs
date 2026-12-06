@@ -1637,6 +1637,11 @@ impl View {
         if page.document.has_pending_mutations() {
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &batch);
+            // An inserted or removed subtree or a changed `src` may change which images the
+            // page shows; the layout that follows is already requested by the dirty bits.
+            if images::affects(&batch) {
+                page.images.sync(&page.document);
+            }
             let title = page.document.title();
             if title != page.title {
                 page.title = title.clone();

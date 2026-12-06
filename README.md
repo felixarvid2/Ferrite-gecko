@@ -90,7 +90,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images and
   external stylesheets are not loaded (no transport yet), and a broken image shows nothing (no alt
-  text). Not supported: `object-fit`, `object-position`, `srcset` / `<picture>`, animated GIFs
+  text). Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), background images (`url()`), `list-style-image`, `border-image` and `mask`
   image sources, SVG images.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,

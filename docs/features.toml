@@ -554,7 +554,7 @@ demo = "paint"
 [[category.feature]]
 name = "Images (`<img>`, background images)"
 status = "partial"
-note = "`<img>` with PNG, JPEG, GIF (first frame) and WebP from `data:` URLs and from `file:` URLs next to a `file:` document; decoded under limits (16384 px per side, 2^25 px); inline, block, float and flex/grid-item replaced layout with width/height attributes, CSS size, min/max, aspect-ratio; bilinear paint with opacity, transforms and border-radius. `http(s)` images are not loaded yet (no transport); a broken image paints nothing (no alt text). No object-fit, srcset or picture, no animation, no background-image url() yet"
+note = "`<img>` with PNG, JPEG, GIF (first frame) and WebP from `data:` URLs and from `file:` URLs next to a `file:` document; decoded under limits (16384 px per side, 2^25 px); inline, block, float and flex/grid-item replaced layout with width/height attributes, CSS size, min/max, aspect-ratio; bilinear paint (box-filtered when shrunk below half) with opacity, transforms and border-radius; `object-fit`, `object-position`, `image-rendering` (pixelated, crisp-edges); images inserted or changed by DOM mutation load on the next rendering update under the page caps; every `<img src>` loads, also under `display: none` or `loading=lazy`. `http(s)` images are not loaded yet (no transport); a broken image paints nothing (no alt text). No srcset or picture, no animation, no background-image url() yet"
 demo = "images"
 
 [[category.feature]]

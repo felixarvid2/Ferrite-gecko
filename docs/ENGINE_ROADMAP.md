@@ -923,14 +923,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
     natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
     rendered; there is no broken-image icon.
-  - Not supported: `object-fit` and `object-position` (the image is stretched to the content box),
-    `image-rendering`, `srcset`, `sizes`, `<picture>`, `loading`, `usemap`, EXIF-independent
+  - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
+    `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
+    in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
+    smooth | high-quality | pixelated | crisp-edges` (inherited; `crisp-edges` is drawn like
+    `pixelated`, nearest neighbour).
+  - Images added or changed by a DOM mutation (`View::mutate`): the rendering update resolves and
+    loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
+    and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
+    `<img>` whose `src` was removed, and relayouts. Removing images frees no budget (no eviction).
+    Node ids are not reused inside a document, and the sync compares with the live document, so
+    a stale entry cannot reach another node.
+  - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
+    synchronous, there is nothing to defer to).
+  - Not supported: `srcset`, `sizes`, `<picture>`, `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
     ...) on an image, background images (part 2).
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear, no mip-mapping, so a large photo shrunk a lot looks aliased; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
+- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear; shown below half size it is first reduced by a 2x2 box filter per level, once per draw, no cache; `image-rendering: pixelated` is nearest neighbour; placed by `object-fit` / `object-position`; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -1290,7 +1302,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
   images are not loaded until `HttpFetcher` is wired into `View` and show as broken images. Part 2:
   background images (`url()` in `background-image`, with size / position / repeat), asynchronous
-  loading with relayout on arrival, `object-fit`.
+  loading with relayout on arrival. `object-fit`, `object-position`, `image-rendering` and images
+  inserted or changed by DOM mutation are done (see Replaced elements).
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
   `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not

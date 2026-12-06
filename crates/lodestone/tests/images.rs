@@ -474,3 +474,422 @@ fn flex_and_float_images_get_their_size() {
     assert_px(&f, 15, 5, RED);
     assert_px(&f, 25, 5, WHITE);
 }
+
+// ---- object-fit, object-position, image-rendering ----
+
+const YELLOW: [u8; 4] = [255, 255, 0, 255];
+const LIME: [u8; 4] = [0, 255, 0, 255];
+
+/// 20 x 10, four 5 px columns: red, lime, blue, yellow.
+fn columns() -> String {
+    let img = png(20, 10, |x, _| match x / 5 {
+        0 => RED,
+        1 => LIME,
+        2 => BLUE,
+        _ => YELLOW,
+    });
+    data_url(&img)
+}
+
+fn fit_page(style: &str, size: u32) -> Frame {
+    let (_v, f) = render_html(
+        &format!(
+            "<img src=\"{}\" style=\"display:block;width:{size}px;height:{size}px;{style}\">",
+            columns()
+        ),
+        60,
+        60,
+    );
+    f
+}
+
+#[test]
+fn object_fit_fill_stretches() {
+    let f = fit_page("", 40);
+    assert_px(&f, 5, 3, RED);
+    assert_px(&f, 15, 38, LIME);
+    assert_px(&f, 25, 20, BLUE);
+    assert_px(&f, 35, 3, YELLOW);
+    let f = fit_page("object-fit:fill", 40);
+    assert_px(&f, 5, 3, RED);
+}
+
+#[test]
+fn object_fit_contain_letterboxes_and_centres() {
+    // 20 x 10 into 40 x 40: 40 x 20 at y 10..30, columns 10 px wide.
+    let f = fit_page("object-fit:contain", 40);
+    assert_px(&f, 5, 20, RED);
+    assert_px(&f, 15, 12, LIME);
+    assert_px(&f, 25, 28, BLUE);
+    assert_px(&f, 35, 20, YELLOW);
+    assert_px(&f, 5, 5, WHITE);
+    assert_px(&f, 35, 35, WHITE);
+}
+
+#[test]
+fn object_fit_cover_fills_and_clips() {
+    // 80 x 40 at x -20..60, columns 20 px wide: the box shows lime then blue.
+    let f = fit_page("object-fit:cover", 40);
+    assert_px(&f, 5, 5, LIME);
+    assert_px(&f, 15, 35, LIME);
+    assert_px(&f, 25, 5, BLUE);
+    assert_px(&f, 35, 35, BLUE);
+    // Nothing is painted outside the box.
+    assert_px(&f, 45, 20, WHITE);
+    assert_px(&f, 20, 45, WHITE);
+}
+
+#[test]
+fn object_fit_none_keeps_the_natural_size() {
+    // 20 x 10 centred in 40 x 40: x 10..30, y 15..25, columns 5 px wide.
+    let f = fit_page("object-fit:none", 40);
+    assert_px(&f, 12, 20, RED);
+    assert_px(&f, 17, 20, LIME);
+    assert_px(&f, 22, 20, BLUE);
+    assert_px(&f, 27, 20, YELLOW);
+    assert_px(&f, 12, 12, WHITE);
+    assert_px(&f, 5, 20, WHITE);
+}
+
+#[test]
+fn object_fit_none_crops_a_large_image_to_the_box() {
+    // 20 x 10 natural in a 10 x 10 box: the middle 10 px (lime and blue columns).
+    let f = fit_page("object-fit:none", 10);
+    assert_px(&f, 2, 5, LIME);
+    assert_px(&f, 7, 5, BLUE);
+    assert_px(&f, 12, 5, WHITE);
+}
+
+#[test]
+fn object_fit_scale_down_is_the_smaller_of_none_and_contain() {
+    // Box 40: none (20 x 10) is smaller than contain (40 x 20): natural size.
+    let f = fit_page("object-fit:scale-down", 40);
+    assert_px(&f, 12, 20, RED);
+    assert_px(&f, 27, 20, YELLOW);
+    assert_px(&f, 5, 20, WHITE);
+    // Box 10: contain (10 x 5, y 2.5..7.5) is smaller.
+    let f = fit_page("object-fit:scale-down", 10);
+    assert_px(&f, 1, 5, RED);
+    assert_px(&f, 3, 5, LIME);
+    assert_px(&f, 6, 5, BLUE);
+    assert_px(&f, 8, 5, YELLOW);
+    assert_px(&f, 5, 0, WHITE);
+    assert_px(&f, 5, 9, WHITE);
+}
+
+#[test]
+fn object_position_keywords_percentages_and_lengths() {
+    // object-fit:none, 20 x 10 in 40 x 40.
+    let f = fit_page("object-fit:none;object-position:left top", 40);
+    assert_px(&f, 2, 2, RED);
+    assert_px(&f, 17, 7, YELLOW);
+    assert_px(&f, 25, 25, WHITE);
+    let f = fit_page("object-fit:none;object-position:right bottom", 40);
+    assert_px(&f, 22, 32, RED);
+    assert_px(&f, 37, 37, YELLOW);
+    assert_px(&f, 5, 5, WHITE);
+    // 25% 75%: x = 0.25 * 20 = 5, y = 0.75 * 30 = 22.5.
+    let f = fit_page("object-fit:none;object-position:25% 75%", 40);
+    assert_px(&f, 7, 25, RED);
+    assert_px(&f, 22, 25, YELLOW);
+    assert_px(&f, 7, 20, WHITE);
+    // Lengths: x 10, y 5 (from the top-left corner).
+    let f = fit_page("object-fit:none;object-position:10px 5px", 40);
+    assert_px(&f, 12, 7, RED);
+    assert_px(&f, 27, 12, YELLOW);
+    assert_px(&f, 8, 7, WHITE);
+    // Edge offsets: 5px from the right and bottom edges.
+    let f = fit_page("object-fit:none;object-position:right 5px bottom 5px", 40);
+    assert_px(&f, 17, 27, RED);
+    assert_px(&f, 32, 32, YELLOW);
+    // Positions move a covering image too: `right` shows its right end.
+    let f = fit_page("object-fit:cover;object-position:right", 40);
+    assert_px(&f, 5, 5, BLUE);
+    assert_px(&f, 35, 35, YELLOW);
+}
+
+#[test]
+fn invalid_object_fit_and_position_are_ignored() {
+    let f = fit_page("object-fit:stretch;object-position:wrong", 40);
+    assert_px(&f, 5, 3, RED);
+    assert_px(&f, 35, 38, YELLOW);
+    let f = fit_page("object-fit:contain;object-position:1px 2px 3px", 40);
+    assert_px(&f, 5, 20, RED);
+    assert_px(&f, 5, 5, WHITE);
+}
+
+#[test]
+fn rounded_corners_still_clip_a_fitted_image() {
+    let img = data_url(&solid(10, 10, RED));
+    let (_v, f) = render_html(
+        &format!(
+            "<img src=\"{img}\" style=\"display:block;width:40px;height:40px;\
+             border-radius:20px;object-fit:cover\">"
+        ),
+        60,
+        60,
+    );
+    assert_px(&f, 20, 20, RED);
+    assert_px(&f, 1, 1, WHITE);
+    assert_px(&f, 38, 38, WHITE);
+    // `contain` of a wide image: the rounded clip and the letterbox both apply.
+    let wide = data_url(&solid(20, 10, BLUE));
+    let (_v, f) = render_html(
+        &format!(
+            "<img src=\"{wide}\" style=\"display:block;width:40px;height:40px;\
+             border-radius:20px;object-fit:contain\">"
+        ),
+        60,
+        60,
+    );
+    assert_px(&f, 20, 20, BLUE);
+    assert_px(&f, 20, 5, WHITE);
+    assert_px(&f, 0, 11, WHITE);
+}
+
+fn quadrants() -> String {
+    data_url(&png(2, 2, |x, _| if x == 0 { RED } else { BLUE }))
+}
+
+#[test]
+fn image_rendering_pixelated_gives_hard_edges() {
+    let q = quadrants();
+    let page = |style: &str| {
+        render_html(
+            &format!("<img src=\"{q}\" style=\"display:block;width:40px;height:40px;{style}\">"),
+            60,
+            60,
+        )
+        .1
+    };
+    let smooth = page("");
+    let mid = px(&smooth, 19, 5);
+    assert!(mid[2] > 20 && mid[0] > 20, "bilinear blends: {mid:?}");
+    for style in ["image-rendering:pixelated", "image-rendering:crisp-edges"] {
+        let f = page(style);
+        for y in [0, 5, 39] {
+            assert_px(&f, 19, y, RED);
+            assert_px(&f, 20, y, BLUE);
+        }
+        // Exactly two colours, nothing in between.
+        for x in 0..40 {
+            let p = px(&f, x, 10);
+            assert!(p == RED || p == BLUE, "{x}: {p:?}");
+        }
+    }
+    // `smooth` is the default smoothing; an invalid value changes nothing.
+    assert_eq!(page("image-rendering:smooth"), smooth);
+    assert_eq!(page("image-rendering:sharp"), smooth);
+}
+
+#[test]
+fn image_rendering_is_inherited() {
+    let q = quadrants();
+    let (_v, f) = render_html(
+        &format!(
+            "<div style=\"image-rendering:pixelated\"><img src=\"{q}\" \
+             style=\"display:block;width:40px;height:40px\"></div>"
+        ),
+        60,
+        60,
+    );
+    assert_px(&f, 19, 5, RED);
+    assert_px(&f, 20, 5, BLUE);
+}
+
+#[test]
+fn a_big_shrink_is_averaged_not_aliased() {
+    // A 64 x 64 one-pixel checkerboard shown at 8 x 8 is mid grey, not black or white.
+    let board = data_url(&png(64, 64, |x, y| {
+        if (x + y) % 2 == 0 {
+            [0, 0, 0, 255]
+        } else {
+            WHITE
+        }
+    }));
+    let (_v, f) = render_html(
+        &format!("<img src=\"{board}\" style=\"display:block;width:8px;height:8px\">"),
+        20,
+        20,
+    );
+    for (x, y) in [(1, 1), (3, 4), (6, 6)] {
+        let p = px(&f, x, y);
+        assert!(near(p, [128, 128, 128, 255], 12), "({x}, {y}) {p:?}");
+    }
+    // Nearest neighbour keeps the aliasing: it picks single pixels.
+    let (_v, f) = render_html(
+        &format!(
+            "<img src=\"{board}\" style=\"display:block;width:8px;height:8px;\
+             image-rendering:pixelated\">"
+        ),
+        20,
+        20,
+    );
+    let p = px(&f, 3, 4);
+    assert!(p[0] < 30 || p[0] > 225, "{p:?}");
+}
+
+// ---- images added or changed by mutation ----
+
+fn flat(c: [u8; 4]) -> String {
+    data_url(&solid(20, 20, c))
+}
+
+fn body_of(d: &mut lodestone::DomEditor<'_>) -> lodestone::NodeHandle {
+    d.elements_by_tag("body")[0]
+}
+
+fn page_view(body: &str) -> (Engine, View) {
+    let (engine, mut view) = view_with(EngineConfig::default(), 60, 60);
+    view.load_html(
+        &format!("{RESET}{body}"),
+        Url::parse("https://example.test/").unwrap(),
+    );
+    (engine, view)
+}
+
+#[test]
+fn an_inserted_img_appears_after_the_flush() {
+    let (_e, mut v) = page_view("<div style=\"height:5px\"></div>");
+    assert_px(&v.render(), 5, 10, WHITE);
+    assert_eq!(v.image_stats().elements, 0);
+    let src = flat(RED);
+    v.mutate(|d| {
+        let img = d.create_element("img");
+        d.set_attribute(img, "src", &src);
+        d.set_attribute(img, "style", "display:block");
+        let b = body_of(d);
+        d.append_child(b, img);
+    });
+    let f = v.render();
+    assert_px(&f, 5, 10, RED);
+    assert_px(&f, 5, 30, WHITE);
+    let s = v.image_stats();
+    assert_eq!((s.elements, s.urls, s.decoded, s.failed), (1, 1, 1, 0));
+}
+
+#[test]
+fn an_img_inserted_without_a_src_loads_when_the_src_is_set() {
+    let (_e, mut v) = page_view("");
+    let img = v
+        .mutate(|d| {
+            let img = d.create_element("img");
+            d.set_attribute(img, "style", "display:block;width:20px;height:20px");
+            let b = body_of(d);
+            d.append_child(b, img);
+            img
+        })
+        .unwrap();
+    assert_px(&v.render(), 5, 5, WHITE);
+    let src = flat(BLUE);
+    v.mutate(|d| d.set_attribute(img, "src", &src));
+    assert_px(&v.render(), 5, 5, BLUE);
+}
+
+#[test]
+fn a_src_change_swaps_the_image() {
+    let red = flat(RED);
+    let blue = flat(BLUE);
+    let (_e, mut v) = page_view(&format!("<img id=i src=\"{red}\" style=\"display:block\">"));
+    assert_px(&v.render(), 5, 5, RED);
+    v.mutate(|d| {
+        let i = d.element_by_id("i").unwrap();
+        d.set_attribute(i, "src", &blue);
+    });
+    assert_px(&v.render(), 5, 5, BLUE);
+    assert_eq!(v.image_stats().urls, 2);
+    // Back to the first URL: nothing is decoded again.
+    v.mutate(|d| {
+        let i = d.element_by_id("i").unwrap();
+        d.set_attribute(i, "src", &red);
+    });
+    assert_px(&v.render(), 5, 5, RED);
+    let s = v.image_stats();
+    assert_eq!((s.urls, s.decoded), (2, 2));
+    // A broken src leaves a broken image.
+    v.mutate(|d| {
+        let i = d.element_by_id("i").unwrap();
+        d.set_attribute(i, "src", "data:image/png;base64,AAAA");
+    });
+    assert_px(&v.render(), 5, 5, WHITE);
+}
+
+#[test]
+fn removing_the_src_or_the_node_drops_the_image() {
+    let red = flat(RED);
+    let (_e, mut v) = page_view(&format!(
+        "<img id=a src=\"{red}\" style=\"display:block;width:20px;height:20px\">\
+         <img id=b src=\"{red}\" style=\"display:block;width:20px;height:20px\">"
+    ));
+    let f = v.render();
+    assert_px(&f, 5, 5, RED);
+    assert_px(&f, 5, 25, RED);
+    assert_eq!(v.image_stats().elements, 2);
+    v.mutate(|d| {
+        let a = d.element_by_id("a").unwrap();
+        d.remove_attribute(a, "src");
+    });
+    let f = v.render();
+    // `a` has no src: it paints nothing, `b` stays below it.
+    assert_px(&f, 5, 5, WHITE);
+    assert_px(&f, 5, 25, RED);
+    assert_eq!(v.image_stats().elements, 1);
+    v.mutate(|d| {
+        let b = d.element_by_id("b").unwrap();
+        d.detach(b);
+    });
+    let f = v.render();
+    assert_px(&f, 5, 5, WHITE);
+    assert_px(&f, 5, 25, WHITE);
+    assert_eq!(v.image_stats().elements, 0);
+}
+
+#[test]
+fn page_caps_hold_across_mutations() {
+    let (_e, mut v) = page_view("");
+    // Each URL is distinct: a 1 x 1 PNG per colour.
+    let urls: Vec<String> = (0..1030u32)
+        .map(|i| data_url(&solid(1, 1, [(i % 256) as u8, (i / 256) as u8, 9, 255])))
+        .collect();
+    for chunk in urls.chunks(400) {
+        v.mutate(|d| {
+            let b = body_of(d);
+            for u in chunk {
+                let img = d.create_element("img");
+                d.set_attribute(img, "src", u);
+                d.append_child(b, img);
+            }
+        });
+        v.render();
+    }
+    let s = v.image_stats();
+    assert_eq!(s.elements, 1030);
+    assert_eq!(s.decoded, 1024, "no more than the request cap decodes");
+    assert_eq!(s.failed, 6);
+    // Removing images frees nothing: the budget is for the life of the page.
+    v.mutate(|d| {
+        for img in d.elements_by_tag("img") {
+            d.detach(img);
+        }
+    });
+    v.render();
+    let s = v.image_stats();
+    assert_eq!((s.elements, s.decoded), (0, 1024));
+}
+
+#[test]
+fn a_mutated_page_looks_like_the_loaded_one() {
+    let red = flat(RED);
+    let style = "display:block;object-fit:contain;width:30px;height:20px";
+    let (_e, mut fresh) = page_view(&format!("<img src=\"{red}\" style=\"{style}\">"));
+    let want = fresh.render();
+    let (_e, mut v) = page_view("");
+    v.mutate(|d| {
+        let img = d.create_element("img");
+        d.set_attribute(img, "src", &red);
+        d.set_attribute(img, "style", style);
+        let b = body_of(d);
+        d.append_child(b, img);
+    });
+    assert_eq!(v.render(), want);
+}

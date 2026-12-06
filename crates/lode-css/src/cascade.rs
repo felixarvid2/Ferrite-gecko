@@ -38,13 +38,13 @@ use crate::{
     BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Direction, Display,
     Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
     FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite,
-    MaskLayerStyle, MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword,
-    StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
-    TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow,
-    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
-    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign,
-    Viewport, Visibility, WordBreak, accumulate_decorations,
+    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear,
+    MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow, OverflowWrap, Position,
+    PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra,
+    TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
+    TextOverflow, TextShadow, TextTransform, TextUnderlineOffset, TextUnderlinePosition,
+    TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
+    UnicodeBidi, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1871,6 +1871,30 @@ fn compute_element(
         Act::Inherit => parent.mix_blend_mode,
         Act::Value(Value::MixBlendMode(m)) => *m,
         Act::Initial | Act::Value(_) => BlendMode::Normal,
+    };
+    s.object_fit = match act(cascaded, Prop::ObjectFit) {
+        Act::Inherit => parent.object_fit,
+        Act::Value(Value::ObjectFit(v)) => *v,
+        Act::Initial | Act::Value(_) => ObjectFit::Fill,
+    };
+    s.object_position = match act(cascaded, Prop::ObjectPosition) {
+        Act::Inherit => parent.object_position,
+        Act::Value(Value::ObjectPosition(p)) => {
+            let (x_percent, x_px) = p.x.compute(&ctx);
+            let (y_percent, y_px) = p.y.compute(&ctx);
+            GradientPoint {
+                x_percent,
+                x_px,
+                y_percent,
+                y_px,
+            }
+        }
+        Act::Initial | Act::Value(_) => GradientPoint::CENTER,
+    };
+    s.image_rendering = match act(cascaded, Prop::ImageRendering) {
+        Act::Inherit => parent.image_rendering,
+        Act::Value(Value::ImageRendering(v)) => *v,
+        Act::Initial | Act::Value(_) => ImageRendering::Auto,
     };
     s.isolate = match act(cascaded, Prop::Isolation) {
         Act::Inherit => parent.isolate,
