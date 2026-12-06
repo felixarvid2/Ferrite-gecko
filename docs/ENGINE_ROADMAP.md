@@ -5,9 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2766 passed, 0
-  failed, 0 ignored. Per crate: lode-css 657, lode-dom 23, lode-fuzz 21, lode-html 95,
-  lode-layout 796, lode-net 79, lode-paint 365, lode-text 35, lodestone 678, lode-shell 17.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2879 passed, 0
+  failed, 0 ignored. Per crate: lode-css 668, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 819, lode-net 79, lode-image 11, lode-paint 373, lode-text 35, lodestone 737,
+  lode-shell 17.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -19,7 +20,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; no engine wiring (M3.2) and no shell `--allow-network` yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.7 part 1 done: `<img>` from `data:` and `file:`; the redirect driver and `HttpFetcher` are not wired into `View` yet and there is no shell `--allow-network`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -908,11 +909,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
-- Replaced elements (images): **Planned**
+- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7 without network loading); other
+  replaced elements (`video`, `canvas`, `iframe`, `svg`) are **Planned**.
+  - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
+    `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
+    atomic-inline path of the inline formatting context), a block with `display: block` (auto
+    margins centre it), also a float, a flex or grid item or an out-of-flow box.
+  - Size: CSS 2.2 §10.3.2 / §10.6.2 with the natural size of the decoded image in CSS px, the
+    ratio from `aspect-ratio` or the image, `min-*` / `max-*` (the §10.4 table keeps the
+    proportions when `width` and `height` are both `auto`) and `box-sizing`. The `width` and
+    `height` attributes are presentational hints (author level, specificity 0, below every author
+    rule; numbers and percentages, no `border`, `align`, `hspace` or `vspace`).
+  - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
+    natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
+    rendered; there is no broken-image icon.
+  - Not supported: `object-fit` and `object-position` (the image is stretched to the content box),
+    `image-rendering`, `srcset`, `sizes`, `<picture>`, `loading`, `usemap`, EXIF-independent
+    `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
+    ...) on an image, background images (part 2).
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only gradient backgrounds). Text is rendered without
+- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear, no mip-mapping, so a large photo shrunk a lot looks aliased; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -1186,6 +1204,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
   no floats to contain), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
+- `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
+  (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
+  wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
+  and `nowrap` give `nowrap`, the others `wrap`) in declaration order, so `white-space: nowrap;
+  text-wrap-mode: wrap` collapses spaces and wraps, and `white-space: pre-wrap; text-wrap-mode:
+  nowrap` preserves spaces and does not wrap. `balance` applies to a block that breaks into 2 to 6
+  lines (`MAX_BALANCE_LINES`, the cap Chrome uses): the block is laid out again at the narrowest
+  width, found by 12 bisection steps, that keeps the line count (each trial stops once it has more
+  lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
+  also inside the range left beside floats. Over 6 lines, `text-align: justify`, a block with
+  atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
+  treated as `auto`), and so are the combined `white-space: <collapse> || <wrap-mode>` forms and
+  `white-space-collapse`.
+- `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
+  (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
+  lines, counted over its own lines and those of its in-flow block-level descendants in document
+  order; lines and boxes after line N are dropped (they take no space or paint), the content (with
+  `height: auto`) ends at the bottom of line N, boxes cut through lose their bottom padding, border
+  and margin, and line N ends in U+2026 (the `text-overflow` ellipsis code, forced: the line is cut
+  to make room; at the left end in a right-to-left block). With N at least the number of lines
+  nothing changes. `-webkit-line-clamp` applies only with `display: -webkit-box` and
+  `-webkit-box-orient: vertical` (the one use browsers support; a `-webkit-box` is laid out as a
+  block, there is no legacy flex-like box layout, `-webkit-box-orient: horizontal` is accepted but
+  makes the clamp inert). Not supported: `line-clamp: auto`, percentages and the block-ellipsis
+  forms (invalid), lines in tables, flex or grid items and inline-blocks (they count as no lines),
+  and floats that follow line N in the clamped block's own inline content stay.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
   inherited. A line whose content is wider than the content box loses whole shaping clusters from the
@@ -1228,7 +1272,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
 - Pointer and keyboard input, event dispatch: **Planned** (phase 6)
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
-  M3.0; loads are still synchronous, `stop()` does nothing yet).
+  M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
+  embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
+  the view cancel for real; `file:` stays synchronous.
 - Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
   change still restyles and relays out the whole document (once per flush); text-only changes
@@ -1236,14 +1282,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Later phases
 
+- Images (phase 6, M3.7 part 1): **Implemented** without a network. `lode-image` decodes PNG, JPEG,
+  GIF (first frame) and WebP under limits (16384 px per side, 2^25 px, 16 MiB encoded, checked from
+  the header before allocating); `lodestone` loads `<img src>` from `data:` URLs and from `file:`
+  URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
+  (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
+  URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
+  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images. Part 2:
+  background images (`url()` in `background-image`, with size / position / repeat), asynchronous
+  loading with relayout on arrival, `object-fit`.
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
+  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not
+  consulted until subresources, M3.6), the fixed worker pool, async document navigation,
+  cancellation and limits; redirects are not followed yet (3xx fails with
+  `LoadError::RedirectNotSupported`), only `text/html` renders (M3.3 adds sniffing and
+  `text/plain`). M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
   policy and an embedder hook per hop) and a MIME sniffing subset (`nosniff`, HTML and image
   signatures). M3.4 is **Implemented** as library code: `HttpFetcher` (ureq 3, rustls with ring and
   the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`, no way to
-  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy. Not built yet: async
-  navigation and wiring into `View` (M3.2), the shell's `--allow-network` flag.
+  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy.
+  Not built yet: the redirect driver and `HttpFetcher` wired into `View`, the shell's
+  `--allow-network` flag.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
   yet applied by the engine. TLS verification: **Implemented** in `HttpFetcher` (platform verifier,
   no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)), not yet reachable from `View`. The `file:` gate and size limit are **Implemented**.

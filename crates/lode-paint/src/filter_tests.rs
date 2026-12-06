@@ -34,6 +34,7 @@ fn lbox(rect: Rect, bg: Color) -> LayoutBox {
         children: vec![],
         lines: vec![],
         marker: None,
+        replaced: None,
     }
 }
 

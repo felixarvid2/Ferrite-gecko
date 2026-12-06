@@ -29,6 +29,7 @@ fn node(id: u8, rect: Rect) -> LayoutBox {
         children: vec![],
         lines: vec![],
         marker: None,
+        replaced: None,
     }
 }
 

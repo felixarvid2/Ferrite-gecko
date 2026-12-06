@@ -418,6 +418,7 @@ fn outline_box(style: ComputedStyle, rect: Rect) -> LayoutBox {
         children: vec![],
         lines: vec![],
         marker: None,
+        replaced: None,
     }
 }
 

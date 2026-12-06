@@ -1005,6 +1005,31 @@ pub enum TabSize {
     Length(f32),
 }
 
+/// `text-wrap-mode` (CSS Text 4 §5.1): whether lines may be broken at soft wrap opportunities.
+/// Inherited. The `white-space` shorthand sets it (`pre` and `nowrap` give `nowrap`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextWrapMode {
+    #[default]
+    Wrap,
+    Nowrap,
+}
+
+/// `text-wrap-style` (CSS Text 4 §5.2). Inherited. `stable` and `pretty` are not supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextWrapStyle {
+    #[default]
+    Auto,
+    /// Evens out the lines of a block of at most [`MAX_BALANCE_LINES`] lines.
+    Balance,
+}
+
+/// Longest block (in lines) `text-wrap: balance` is applied to (Chrome uses 6 as well); longer
+/// blocks wrap as with `auto`.
+pub const MAX_BALANCE_LINES: usize = 6;
+
+/// Largest `line-clamp` count kept (larger values are clamped to it).
+pub const MAX_LINE_CLAMP: u32 = 1_000_000;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -1614,6 +1639,19 @@ pub struct ComputedStyle {
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
     pub white_space: WhiteSpace,
+    /// `text-wrap-mode` (inherited): the one that decides soft wrapping, `white-space` only
+    /// decides collapsing (its shorthand sets both).
+    pub text_wrap_mode: TextWrapMode,
+    /// `text-wrap-style` (inherited).
+    pub text_wrap_style: TextWrapStyle,
+    /// `line-clamp` / `-webkit-line-clamp` (not inherited): `None` is `none`.
+    pub line_clamp: Option<u32>,
+    /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
+    pub line_clamp_legacy: bool,
+    /// `display: -webkit-box` (computes to `block`; not inherited).
+    pub webkit_box: bool,
+    /// `-webkit-box-orient: vertical` (not inherited).
+    pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
     pub text_transform: TextTransform,
@@ -1872,6 +1910,12 @@ impl Default for ComputedStyle {
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
             white_space: WhiteSpace::Normal,
+            text_wrap_mode: TextWrapMode::Wrap,
+            text_wrap_style: TextWrapStyle::Auto,
+            line_clamp: None,
+            line_clamp_legacy: false,
+            webkit_box: false,
+            webkit_box_vertical: false,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
@@ -1984,6 +2028,25 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Soft wrapping is allowed (`text-wrap-mode: wrap`).
+    pub fn wraps(&self) -> bool {
+        self.text_wrap_mode == TextWrapMode::Wrap
+    }
+
+    /// The number of lines this box clamps its content to, if it is a clamping block container:
+    /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
+    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    pub fn effective_line_clamp(&self) -> Option<u32> {
+        let n = self.line_clamp?;
+        let block = matches!(
+            self.display,
+            Display::Block | Display::FlowRoot | Display::InlineBlock | Display::ListItem
+        );
+        let allowed = !self.line_clamp_legacy || (self.webkit_box && self.webkit_box_vertical);
+        (block && allowed).then_some(n)
+    }
+
     /// The shear of the synthetic oblique for this style: [`FontStyle::skew`], or 0 when
     /// `font-synthesis-style` is `none`.
     pub fn synthetic_skew(&self) -> f32 {
@@ -2015,6 +2078,8 @@ impl ComputedStyle {
             text_align_last: parent.text_align_last,
             direction: parent.direction,
             white_space: parent.white_space,
+            text_wrap_mode: parent.text_wrap_mode,
+            text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,

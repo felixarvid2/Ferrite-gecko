@@ -28,8 +28,9 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
+| `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
-| `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Depends on `url` only; not wired into `lodestone` yet (M3.2). | **Implemented** (M3.1) |
+| `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Plus the redirect driver, MIME sniffing and `HttpFetcher` (feature `http-client`, ureq + rustls). `lodestone` uses its `Fetcher` for async navigation (M3.2); the redirect driver and `HttpFetcher` are not wired in yet. | **Implemented** (M3.1–M3.4) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
 | `lode-shell` (in `shell/`) | Test host: render a file to PNG, or show it in a window (winit and softbuffer). | **Implemented** (minimal scope) |
 
@@ -55,10 +56,11 @@ HTML text
 - `lode-dom` <- `lode-html`
 - `lode-dom` <- `lode-css`
 - `lode-text` (standalone)
-- `lode-dom`, `lode-css`, `lode-text` <- `lode-layout`
-- `lode-layout`, `lode-css`, `lode-text` <- `lode-paint`
+- `image` <- `lode-image`
+- `lode-dom`, `lode-css`, `lode-text`, `lode-image` <- `lode-layout`
+- `lode-layout`, `lode-css`, `lode-text`, `lode-image` <- `lode-paint`
 - `lode-net` (depends on `url` only; standalone)
-- all engine crates <- `lodestone` (`lode-net` is used for the `file:` loader today)
+- all engine crates <- `lodestone` (`lode-net` supplies the `file:` loader, the `data:` decoder and the URL policy for images; `lode-image` the decoder)
 - `lodestone` <- `lode-shell`
 
 Internal types (DOM, style and layout structures) are not part of the public API. The public
@@ -70,8 +72,16 @@ Principles:
 
 - `Engine` and `View` are `!Send`. They are used on the embedder's thread. `FontContext` is shared
   between views through an `Arc` and is itself thread-safe.
-- Loading is synchronous in this milestone. Internal I/O will run on internal threads once
-  networking exists (phase 6).
+- Threads (M3.2): the embedder thread owns `Engine`, `View`, the delegate, history and the page.
+  An `http(s)` document is fetched on a worker of the engine's fixed pool: 4 threads named
+  `lode-net-0` to `lode-net-3`, started on the first network load, fed by a bounded queue (16
+  jobs), plain `std::thread` and `mpsc`, no async runtime. A worker runs only the `Fetcher` and the
+  limited body read, holds clones of `Arc`s (fetcher, cancel token, result sender, waker hub) and
+  never the view. Results come back on the view's channel and are committed by `View::pump`, which
+  drops results of cancelled navigations. At most one navigation per view is in flight. Pool
+  threads exit when the engine and all its views are gone; they are never joined. `file:`,
+  `about:blank` and `load_html` stay synchronous inside `pump()`; in `LoadMode::Immediate` an
+  `http(s)` load runs inline on the calling thread and blocks until done.
 - Events are queued. The embedder drains them with `view.drain_events()`.
 - No re-entrant callbacks into the embedder while a view is borrowed.
 - The exception is the decision method of `EmbedderDelegate`. It must not call back into the view.
