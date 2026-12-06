@@ -33,9 +33,9 @@ use crate::{
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
     Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
     TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
-    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
-    accumulate_decorations,
+    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
+    TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
+    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -908,6 +908,22 @@ fn compute_element(
         },
         Act::Initial | Act::Value(_) => TextDecorationThickness::Auto,
     };
+    s.text_underline_offset = match act(cascaded, Prop::TextUnderlineOffset) {
+        Act::Inherit => parent.text_underline_offset,
+        Act::Value(Value::TextUnderlineOffset(Some(lp))) => match lp {
+            Lp::Len(l) => TextUnderlineOffset::Px(clamp_length(l.resolve(&ctx))),
+            Lp::Percent(p) => {
+                TextUnderlineOffset::Em(clamp_to(*p / 100.0, -MAX_LENGTH, MAX_LENGTH))
+            }
+            Lp::Calc(c) => TextUnderlineOffset::Px(clamp_length(calc_px(c, &ctx, s.font_size))),
+        },
+        Act::Initial | Act::Value(_) => TextUnderlineOffset::Auto,
+    };
+    s.text_underline_position = match act(cascaded, Prop::TextUnderlinePosition) {
+        Act::Inherit => parent.text_underline_position,
+        Act::Value(Value::TextUnderlinePosition(v)) => *v,
+        Act::Initial | Act::Value(_) => TextUnderlinePosition::Auto,
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
@@ -915,6 +931,8 @@ fn compute_element(
             color: s.text_decoration_color,
             style: s.text_decoration_style,
             thickness: s.text_decoration_thickness,
+            underline_offset: s.text_underline_offset,
+            underline_position: s.text_underline_position,
         },
     );
     s.opacity = match act(cascaded, Prop::Opacity) {

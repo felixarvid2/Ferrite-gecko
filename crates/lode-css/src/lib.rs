@@ -960,6 +960,28 @@ pub enum TextDecorationThickness {
     Em(f32),
 }
 
+/// A computed `text-underline-offset`. Percentages compute to [`Self::Em`] (a fraction of 1em of
+/// the font the line is drawn with); lengths and `calc()` compute to px. Negative values are kept.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum TextUnderlineOffset {
+    /// The UA default (the font's underline position).
+    #[default]
+    Auto,
+    Px(f32),
+    /// A fraction of 1em (`50%` is `Em(0.5)`).
+    Em(f32),
+}
+
+/// A computed `text-underline-position` (`auto | under`; `from-font`, `left` and `right` are not
+/// supported).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextUnderlinePosition {
+    #[default]
+    Auto,
+    /// Below the font's descent (the lowest point the text can reach) plus the offset.
+    Under,
+}
+
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
 /// the element that set it).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -968,6 +990,10 @@ pub struct TextDecoration {
     pub color: Color,
     pub style: TextDecorationStyle,
     pub thickness: TextDecorationThickness,
+    /// `text-underline-offset` of the decorating element (only underlines use it).
+    pub underline_offset: TextUnderlineOffset,
+    /// `text-underline-position` of the decorating element.
+    pub underline_position: TextUnderlinePosition,
 }
 
 /// At most this many distinct decorations (distinct colours) are kept in
@@ -1386,6 +1412,10 @@ pub struct ComputedStyle {
     pub text_decoration_style: TextDecorationStyle,
     /// `text-decoration-thickness` of this element itself (not inherited).
     pub text_decoration_thickness: TextDecorationThickness,
+    /// `text-underline-offset` (inherited).
+    pub text_underline_offset: TextUnderlineOffset,
+    /// `text-underline-position` (inherited).
+    pub text_underline_position: TextUnderlinePosition,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -1490,10 +1520,13 @@ pub(crate) fn accumulate_decorations(
     if own.line.is_none() {
         return v;
     }
-    if let Some(d) = v
-        .iter_mut()
-        .find(|d| d.color == own.color && d.style == own.style && d.thickness == own.thickness)
-    {
+    if let Some(d) = v.iter_mut().find(|d| {
+        d.color == own.color
+            && d.style == own.style
+            && d.thickness == own.thickness
+            && d.underline_offset == own.underline_offset
+            && d.underline_position == own.underline_position
+    }) {
         d.line = d.line.union(own.line);
     } else if v.len() < MAX_TEXT_DECORATIONS {
         v.push(own);
@@ -1558,6 +1591,8 @@ impl Default for ComputedStyle {
             text_decoration_color: Color::BLACK,
             text_decoration_style: TextDecorationStyle::Solid,
             text_decoration_thickness: TextDecorationThickness::Auto,
+            text_underline_offset: TextUnderlineOffset::Auto,
+            text_underline_position: TextUnderlinePosition::Auto,
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
@@ -1781,6 +1816,8 @@ impl StyledDocument {
             s.text_decoration_color = fl.text_decoration_color;
             s.text_decoration_style = fl.text_decoration_style;
             s.text_decoration_thickness = fl.text_decoration_thickness;
+            s.text_underline_offset = fl.text_underline_offset;
+            s.text_underline_position = fl.text_underline_position;
             // The decorations of the block come first in `fl`: keep the letter's own.
             let inherited = self.get(id).map_or(0, |b| b.text_decorations.len());
             s.text_decorations

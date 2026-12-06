@@ -68,7 +68,8 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize, TextAlign,
-    TextAlignLast, TextDecoration, TextDecorationThickness, VerticalAlign, WordBreak,
+    TextAlignLast, TextDecoration, TextDecorationThickness, TextUnderlineOffset,
+    TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -88,6 +89,9 @@ use crate::{
 
 /// Largest `text-decoration-thickness` kept, px.
 const MAX_DECORATION_THICKNESS: f32 = 1000.0;
+
+/// Largest distance `text-underline-offset` moves an underline from its base position, px (both ways).
+const MAX_UNDERLINE_OFFSET: f32 = 1000.0;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -437,7 +441,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return Vec::new();
         }
         let dm = self.text.decoration_metrics(f.font, f.size);
-        let ascent = finite(self.text.metrics(f.font, f.size).ascent);
+        let fm = self.text.metrics(f.font, f.size);
+        let ascent = finite(fm.ascent);
+        let descent = finite(fm.descent);
         let mut out = Vec::new();
         for d in decorations {
             // `auto` and `from-font` use the font's metric of the kind of line; lengths are
@@ -459,7 +465,22 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
             };
             if d.line.underline {
-                let top = baseline + finite(dm.underline_offset);
+                // `auto` offset: the font's underline position (below the descent for
+                // `under`). A given offset is measured from the baseline, or from the
+                // descent for `under`; positive moves the line down, negative up.
+                let under = d.underline_position == TextUnderlinePosition::Under;
+                let given = match d.underline_offset {
+                    TextUnderlineOffset::Auto => None,
+                    TextUnderlineOffset::Px(v) => Some(v),
+                    TextUnderlineOffset::Em(v) => Some(v * f.size),
+                };
+                let given =
+                    given.map(|v| finite(v).clamp(-MAX_UNDERLINE_OFFSET, MAX_UNDERLINE_OFFSET));
+                let top = match (under, given) {
+                    (false, None) => baseline + finite(dm.underline_offset),
+                    (false, Some(v)) => baseline + v,
+                    (true, v) => baseline + descent + v.unwrap_or(0.0),
+                };
                 out.push(line(DecorationKind::Underline, top, dm.underline_thickness));
             }
             if d.line.overline {

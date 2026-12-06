@@ -2635,6 +2635,8 @@ fn deco(u: bool, o: bool, l: bool, color: Color) -> TextDecoration {
         color,
         style: lode_css::TextDecorationStyle::Solid,
         thickness: lode_css::TextDecorationThickness::Auto,
+        underline_offset: lode_css::TextUnderlineOffset::Auto,
+        underline_position: lode_css::TextUnderlinePosition::Auto,
     }
 }
 

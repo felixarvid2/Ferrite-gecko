@@ -615,6 +615,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
   shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
+- `text-underline-offset` (`auto`, lengths, percentages of 1em, `calc()`, negative allowed) and
+  `text-underline-position` (`auto`, `under`): **Implemented**, both inherited. The decorating
+  element's values are used for its underline, also on descendants. A given offset is measured
+  from the baseline (from the font's descent with `under`); `auto` is the font's underline
+  position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
+  invalid); only underlines move; `::first-letter` gets them by inheritance only.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.

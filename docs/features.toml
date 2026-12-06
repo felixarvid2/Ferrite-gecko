@@ -334,6 +334,12 @@ note = "`normal` or a length (negative allowed, also `calc()`); added to every w
 demo = "text"
 
 [[category.feature]]
+name = "`text-underline-offset`, `text-underline-position`"
+status = "partial"
+note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto or under only (no from-font, left, right); only underlines move"
+demo = "text"
+
+[[category.feature]]
 name = "`text-decoration` (line, color, style, thickness)"
 status = "supported"
 note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
