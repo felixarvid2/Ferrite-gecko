@@ -53,7 +53,7 @@ In place or being built:
   the tested inputs. Fuzzing (`lode-fuzz` and cargo-fuzz targets) **Implemented**.
 - Encoding sniffing (`lode_html::encoding`): the `<meta>` prescan reads at most 1024 bytes in one
   forward pass (no backtracking beyond the bounded `charset` search in one attribute value), the
-  decoders are linear and the output is at most 3 bytes per input byte; a file is still capped by
+  decoders (single-byte and multi-byte, whose "prepend" steps re-read at most two bytes per error) are linear and the output is at most 3 bytes per input byte (no new caps); a file is still capped by
   `max_document_bytes` before decoding.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags

@@ -85,9 +85,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
   `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from
   `indexes.json`, regeneration command in its header) with the standard decoders; `file:` loads use it and
-  `View::document_encoding()` reports the result. **Not supported:** the multi-byte encodings
-  (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR), `x-user-defined`, encoders (a
-  label of these is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
+  `View::document_encoding()` reports the result. The multi-byte decoders follow the Encoding
+  standard's algorithms (gb18030 and GBK, Big5 incl. the two-code-point pointers, EUC-JP, ISO-2022-JP
+  with its state machine and output flag, Shift_JIS, EUC-KR, `replacement`, `x-user-defined`; a meta
+  result of `x-user-defined` becomes windows-1252); their index tables and all labels are generated into
+  `src/multi_byte_tables.rs` by `tools/gen_multi_byte.py` from `indexes.json` and `encodings.json`.
+  **Not supported:** encoders, HTTP `Content-Type` charsets (no
   networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
   defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**

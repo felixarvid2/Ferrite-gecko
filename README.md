@@ -89,7 +89,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No subresources: images and external stylesheets are not loaded.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
-  ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16 and the WHATWG single-byte encodings; multi-byte encodings such as Shift_JIS, GBK, Big5 and EUC-KR, and HTTP charsets, are not supported, the default is UTF-8). Fragment
+  ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte encodings and the multi-byte decoders (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR, replacement, x-user-defined; no encoders); HTTP charsets are not supported, the default is UTF-8). Fragment
   parsing (section 13.4) is implemented for HTML and foreign context elements, including their
   attributes (an `annotation-xml` context with an `encoding` attribute is an HTML integration
   point). A `template` element's contents are an arena node in the document tree, not a fragment

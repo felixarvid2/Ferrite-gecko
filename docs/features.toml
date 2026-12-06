@@ -42,7 +42,7 @@ note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
 status = "partial"
-note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; multi-byte encodings (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, Big5, EUC-KR) are unsupported (decoded as UTF-8), no HTTP charset, no late meta re-decoding, default UTF-8"
+note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no HTTP charset, no late meta re-decoding, default UTF-8"
 
 [[category]]
 name = "CSS selectors"
