@@ -567,8 +567,8 @@ status = "supported"
 
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
-status = "planned"
-note = "Phase 6. URL policy, origins and data: decoding exist in lode-net (not wired in); no transport yet"
+status = "partial"
+note = "Phase 6. Documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable); no redirects, no built-in transport, no subresources yet"
 
 [[category.feature]]
 name = "Hit testing"

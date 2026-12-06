@@ -23,23 +23,32 @@
 //! runs the same rendering update first, so a frame always shows the latest document even if
 //! the embedder never pumped.
 //!
-//! Loading is still synchronous (local files and strings only), but it already has the final
-//! shape: `load_url`, `load_html`, `reload`, `go_back` and `go_forward` queue a navigation and
+//! `load_url`, `load_html`, `reload`, `go_back` and `go_forward` queue a navigation and
 //! return its [`NavigationId`], every navigation event carries that id, and a navigation that
-//! was superseded before it ran is dropped (its only event is `LoadFailed` with
-//! [`LoadError::Aborted`]). [`LoadMode`] decides when a queued navigation runs: by default
-//! ([`LoadMode::Immediate`]) the load request itself runs it before returning, which is what
-//! simple embedders and the tests want; with [`LoadMode::Deferred`] only `pump()` runs it.
+//! was superseded is dropped (its only event is `LoadFailed` with [`LoadError::Aborted`]).
+//! [`LoadMode`] decides when a queued navigation runs: by default ([`LoadMode::Immediate`]) the
+//! load request itself runs it before returning, which is what simple embedders and the tests
+//! want (an `http(s)` load then blocks until the response was read); with
+//! [`LoadMode::Deferred`] only `pump()` runs it, and an `http(s)` document is fetched on a
+//! worker thread of the engine's fixed pool and committed by the `pump()` that finds its
+//! result (the waker is called when it is ready). `file:` and `about:blank` loads and
+//! `load_html` stay synchronous inside `pump()`.
 //! Everything that reads the document ([`View::title`], [`View::hit_test`],
 //! [`View::document_height`], ...) shows the state of the last navigation or rendering update,
 //! so in deferred mode call `pump()` (or `render()`) first.
+//!
+//! Networking is transport-free: an embedder passes an `Arc<dyn Fetcher>` in [`ViewServices`]
+//! ([`Engine::create_view_with`]); without one `http(s)` fails with
+//! [`LoadError::UnsupportedScheme`]. A new navigation, [`View::stop`] and dropping the view set
+//! the cancel token of the load in flight. Redirects are not followed yet (M3.3): a 3xx answer
+//! fails with [`LoadError::RedirectNotSupported`].
 //!
 //! # Status
 //!
 //! Implemented: loading HTML strings, `file:` URLs (when allowed) and
 //! `about:blank`; session history (back/forward/reload); resizing; vertical
-//! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]). Not yet: networking (`http(s)` loads
-//! fail with [`LoadError::UnsupportedScheme`]), event dispatch, pointer and keyboard input,
+//! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
+//! an embedder [`Fetcher`] (no redirects yet). Not yet: event dispatch, pointer and keyboard input,
 //! JavaScript, subresources (images, external stylesheets).
 
 use std::collections::VecDeque;
@@ -50,7 +59,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod dirty;
+mod net;
 use dirty::DirtySet;
+pub use lode_net::{
+    CancelToken, Destination, FetchError, FetchRequest, FetchResponse, Fetcher, Origin,
+};
+use net::{NetState, WorkerPool};
+pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 
 use lode_layout::Size;
 use lode_text::FontContext;
@@ -91,6 +106,8 @@ impl Default for EngineConfig {
 pub struct Engine {
     config: EngineConfig,
     fonts: Arc<FontContext>,
+    /// The worker pool shared by this engine's views (threads start on the first network load).
+    pool: Arc<WorkerPool>,
     /// Keeps the engine `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
 }
@@ -105,6 +122,7 @@ impl Engine {
         Engine {
             config,
             fonts: Arc::new(fonts),
+            pool: Arc::new(WorkerPool::new()),
             _not_send: PhantomData,
         }
     }
@@ -115,6 +133,16 @@ impl Engine {
 
     /// Creates a view (one browsing context with its own session history).
     pub fn create_view(&self, config: ViewConfig, delegate: Box<dyn EmbedderDelegate>) -> View {
+        self.create_view_with(config, ViewServices::new(delegate))
+    }
+
+    /// Creates a view with the given [`ViewServices`] (delegate, fetcher, resource policy).
+    pub fn create_view_with(&self, config: ViewConfig, services: ViewServices) -> View {
+        let ViewServices {
+            delegate,
+            fetcher,
+            policy,
+        } = services;
         View {
             engine_config: self.config.clone(),
             fonts: Arc::clone(&self.fonts),
@@ -128,8 +156,8 @@ impl Engine {
             load_mode: LoadMode::default(),
             pending: Vec::new(),
             next_navigation: 1,
-            waker: None,
-            wake_sent: false,
+            net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
+            inflight: None,
             frame_wanted: false,
             counters: DebugCounters::default(),
             _not_send: PhantomData,
@@ -402,9 +430,10 @@ impl EmbedderDelegate for AllowAll {}
 
 /// Why a load failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoadError {
     InvalidUrl(String),
-    /// The scheme is not supported (yet), e.g. `http`, `https`, `data`.
+    /// The scheme is not supported, e.g. `ftp`, `data`, or `http(s)` without a fetcher.
     UnsupportedScheme(String),
     /// `file:` URLs are disabled in [`EngineConfig`].
     FileAccessDisabled,
@@ -417,8 +446,23 @@ pub enum LoadError {
     /// An I/O failure. Non-regular `file:` targets (directories, devices,
     /// FIFOs) fail with the message `not a regular file` without being opened.
     Io(String),
-    /// A newer navigation was requested before this one ran, so it was dropped without starting.
+    /// The navigation was cancelled: a newer navigation was requested (before this one ran or
+    /// while it was loading), or [`View::stop`] was called.
     Aborted,
+    /// URL policy refused the request (bad port, ...); the text says why.
+    Blocked(String),
+    /// A transport failure (DNS, connection, TLS, protocol), or the network queue was full.
+    Network(String),
+    /// The load did not finish within the total time limit (120 s).
+    TimedOut,
+    /// The response is not a document the engine renders (`mime` is the `Content-Type` essence).
+    NotRenderable {
+        mime: String,
+    },
+    /// The server answered with a redirect (3xx) and redirects are not followed yet (M3.3).
+    RedirectNotSupported {
+        status: u16,
+    },
 }
 
 impl fmt::Display for LoadError {
@@ -430,7 +474,14 @@ impl fmt::Display for LoadError {
             LoadError::Denied => f.write_str("navigation denied by the embedder"),
             LoadError::TooLarge { limit } => write!(f, "document larger than {limit} bytes"),
             LoadError::Io(e) => write!(f, "I/O error: {e}"),
-            LoadError::Aborted => f.write_str("superseded by a newer navigation"),
+            LoadError::Aborted => f.write_str("cancelled"),
+            LoadError::Blocked(why) => write!(f, "blocked: {why}"),
+            LoadError::Network(e) => write!(f, "network error: {e}"),
+            LoadError::TimedOut => f.write_str("timed out"),
+            LoadError::NotRenderable { mime } => write!(f, "cannot render content of type {mime}"),
+            LoadError::RedirectNotSupported { status } => {
+                write!(f, "redirect (HTTP {status}) not followed")
+            }
         }
     }
 }
@@ -794,6 +845,23 @@ struct PendingNavigation {
     target: NavTarget,
 }
 
+/// A navigation committed by `pump()` when its worker result arrives.
+struct InFlight {
+    id: NavigationId,
+    target: NavTarget,
+    cancel: CancelToken,
+}
+
+/// What `load_entry` did.
+enum LoadOutcome {
+    /// A page was committed.
+    Committed,
+    /// The load failed (`LoadFailed` was queued); the page and history are unchanged.
+    Failed,
+    /// The document is being fetched on a worker.
+    InFlight(CancelToken),
+}
+
 enum NavTarget {
     /// A new history entry.
     Push(HistoryEntry),
@@ -803,12 +871,18 @@ enum NavTarget {
     Invalid { url: String, error: LoadError },
 }
 
-impl PendingNavigation {
+impl NavTarget {
     fn url(&self) -> String {
-        match &self.target {
+        match self {
             NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => e.url.to_string(),
             NavTarget::Invalid { url, .. } => url.clone(),
         }
+    }
+}
+
+impl PendingNavigation {
+    fn url(&self) -> String {
+        self.target.url()
     }
 }
 
@@ -827,14 +901,25 @@ pub struct View {
     /// Navigations requested and not run yet, oldest first.
     pending: Vec<PendingNavigation>,
     next_navigation: u64,
-    waker: Option<Waker>,
-    /// The waker was called and `pump()` has not run since (coalescing).
-    wake_sent: bool,
+    /// Fetcher, resource policy, worker pool handle, result channel and the shared waker.
+    net: NetState,
+    /// The navigation whose document is being fetched on a worker (at most one per view).
+    inflight: Option<InFlight>,
     /// The output changed since the last `render()`.
     frame_wanted: bool,
     counters: DebugCounters,
     /// Keeps the view `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
+}
+
+impl Drop for View {
+    /// Cancels the navigation being fetched. Workers hold no reference to the view; a worker
+    /// stuck in a transport read finishes (or times out) by itself and its result is discarded.
+    fn drop(&mut self) {
+        if let Some(f) = self.inflight.take() {
+            f.cancel.cancel();
+        }
+    }
 }
 
 impl fmt::Debug for View {
@@ -904,10 +989,21 @@ impl View {
         Some(self.request_traverse(i, NavigationCause::Reload))
     }
 
-    /// Stops loading. Loads are synchronous in this milestone and a navigation either has run
-    /// or is queued until the next `pump()`; this does nothing yet. It will cancel real loads
-    /// once they are asynchronous.
-    pub fn stop(&mut self) {}
+    /// Stops loading: cancels the navigation being fetched (its cancel token is set, so the
+    /// worker stops at its next check) and drops the queued ones. Each ends with `LoadFailed {
+    /// error: LoadError::Aborted }` once; the current page, the history and the scroll position
+    /// do not change, and a result that arrives late is dropped. Nothing happens when no
+    /// navigation is waiting. (Subresources do not exist yet.)
+    pub fn stop(&mut self) {
+        self.abort_inflight();
+        for stale in std::mem::take(&mut self.pending) {
+            self.events.push_back(ViewEvent::LoadFailed {
+                nav: stale.id,
+                url: stale.url(),
+                error: LoadError::Aborted,
+            });
+        }
+    }
 
     /// Sets when queued navigations run (default [`LoadMode::Immediate`]).
     pub fn set_load_mode(&mut self, mode: LoadMode) {
@@ -918,9 +1014,10 @@ impl View {
         self.load_mode
     }
 
-    /// Sets the waker (see [`Waker`]). Replaces a previous one.
+    /// Sets the waker (see [`Waker`]). Replaces a previous one. It is also called, from a worker
+    /// thread, when the result of a network load is ready for `pump()`.
     pub fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.net.set_waker(waker);
     }
 
     /// One turn of the engine, never blocking: runs the queued navigation (only the newest;
@@ -931,7 +1028,8 @@ impl View {
     /// [`View::drain_events`].
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
         let _ = now;
-        self.wake_sent = false;
+        self.net.hub.rearm();
+        self.apply_net_results();
         self.run_pending_navigations();
         self.flush_rendering(true);
         PumpStatus {
@@ -1179,12 +1277,65 @@ impl View {
     }
 
     /// Calls the waker unless it was called since the last `pump()`.
-    fn wake(&mut self) {
-        if let Some(w) = &self.waker
-            && !self.wake_sent
-        {
-            self.wake_sent = true;
-            w();
+    fn wake(&self) {
+        self.net.hub.wake();
+    }
+
+    /// Cancels the navigation being fetched, if any, and reports `Aborted` for it once.
+    fn abort_inflight(&mut self) {
+        if let Some(f) = self.inflight.take() {
+            f.cancel.cancel();
+            self.events.push_back(ViewEvent::LoadFailed {
+                nav: f.id,
+                url: f.target.url(),
+                error: LoadError::Aborted,
+            });
+        }
+    }
+
+    /// Applies the results workers queued: the one for the in-flight navigation commits (or
+    /// fails) it; any other is for a cancelled navigation, which was already reported, and is
+    /// dropped.
+    fn apply_net_results(&mut self) {
+        while let Some(result) = self.net.try_recv() {
+            if self.inflight.as_ref().is_none_or(|f| f.id != result.nav) {
+                continue;
+            }
+            let Some(InFlight { id, target, .. }) = self.inflight.take() else {
+                continue;
+            };
+            let committed = match &target {
+                NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => {
+                    self.finish_fetched(id, &e.url.clone(), result.outcome)
+                }
+                NavTarget::Invalid { .. } => false,
+            };
+            if committed {
+                self.record_history(target);
+            }
+        }
+    }
+
+    /// Queues `LoadFailed`; always returns false (not committed).
+    fn fail_load(&mut self, nav: NavigationId, url: String, error: LoadError) -> bool {
+        self.events
+            .push_back(ViewEvent::LoadFailed { nav, url, error });
+        false
+    }
+
+    /// Adds the committed navigation to the session history.
+    fn record_history(&mut self, target: NavTarget) {
+        match target {
+            NavTarget::Push(entry) => {
+                let next = self.history_index.map_or(0, |i| i + 1);
+                self.history.truncate(next);
+                self.history.push(entry);
+                self.history_index = Some(next);
+            }
+            NavTarget::Traverse { index, .. } => {
+                self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
+            }
+            NavTarget::Invalid { .. } => {}
         }
     }
 
@@ -1197,6 +1348,8 @@ impl View {
     fn request(&mut self, cause: NavigationCause, target: NavTarget) -> NavigationId {
         let id = NavigationId(self.next_navigation);
         self.next_navigation += 1;
+        // A new navigation cancels the one being fetched.
+        self.abort_inflight();
         self.pending.push(PendingNavigation { id, cause, target });
         match self.load_mode {
             LoadMode::Immediate => self.run_pending_navigations(),
@@ -1227,40 +1380,41 @@ impl View {
                     error,
                 });
             }
-            NavTarget::Push(entry) => {
-                if self.load_entry(id, &entry, cause) {
-                    let next = self.history_index.map_or(0, |i| i + 1);
-                    self.history.truncate(next);
-                    self.history.push(entry);
-                    self.history_index = Some(next);
-                }
-            }
-            NavTarget::Traverse { index, entry } => {
-                if self.load_entry(id, &entry, cause) {
-                    self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
+            target @ (NavTarget::Push(_) | NavTarget::Traverse { .. }) => {
+                let (NavTarget::Push(entry) | NavTarget::Traverse { entry, .. }) = &target else {
+                    return;
+                };
+                match self.load_entry(id, entry, cause) {
+                    LoadOutcome::Committed => self.record_history(target),
+                    LoadOutcome::Failed => {}
+                    LoadOutcome::InFlight(cancel) => {
+                        self.inflight = Some(InFlight { id, target, cancel });
+                    }
                 }
             }
         }
     }
 
-    /// Runs the whole load; returns whether a new page was committed.
+    /// Starts the load of one navigation. `file:`, `about:blank` and `load_html` documents are
+    /// read and committed right here (synchronously, also inside `pump()`; they are local and
+    /// bounded by `max_document_bytes`). An `http(s)` document is fetched through the
+    /// [`Fetcher`]: on a pool worker in [`LoadMode::Deferred`] (the result is committed by a
+    /// later `pump()`), inline in [`LoadMode::Immediate`] (the call blocks until the response is
+    /// read or fails, which is what synchronous callers expect).
     fn load_entry(
         &mut self,
         nav: NavigationId,
         entry: &HistoryEntry,
         cause: NavigationCause,
-    ) -> bool {
+    ) -> LoadOutcome {
         let url = entry.url.clone();
         let fail = |this: &mut Self, error: LoadError| {
-            this.events.push_back(ViewEvent::LoadFailed {
-                nav,
-                url: url.to_string(),
-                error,
-            });
-            false
+            this.fail_load(nav, url.to_string(), error);
+            LoadOutcome::Failed
         };
         // Strings are already text: UTF-8. Files are decoded below.
         let mut encoding = Encoding::Utf8;
+        let mut network: Option<Arc<dyn Fetcher>> = None;
         let html: Rc<str> = match &entry.source {
             Source::Html(h) => Rc::clone(h),
             Source::Url => match url.scheme() {
@@ -1269,6 +1423,28 @@ impl View {
                     return fail(self, LoadError::FileAccessDisabled);
                 }
                 "file" => Rc::from(String::new()), // read below, after the delegate allowed it
+                scheme @ ("http" | "https") => {
+                    let Some(fetcher) = self.net.fetcher.clone() else {
+                        return fail(self, LoadError::UnsupportedScheme(scheme.to_string()));
+                    };
+                    // Pure and instant, so it runs here and a refused request never reaches the
+                    // pool or the fetcher.
+                    match lode_net::policy::check_request(
+                        &url,
+                        Destination::Document,
+                        lode_net::Initiator::Embedder,
+                    ) {
+                        lode_net::Verdict::Allow => {}
+                        lode_net::Verdict::Block(reason) => {
+                            return fail(self, LoadError::Blocked(reason.to_string()));
+                        }
+                        other => {
+                            return fail(self, LoadError::Blocked(format!("{other:?}")));
+                        }
+                    }
+                    network = Some(fetcher);
+                    Rc::from(String::new()) // fetched below, after the delegate allowed it
+                }
                 other => return fail(self, LoadError::UnsupportedScheme(other.to_string())),
             },
         };
@@ -1283,6 +1459,35 @@ impl View {
             nav,
             url: url.clone(),
         });
+        if let Some(fetcher) = network {
+            let mut fetch = FetchRequest::new(url.clone(), Destination::Document);
+            fetch.top_level_url = Some(url.clone());
+            fetch.headers.push((
+                "Accept".into(),
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into(),
+            ));
+            let limit = self.engine_config.max_document_bytes;
+            let cancel = CancelToken::new();
+            return match self.load_mode {
+                LoadMode::Immediate => {
+                    let outcome = net::fetch_document(&*fetcher, &fetch, limit, &cancel);
+                    if self.finish_fetched(nav, &url, outcome) {
+                        LoadOutcome::Committed
+                    } else {
+                        LoadOutcome::Failed
+                    }
+                }
+                LoadMode::Deferred => {
+                    match self
+                        .net
+                        .spawn_document_fetch(nav, fetcher, fetch, limit, cancel.clone())
+                    {
+                        Ok(()) => LoadOutcome::InFlight(cancel),
+                        Err(e) => fail(self, e),
+                    }
+                }
+            };
+        }
         let html = if matches!(entry.source, Source::Url) && url.scheme() == "file" {
             match read_file(&url, self.engine_config.max_document_bytes) {
                 Ok((text, enc)) => {
@@ -1294,7 +1499,29 @@ impl View {
         } else {
             html
         };
+        self.commit_load(nav, url, html, encoding);
+        LoadOutcome::Committed
+    }
 
+    /// The end of a network load: decodes the body and commits the page, or reports the failure.
+    /// Returns whether a page was committed.
+    fn finish_fetched(
+        &mut self,
+        nav: NavigationId,
+        url: &Url,
+        outcome: Result<net::FetchedDocument, LoadError>,
+    ) -> bool {
+        match outcome.and_then(|doc| net::decode_document(&doc)) {
+            Ok((text, encoding)) => {
+                self.commit_load(nav, url.clone(), Rc::from(text), encoding);
+                true
+            }
+            Err(e) => self.fail_load(nav, url.to_string(), e),
+        }
+    }
+
+    /// Builds and installs the page for `nav` and queues the commit events.
+    fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
         let old_title = self.title();
         let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         // Browsers create about:blank without running the HTML parser, so the
@@ -1320,7 +1547,6 @@ impl View {
         }
         self.invalidate_frame();
         self.events.push_back(ViewEvent::LoadFinished { nav, url });
-        true
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.

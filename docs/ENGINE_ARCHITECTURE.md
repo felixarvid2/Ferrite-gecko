@@ -70,8 +70,16 @@ Principles:
 
 - `Engine` and `View` are `!Send`. They are used on the embedder's thread. `FontContext` is shared
   between views through an `Arc` and is itself thread-safe.
-- Loading is synchronous in this milestone. Internal I/O will run on internal threads once
-  networking exists (phase 6).
+- Threads (M3.2): the embedder thread owns `Engine`, `View`, the delegate, history and the page.
+  An `http(s)` document is fetched on a worker of the engine's fixed pool: 4 threads named
+  `lode-net-0` to `lode-net-3`, started on the first network load, fed by a bounded queue (16
+  jobs), plain `std::thread` and `mpsc`, no async runtime. A worker runs only the `Fetcher` and the
+  limited body read, holds clones of `Arc`s (fetcher, cancel token, result sender, waker hub) and
+  never the view. Results come back on the view's channel and are committed by `View::pump`, which
+  drops results of cancelled navigations. At most one navigation per view is in flight. Pool
+  threads exit when the engine and all its views are gone; they are never joined. `file:`,
+  `about:blank` and `load_html` stay synchronous inside `pump()`; in `LoadMode::Immediate` an
+  `http(s)` load runs inline on the calling thread and blocks until done.
 - Events are queued. The embedder drains them with `view.drain_events()`.
 - No re-entrant callbacks into the embedder while a view is borrowed.
 - The exception is the decision method of `EmbedderDelegate`. It must not call back into the view.

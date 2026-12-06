@@ -19,7 +19,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1 done: `lode-net` policy, origins, `data:`, `file:` loader, `Fetcher` trait and `MockFetcher`; no transport and no engine wiring yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1 and M3.2 done: `lode-net` policy, origins, `data:`, `file:` loader, `Fetcher` trait and `MockFetcher`; worker pool and async navigation through an embedder `Fetcher`; no redirects or built-in transport yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -1228,7 +1228,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
 - Pointer and keyboard input, event dispatch: **Planned** (phase 6)
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
-  M3.0; loads are still synchronous, `stop()` does nothing yet).
+  M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
+  embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
+  the view cancel for real; `file:` stays synchronous.
 - Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
   `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
   change still restyles and relays out the whole document (once per flush); text-only changes
@@ -1238,8 +1240,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. Not built yet: the redirect driver (M3.3), async navigation and wiring into `View`
-  (M3.2), any HTTP transport (M3.4).
+  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not
+  consulted until subresources, M3.6), the fixed worker pool, async document navigation,
+  cancellation and limits; redirects are not followed yet (3xx fails with
+  `LoadError::RedirectNotSupported`), only `text/html` renders (M3.3 adds sniffing and
+  `text/plain`). Not built yet: the redirect driver (M3.3), any HTTP transport (M3.4).
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
   yet applied by the engine. TLS verification: **Planned** (M3.4, see
   [SECURITY_MODEL.md](SECURITY_MODEL.md)). The `file:` gate and size limit are **Implemented**.
