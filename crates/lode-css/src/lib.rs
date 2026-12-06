@@ -10,6 +10,7 @@ mod aspect;
 mod background;
 mod calc;
 mod cascade;
+mod clip_path;
 mod content;
 mod custom;
 mod filter;
@@ -28,6 +29,7 @@ mod var_tests;
 mod varmap;
 
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
+pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
     MAX_QUOTE_PAIRS, Quotes,
@@ -147,6 +149,40 @@ pub enum LengthPercentageAuto {
     /// See [`LengthPercentage::Calc`].
     Calc(Calc),
     Auto,
+}
+
+/// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
+/// Box Sizing 4 for `fit-content()`). The matching `width` / `min-width` / `max-width` field of
+/// [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height` and `max-height` the
+/// keywords compute to `auto` / `auto` / `none` (§5.1) and are not stored.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum SizeKeyword {
+    /// No keyword: the length-percentage field applies.
+    #[default]
+    None,
+    MinContent,
+    MaxContent,
+    /// `min(max-content, max(min-content, available))`.
+    FitContent,
+    /// `fit-content(<length-percentage>)`: `min(max-content, max(min-content, L))`.
+    FitContentLp(LengthPercentage),
+}
+
+/// The width keywords of a box (see [`SizeKeyword`]).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct SizeKeywords {
+    pub width: SizeKeyword,
+    pub min_width: SizeKeyword,
+    pub max_width: SizeKeyword,
+}
+
+impl SizeKeywords {
+    /// Whether any width property is a keyword.
+    pub fn any(&self) -> bool {
+        self.width != SizeKeyword::None
+            || self.min_width != SizeKeyword::None
+            || self.max_width != SizeKeyword::None
+    }
 }
 
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
@@ -496,6 +532,14 @@ impl BlendMode {
             _ => return None,
         })
     }
+}
+
+/// `table-layout` (CSS 2.1 §17.5.2); not inherited.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TableLayout {
+    #[default]
+    Auto,
+    Fixed,
 }
 
 /// `empty-cells` (CSS 2.1 §17.6.1.1).
@@ -848,6 +892,66 @@ impl TransformOrigin {
     };
 }
 
+/// The `<geometry-box>` a `clip-path` shape is resolved against (CSS Masking 1 §5.1). The SVG
+/// boxes (`fill-box`, `stroke-box`, `view-box`) are not supported and make the value invalid.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GeometryBox {
+    MarginBox,
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+/// A `<shape-radius>` of `circle()` / `ellipse()` (CSS Shapes 1 §3.1). A percentage is of the
+/// reference box (see the paint stage for the basis).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum ShapeRadius {
+    Length(LengthPercentage),
+    ClosestSide,
+    FarthestSide,
+}
+
+/// A computed `<basic-shape>` of `clip-path`. Percentages are of the reference box and resolve
+/// at paint time; `x` and `y` of `circle()` / `ellipse()` are the centre, from the box's
+/// top-left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BasicShape {
+    /// `inset()`: the offsets from the reference box's top, right, bottom and left edges, and the
+    /// optional `round` radii (zero without it).
+    Inset {
+        top: LengthPercentage,
+        right: LengthPercentage,
+        bottom: LengthPercentage,
+        left: LengthPercentage,
+        radius: Box<BorderRadius>,
+    },
+    Circle {
+        radius: ShapeRadius,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    Ellipse {
+        rx: ShapeRadius,
+        ry: ShapeRadius,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    /// `polygon()`: at most [`MAX_CLIP_PATH_POINTS`] vertices; `evenodd` is the fill rule.
+    Polygon {
+        evenodd: bool,
+        points: Vec<(LengthPercentage, LengthPercentage)>,
+    },
+}
+
+/// The computed `clip-path` other than `none` (CSS Masking 1 §5): a basic shape, or only a
+/// `geometry_box` (`shape` is `None`: clip to the box's rectangle, without its rounded corners).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPath {
+    pub shape: Option<BasicShape>,
+    /// The reference box; `border-box` when not given.
+    pub geometry_box: GeometryBox,
+}
+
 /// One computed `filter` function (Filter Effects 1 §5). Amounts are already validated and
 /// clamped by the parser: never negative, and at most 1 for `grayscale`, `sepia`, `invert` and
 /// `opacity`. Lengths are in px.
@@ -1099,6 +1203,7 @@ pub struct ComputedStyle {
     pub border_collapse: BorderCollapse,
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
+    pub table_layout: TableLayout,
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -1145,6 +1250,8 @@ pub struct ComputedStyle {
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
     pub min_width: LengthPercentageAuto,
+    /// Intrinsic sizing keywords for `width`, `min-width` and `max-width`.
+    pub size_keywords: SizeKeywords,
     /// `auto` means `none` (no maximum).
     pub max_width: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -1219,6 +1326,8 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
+    pub clip_path: Option<Arc<ClipPath>>,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -1281,6 +1390,7 @@ impl Default for ComputedStyle {
             border_spacing: (0.0, 0.0),
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
+            table_layout: TableLayout::Auto,
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
@@ -1305,6 +1415,7 @@ impl Default for ComputedStyle {
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
+            size_keywords: SizeKeywords::default(),
             max_width: LengthPercentageAuto::Auto,
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,
@@ -1342,6 +1453,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
             aspect_ratio: None,

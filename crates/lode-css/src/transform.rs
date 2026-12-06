@@ -166,6 +166,12 @@ pub(crate) fn parse_transform_origin(toks: &[Token]) -> Option<(Lp, Lp)> {
             _ => parse_calc_lp(z, false).map(|_| ())?,
         }
     }
+    parse_position(pos)
+}
+
+/// One or two position components (`<position>` of CSS Values 4 §6.4.2 without the
+/// edge-offset forms): returns `(x, y)`; a lone value is the x offset (or a vertical keyword).
+pub(crate) fn parse_position(pos: &[&[Token]]) -> Option<(Lp, Lp)> {
     match pos {
         [a] => match comp(a)? {
             Comp::Key(Part::V(v)) => Some((Lp::Percent(50.0), Lp::Percent(v))),

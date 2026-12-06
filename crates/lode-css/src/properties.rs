@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
+use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
@@ -19,8 +20,8 @@ use crate::{
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
     GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
     MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
-    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -135,6 +136,7 @@ pub(crate) enum Prop {
     BorderSpacing,
     BorderCollapse,
     CaptionSide,
+    TableLayout,
     EmptyCells,
     CounterReset,
     CounterIncrement,
@@ -150,9 +152,10 @@ pub(crate) enum Prop {
     MixBlendMode,
     Isolation,
     AspectRatio,
+    ClipPath,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::AspectRatio as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ClipPath as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -261,12 +264,56 @@ pub(crate) enum LineHeightValue {
     Calc(Arc<SCalc>),
 }
 
+/// A specified intrinsic size keyword (CSS Box Sizing 3 §2.1).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecSize {
+    MinContent,
+    MaxContent,
+    FitContent,
+    FitContentLp(Lp),
+}
+
+/// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
+/// `max` makes `none` the keyword instead of `auto`. `-webkit-` / `-moz-` forms are invalid.
+fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
+    if let [Token::Ident(i)] = toks {
+        let k = i.to_ascii_lowercase();
+        return Some(Value::Size(match k.as_str() {
+            "min-content" => SpecSize::MinContent,
+            "max-content" => SpecSize::MaxContent,
+            "fit-content" => SpecSize::FitContent,
+            _ => return parse_size_lpa(toks, max),
+        }));
+    }
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("fit-content")
+    {
+        if toks.last() != Some(&Token::RParen) {
+            return None;
+        }
+        let inner = crate::custom::trim_whitespace(&toks[1..toks.len() - 1]);
+        // `auto`, keywords and an empty argument are not a `<length-percentage>`.
+        return Some(Value::Size(SpecSize::FitContentLp(parse_lp(inner, false)?)));
+    }
+    parse_size_lpa(toks, max)
+}
+
+fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
+    Some(Value::Lpa(if max {
+        parse_max(toks)?
+    } else {
+        parse_lpa(toks, false)?
+    }))
+}
+
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Display(Display),
     Color(ColorValue),
     Lpa(Lpa),
+    /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
+    Size(SpecSize),
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
@@ -304,6 +351,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
+    TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
     FlexDirection(FlexDirection),
@@ -351,6 +399,8 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `clip-path`: `None` for `none`.
+    ClipPath(Option<SpecClipPath>),
     /// `mix-blend-mode`.
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
@@ -541,6 +591,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
+        "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
@@ -585,6 +636,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "clip-path" => vec![Prop::ClipPath],
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
@@ -609,7 +661,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
 /// Expands a 1..=4 value box shorthand (`margin`, `padding`, `border-width`, ...).
 /// `border-radius` shorthand: 1..=4 horizontal radii, optionally `/` and 1..=4 vertical radii.
 /// Returns the corners in top-left, top-right, bottom-right, bottom-left order.
-fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
+pub(crate) fn border_radius_values(toks: &[Token]) -> Option<[(Lp, Lp); 4]> {
     let parts = components(toks)?;
     let slash = parts.iter().position(|p| matches!(p, [Token::Delim('/')]));
     let radii = |ps: &[&[Token]]| -> Option<[Lp; 4]> {
@@ -1890,12 +1942,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::OutlineOffset,
             Value::BorderWidth(outline_offset_one(toks)?),
         ),
-        "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(toks, false)?)),
-        "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(toks, false)?)),
-        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(toks, false)?)),
-        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(toks, false)?)),
-        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max(toks)?)),
-        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max(toks)?)),
+        "width" => spec(out, Prop::Width, parse_size(toks, false)?),
+        "height" => spec(out, Prop::Height, parse_size(toks, false)?),
+        "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false)?),
+        "min-height" => spec(out, Prop::MinHeight, parse_size(toks, false)?),
+        "max-width" => spec(out, Prop::MaxWidth, parse_size(toks, true)?),
+        "max-height" => spec(out, Prop::MaxHeight, parse_size(toks, true)?),
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
                 "content-box" => BoxSizing::ContentBox,
@@ -1969,6 +2021,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "mix-blend-mode" => {
             let v = BlendMode::from_keyword(&kw(one()?)?)?;
             spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
@@ -2059,6 +2112,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "table-layout" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => TableLayout::Auto,
+                "fixed" => TableLayout::Fixed,
+                _ => return None,
+            };
+            spec(out, Prop::TableLayout, Value::TableLayout(v));
         }
         "empty-cells" => {
             let v = match kw(one()?)?.as_str() {

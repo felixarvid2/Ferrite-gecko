@@ -4412,6 +4412,21 @@ fn table_properties_parse_inherit_and_reject_other_values() {
     for bad in ["none", "collapse", "hide show", "0"] {
         assert_eq!(empty(bad), EmptyCells::Show, "{bad}");
     }
+    let layout = |v: &str| one(&format!("table-layout: {v}")).table_layout;
+    assert_eq!(layout("fixed"), TableLayout::Fixed);
+    assert_eq!(layout("auto"), TableLayout::Auto);
+    for bad in ["inherit-not", "none", "fixed auto", "0", "10px"] {
+        assert_eq!(layout(bad), TableLayout::Auto, "{bad}");
+    }
+    // `table-layout` is not inherited.
+    let (mut d, _, _, body) = skeleton("div { table-layout: fixed } p { table-layout: inherit }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(div).unwrap().table_layout, TableLayout::Fixed);
+    assert_eq!(st.get(span).unwrap().table_layout, TableLayout::Auto);
+    assert_eq!(st.get(p).unwrap().table_layout, TableLayout::Fixed);
     // All three are inherited.
     let (mut d, _, _, body) = skeleton(
         "div { border-collapse: collapse; caption-side: bottom; empty-cells: hide } \
@@ -5100,4 +5115,246 @@ fn aspect_ratio_clamps_hostile_values_and_is_not_inherited() {
         "inherit keyword"
     );
     assert_eq!(st.get(q).unwrap().aspect_ratio, None, "unset");
+}
+
+// ---------- width keywords: min-content, max-content, fit-content ----------
+
+#[test]
+fn size_keywords_parse_on_width_min_width_and_max_width() {
+    let k = |p: &str, v: &str| {
+        let s = one(&format!("{p}: {v}"));
+        match p {
+            "width" => (s.width, s.size_keywords.width),
+            "min-width" => (s.min_width, s.size_keywords.min_width),
+            _ => (s.max_width, s.size_keywords.max_width),
+        }
+    };
+    for p in ["width", "min-width", "max-width"] {
+        assert_eq!(
+            k(p, "min-content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::MinContent)
+        );
+        assert_eq!(
+            k(p, "MAX-Content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::MaxContent)
+        );
+        assert_eq!(
+            k(p, "fit-content"),
+            (LengthPercentageAuto::Auto, SizeKeyword::FitContent)
+        );
+        assert_eq!(
+            k(p, "fit-content(100px)"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::FitContentLp(LengthPercentage::Px(100.0))
+            )
+        );
+        assert_eq!(
+            k(p, "FIT-CONTENT( 25% )"),
+            (
+                LengthPercentageAuto::Auto,
+                SizeKeyword::FitContentLp(LengthPercentage::Percent(25.0))
+            )
+        );
+    }
+    // A later length replaces the keyword.
+    let s = one("width: min-content; width: 10px");
+    assert_eq!(s.width, LengthPercentageAuto::Px(10.0));
+    assert_eq!(s.size_keywords.width, SizeKeyword::None);
+    assert!(!s.size_keywords.any());
+}
+
+#[test]
+fn size_keywords_reject_invalid_input() {
+    let w = |v: &str| one(&format!("width: 7px; width: {v}")).width;
+    for bad in [
+        "fit-content()",
+        "fit-content(auto)",
+        "fit-content(min-content)",
+        "fit-content(-5px)",
+        "fit-content(1px 2px)",
+        "fit-content(1px",
+        "fit-content(1px, 2px)",
+        "fit-content 10px",
+        "min-content 10px",
+        "-webkit-fit-content",
+        "-moz-min-content",
+        "-webkit-max-content",
+        "stretch",
+        "min-content()",
+    ] {
+        assert_eq!(w(bad), LengthPercentageAuto::Px(7.0), "{bad}");
+    }
+    // `none` stays max-width only, `auto` is not a max-width.
+    let mw = |v: &str| one(&format!("max-width: 7px; max-width: {v}")).max_width;
+    assert_eq!(mw("none"), LengthPercentageAuto::Auto);
+    assert_eq!(mw("auto"), LengthPercentageAuto::Px(7.0));
+    assert_eq!(mw("fit-content(auto)"), LengthPercentageAuto::Px(7.0));
+}
+
+#[test]
+fn size_keywords_compute_as_auto_on_the_block_axis() {
+    let s = one("height: 5px; min-height: 5px; max-height: 5px;\
+         height: min-content; min-height: max-content; max-height: fit-content(10px)");
+    assert_eq!(s.height, LengthPercentageAuto::Auto);
+    assert_eq!(s.min_height, LengthPercentageAuto::Auto);
+    assert_eq!(s.max_height, LengthPercentageAuto::Auto);
+    assert!(!s.size_keywords.any(), "nothing is stored for heights");
+    assert_eq!(
+        one("height: fit-content").height,
+        LengthPercentageAuto::Auto
+    );
+    // Invalid keyword forms are still invalid on heights.
+    assert_eq!(
+        one("height: 3px; height: fit-content(auto)").height,
+        LengthPercentageAuto::Px(3.0)
+    );
+}
+
+#[test]
+fn size_keywords_inherit_only_with_the_inherit_keyword() {
+    let (mut d, _, _, body) = skeleton(
+        "div { width: max-content; min-width: min-content } p { width: inherit; min-width: unset }",
+    );
+    let div = el(&mut d, body, "div", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let st = styled(&d);
+    assert_eq!(
+        st.get(p).unwrap().size_keywords.width,
+        SizeKeyword::MaxContent
+    );
+    assert_eq!(
+        st.get(p).unwrap().size_keywords.min_width,
+        SizeKeyword::None
+    );
+    assert!(!st.get(span).unwrap().size_keywords.any());
+}
+
+#[test]
+fn size_keywords_resolve_fit_content_lengths_and_calc() {
+    let s = one("font-size: 10px; width: fit-content(2em)");
+    assert_eq!(
+        s.size_keywords.width,
+        SizeKeyword::FitContentLp(LengthPercentage::Px(20.0))
+    );
+    let s = one("width: fit-content(calc(10px + 5%))");
+    assert!(matches!(
+        s.size_keywords.width,
+        SizeKeyword::FitContentLp(LengthPercentage::Calc(_))
+    ));
+}
+
+// ---------- clip-path ----------
+
+fn clip(decl: &str) -> Option<ClipPath> {
+    one(&format!("clip-path: {decl}"))
+        .clip_path
+        .map(|c| (*c).clone())
+}
+
+#[test]
+fn clip_path_initial_none_and_not_inherited() {
+    assert_eq!(one("color: red").clip_path, None);
+    assert_eq!(clip("none"), None);
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "clip-path: circle(5px)")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "clip-path: inherit")]);
+    let st = styled_only_style(&d);
+    assert!(st.get(outer).unwrap().clip_path.is_some());
+    assert_eq!(st.get(inner).unwrap().clip_path, None);
+    assert_eq!(
+        st.get(inh).unwrap().clip_path,
+        st.get(outer).unwrap().clip_path
+    );
+}
+
+#[test]
+fn clip_path_computes_shapes_and_boxes() {
+    let c = clip("inset(1em 10% round 2px) content-box").unwrap();
+    assert_eq!(c.geometry_box, GeometryBox::ContentBox);
+    let Some(BasicShape::Inset {
+        top, right, radius, ..
+    }) = c.shape
+    else {
+        panic!("not an inset");
+    };
+    assert_eq!(top, LengthPercentage::Px(16.0));
+    assert_eq!(right, LengthPercentage::Percent(10.0));
+    assert_eq!(radius.top_left.horizontal, LengthPercentage::Px(2.0));
+    let c = clip("margin-box").unwrap();
+    assert_eq!((c.shape, c.geometry_box), (None, GeometryBox::MarginBox));
+    let c = clip("circle(farthest-side at 10px 20%)").unwrap();
+    assert_eq!(c.geometry_box, GeometryBox::BorderBox);
+    assert_eq!(
+        c.shape,
+        Some(BasicShape::Circle {
+            radius: ShapeRadius::FarthestSide,
+            x: LengthPercentage::Px(10.0),
+            y: LengthPercentage::Percent(20.0),
+        })
+    );
+    let Some(BasicShape::Polygon { evenodd, points }) =
+        clip("polygon(evenodd, 0 0, 1em 0, 50% 100%)")
+            .unwrap()
+            .shape
+    else {
+        panic!("not a polygon");
+    };
+    assert!(evenodd);
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[1].0, LengthPercentage::Px(16.0));
+}
+
+#[test]
+fn clip_path_invalid_declarations_are_dropped() {
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "clip-path: circle(5px); clip-path: url(#x)")],
+    );
+    let b = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "clip-path: circle(5px); clip-path: fill-box")],
+    );
+    let st = styled_only_style(&d);
+    assert!(st.get(a).unwrap().clip_path.is_some());
+    assert!(st.get(b).unwrap().clip_path.is_some());
+}
+
+#[test]
+fn clip_path_is_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "none",
+        "inset(5px)",
+        "inset(5px round 3px)",
+        "circle(50%)",
+        "ellipse(10px 20px at 5px 5px)",
+        "polygon(0 0, 10px 0, 5px 10px)",
+        "border-box",
+        "circle(5px) content-box",
+    ] {
+        assert!(red(&format!("(clip-path: {f})")), "{f}");
+    }
+    for f in [
+        "url(#a)",
+        "path('M0 0')",
+        "fill-box",
+        "view-box",
+        "polygon()",
+    ] {
+        assert!(!red(&format!("(clip-path: {f})")), "{f}");
+    }
 }

@@ -80,8 +80,8 @@ const VOID: &[&str] = &["br", "hr", "img", "input", "col", "meta", "link", "base
 const RAW: &[&str] = &["script", "style", "textarea", "title", "xmp", "iframe"];
 const ATTRS: &[&str] = &[
     "class", "id", "style", "href", "src", "title", "lang", "dir", "hidden", "colspan", "rowspan",
-    "name", "value", "type", "onclick", "data-x", "xmlns", "width", "height", "align", "start",
-    "reversed",
+    "span", "name", "value", "type", "onclick", "data-x", "xmlns", "width", "height", "align",
+    "start", "reversed",
 ];
 const ENTITIES: &[&str] = &[
     "&amp;",
@@ -233,6 +233,12 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "aspect-ratio:1e30/1e-30;width:1e30px;padding:1e9px;box-sizing:border-box",
         "display:inline-block;aspect-ratio:auto 1e-30/1e30;height:1e30px;max-width:5px",
         "aspect-ratio:2;width:50%;min-height:1e30px;max-height:0",
+        "width:min-content;max-width:max-content;padding:1e9px;box-sizing:border-box",
+        "display:inline-block;width:fit-content(1e30px);min-width:max-content",
+        "display:flex;width:fit-content;min-width:min-content;max-width:fit-content(-1%)",
+        "clip-path:circle(1e30px at -1e30px 1e30%);opacity:.5;transform:rotate(3deg)",
+        "clip-path:polygon(evenodd,0 0,1e30px 5px,-1e30% 1e9px,50% 50%) padding-box;filter:blur(2px)",
+        "clip-path:inset(-1e9px 1e9% round 1e30px / 5px) content-box;overflow:hidden",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -274,11 +280,22 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
         "border-collapse:collapse;border:5px double red;caption-side:bottom;height:1e30px",
         "border-collapse:collapse;border-spacing:1e30px;border-style:hidden dotted dashed",
         "caption-side:bottom;empty-cells:hide;height:300px",
+        "table-layout:fixed;width:300px",
+        "table-layout:fixed;width:1e30px;border-spacing:1e30px",
+        "table-layout:fixed;width:50%;border-collapse:collapse",
+        "table-layout:fixed;width:auto",
+        "table-layout:fixed;width:-5px;border:1e9px solid red",
+        "width:100px;background:red",
     ]);
     let cell = *rng.pick(&[
         "",
         " style=\"width:1e30px\"",
         " style=\"width:50%;padding:1e9px\"",
+        " style=\"width:-30%\"",
+        " style=\"width:1e30%\"",
+        " style=\"width:40%;background:blue\"",
+        " style=\"width:calc(50% + 10px)\"",
+        " colspan=3 style=\"width:70%\"",
         " style=\"height:1e30px;border:1px solid\"",
         " style=\"display:block\"",
         " colspan=1000 rowspan=70000",
@@ -302,6 +319,19 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
     out.push_str("\">");
     if rng.chance(40) {
         out.push_str("<caption>c</caption>");
+    }
+    if rng.chance(60) {
+        let cols = *rng.pick(&[
+            "<col span=99999999999999999999 style=\"width:1e30px\">",
+            "<col span=1000 style=\"width:10%\"><col span=0 style=\"width:-20%\">",
+            "<colgroup span=3 style=\"width:30%;background:red\"></colgroup>",
+            "<colgroup style=\"background:green;border:3px solid blue\"><col style=\"width:25%\">\
+             <col span=2 style=\"width:60%;background:blue\"></colgroup>",
+            "<col style=\"width:1e30%\"><col style=\"width:calc(1px + 5%)\">",
+            "<colgroup><col span=1000><col span=1000></colgroup><col span=abc>",
+            "<col style=\"border:1e9px solid red;background:red;visibility:collapse\">",
+        ]);
+        out.push_str(cols);
     }
     for part in ["tfoot", "thead", "tbody", ""] {
         if !part.is_empty() && rng.chance(40) {
@@ -499,7 +529,9 @@ const PROPS: &[&str] = &[
     "display",
     "border-spacing",
     "aspect-ratio",
+    "clip-path",
     "border-collapse",
+    "table-layout",
     "caption-side",
     "empty-cells",
     "font-family",
@@ -612,6 +644,10 @@ const VALUES: &[&str] = &[
     "table-caption",
     "collapse",
     "separate",
+    "min-content",
+    "max-content",
+    "fit-content",
+    "fit-content(10px)",
     "bottom",
     "show",
     "hide",

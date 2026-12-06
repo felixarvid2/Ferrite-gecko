@@ -37,6 +37,7 @@
 
 use lode_css::{
     BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Overflow, Position,
+    SizeKeyword,
 };
 use lode_dom::Document;
 use std::cell::Cell;
@@ -206,9 +207,14 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
 }
 
 #[inline(never)]
-fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry {
+fn geometry(
+    style: &ComputedStyle,
+    cb: ContainingBlock,
+    flow: Flow,
+    intr: Option<Intrinsic>,
+) -> Geometry {
     let is_root = !matches!(flow, Flow::Normal);
-    let h = horizontal(style, cb, flow);
+    let h = horizontal(style, cb, flow, intr);
     let cbw = cb.width;
     let pt = resolve_lp(style.padding.top, cbw);
     let pb = resolve_lp(style.padding.bottom, cbw);
@@ -493,6 +499,67 @@ pub(crate) fn content_size(
     })
 }
 
+/// `lp` as a [`LengthPercentageAuto`], for the shared size resolution.
+pub(crate) fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
+    match v {
+        LengthPercentage::Px(p) => LengthPercentageAuto::Px(p),
+        LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
+        LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
+    }
+}
+
+/// An intrinsic size keyword as a content-box width (CSS Box Sizing 3 §2.1; `c` is the content
+/// box's min-/max-content width, which already excludes padding and border, so `box-sizing` only
+/// matters for the `L` of `fit-content(L)`). `avail` is the space left in the containing block
+/// for `fit-content`; without one (intrinsic contributions) it and `fit-content(%)` against an
+/// unknown `base` act as `auto` (`None`).
+pub(crate) fn keyword_width(
+    kw: SizeKeyword,
+    c: Intrinsic,
+    avail: Option<f32>,
+    base: Option<f32>,
+    edges: f32,
+    sizing: BoxSizing,
+) -> Option<f32> {
+    let fit = |limit: f32| finite(c.max.min(c.min.max(limit)));
+    match kw {
+        SizeKeyword::None => None,
+        SizeKeyword::MinContent => Some(c.min),
+        SizeKeyword::MaxContent => Some(c.max),
+        SizeKeyword::FitContent => avail.map(fit),
+        SizeKeyword::FitContentLp(l) => content_size(lp_to_lpa(l), base, edges, sizing).map(fit),
+    }
+}
+
+/// A box's `width`, `min-width` and `max-width` as content-box sizes (`None`: `auto` / `none`).
+pub(crate) struct WidthSizes {
+    pub width: Option<f32>,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
+}
+
+/// Resolves the three width properties, using the keywords of `style.size_keywords` with the
+/// content measure `c` (only needed, and only given, when a keyword is set).
+pub(crate) fn width_sizes(
+    style: &ComputedStyle,
+    base: Option<f32>,
+    edges: f32,
+    avail: Option<f32>,
+    c: Option<Intrinsic>,
+) -> WidthSizes {
+    let one = |v: LengthPercentageAuto, kw: SizeKeyword| match (kw, c) {
+        (SizeKeyword::None, _) => content_size(v, base, edges, style.box_sizing),
+        (kw, Some(c)) => keyword_width(kw, c, avail, base, edges, style.box_sizing),
+        (_, None) => None,
+    };
+    let k = &style.size_keywords;
+    WidthSizes {
+        width: one(style.width, k.width),
+        min: one(style.min_width, k.min_width),
+        max: one(style.max_width, k.max_width),
+    }
+}
+
 /// Content-box (minimum, maximum) from a `min-*` / `max-*` pair: `auto`
 /// minimums are 0, `none` maximums unlimited, and percentages (or `calc()`
 /// with one) of an unknown `base` are ignored.
@@ -574,7 +641,12 @@ fn solve_width(
 /// width is computed as if unconstrained; when it exceeds `max-width` the algorithm
 /// runs again with `width: max-width`, and when the result is below `min-width` again
 /// with `width: min-width` (so `min-width` wins over `max-width`).
-fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizontal {
+fn horizontal(
+    style: &ComputedStyle,
+    cb: ContainingBlock,
+    flow: Flow,
+    intr: Option<Intrinsic>,
+) -> Horizontal {
     let cbw = cb.width;
     if let Flow::Atomic { width } | Flow::Flex { width, .. } = flow {
         let pl = resolve_lp(style.padding.left, cbw);
@@ -619,21 +691,23 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
     let ml = resolve_margin(style.margin.left, cbw);
     let mr = resolve_margin(style.margin.right, cbw);
     let edges = pl + pr + bl + br;
-    let size = |v| content_size(v, Some(cbw), edges, style.box_sizing);
+    // `fit-content` fills the space left by the margins (auto ones count 0).
+    let avail = non_negative(cbw - edges - ml.unwrap_or(0.0) - mr.unwrap_or(0.0));
+    let sizes = width_sizes(style, Some(cbw), edges, Some(avail), intr);
 
     let mut solved = if let Flow::Table { width } = flow {
         // The table algorithm already applied `width`, `min-width` and `max-width`.
         solve_width(cbw, edges, Some(width), ml, mr)
     } else {
-        solve_width(cbw, edges, size(style.width), ml, mr)
+        solve_width(cbw, edges, sizes.width, ml, mr)
     };
     if !matches!(flow, Flow::Table { .. }) {
-        if let Some(max) = size(style.max_width)
+        if let Some(max) = sizes.max
             && solved.0 > max
         {
             solved = solve_width(cbw, edges, Some(max), ml, mr);
         }
-        let min = size(style.min_width).unwrap_or(0.0);
+        let min = sizes.min.unwrap_or(0.0);
         if solved.0 < min {
             solved = solve_width(cbw, edges, Some(min), ml, mr);
         }
@@ -665,7 +739,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         flow: Flow,
     ) -> BlockResult<'b> {
         self.block_layouts.set(self.block_layouts.get() + 1);
-        let g = geometry(&b.style, cb, flow);
+        // Only block-level boxes in normal flow take their width from the style, so only they
+        // need the content measure for a keyword (memoized, see `content_intrinsic`).
+        let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
+            .then(|| self.content_intrinsic(b));
+        let g = geometry(&b.style, cb, flow, intr);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
         match &b.content {

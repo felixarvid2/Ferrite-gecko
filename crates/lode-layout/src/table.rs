@@ -43,22 +43,52 @@
 //! the rows grow. A cell that spans rows is a child of the last row it spans, so that it paints
 //! over the backgrounds of the rows above.
 //!
+//! Percentage widths (a cell's `width: N%` in a column it alone spans, or a `<col>` /
+//! `<colgroup>` `width`) make a column take at least N% of the column space (the table's width
+//! minus the spacing): the column's width is `max(N% of the space, its minimum)` and the other
+//! columns share the rest as before. Percentages over 100% in total are cut at 100%, in column
+//! order. The table's maximum content width is raised so that every percentage column gets its
+//! share of its maximum (`max / N%`, and the other columns' maxima over the unclaimed share), so
+//! a shrink-to-fit table is wide enough. A percentage `width` on a cell that spans several
+//! columns is treated as `auto`, and `calc()` mixing px and % in a column or cell `width` too.
+//! A `<col>` `width` in px acts like a definite `width` on the cells of the column (the column's
+//! maximum is the larger of it and the column's minimum); the `width` of a `<colgroup>` applies
+//! to its columns only when it has no `<col>` children.
+//!
+//! `table-layout: fixed` (§17.5.2.1) applies when the table's `width` is not `auto` (otherwise
+//! the automatic algorithm runs). The columns' widths then come only from the `<col>` elements
+//! (`width` px or %) and the cells of the first row (a cell's `width` plus its padding and
+//! border, shared equally over the columns it spans; the cell contents are never measured);
+//! columns left without a width share what remains of the table's width equally, or, when every
+//! column has one, the extra width is spread over them in proportion to their widths. The
+//! table is as wide as the larger of its `width` and the columns' sum. Cell content wider than
+//! its column overflows. The table's intrinsic widths are that sum (or the table's px `width`),
+//! captions not included.
+//!
+//! The layers of a table paint from bottom to top as in CSS 2.1 §17.5.1: the table, column
+//! groups, columns, row groups, rows, cells. A column's and a column group's background is
+//! painted as boxes covering the cells of the column (the gaps between rows and columns, and
+//! slots without a cell, show what is below); row and row group backgrounds fill their boxes,
+//! which include the `border-spacing` between their columns. In the separated model the
+//! borders and padding of rows and row groups do not apply (§17.6.1, §17.5): they take no space
+//! and paint nothing. In the collapsing model the borders of rows, row groups, columns and column
+//! groups take part in the conflict resolution ([`crate::table_grid`]).
+//!
 //! Deviations, all documented in `docs/ENGINE_ROADMAP.md`: a single box carries the table's
 //! border and padding and also contains the captions (the table wrapper box is not modelled);
-//! percentage cell widths, `min-width` / `max-width` of cells, `<col>` / `<colgroup>` widths and
-//! backgrounds, and `table-layout: fixed` are not supported; borders and padding on rows and row
-//! groups are ignored (except in the collapsing model, where their borders take part in the
-//! conflict resolution); a row group without rows generates no box; a baseline-aligned cell
-//! that spans several rows is aligned to the top.
+//! `min-width` / `max-width` of cells and columns are ignored, and so is `visibility: collapse`
+//! on columns; a row group without rows generates no box; a baseline-aligned cell that spans
+//! several rows is aligned to the top.
 //!
-//! Caps (docs/SECURITY_MODEL.md): see [`crate::table_grid`]. Column metrics are computed once per
+//! Caps (docs/SECURITY_MODEL.md): see [`crate::table_grid`]; the boxes painting column and column
+//! group backgrounds are limited to [`MAX_COLUMN_BACKGROUND_BOXES`] per table. Column metrics are computed once per
 //! table (cached by box address), so nested tables are measured once however deeply they nest.
 
 use std::rc::Rc;
 
 use lode_css::{
     BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    VerticalAlign,
+    LengthPercentageAuto, TableLayout, VerticalAlign,
 };
 
 use crate::block::{
@@ -68,13 +98,18 @@ use crate::block::{
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::intrinsic::{Intrinsic, outer};
 use crate::table_grid::{
-    CellRef, CollapsedBorders, Grid, Line, RowRef, grid_of, half_after, half_before,
+    CellRef, ColDef, CollapsedBorders, Grid, Line, RowRef, SizeSpec, grid_of, half_after,
+    half_before,
 };
 use crate::text_system::{TextSystem, finite, non_negative};
 use crate::{BoxKind, Dimensions, EdgeSizes, LayoutBox, Rect, translate};
 
 #[cfg(test)]
 pub(crate) use crate::table_grid::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
+
+/// Most boxes painting the backgrounds of columns and column groups in one table; further runs
+/// of cells are not painted (each box carries a copy of the background style).
+pub(crate) const MAX_COLUMN_BACKGROUND_BOXES: usize = 10_000;
 
 /// Where a table's content box is.
 #[derive(Copy, Clone, Debug)]
@@ -99,14 +134,18 @@ pub(crate) struct TableOut<'b> {
 struct Column {
     min: f32,
     max: f32,
-    /// Some cell has a definite `width`.
+    /// Some cell or the `<col>` has a definite `width` (px).
     fixed: bool,
+    /// The column's percentage `width`, already cut so that all together are at most 100.
+    pct: Option<f32>,
 }
 
 /// The measured columns of a table (cached per table).
 #[derive(Debug)]
 pub(crate) struct TableMetrics {
     columns: Vec<Column>,
+    /// `table-layout: fixed` applies: the columns are widths to keep, not bounds.
+    fixed_layout: bool,
     /// Min-/max-content widths of the table's content box: the columns plus spacing, or the
     /// widest caption.
     pub intrinsic: Intrinsic,
@@ -122,7 +161,87 @@ fn spacing_of(style: &ComputedStyle) -> (f32, f32) {
 }
 
 /// Column widths for `avail` px of column space (the table's width without the spacing).
-fn distribute(columns: &[Column], avail: f32) -> Vec<f32> {
+fn distribute(m: &TableMetrics, avail: f32) -> Vec<f32> {
+    if m.fixed_layout {
+        distribute_fixed(&m.columns, avail)
+    } else if m.columns.iter().any(|c| c.pct.is_some()) {
+        distribute_pct(&m.columns, avail)
+    } else {
+        distribute_auto(&m.columns, avail)
+    }
+}
+
+/// `table-layout: fixed` (§17.5.2.1): percentage columns get their share of `avail`, columns
+/// with a width keep it, the others share what is left equally; with no such column the extra
+/// width goes to all of them in proportion to their widths (equally if they are all 0).
+fn distribute_fixed(columns: &[Column], avail: f32) -> Vec<f32> {
+    let given = |c: &Column| match c.pct {
+        Some(p) => Some(finite(p / 100.0 * avail)),
+        None if c.fixed => Some(c.max),
+        None => None,
+    };
+    let assigned: f32 = columns.iter().filter_map(given).sum();
+    let autos = columns.iter().filter(|c| given(c).is_none()).count();
+    if autos > 0 {
+        let share = non_negative(avail - assigned) / autos as f32;
+        return columns
+            .iter()
+            .map(|c| finite(given(c).unwrap_or(share)))
+            .collect();
+    }
+    let scale = if assigned > 0.0 && assigned < avail {
+        avail / assigned
+    } else {
+        1.0
+    };
+    let equal = if assigned <= 0.0 && avail > 0.0 {
+        avail / columns.len().max(1) as f32
+    } else {
+        0.0
+    };
+    columns
+        .iter()
+        .map(|c| finite(given(c).unwrap_or(0.0) * scale + equal))
+        .collect()
+}
+
+/// Automatic layout with percentage columns: each gets `max(its share of avail, its minimum)`,
+/// the other columns are distributed over the rest; when there are none, the percentage columns
+/// are scaled up to fill `avail`.
+fn distribute_pct(columns: &[Column], avail: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = columns
+        .iter()
+        .map(|c| match c.pct {
+            Some(p) => finite((p / 100.0 * avail).max(c.min)),
+            None => 0.0,
+        })
+        .collect();
+    let used: f32 = widths.iter().sum();
+    let rest: Vec<Column> = columns
+        .iter()
+        .filter(|c| c.pct.is_none())
+        .copied()
+        .collect();
+    if rest.is_empty() {
+        if used > 0.0 && used < avail {
+            let k = avail / used;
+            for w in &mut widths {
+                *w = finite(*w * k);
+            }
+        }
+        return widths;
+    }
+    let mut shares = distribute_auto(&rest, non_negative(avail - used)).into_iter();
+    for (w, c) in widths.iter_mut().zip(columns) {
+        if c.pct.is_none() {
+            *w = shares.next().unwrap_or(0.0);
+        }
+    }
+    widths
+}
+
+/// The automatic algorithm's widths for `avail` px of column space.
+fn distribute_auto(columns: &[Column], avail: f32) -> Vec<f32> {
     let sum_min: f32 = columns.iter().map(|c| c.min).sum();
     let sum_max: f32 = columns.iter().map(|c| c.max).sum();
     if avail <= sum_min {
@@ -215,6 +334,8 @@ struct CellWidths {
     max: f32,
     /// The cell's `width` is definite.
     fixed: bool,
+    /// The cell's `width` is a percentage.
+    pct: Option<f32>,
 }
 
 /// The columns of table `style` from the widths of the cells of `g` (in grid order), and the
@@ -239,10 +360,29 @@ fn table_metrics_of(
             col.fixed |= w.fixed;
             col.min = col.min.max(w.min);
             col.max = col.max.max(w.max);
+            col.pct = match (col.pct, w.pct) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
         } else {
             spanning.push((cell, *w));
         }
     }
+    for (i, col) in columns.iter_mut().enumerate() {
+        match column_spec(g.col_defs.get(i)) {
+            SizeSpec::Px(w) => {
+                col.max = if col.fixed {
+                    col.max.max(w)
+                } else {
+                    w.max(col.min)
+                };
+                col.fixed = true;
+            }
+            SizeSpec::Pct(p) => col.pct = Some(col.pct.map_or(p, |q| q.max(p))),
+            SizeSpec::Auto => {}
+        }
+    }
+    cut_percentages(&mut columns);
     // Narrow spans first, so that wider ones see the widths the narrow ones asked for.
     spanning.sort_by_key(|(c, _)| c.colspan);
     for (cell, w) in spanning {
@@ -256,10 +396,126 @@ fn table_metrics_of(
     }
     let spacing = spacing_total(g.columns, sx);
     let min = columns.iter().map(|c| c.min).sum::<f32>() + spacing;
-    let max = columns.iter().map(|c| c.max).sum::<f32>() + spacing;
+    let max = pct_max(&columns).max(columns.iter().map(|c| c.max).sum::<f32>()) + spacing;
     TableMetrics {
         columns,
-        intrinsic: Intrinsic::new(min.max(captions.min), max.max(captions.max)),
+        fixed_layout: false,
+        intrinsic: Intrinsic::new(min.max(captions.min), finite(max).max(captions.max)),
+    }
+}
+
+/// The width `<col>` / `<colgroup>` `def` asks for: the `col`'s own `width`, or, for a column
+/// without `col` element (a `colgroup` standing for its `span`), the group's.
+fn column_spec(def: Option<&ColDef<'_>>) -> SizeSpec {
+    let Some(def) = def else {
+        return SizeSpec::Auto;
+    };
+    match (def.col, def.group) {
+        (Some((col, _)), _) => SizeSpec::of(col.style.width),
+        (None, Some((group, _))) => SizeSpec::of(group.style.width),
+        (None, None) => SizeSpec::Auto,
+    }
+}
+
+/// Cuts the percentages so that they add up to at most 100, in column order.
+fn cut_percentages(columns: &mut [Column]) {
+    let mut left = 100.0f32;
+    for c in columns {
+        if let Some(p) = c.pct {
+            let p = if p.is_finite() {
+                p.clamp(0.0, left)
+            } else {
+                0.0
+            };
+            c.pct = Some(p);
+            left -= p;
+        }
+    }
+}
+
+/// The least column space in which every percentage column gets its percentage of at least its
+/// maximum width and the other columns their maxima (0 without percentage columns).
+fn pct_max(columns: &[Column]) -> f32 {
+    let mut need = 0.0f32;
+    let mut total = 0.0f32;
+    let mut rest = 0.0f32;
+    for c in columns {
+        match c.pct {
+            Some(p) => {
+                total += p;
+                if p > 0.0 {
+                    need = need.max(c.max * 100.0 / p);
+                }
+            }
+            None => rest += c.max,
+        }
+    }
+    if total == 0.0 && need == 0.0 && rest == 0.0 {
+        return 0.0;
+    }
+    if total < 100.0 && columns.iter().any(|c| c.pct.is_some()) {
+        need = need.max(rest * 100.0 / (100.0 - total));
+    }
+    finite(need)
+}
+
+/// Whether `table-layout: fixed` applies to `style`: only when the `width` is not `auto`.
+fn fixed_applies(style: &ComputedStyle) -> bool {
+    style.table_layout == TableLayout::Fixed && !matches!(style.width, LengthPercentageAuto::Auto)
+}
+
+/// The columns of a `table-layout: fixed` table (§17.5.2.1): from the `<col>` elements first,
+/// then from the cells of the first row, whose `width` plus padding and border is shared equally
+/// by the columns they span. Nothing is measured.
+fn fixed_metrics_of(style: &ComputedStyle, g: &Grid<'_>) -> TableMetrics {
+    let n = g.columns;
+    let mut specs: Vec<SizeSpec> = (0..n).map(|i| column_spec(g.col_defs.get(i))).collect();
+    let first = g.groups.iter().flat_map(|gr| &gr.rows).next();
+    for cell in first.iter().flat_map(|r| &r.cells) {
+        let cs = &cell.node.style;
+        let share = match SizeSpec::of(cs.width) {
+            SizeSpec::Px(_) => {
+                let edges = horizontal_edges(cs, 0.0);
+                content_size(cs.width, None, edges, cs.box_sizing)
+                    .map(|w| SizeSpec::Px(finite(w + edges) / cell.colspan as f32))
+            }
+            SizeSpec::Pct(p) => Some(SizeSpec::Pct(p / cell.colspan as f32)),
+            SizeSpec::Auto => None,
+        };
+        if let Some(share) = share {
+            for spec in &mut specs[cell.col..cell.col + cell.colspan] {
+                if *spec == SizeSpec::Auto {
+                    *spec = share;
+                }
+            }
+        }
+    }
+    let mut columns: Vec<Column> = specs
+        .iter()
+        .map(|s| match *s {
+            SizeSpec::Px(w) => Column {
+                min: w,
+                max: w,
+                fixed: true,
+                pct: None,
+            },
+            SizeSpec::Pct(p) => Column {
+                pct: Some(p),
+                ..Column::default()
+            },
+            SizeSpec::Auto => Column::default(),
+        })
+        .collect();
+    cut_percentages(&mut columns);
+    let (sx, _) = spacing_of(style);
+    let sum = columns.iter().map(|c| c.max).sum::<f32>() + spacing_total(n, sx);
+    let edges = horizontal_edges(style, 0.0);
+    let own = content_size(style.width, None, edges, style.box_sizing).unwrap_or(0.0);
+    let w = finite(sum.max(own));
+    TableMetrics {
+        columns,
+        fixed_layout: true,
+        intrinsic: Intrinsic::new(w, w),
     }
 }
 
@@ -452,12 +708,21 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let min = finite(c.min + edges);
         let mut max = finite(c.max + edges).max(min);
         let mut fixed = false;
+        let pct = match SizeSpec::of(style.width) {
+            SizeSpec::Pct(p) => Some(p),
+            _ => None,
+        };
         if let Some(w) = content_size(style.width, None, edges, style.box_sizing) {
             // A definite `width` is the cell's maximum, never below its minimum.
             max = finite(w + edges).max(min);
             fixed = true;
         }
-        CellWidths { min, max, fixed }
+        CellWidths {
+            min,
+            max,
+            fixed,
+            pct,
+        }
     }
 
     /// The metrics of table `b`. A thin driver like [`Self::layout_table`]: measuring the cells
@@ -467,10 +732,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let BoxContent::Blocks(boxes) = &b.content else {
             return TableMetrics {
                 columns: Vec::new(),
+                fixed_layout: false,
                 intrinsic: Intrinsic::default(),
             };
         };
         let g = grid_of(boxes, self.doc);
+        if fixed_applies(&b.style) {
+            return fixed_metrics_of(&b.style, &g);
+        }
         let cells = self.measure_cells(&g);
         let captions = self.measure_captions(&g);
         table_metrics_of(&b.style, &g, &cells, captions)
@@ -529,7 +798,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let (sx, sy) = spacing_of(&b.style);
         let columns = metrics.columns.len();
         let colw = distribute(
-            &metrics.columns,
+            &metrics,
             non_negative(area.width - spacing_total(columns, sx)),
         );
         let grid_x = finite(area.x + sx);
@@ -799,6 +1068,7 @@ fn table_assemble<'b>(
         width: grid_w,
         height: None,
     };
+    column_backgrounds(ctx, &tops, &rh, &mut out.children);
     for group in &ctx.g.groups {
         let mut rows_out = Vec::with_capacity(group.rows.len());
         for row in &group.rows {
@@ -859,6 +1129,108 @@ fn table_assemble<'b>(
         collapsed_lines(c, &ctx.colx, &tops, &mut out.children);
     }
     out.height = finite(grid_bottom - area.y + bottom.height).max(area.height.unwrap_or(0.0));
+}
+
+/// Whether `style` paints a background.
+fn paints_background(style: &ComputedStyle) -> bool {
+    !style.background_color.is_transparent() || !style.background_image.is_empty()
+}
+
+/// The box painting the background of `style` over `rect`.
+fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
+    let mut s = Box::new(ComputedStyle::default());
+    s.display = Display::Block;
+    s.visibility = style.visibility;
+    s.background_color = style.background_color;
+    s.background_image = style.background_image.clone();
+    s.background_layers = style.background_layers.clone();
+    s.background_color_clip = style.background_color_clip;
+    LayoutBox {
+        kind: BoxKind::AnonymousBlock,
+        node: None,
+        style: s,
+        dimensions: Dimensions {
+            content: rect,
+            ..Dimensions::default()
+        },
+        children: Vec::new(),
+        lines: Vec::new(),
+        marker: None,
+    }
+}
+
+/// Boxes for the backgrounds of the column groups and columns (CSS 2.1 §17.5.1: above the table,
+/// below the row groups), pushed to `out`: for each column its group's, then its own, over the
+/// cells of the column. A run is the rows of one cell that spans them, or any run of rows with
+/// cells in this column when there is no spacing between rows. At most
+/// [`MAX_COLUMN_BACKGROUND_BOXES`] boxes.
+#[inline(never)]
+fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Vec<LayoutBox>) {
+    let defs = &ctx.g.col_defs;
+    let paints = |d: &ColDef<'_>| {
+        d.group.is_some_and(|(b, _)| paints_background(&b.style))
+            || d.col.is_some_and(|(b, _)| paints_background(&b.style))
+    };
+    let cols = ctx.colw.len();
+    let n = rh.len();
+    if !defs.iter().take(cols).any(paints) || n == 0 {
+        return;
+    }
+    // The cell at each slot.
+    let mut slot = vec![u32::MAX; n * cols];
+    let cells = ctx
+        .g
+        .groups
+        .iter()
+        .flat_map(|gr| &gr.rows)
+        .flat_map(|r| &r.cells);
+    for (k, c) in cells.enumerate() {
+        for r in c.row..(c.row + c.rowspan).min(n) {
+            slot[r * cols + c.col..r * cols + c.col + c.colspan].fill(k as u32);
+        }
+    }
+    let mut made = 0usize;
+    for (ci, def) in defs.iter().enumerate().take(cols) {
+        let layers: Vec<&ComputedStyle> = [def.group, def.col]
+            .into_iter()
+            .flatten()
+            .map(|(b, _)| &*b.style)
+            .filter(|s| paints_background(s))
+            .collect();
+        if layers.is_empty() {
+            continue;
+        }
+        let mut r = 0;
+        while r < n {
+            let first = slot[r * cols + ci];
+            if first == u32::MAX {
+                r += 1;
+                continue;
+            }
+            let mut e = r;
+            while e + 1 < n {
+                let next = slot[(e + 1) * cols + ci];
+                if next == u32::MAX || (ctx.sy > 0.0 && next != first) {
+                    break;
+                }
+                e += 1;
+            }
+            let rect = Rect {
+                x: ctx.colx[ci],
+                y: tops[r],
+                width: ctx.colw[ci],
+                height: finite(tops[e] + rh[e] - tops[r]),
+            };
+            for style in &layers {
+                if made >= MAX_COLUMN_BACKGROUND_BOXES {
+                    return;
+                }
+                made += 1;
+                out.push(background_box(style, rect));
+            }
+            r = e + 1;
+        }
+    }
 }
 
 /// Whether a laid out cell has nothing to show (no boxes, text, atomic boxes or marker): its

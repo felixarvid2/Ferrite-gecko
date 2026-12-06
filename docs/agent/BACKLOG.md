@@ -254,7 +254,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## HTML, part 3
 
-- [ ] Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
+- [ ] (claimed: claude) Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
   `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG Encoding and HTML §13.2.3.2),
   with a decoder for UTF-8, UTF-16 and windows-1252 (the latter also for `iso-8859-1` and
   `us-ascii` labels). Other labels fall back to UTF-8 and are documented as unsupported. Expose the
@@ -262,7 +262,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, part 3
 
-- [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
+- [ ] (claimed: claude) Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
 - [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
@@ -392,7 +392,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
   now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
   ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
-- [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+- [ ] (claimed: claude) Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
@@ -446,9 +446,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `visible`, `min-height` is explicit, or `max-height` caps it. Simplified: transferred min/max implied, no
   content-based minimum width, `auto && <ratio>` = `<ratio>` (no replaced elements); flex items, tables and
   out-of-flow boxes ignore it.
-- [ ] (claimed: claude) `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+- [x] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
+  Done: `width`, `min-width` and `max-width` accept `min-content`, `max-content`, `fit-content` and
+  `fit-content(<length-percentage>)` (`ComputedStyle::size_keywords`, the length field stays `auto`;
+  `auto`, `fit-content()`, `fit-content(auto)` and prefixed forms are invalid). Block boxes
+  (`block::width_sizes`, `keyword_width`), inline-blocks (the keyword replaces shrink-to-fit), flex items
+  (row `width` / `min-` / `max-width`, column cross size) and intrinsic contributions use the memoized
+  `content_intrinsic`; floors and caps via `min-` / `max-width`. On `height` / `min-` / `max-height` they
+  compute to `auto` / `auto` / `none` (Box Sizing 3 §5.1). Grid items, tables and out-of-flow boxes
+  treat them as `auto`; `fit-content` in an intrinsic contribution acts as `auto`.
 - [x] `list-style-position: inside` (the marker as the first inline box of the first line).
   Done: box generation (`box_gen::attach_marker`, `insert_inside_marker`) puts the marker as generated
   inline text of the item (the ordinal plus a space; bullets are the font glyphs U+2022 / U+25E6 /
@@ -499,8 +507,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   it) and composites onto the surface below with the mode. Past the layer caps the group is painted
   with normal blending into the surface below. Tests: parser, stacking order, pixels (multiply,
   screen, difference, isolation, opacity group), e2e, nesting and sibling robustness.
-- [ ] (claimed: claude) `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+- [x] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
+  Done: `lode-css/src/clip_path.rs` parses `none | [<basic-shape> || <geometry-box>]` (`inset()` with
+  `round`, `circle()`, `ellipse()` with keyword radii and a 1 or 2 value `at` position, `polygon()` with
+  a fill rule, at most 1024 points; `url()`, `path()`, `fill-box`, `stroke-box`, `view-box` invalid; not
+  inherited; `@supports` true for the supported forms). Computed form `ClipPath` / `BasicShape` keeps
+  percentages for paint, where they resolve against the reference box (the circle radius against
+  `sqrt(w^2+h^2)/sqrt(2)`). A clipped box is a stacking context (no containing block) wrapped in
+  `PushClipPath`/`PopClipPath` (inside its transform group, outside its filter group); the rasterizer paints
+  the group into a surface limited to the shape's bounds and multiplies it by an anti-aliased tiny-skia
+  mask before compositing. A group past the layer caps paints nothing (never unclipped content). `HitMap`
+  records the shape as a clip (point in rect / rounded rect / ellipse / polygon with the fill rule), so
+  descendants outside it are not hit. Not supported: SVG references and boxes, the `<position>` edge-offset
+  forms (3 and 4 values), `rect()` / `xywh()`, clipping of non-atomic inline elements; a lone
+  `<geometry-box>` is rounded only for `border-box`. Tests: parser (invalid input, point cap, hostile
+  numbers), pixels (each shape, boxes, nesting, opacity, transform, filter, anti-aliasing bounds), hit
+  testing, e2e, 1000 points, huge radii, deep nesting on a 2 MiB stack.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`
   other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
   cells and absolutely positioned boxes establish a BFC, so their margins
@@ -511,5 +534,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
   also never collapsed through. `contain` does not exist yet; floats must add `float` to
   `establishes_bfc` (Floats, part 2).
-- [ ] (claimed: claude) Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
-  widths and backgrounds, borders and padding on rows and row groups.
+- [x] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+  widths and backgrounds, borders and padding on rows and row groups. Done: `table-layout: auto |
+  fixed` is a real, non-inherited property now (it was not parsed before); fixed layout (only with
+  a non-`auto` table width) takes widths from `<col>` and the first row's cells and never measures
+  content; percentage columns (cell `width: N%` on one-column cells, `<col>` / `<colgroup>`) in
+  automatic layout, cut at 100% in total and raising the table's max-content width; `<col>` /
+  `<colgroup>` generate content-less boxes modelled by `ColDef` in the slot grid (`width` px / %,
+  `span` 1..1000, columns beyond the cells make empty columns when there are rows); column and
+  column group backgrounds painted as boxes over the column's cells in the §17.5.1 order (table,
+  column groups, columns, row groups, rows, cells), at most 10 000 boxes; column and column
+  group borders in the collapsed conflict resolution; rows' and row groups' borders / padding
+  verified to do nothing when separated. Not done: `min-width` / `max-width` on cells,
+  percentages on cells that span columns (act as `auto`), `visibility: collapse` on columns;
+  row backgrounds cover the spacing inside the row.

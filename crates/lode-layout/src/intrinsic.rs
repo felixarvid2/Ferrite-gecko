@@ -34,12 +34,12 @@
 
 use lode_text::FontId;
 
-use crate::block::{
-    BlockLayout, clamp_size, content_size, horizontal_edges, resolve_margin, size_limits,
-};
+use crate::block::{BlockLayout, clamp_size, horizontal_edges, resolve_margin, width_sizes};
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent};
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
+use crate::text_system::{
+    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
+};
 use crate::whitespace::{Paragraph, process};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
@@ -77,12 +77,21 @@ fn gap_px(g: Gap) -> f32 {
 
 /// Outer (margin-box) contributions of a box whose content measures `content`
 /// (only evaluated when the box has no definite width).
-pub(crate) fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
+pub(crate) fn outer(style: &ComputedStyle, content: impl Fn() -> Intrinsic) -> Intrinsic {
     let edges = horizontal_edges(style, 0.0);
     let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
         + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
-    let limits = size_limits(style, style.min_width, style.max_width, None, edges);
-    let inner = match content_size(style.width, None, edges, style.box_sizing) {
+    // Keywords use the box's own content measure; `fit-content` has no available space here and
+    // acts as `auto`, `fit-content(L)` as the definite width it resolves to.
+    let sizes = width_sizes(
+        style,
+        None,
+        edges,
+        None,
+        style.size_keywords.any().then(&content),
+    );
+    let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
+    let inner = match sizes.width {
         // A table is never narrower than its min-content width (CSS 2.1 §17.5.2.2).
         Some(w) if style.display.is_table() => {
             let w = w.max(content().min);
