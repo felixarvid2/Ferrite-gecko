@@ -672,3 +672,34 @@ fn deeply_nested_filters_render() {
     let l = list_of(vec![b], 30);
     let _ = render(&l, 30);
 }
+
+#[test]
+fn filter_work_past_the_frame_budget_paints_nothing() {
+    // Viewport-sized sibling groups: the first ones are filtered, those past MAX_FILTER_WORK
+    // paint nothing at all (not their unfiltered content).
+    let filters = vec![F::Blur(0.0), F::Invert(1.0)];
+    let per_group = 256 * 256 * filter::passes(&filters);
+    let fit = (MAX_FILTER_WORK / per_group) as usize;
+    let groups = 2 * fit;
+    let mut items = Vec::new();
+    for i in 0..groups {
+        items.push(DisplayItem::PushFilter {
+            bounds: r(0.0, 0.0, 256.0, 256.0),
+            filters: filters.clone(),
+        });
+        items.push(DisplayItem::SolidRect {
+            rect: r((i % 256) as f32, (i / 256) as f32, 1.0, 1.0),
+            color: RED,
+        });
+        items.push(DisplayItem::PopFilter);
+    }
+    let l = DisplayList {
+        background: Color::WHITE,
+        items,
+    };
+    let img = render(&l, 256);
+    let at = |i: usize| img.pixel((i % 256) as u32, (i / 256) as u32);
+    assert!(close(at(0), [0, 255, 255]), "first group is filtered");
+    assert!(close(at(fit / 2), [0, 255, 255]));
+    assert_eq!(at(groups - 1), WHITE_PX, "last group is over the budget");
+}

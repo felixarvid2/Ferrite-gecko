@@ -115,9 +115,23 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.content_intrinsic(b)
     }
 
-    /// Min-/max-content widths of the content box of `b`.
+    /// Min-/max-content widths of the content box of `b`. Memoized by the box's address: flex
+    /// items and atomic inlines ask for theirs while their ancestors are measured and again while
+    /// they are laid out, so without it a chain of nested `inline-flex` boxes measures its
+    /// subtree once per ancestor (quadratic or worse in the nesting depth).
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        let key = std::ptr::from_ref(b) as usize;
+        if let Some(i) = self.intrinsics.borrow().get(&key) {
+            return *i;
+        }
+        let i = self.content_intrinsic_uncached(b);
+        self.intrinsics.borrow_mut().insert(key, i);
+        i
+    }
+
+    #[inline(never)]
+    fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the

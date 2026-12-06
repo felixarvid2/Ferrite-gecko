@@ -376,8 +376,18 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Flex item re-layouts still allowed in this layout pass (see
     /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
     pub flex_budget: std::cell::Cell<usize>,
+    /// Work done so far in this pass (boxes laid out, plus the text of their lines); the flex
+    /// re-layouts are charged by it.
+    pub block_layouts: Cell<usize>,
+    /// Work the flex item re-layouts may still spend
+    /// ([`crate::flex::MAX_FLEX_RELAYOUT_WORK`]).
+    pub flex_relayout_work: Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
+    /// Content intrinsic widths by box address ([`Self::content_intrinsic`]), so that every box
+    /// is measured once per layout, not once per ancestor that measures it.
+    pub intrinsics:
+        std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
     /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
     pub table_cache:
         std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
@@ -609,6 +619,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> BlockResult<'b> {
+        self.block_layouts.set(self.block_layouts.get() + 1);
         let g = geometry(&b.style, cb, flow);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
@@ -758,6 +769,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (g.h.content_x, start, g.h.width),
             g.specified_height,
         );
+        let text_work: usize = st
+            .lines
+            .iter()
+            .flat_map(|l| &l.fragments)
+            .map(|f| 1 + f.glyphs.len() / 4)
+            .sum();
+        self.block_layouts
+            .set(self.block_layouts.get().saturating_add(text_work));
         st.first_baseline = st.lines.first().map(|l| l.baseline);
         if let Some(last) = st.lines.last() {
             st.baseline = Some(last.baseline);

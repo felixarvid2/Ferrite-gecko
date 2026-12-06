@@ -324,7 +324,10 @@ pub(crate) fn layout_with<T: TextSystem>(
             text,
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
+            block_layouts: std::cell::Cell::new(0),
+            flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
+            intrinsics: Default::default(),
         };
         let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
         let mut laid_out = r.layout;

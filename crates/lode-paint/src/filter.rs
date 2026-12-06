@@ -29,6 +29,33 @@ pub const MAX_FILTER_BLURS: usize = 8;
 /// reach the visible region (plus the blur reach), so ordinary content stays far below it.
 pub const MAX_FILTER_PIXELS: u64 = 1 << 24;
 
+/// Upper bound on the filter work of one frame, in pixel passes: every filter group costs its
+/// surface's pixels times the passes its chain makes over them ([`passes`]). A group that would
+/// exceed what is left paints nothing, like one too large for [`MAX_FILTER_PIXELS`]. Without it,
+/// nested groups (up to the layer depth limit, each up to [`MAX_FILTER_PIXELS`]) and many
+/// sibling groups multiply the blur work without bound.
+pub const MAX_FILTER_WORK: u64 = 1 << 27;
+
+/// Passes `apply` makes over a surface for `filters`: six per applied `blur()` or
+/// `drop-shadow()` (three box blurs, each horizontal and vertical), one per other function, and
+/// one for compositing the result.
+pub(crate) fn passes(filters: &[FilterFunction]) -> u64 {
+    let mut blurs = 0;
+    let mut n = 1u64;
+    for f in filters {
+        match f {
+            FilterFunction::Blur(_) | FilterFunction::DropShadow { .. } => {
+                if blurs < MAX_FILTER_BLURS {
+                    blurs += 1;
+                    n += 6;
+                }
+            }
+            _ => n += 1,
+        }
+    }
+    n
+}
+
 fn clean(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }

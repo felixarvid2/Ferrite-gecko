@@ -36,8 +36,8 @@ pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
 pub use filter::{
-    MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, filter_bounds,
-    filter_growth,
+    MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
+    filter_bounds, filter_growth,
 };
 pub use gradient::{ColorStop, GradientShape};
 pub use transform::Matrix;
@@ -390,8 +390,9 @@ pub enum DisplayItem {
     /// content grown by the blur and drop-shadow reach (see [`filter_bounds`]); the surface
     /// covers `bounds` limited to what can reach the visible region. Clips opened before the
     /// group apply to the filtered result, not to the group's own items. A group that would
-    /// need more than [`MAX_FILTER_PIXELS`] pixels, or nests deeper than [`MAX_LAYER_DEPTH`]
-    /// with other offscreen groups, paints nothing. A `drop-shadow()` without a colour is black.
+    /// need more than [`MAX_FILTER_PIXELS`] pixels, nests deeper than [`MAX_LAYER_DEPTH`]
+    /// with other offscreen groups, or would take the frame's filter work past
+    /// [`MAX_FILTER_WORK`], paints nothing. A `drop-shadow()` without a colour is black.
     PushFilter {
         bounds: Rect,
         filters: Vec<FilterFunction>,
@@ -2236,6 +2237,8 @@ struct LayerStack {
     flat: f32,
     skipping: usize,
     live_pixels: u64,
+    /// Filter work (pixel passes) spent in this frame, against [`MAX_FILTER_WORK`].
+    filter_work: u64,
 }
 
 impl Default for LayerStack {
@@ -2246,6 +2249,7 @@ impl Default for LayerStack {
             flat: 1.0,
             skipping: 0,
             live_pixels: 0,
+            filter_work: 0,
         }
     }
 }
@@ -2501,13 +2505,16 @@ impl LayerStack {
         }
         let (w, h) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
         let pixels = u64::from(w) * u64::from(h);
+        let work = pixels.saturating_mul(filter::passes(filters));
         let fits = self.surfaces.len() < MAX_LAYER_DEPTH
             && pixels <= MAX_FILTER_PIXELS
-            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS
+            && self.filter_work.saturating_add(work) <= MAX_FILTER_WORK;
         let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
             return self.skip();
         };
         self.live_pixels += pixels;
+        self.filter_work += work;
         self.surfaces.push(Surface {
             pm,
             ox: rect.x0,

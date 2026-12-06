@@ -7186,6 +7186,61 @@ mod flex_tests {
     }
 
     #[test]
+    fn flex_relayouts_stop_when_their_work_budget_is_spent() {
+        // Each item is stretched to 10px from a natural height of 0, so it needs a re-layout,
+        // and holds 2000 empty boxes, so each re-layout costs about 2000 units of work. Far
+        // fewer than MAX_FLEX_RELAYOUTS items exhaust MAX_FLEX_RELAYOUT_WORK: the early items are
+        // re-laid out (their `height: 100%` child sees the 10px), the late ones keep their first
+        // layout with only their own height set.
+        const FILLER: usize = 2000;
+        let n = crate::flex::MAX_FLEX_RELAYOUT_WORK / FILLER + 50;
+        assert!(n < crate::flex::MAX_FLEX_RELAYOUTS);
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let c = d.el(
+            body,
+            "div",
+            fx(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.height = LPA::Px(n as f32 * 10.0);
+            }),
+        );
+        let mut items = Vec::new();
+        let mut fills = Vec::new();
+        for _ in 0..n {
+            let i = d.el(c, "div", it(|s| s.flex_grow = 1.0));
+            let pct = d.el(
+                i,
+                "div",
+                ComputedStyle {
+                    height: LPA::Percent(100.0),
+                    ..block()
+                },
+            );
+            let filler = d.el(i, "div", block());
+            for _ in 0..FILLER {
+                d.el(filler, "div", block());
+            }
+            items.push(i);
+            fills.push(pct);
+        }
+        let t = d.layout();
+        for (k, &i) in items.iter().enumerate() {
+            let r = bb(&t, i);
+            assert!(approx(r.height, 10.0), "item {k}: {r:?}");
+            assert!(approx(r.y, k as f32 * 10.0), "item {k}: {r:?}");
+        }
+        assert!(
+            approx(bb(&t, fills[0]).height, 10.0),
+            "first item re-laid out"
+        );
+        assert!(
+            approx(bb(&t, fills[n - 1]).height, 0.0),
+            "last item kept its first layout"
+        );
+    }
+
+    #[test]
     fn deeply_nested_flex_containers_are_bounded() {
         let handle = std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)

@@ -60,7 +60,11 @@ In place or being built:
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
     item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
     lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
-    same 1024, and `gap` values are clamped like every length (1e9 px).
+    same 1024, and `gap` values are clamped like every length (1e9 px). The re-layouts of one pass
+    may also spend at most 200 000 units of layout work together (`MAX_FLEX_RELAYOUT_WORK`: one per
+    box laid out plus about one per four glyphs), because each re-layout costs the item's whole
+    subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
+    `inline-flex` boxes and inline-blocks measure each subtree once.
   - Tables: at most 1000 cells per row (`lode_layout::table::MAX_TABLE_COLUMNS`) and 65 534 rows
     per table (`MAX_TABLE_ROWS`); further cells and rows generate no layout box. A table's
     column metrics are measured once (cached by box address), so nested tables cannot make
@@ -109,7 +113,11 @@ In place or being built:
     blur and drop-shadow deviations are capped at 100 px and drop-shadow offsets at 10 000 px; only
     the first 8 `blur()` / `drop-shadow()` functions of a chain run; a filter group's offscreen surface
     is limited to 2^24 pixels (larger groups paint nothing), covers only the part that can reach the
-    visible region, and counts against the layer depth and pixel budget.
+    visible region, and counts against the layer depth and pixel budget. All filter groups of one
+    frame together may make at most 2^27 pixel passes (`lode_paint::MAX_FILTER_WORK`: a group costs
+    its surface's pixels times six per blur or drop-shadow plus one per other function and one for
+    compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
+    bounded.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
