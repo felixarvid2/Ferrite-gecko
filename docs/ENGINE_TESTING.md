@@ -4,38 +4,35 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2449 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2356 passed,
   0 failed, 0 ignored.
-  - lode-css 616 (131 unit, 13 in `tests/background_layers.rs`, 17 in `tests/border_image.rs`,
-    22 in `tests/calc.rs`, 17 in `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in
-    `tests/counter_style.rs`, 12 in `tests/counters.rs`, 213 in `tests/css.rs`, 40 in
-    `tests/custom_properties.rs`, 10 in `tests/first_line.rs`, 6 in `tests/float.rs`, 7 in
-    `tests/has.rs`, 13 in `tests/layer.rs`, 8 in `tests/marker.rs`, 10 in `tests/multicol.rs`,
-    18 in `tests/nesting.rs`, 14 in `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in
-    `tests/scope.rs`), lode-dom 9, lode-fuzz 21 (3 unit, 18 in `tests/regressions.rs`),
+  - lode-css 549 (119 unit, 13 in `tests/background_layers.rs`, 17 in `tests/border_image.rs`,
+    22 in `tests/calc.rs`, 17 in `tests/container.rs`, 18 in `tests/counter_style.rs`, 12 in
+    `tests/counters.rs`, 213 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
+    `tests/first_line.rs`, 6 in `tests/float.rs`, 7 in `tests/has.rs`, 13 in `tests/layer.rs`, 8
+    in `tests/marker.rs`, 10 in `tests/multicol.rs`, 14 in `tests/property_rule.rs`, 10 in
+    `tests/pseudo.rs`), lode-dom 9, lode-fuzz 21 (3 unit, 18 in `tests/regressions.rs`),
     lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance harness), lode-layout 719,
-    lode-paint 365, lode-text 13, lode-shell 13 (6 unit, 7 CLI), lodestone 598 (64 API tests, 6
+    lode-paint 365, lode-text 13, lode-shell 13 (6 unit, 7 CLI), lodestone 572 (64 API tests, 6
     in `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 13 in
     `tests/background_layers.rs`, 10 in `tests/blend_modes.rs`, 22 in `tests/border_image.rs`,
     12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in
     `tests/color_functions.rs`, 3 in `tests/complex_selectors.rs`, 16 in
-    `tests/container_queries.rs`, 20 in `tests/container_units.rs`, 5 in
-    `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in `tests/encoding.rs`, 16 in
-    `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in `tests/first_line.rs`, 3 in
-    `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
-    `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
-    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 8 in `tests/justify.rs`, 5 in
-    `tests/list_inside.rs`, 11 in `tests/marker.rs`, 17 in `tests/mask.rs`, 11 in
-    `tests/multicol.rs`, 3 in `tests/nesting.rs`, 6 in `tests/oblique.rs`, 7 in
-    `tests/overflow.rs`, 4 in `tests/property_rule.rs`, 11 in `tests/rounded_borders_clip.rs`, 3
-    in `tests/scope.rs`, 6 in `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in
-    `tests/soft_hyphens.rs`, 7 in `tests/sticky.rs`, 5 in `tests/tab_size.rs`, 19 in
-    `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in
-    `tests/tables_part3.rs`, 7 in `tests/text_decoration_style.rs`, 3 in
-    `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
-    `tests/text_underline_offset.rs`, 18 in `tests/transforms.rs`, 7 in
-    `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 15 in `tests/z_index.rs`, and
-    1 reftest harness over 5 pages).
+    `tests/container_queries.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
+    `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
+    `tests/first_line.rs`, 3 in `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in
+    `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in
+    `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 8 in
+    `tests/justify.rs`, 5 in `tests/list_inside.rs`, 11 in `tests/marker.rs`, 17 in
+    `tests/mask.rs`, 11 in `tests/multicol.rs`, 6 in `tests/oblique.rs`, 7 in
+    `tests/overflow.rs`, 4 in `tests/property_rule.rs`, 11 in `tests/rounded_borders_clip.rs`, 6
+    in `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in
+    `tests/sticky.rs`, 5 in `tests/tab_size.rs`, 19 in `tests/tables.rs`, 12 in
+    `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in `tests/tables_part3.rs`, 7
+    in `tests/text_decoration_style.rs`, 3 in `tests/text_overflow.rs`, 8 in
+    `tests/text_shadow.rs`, 5 in `tests/text_underline_offset.rs`, 18 in `tests/transforms.rs`,
+    7 in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 15 in
+    `tests/z_index.rs`, and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
