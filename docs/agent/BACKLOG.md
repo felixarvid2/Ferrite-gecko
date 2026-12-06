@@ -1000,10 +1000,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   percentages resolve at layout through `Calc::nl` (one non-linear term). NaN/infinity are
   clamped where used. Invalid (not done): nested or summed non-linear terms, a non-linear term
   inside `min()`/`max()`/`clamp()`, `sign()` of a mixed length, trig/`pow()`/`sqrt()`/`log()`.
-- [ ] `column-span: none | all` in multi-column layout: a spanning block splits the column
+- [x] `column-span: none | all` in multi-column layout: a spanning block splits the column
   content into a part before and a part after it, each balanced on its own, and the spanner takes
   the full width of the multicol container. Tests for heights and positions with one and two
   spanners, and a spanner inside a nested block.
+  Done: `ColumnSpan` in lode-css; `flow_multicol_spans` lays out each run between spanners as
+  its own balanced column set and each spanner at the full width; at most 64 spanners
+  (`MAX_SPANNERS`, later ones act as `none`). Not done: a spanner nested inside a block child is
+  not promoted (browsers do), and a fixed container height does not constrain the segments.
 - [x] `line-break: auto | loose | normal | strict | anywhere`, inherited. `anywhere` allows a
   break between any two grapheme clusters (even inside words, before punctuation), and is taken
   into account by min-content sizing. The other keywords behave like `auto` (document this). Tests
