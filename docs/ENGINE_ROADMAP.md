@@ -564,8 +564,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
-  most 8 decorations; metrics come from the font. Decoration styles other than solid are painted
-  solid. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
+  most 8 decorations; metrics come from the font. `text-decoration-style` (`solid`, `double`,
+  `dotted`, `dashed`, `wavy`) and `text-decoration-thickness` (`auto`, `from-font` (the same as
+  `auto`), non-negative lengths, percentages of 1em, `calc()`; at most 1000 px) are
+  **Implemented**, also in the shorthand (there thickness is a single length or percentage token, no
+  `calc()`). Limits: dots are squares, the wave is a stepped triangle wave, a `double` line
+  always extends downward (also for `overline`), at most 512 rectangles per dotted, dashed or
+  wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
+  shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:

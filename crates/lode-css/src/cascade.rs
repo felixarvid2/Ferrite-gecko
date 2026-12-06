@@ -15,7 +15,7 @@ use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
     LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
-    Value,
+    ThicknessValue, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -32,9 +32,9 @@ use crate::{
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
     Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TemplateExtra,
-    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
-    accumulate_decorations,
+    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
+    TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
+    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -860,11 +860,35 @@ fn compute_element(
         Act::Value(Value::Color(ColorValue::Color(c))) => *c,
         Act::Value(_) => s.color,
     };
+    s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
+        Act::Inherit => parent.text_decoration_style,
+        Act::Value(Value::TextDecorationStyle(v)) => *v,
+        Act::Initial | Act::Value(_) => TextDecorationStyle::Solid,
+    };
+    s.text_decoration_thickness = match act(cascaded, Prop::TextDecorationThickness) {
+        Act::Inherit => parent.text_decoration_thickness,
+        Act::Value(Value::TextDecorationThickness(v)) => match v {
+            ThicknessValue::Auto => TextDecorationThickness::Auto,
+            ThicknessValue::FromFont => TextDecorationThickness::FromFont,
+            ThicknessValue::Lp(Lp::Len(l)) => {
+                TextDecorationThickness::Px(clamp_non_negative(l.resolve(&ctx)))
+            }
+            ThicknessValue::Lp(Lp::Percent(p)) => {
+                TextDecorationThickness::Em(clamp_non_negative(*p / 100.0))
+            }
+            ThicknessValue::Lp(Lp::Calc(c)) => {
+                TextDecorationThickness::Px(clamp_non_negative(calc_px(c, &ctx, s.font_size)))
+            }
+        },
+        Act::Initial | Act::Value(_) => TextDecorationThickness::Auto,
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
             line: s.text_decoration_line,
             color: s.text_decoration_color,
+            style: s.text_decoration_style,
+            thickness: s.text_decoration_thickness,
         },
     );
     s.opacity = match act(cascaded, Prop::Opacity) {

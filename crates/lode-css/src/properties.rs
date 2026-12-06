@@ -23,8 +23,8 @@ use crate::{
     GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, JustifyContent, ListStylePosition,
     ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
     MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow, TextTransform,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
+    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -86,6 +86,8 @@ pub(crate) enum Prop {
     ListStylePosition,
     TextDecorationLine,
     TextDecorationColor,
+    TextDecorationStyle,
+    TextDecorationThickness,
     Opacity,
     BorderTopLeftRadius,
     BorderTopRightRadius,
@@ -340,6 +342,8 @@ pub(crate) enum Value {
     BoxSizing(BoxSizing),
     TextOverflow(TextOverflow),
     TextDecorationLine(TextDecorationLine),
+    TextDecorationStyle(TextDecorationStyle),
+    TextDecorationThickness(ThicknessValue),
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
@@ -662,9 +666,16 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
-        "text-decoration" => vec![Prop::TextDecorationLine, Prop::TextDecorationColor],
+        "text-decoration" => vec![
+            Prop::TextDecorationLine,
+            Prop::TextDecorationColor,
+            Prop::TextDecorationStyle,
+            Prop::TextDecorationThickness,
+        ],
         "text-decoration-line" => vec![Prop::TextDecorationLine],
         "text-decoration-color" => vec![Prop::TextDecorationColor],
+        "text-decoration-style" => vec![Prop::TextDecorationStyle],
+        "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -1905,12 +1916,55 @@ fn parse_decoration_line(toks: &[Token]) -> Option<TextDecorationLine> {
     (!toks.is_empty()).then_some(line)
 }
 
-/// `text-decoration`: line keywords, a colour and a style keyword (accepted, painted solid),
-/// in any order, each at most once. Omitted components take their initial value.
-fn parse_text_decoration(toks: &[Token]) -> Option<(TextDecorationLine, ColorValue)> {
+/// A specified `text-decoration-thickness`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ThicknessValue {
+    Auto,
+    FromFont,
+    Lp(Lp),
+}
+
+fn parse_decoration_style_kw(k: &str) -> Option<TextDecorationStyle> {
+    Some(match k {
+        "solid" => TextDecorationStyle::Solid,
+        "double" => TextDecorationStyle::Double,
+        "dotted" => TextDecorationStyle::Dotted,
+        "dashed" => TextDecorationStyle::Dashed,
+        "wavy" => TextDecorationStyle::Wavy,
+        _ => return None,
+    })
+}
+
+/// `text-decoration-thickness`: `auto`, `from-font`, a non-negative length or percentage (of
+/// 1em) or a `calc()` of those.
+fn parse_decoration_thickness(toks: &[Token]) -> Option<ThicknessValue> {
+    if let [t] = toks
+        && let Some(k) = kw(t)
+    {
+        return match k.as_str() {
+            "auto" => Some(ThicknessValue::Auto),
+            "from-font" => Some(ThicknessValue::FromFont),
+            _ => None,
+        };
+    }
+    parse_lp(toks, false).map(ThicknessValue::Lp)
+}
+
+type DecorationShorthand = (
+    TextDecorationLine,
+    ColorValue,
+    TextDecorationStyle,
+    ThicknessValue,
+);
+
+/// `text-decoration`: line keywords, a colour, a style keyword and a thickness (`auto`,
+/// `from-font`, a single non-negative length or percentage token; no `calc()` here), in any
+/// order, each at most once. Omitted components take their initial value.
+fn parse_text_decoration(toks: &[Token]) -> Option<DecorationShorthand> {
     let mut line = TextDecorationLine::NONE;
     let mut color = None;
-    let mut style_seen = false;
+    let mut style = None;
+    let mut thickness = None;
     let mut none_seen = false;
     let mut i = 0;
     while i < toks.len() {
@@ -1920,8 +1974,11 @@ fn parse_text_decoration(toks: &[Token]) -> Option<(TextDecorationLine, ColorVal
                 "underline" if !line.underline && !none_seen => line.underline = true,
                 "overline" if !line.overline && !none_seen => line.overline = true,
                 "line-through" if !line.line_through && !none_seen => line.line_through = true,
-                "solid" | "double" | "dotted" | "dashed" | "wavy" if !style_seen => {
-                    style_seen = true;
+                "solid" | "double" | "dotted" | "dashed" | "wavy" if style.is_none() => {
+                    style = parse_decoration_style_kw(&k);
+                }
+                "auto" | "from-font" if thickness.is_none() => {
+                    thickness = parse_decoration_thickness(&toks[i..=i]);
                 }
                 _ => {
                     if color.is_some() {
@@ -1936,6 +1993,17 @@ fn parse_text_decoration(toks: &[Token]) -> Option<(TextDecorationLine, ColorVal
             i += 1;
             continue;
         }
+        if matches!(
+            toks[i],
+            Token::Dimension { .. } | Token::Percentage(_) | Token::Number { .. }
+        ) {
+            if thickness.is_some() {
+                return None;
+            }
+            thickness = Some(ThicknessValue::Lp(parse_lp(&toks[i..=i], false)?));
+            i += 1;
+            continue;
+        }
         if color.is_some() {
             return None;
         }
@@ -1943,7 +2011,12 @@ fn parse_text_decoration(toks: &[Token]) -> Option<(TextDecorationLine, ColorVal
         color = Some(c);
         i += n;
     }
-    Some((line, color.unwrap_or(ColorValue::CurrentColor)))
+    Some((
+        line,
+        color.unwrap_or(ColorValue::CurrentColor),
+        style.unwrap_or(TextDecorationStyle::Solid),
+        thickness.unwrap_or(ThicknessValue::Auto),
+    ))
 }
 
 /// `opacity`: a number or percentage, clamped to `0..=1`.
@@ -2536,14 +2609,34 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::TextDecorationColor,
             Value::Color(parse_single_color(toks)?),
         ),
+        "text-decoration-style" => spec(
+            out,
+            Prop::TextDecorationStyle,
+            Value::TextDecorationStyle(parse_decoration_style_kw(kw(one()?)?.as_str())?),
+        ),
+        "text-decoration-thickness" => spec(
+            out,
+            Prop::TextDecorationThickness,
+            Value::TextDecorationThickness(parse_decoration_thickness(toks)?),
+        ),
         "text-decoration" => {
-            let (line, color) = parse_text_decoration(toks)?;
+            let (line, color, style, thickness) = parse_text_decoration(toks)?;
             spec(
                 out,
                 Prop::TextDecorationLine,
                 Value::TextDecorationLine(line),
             );
             spec(out, Prop::TextDecorationColor, Value::Color(color));
+            spec(
+                out,
+                Prop::TextDecorationStyle,
+                Value::TextDecorationStyle(style),
+            );
+            spec(
+                out,
+                Prop::TextDecorationThickness,
+                Value::TextDecorationThickness(thickness),
+            );
         }
         "opacity" => spec(out, Prop::Opacity, Value::Opacity(parse_opacity(one()?)?)),
         "z-index" => spec(out, Prop::ZIndex, Value::ZIndex(parse_z_index(one()?)?)),

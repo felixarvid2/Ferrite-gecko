@@ -221,6 +221,12 @@ In place or being built:
   bounded by `MAX_SHADOW_PIXELS` (2^26 pixels; a larger shadow is not painted), so the offscreen
   surface per text run is bounded whatever the text size. Non-finite offsets and blurs are treated
   as 0.
+- Text decoration styles: a dotted, dashed or wavy decoration line is drawn as at most 512
+  rectangles (`lode_paint::MAX_DECORATION_SEGMENTS`); a longer line gets proportionally longer
+  dots, dashes and wave steps, so the display list holds at most 512 items per decoration line
+  and fragment whatever the width or thickness. `text-decoration-thickness` is capped at
+  1000 px in layout and non-finite or negative values become 0 or 1 px. At most 8 decorations
+  (distinct colour, style and thickness) propagate to a text (`MAX_TEXT_DECORATIONS`).
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements

@@ -68,7 +68,7 @@ use std::ops::Range;
 
 use lode_css::{
     ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TextAlign, TextAlignLast,
-    TextDecoration, VerticalAlign, WordBreak,
+    TextDecoration, TextDecorationThickness, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -85,6 +85,9 @@ use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
     Point, Rect, TextFragment, translate,
 };
+
+/// Largest `text-decoration-thickness` kept, px.
+const MAX_DECORATION_THICKNESS: f32 = 1000.0;
 
 /// Tolerance when testing whether content fits on a line.
 const FIT_EPSILON: f32 = 1e-3;
@@ -435,37 +438,38 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         let dm = self.text.decoration_metrics(f.font, f.size);
         let ascent = finite(self.text.metrics(f.font, f.size).ascent);
-        let line = |kind, color, top: f32, thickness: f32| DecorationLine {
-            kind,
-            color,
-            y: finite(top.round()),
-            thickness: finite(thickness.round()).max(1.0),
-        };
         let mut out = Vec::new();
         for d in decorations {
+            // `auto` and `from-font` use the font's metric of the kind of line; lengths are
+            // used as given and percentages are of 1em of this fragment's font.
+            let line = |kind, top: f32, font_thickness: f32| {
+                let thickness = match d.thickness {
+                    TextDecorationThickness::Auto | TextDecorationThickness::FromFont => {
+                        font_thickness
+                    }
+                    TextDecorationThickness::Px(v) => v,
+                    TextDecorationThickness::Em(v) => v * f.size,
+                };
+                DecorationLine {
+                    kind,
+                    color: d.color,
+                    style: d.style,
+                    y: finite(top.round()),
+                    thickness: finite(thickness.round()).clamp(1.0, MAX_DECORATION_THICKNESS),
+                }
+            };
             if d.line.underline {
                 let top = baseline + finite(dm.underline_offset);
-                out.push(line(
-                    DecorationKind::Underline,
-                    d.color,
-                    top,
-                    dm.underline_thickness,
-                ));
+                out.push(line(DecorationKind::Underline, top, dm.underline_thickness));
             }
             if d.line.overline {
                 let top = baseline - ascent;
-                out.push(line(
-                    DecorationKind::Overline,
-                    d.color,
-                    top,
-                    dm.underline_thickness,
-                ));
+                out.push(line(DecorationKind::Overline, top, dm.underline_thickness));
             }
             if d.line.line_through {
                 let top = baseline + finite(dm.strikeout_offset);
                 out.push(line(
                     DecorationKind::LineThrough,
-                    d.color,
                     top,
                     dm.strikeout_thickness,
                 ));
