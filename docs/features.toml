@@ -394,6 +394,7 @@ demo = "boxmodel"
 name = "Dashed, dotted and double borders"
 status = "supported"
 note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
+demo = "borders"
 
 [[category.feature]]
 name = "`border-radius`"
@@ -426,6 +427,7 @@ note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 point
 name = "`mask-image` and the `mask-*` properties (gradient masks)"
 status = "partial"
 note = "mask-image (none or gradients, up to 16 layers), mask-mode, -repeat, -position, -size, -origin, -clip (incl. no-clip), -composite and the mask shorthand; alpha and luminance masks multiply the element and its descendants through an offscreen group; a stacking context, does not affect hit testing; no url() or SVG <mask> references (invalid), no SVG boxes, mask-border, mask-type or -webkit-mask aliases; groups over 2^24 pixels paint nothing"
+demo = "borders"
 
 [[category.feature]]
 name = "`mix-blend-mode` and `isolation`"
