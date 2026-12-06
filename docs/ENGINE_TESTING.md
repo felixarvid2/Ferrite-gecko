@@ -4,35 +4,36 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2766 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2842 passed,
   0 failed, 0 ignored.
-  - lode-css 657 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
+  - lode-css 660 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
     `tests/border_image.rs`, 22 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
     `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12
     in `tests/counters.rs`, 217 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
     `tests/first_line.rs`, 6 in `tests/float.rs`, 4 in `tests/font_family_names.rs`, 7 in
-    `tests/has.rs`, 13 in `tests/layer.rs`, 20 in `tests/logical.rs`, 8 in `tests/marker.rs`, 10
-    in `tests/multicol.rs`, 18 in `tests/nesting.rs`, 14 in `tests/property_rule.rs`, 10 in
-    `tests/pseudo.rs`, 24 in `tests/scope.rs`), lode-dom 23, lode-fuzz 21 (3 unit, 18 in
-    `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
-    harness), lode-layout 796, lode-net 79 (0 unit, 8 in `tests/body.rs`, 9 in
-    `tests/data_url.rs`, 6 in `tests/fetch.rs`, 5 in `tests/origin.rs`, 9 in `tests/policy.rs`,
-    24 in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 13 in `tests/sniff.rs`), lode-paint
-    365, lode-text 35, lode-shell 17 (10 unit, 7 CLI), lodestone 678 (64 API tests, 6 in
-    `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 13 in
-    `tests/background_layers.rs`, 13 in `tests/bidi.rs`, 10 in `tests/blend_modes.rs`, 22 in
-    `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in
-    `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in `tests/complex_selectors.rs`, 16
-    in `tests/container_queries.rs`, 20 in `tests/container_units.rs`, 5 in
-    `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in `tests/encoding.rs`, 16 in
-    `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in `tests/first_line.rs`, 5 in
-    `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 7 in `tests/font_synthesis.rs`, 3 in
-    `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
-    `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
-    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 8 in `tests/justify.rs`, 3 in
-    `tests/layout_cache.rs`, 5 in `tests/list_inside.rs`, 6 in `tests/logical_properties.rs`, 11
-    in `tests/marker.rs`, 17 in `tests/mask.rs`, 11 in `tests/multicol.rs`, 3 in
-    `tests/nesting.rs`, 6 in `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in
+    `tests/has.rs`, 3 in `tests/img_hints.rs`, 13 in `tests/layer.rs`, 20 in `tests/logical.rs`,
+    8 in `tests/marker.rs`, 10 in `tests/multicol.rs`, 18 in `tests/nesting.rs`, 14 in
+    `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in `tests/scope.rs`), lode-dom 23,
+    lode-fuzz 22 (3 unit, 19 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1
+    html5lib conformance harness), lode-layout 819, lode-net 79 (0 unit, 8 in `tests/body.rs`, 9
+    in `tests/data_url.rs`, 6 in `tests/fetch.rs`, 5 in `tests/origin.rs`, 9 in
+    `tests/policy.rs`, 24 in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 13 in
+    `tests/sniff.rs`), lode-image 11, lode-paint 373, lode-text 35, lode-shell 17 (10 unit, 7
+    CLI), lodestone 708 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in
+    `tests/aspect_ratio.rs`, 13 in `tests/background_layers.rs`, 13 in `tests/bidi.rs`, 10 in
+    `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in
+    `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in
+    `tests/complex_selectors.rs`, 16 in `tests/container_queries.rs`, 20 in
+    `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
+    `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
+    `tests/first_line.rs`, 5 in `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 7 in
+    `tests/font_synthesis.rs`, 3 in `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21
+    in `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in
+    `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 18 in
+    `tests/images.rs`, 8 in `tests/justify.rs`, 3 in `tests/layout_cache.rs`, 5 in
+    `tests/list_inside.rs`, 6 in `tests/logical_properties.rs`, 11 in `tests/marker.rs`, 17 in
+    `tests/mask.rs`, 11 in `tests/multicol.rs`, 3 in `tests/nesting.rs`, 11 in
+    `tests/network_nav.rs`, 6 in `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in
     `tests/overflow.rs`, 4 in `tests/property_rule.rs`, 19 in `tests/pump_mutation.rs`, 11 in
     `tests/rounded_borders_clip.rs`, 8 in `tests/rtl_layout.rs`, 3 in `tests/scope.rs`, 6 in
     `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in
@@ -137,9 +138,11 @@ viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within
 
 - Stable driver (grammar-aware generators plus byte mutation of `tests/fixtures` and
   `tests/reftests`; catches panics; flags inputs slower than 2 s):
-  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|all> --iterations 20000 --seed 1`
+  `cargo run --release -p lode-fuzz -- <html|css|style_attr|pipeline|decode|data_url|image_decode|all> --iterations 20000 --seed 1`
   (also `--max-len`, `--slow-ms`, `--artifacts`). A failing input is written to
-  `fuzz/artifacts/<target>/` and the exit code is non-zero. CI runs this as `fuzz-smoke`.
+  `fuzz/artifacts/<target>/` and the exit code is non-zero. `--replay FILE` (repeatable) runs saved
+  inputs once each and prints the time per input, which separates a real slow input from a
+  machine that was busy when it was flagged. CI runs this as `fuzz-smoke`.
 - libFuzzer (coverage-guided, needs nightly and `cargo install cargo-fuzz --locked`). The root
   `rust-toolchain.toml` pins stable, so name nightly explicitly:
   `cd fuzz && cargo +nightly fuzz run html -- -max_total_time=60` (targets: `html`, `css`,

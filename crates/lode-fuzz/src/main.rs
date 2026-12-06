@@ -47,6 +47,8 @@ struct Args {
     max_len: usize,
     slow: Duration,
     artifacts: PathBuf,
+    /// Files to run once each instead of generating inputs (`--replay FILE`, repeatable).
+    replay: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -59,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
         max_len: 20_000,
         slow: Duration::from_millis(2000),
         artifacts: PathBuf::from("fuzz/artifacts"),
+        replay: Vec::new(),
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -70,6 +73,7 @@ fn parse_args() -> Result<Args, String> {
                 a.slow = Duration::from_millis(val()?.parse().map_err(|e| format!("{e}"))?)
             }
             "--artifacts" => a.artifacts = PathBuf::from(val()?),
+            "--replay" => a.replay.push(PathBuf::from(val()?)),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -235,6 +239,43 @@ fn save(dir: &Path, target: &str, kind: &str, seed: u64, iter: u64, input: &[u8]
     }
 }
 
+/// Runs saved inputs once each and reports the time per input. Returns the number of failures.
+fn replay(target: &str, a: &Args) -> u32 {
+    let Some(f) = lode_fuzz::target(target) else {
+        eprintln!("unknown target {target}");
+        return 1;
+    };
+    let mut failures = 0u32;
+    for path in &a.replay {
+        let input = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("could not read {}: {e}", path.display());
+                failures += 1;
+                continue;
+            }
+        };
+        let t = Instant::now();
+        let result = panic::catch_unwind(AssertUnwindSafe(|| f(&input)));
+        let dt = t.elapsed();
+        let verdict = if result.is_err() {
+            failures += 1;
+            "PANIC"
+        } else if dt > a.slow {
+            failures += 1;
+            "SLOW"
+        } else {
+            "ok"
+        };
+        println!(
+            "[{target}] {} ({} bytes): {dt:.2?} {verdict}",
+            path.display(),
+            input.len()
+        );
+    }
+    failures
+}
+
 /// Returns the number of failures (panics or slow inputs).
 fn run(target: &str, a: &Args) -> u32 {
     let Some(f) = lode_fuzz::target(target) else {
@@ -291,13 +332,24 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR]"
+                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR] [--replay FILE]..."
             );
             return ExitCode::from(2);
         }
     };
     // Keep one line per panic instead of the default multi-line report flooding the log.
     panic::set_hook(Box::new(|info| eprintln!("  panic: {info}")));
+    if !a.replay.is_empty() {
+        if a.target == "all" {
+            eprintln!("error: --replay needs a single target");
+            return ExitCode::from(2);
+        }
+        return if replay(&a.target, &a) > 0 {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
     let names: Vec<&str> = if a.target == "all" {
         lode_fuzz::TARGETS.iter().map(|(n, _)| *n).collect()
     } else {
