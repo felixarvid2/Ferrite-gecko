@@ -49,6 +49,12 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(self.decide([pr("CLOSED"), pr("MERGED", merged=True)])[0], "deepseek")
         self.assertEqual(self.decide([pr("CLOSED"), pr("OPEN")])[0], "deepseek")
 
+    def test_closes_for_a_conflict_with_main_do_not_count(self):
+        conflict = pr("CLOSED")
+        conflict["labels"].append({"name": "conflict"})
+        self.assertEqual(self.decide([conflict, pr("CLOSED")])[0], "deepseek")
+        self.assertEqual(self.decide([conflict, pr("CLOSED"), pr("CLOSED")])[0], "claude")
+
     def test_failures_for_other_tasks_do_not_count(self):
         other = [pr("CLOSED", task="Fragment parsing."), pr("CLOSED", task=None)]
         self.assertEqual(self.decide(other + [pr("CLOSED")])[0], "deepseek")
