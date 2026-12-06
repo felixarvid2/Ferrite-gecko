@@ -747,9 +747,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 7
 
-- [ ] (claimed: claude) Colour functions, part 2: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`
+- [x] Colour functions, part 2: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`
   (CSS Color 4 modern syntax, `none`, alpha) converted to sRGB, and `color-mix()` (CSS Color 5) in
   the common spaces. Tests with known conversions, `none`, out-of-gamut and invalid forms.
+  Done: `crates/lode-css/src/color4.rs`, used by the shared colour parser (so every colour
+  property, gradient stop and shadow takes them): modern syntax only, `none`, hue units, `/ alpha`;
+  spec sample-code matrices (Lab/LCH D50 + Bradford, OKLab via LMS), per-channel clipping to sRGB
+  (not CSS gamut mapping). `color-mix()` in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb
+  with the four hue methods, percentage normalisation, premultiplied alpha and `transparent`.
+  Invalid: `color()`, relative colour syntax, legacy commas, `calc()` inside, `currentcolor` inside
+  `color-mix()`. Colours are stored as 8-bit sRGB. Cap: `color-mix()` nesting 8. Tests:
+  `color4.rs` unit tests, `tests/css.rs`, `crates/lodestone/tests/color_functions.rs`; fuzz values.
 - [ ] (claimed: claude) `::first-line` on block containers with the allowed property subset, the
   first line of a nested first block, and `::first-letter` inside it. Tests that only the first
   line changes and that a larger first-line font moves the break.
