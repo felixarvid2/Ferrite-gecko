@@ -24,6 +24,7 @@ mod grid_baseline;
 mod grid_part2;
 mod grid_tests;
 mod size_keywords;
+mod small_caps;
 mod table;
 mod table_minmax;
 mod table_part2;
