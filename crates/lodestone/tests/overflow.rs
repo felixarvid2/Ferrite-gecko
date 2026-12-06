@@ -119,3 +119,42 @@ fn invalid_overflow_values_are_ignored() {
         [RED, WHITE, RED, WHITE]
     );
 }
+
+/// A 40px red box with 30px margins inside `#p` (green). Without a block formatting context the
+/// margins collapse through `#p`, which is then only the 40px box (y 30..70); with one `#p`
+/// encloses the margins (y 0..100).
+fn bfc_page(parent_style: &str) -> String {
+    format!(
+        "<!DOCTYPE html><style>body{{margin:0;background:#fff}}\
+         #p{{background:#0f0;{parent_style}}}\
+         #k{{margin:30px 0;height:40px;background:red}}</style><div id=p><div id=k></div></div>"
+    )
+}
+
+#[test]
+fn block_formatting_contexts_contain_child_margins() {
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
+    for style in [
+        "",
+        "overflow:visible",
+        "overflow:clip",
+        "transform:translate(0,0)",
+    ] {
+        let f = render(&bfc_page(style));
+        assert_eq!(px(&f, 10, 10), WHITE, "{style}: nothing above the child");
+        assert_eq!(px(&f, 10, 50), RED, "{style}");
+        assert_eq!(px(&f, 10, 90), WHITE, "{style}");
+    }
+    for style in [
+        "overflow:hidden",
+        "overflow:auto",
+        "overflow:scroll",
+        "display:flow-root",
+    ] {
+        let f = render(&bfc_page(style));
+        assert_eq!(px(&f, 10, 10), GREEN, "{style}");
+        assert_eq!(px(&f, 10, 50), RED, "{style}");
+        assert_eq!(px(&f, 10, 90), GREEN, "{style}");
+        assert_eq!(px(&f, 10, 110), WHITE, "{style}");
+    }
+}

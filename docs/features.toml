@@ -169,6 +169,11 @@ status = "supported"
 demo = "boxmodel"
 
 [[category.feature]]
+name = "`display: flow-root` and block formatting contexts"
+status = "partial"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. No floats yet, so a BFC does not contain or avoid floats; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+
+[[category.feature]]
 name = "Margin, padding, border widths"
 status = "supported"
 demo = "boxmodel"

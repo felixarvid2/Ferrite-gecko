@@ -16,6 +16,7 @@ use lode_text::{
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
+mod bfc;
 mod generated;
 mod table;
 

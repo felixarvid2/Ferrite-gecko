@@ -42,9 +42,10 @@
 //! out-of-flow boxes do not grow `document_height`; at most `block::MAX_ABS_BOXES` per document.
 //!
 //! Overflow: `overflow-x`/`overflow-y` are carried in the computed style and painted as a clip
-//! to the padding box on each clipping axis (see lode-paint); layout itself is unaffected (no
-//! BFC modelling), the root's and (for an HTML root) the `<body>`'s values are reset to
-//! `visible` as they belong to the viewport. There are no
+//! to the padding box on each clipping axis (see lode-paint); a box with `overflow` other than
+//! `visible` or `clip` establishes a block formatting context (its margins do not collapse with
+//! its children's, see [`block`]) but is otherwise laid out as before. The root's and (for an
+//! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
 //! Not supported in milestone 1: floats, `inline-grid` (computes to `inline`),
