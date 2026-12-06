@@ -1072,10 +1072,16 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   `<select>` as replaced or inline-block boxes with UA styles and intrinsic sizes, `value`,
   `placeholder`, `checked`, `disabled`; `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
   `:default`, `:indeterminate` selectors. No editing yet (part 2).
-- [ ] (claimed: claude) Scroll containers: `overflow: auto | scroll` elements scroll from wheel and
+- [x] Scroll containers: `overflow: auto | scroll` elements scroll from wheel and
   keyboard input (the innermost scrollable box under the pointer or containing the focus), per-box
   scroll offsets kept across relayout, painted content offset and hit testing through it, and
   `scrollIntoView`-style scrolling for fragment navigation and focus.
+  Done: `lode_layout::scroll` (containers, scrollable overflow, `apply_scroll`), offsets per
+  `NodeId` in the page (re-clamped after layout, dropped on navigation), `InputEvent::WheelAt`
+  with per-axis chaining to the page, key scrolling of the focused container, hit testing through
+  offsets, Tab and fragment scroll-into-view through containers, `View::scroll_offset_of` /
+  `set_scroll_offset_of`. Not done: scrollbars, `scroll-behavior`, snap, `overscroll-behavior`,
+  drag scrolling, start-side overflow, container offsets in back/forward.
 - [ ] (claimed: claude) `@font-face`, part 1: `src: url()` (with `format()`) and `local()`,
   `font-family`, `font-weight`, `font-style`, `unicode-range` and `font-display` descriptors; TTF/OTF
   and WOFF2 from `data:`, `file:` and the view's `Fetcher` (asynchronous, relayout on arrival, size
