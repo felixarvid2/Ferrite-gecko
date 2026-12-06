@@ -18,6 +18,7 @@ use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
 mod aspect;
 mod bfc;
+mod floats;
 mod generated;
 mod grid_baseline;
 mod grid_part2;

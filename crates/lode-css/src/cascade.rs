@@ -28,11 +28,11 @@ use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
-    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
-    TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
+    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
+    OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize,
+    TableLayout, TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
     TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
     TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
     VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
@@ -954,8 +954,15 @@ fn compute_element(
         Act::Value(Value::Position(v)) => *v,
         Act::Value(_) => Position::Static,
     };
-    // CSS 2.1 §9.7: an out-of-flow box is blockified.
-    if matches!(s.position, Position::Absolute | Position::Fixed) {
+    s.float = match act(cascaded, Prop::Float) {
+        Act::Inherit => parent.float,
+        Act::Initial => Float::None,
+        Act::Value(Value::Float(v)) => *v,
+        Act::Value(_) => Float::None,
+    };
+    // CSS 2.1 §9.7: an out-of-flow or floated box is blockified (a `float` has no effect
+    // on an absolutely positioned box, which blockifies it anyway).
+    if matches!(s.position, Position::Absolute | Position::Fixed) || s.float != Float::None {
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,
@@ -964,6 +971,9 @@ fn compute_element(
             d if d.is_table_internal() => s.display = Display::Block,
             _ => {}
         }
+    }
+    if matches!(s.position, Position::Absolute | Position::Fixed) {
+        s.float = Float::None;
     }
     s.z_index = match act(cascaded, Prop::ZIndex) {
         Act::Inherit => parent.z_index,

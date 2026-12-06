@@ -183,8 +183,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             {
                 self.grid_intrinsic(b, children)
             }
+            // A float takes no space in the flow, so it adds nothing to the widths of its
+            // containing block (only the in-flow content does).
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.content_intrinsic(c)))
+                if c.style.float != lode_css::Float::None {
+                    acc
+                } else {
+                    acc.union(outer(&c.style, || self.content_intrinsic(c)))
+                }
             }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }

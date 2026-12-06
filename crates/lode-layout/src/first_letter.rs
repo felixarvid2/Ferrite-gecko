@@ -64,6 +64,10 @@ fn search(
         BoxContent::Inline(items) => in_items(doc, styles, el, items),
         BoxContent::Blocks(blocks) => {
             for b in blocks {
+                // A float is out of flow: it is not the block's first line.
+                if b.style.float != lode_css::Float::None {
+                    continue;
+                }
                 let plain = b.kind == BoxKind::AnonymousBlock
                     || (b.kind == BoxKind::Block && b.style.display == Display::Block);
                 if !plain {

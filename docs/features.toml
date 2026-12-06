@@ -232,7 +232,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). Not supported: other stacking-context triggers (will-change, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). Not supported: other stacking-context triggers (will-change, ...), floats' own paint step (they paint in tree order with the in-flow content)"
 demo = "layout"
 
 [[category.feature]]
@@ -249,7 +249,9 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "planned"
+status = "partial"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block (then in flow); floats establish a block formatting context and paint in tree order. No line shortening around floats yet (text paints over them), no clear and no float containment"
+demo = "layout"
 
 [[category.feature]]
 name = "`vertical-align`"

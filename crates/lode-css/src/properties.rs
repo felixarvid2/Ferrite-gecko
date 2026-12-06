@@ -19,8 +19,8 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent,
+    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, Float,
+    FontStyle, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent,
     ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
     MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
     OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
@@ -95,6 +95,7 @@ pub(crate) enum Prop {
     BorderBottomRightRadius,
     BorderBottomLeftRadius,
     Position,
+    Float,
     ZIndex,
     Top,
     Right,
@@ -361,6 +362,7 @@ pub(crate) enum Value {
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
+    Float(Float),
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
@@ -705,6 +707,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
         "position" => vec![Prop::Position],
+        "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
@@ -2729,6 +2732,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Position, Value::Position(v));
+        }
+        "float" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => Float::None,
+                "left" => Float::Left,
+                "right" => Float::Right,
+                _ => return None,
+            };
+            spec(out, Prop::Float, Value::Float(v));
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];
