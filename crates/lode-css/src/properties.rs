@@ -26,10 +26,10 @@ use crate::{
     FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
     GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
     ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents,
-    Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
-    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap,
+    PointerEvents, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -118,6 +118,7 @@ pub(crate) enum Prop {
     Bottom,
     Left,
     OverflowX,
+    OverflowClipMargin,
     OverflowY,
     TextTransform,
     FontVariantCaps,
@@ -451,6 +452,8 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
+    /// `overflow-clip-margin`: the visual box and a non-negative length.
+    OverflowClipMargin(OverflowClipBox, Length),
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
@@ -956,6 +959,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
         "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-clip-margin" => vec![Prop::OverflowClipMargin],
         "overflow-x" => vec![Prop::OverflowX],
         "overflow-y" => vec![Prop::OverflowY],
         "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
@@ -2394,6 +2398,35 @@ fn overflow_keyword(tok: &Token) -> Option<Overflow> {
     })
 }
 
+/// `overflow-clip-margin`: `<visual-box> || <length [0,∞]>` (at most one of each, any order,
+/// at least one). Negative lengths and `calc()` are invalid.
+fn parse_overflow_clip_margin(toks: &[Token]) -> Option<(OverflowClipBox, Length)> {
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    let (mut b, mut l) = (None, None);
+    for t in toks {
+        let key = if let Token::Ident(_) = t { kw(t) } else { None };
+        match key.as_deref() {
+            Some("content-box") if b.is_none() => b = Some(OverflowClipBox::ContentBox),
+            Some("padding-box") if b.is_none() => b = Some(OverflowClipBox::PaddingBox),
+            Some("border-box") if b.is_none() => b = Some(OverflowClipBox::BorderBox),
+            Some(_) => return None,
+            None if l.is_none() => {
+                let len = parse_length(t)?;
+                if matches!(len, Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Vw(v)
+                    | Length::Vh(v) | Length::Vmin(v) | Length::Vmax(v) if v < 0.0)
+                {
+                    return None;
+                }
+                l = Some(len);
+            }
+            None => return None,
+        }
+    }
+    Some((b.unwrap_or_default(), l.unwrap_or(Length::Px(0.0))))
+}
+
 /// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
 fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
@@ -3763,6 +3796,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::GridColumnStart, Value::GridLine(cs));
             spec(out, Prop::GridRowEnd, Value::GridLine(re));
             spec(out, Prop::GridColumnEnd, Value::GridLine(ce));
+        }
+        "overflow-clip-margin" => {
+            let (b, l) = parse_overflow_clip_margin(toks)?;
+            spec(
+                out,
+                Prop::OverflowClipMargin,
+                Value::OverflowClipMargin(b, l),
+            );
         }
         "text-overflow" => {
             // Two values and `<string>` are unsupported, so they are invalid.

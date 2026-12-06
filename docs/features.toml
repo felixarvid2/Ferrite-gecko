@@ -279,6 +279,11 @@ note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like 
 demo = "effects"
 
 [[category.feature]]
+name = "`overflow-clip-margin`"
+status = "partial"
+note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; negative lengths, percentages and `calc()` are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
+
+[[category.feature]]
 name = "`text-overflow`: `clip`, `ellipsis`"
 status = "partial"
 note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"

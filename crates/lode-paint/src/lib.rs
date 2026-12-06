@@ -1593,20 +1593,64 @@ fn overflow_clip(b: &lode_layout::LayoutBox) -> OverflowClip {
     let shape = both
         .then(|| {
             let outer = CornerRadii::resolve(&b.style.border_radius, border.width, border.height);
-            if outer.is_zero() {
-                return None;
-            }
-            let padding = b.dimensions.padding_box();
-            let inner = outer
-                .inset(b.dimensions.border)
-                .scaled_to_fit(padding.width, padding.height);
+            // The box edge the clip starts from (`overflow-clip-margin`'s visual box) with its
+            // radii: the border edge, the padding edge (outer radii minus the border widths,
+            // floored at 0) or the content edge (those minus the padding widths).
+            let (base, radii) = match b.style.overflow_clip_box {
+                lode_css::OverflowClipBox::BorderBox => (border, outer),
+                lode_css::OverflowClipBox::PaddingBox => {
+                    (b.dimensions.padding_box(), outer.inset(b.dimensions.border))
+                }
+                lode_css::OverflowClipBox::ContentBox => (
+                    b.dimensions.content,
+                    outer.inset(b.dimensions.border).inset(b.dimensions.padding),
+                ),
+            };
+            // The margin grows the radius of every rounded corner with it (a square corner
+            // stays square).
+            let m = clip_margin(b);
+            let grow = |r: Radius| {
+                if r.x > 0.0 && r.y > 0.0 {
+                    Radius {
+                        x: r.x + m,
+                        y: r.y + m,
+                    }
+                } else {
+                    Radius { x: 0.0, y: 0.0 }
+                }
+            };
+            let radii = CornerRadii {
+                top_left: grow(radii.top_left),
+                top_right: grow(radii.top_right),
+                bottom_right: grow(radii.bottom_right),
+                bottom_left: grow(radii.bottom_left),
+            };
+            let grown = Rect {
+                x: base.x - m,
+                y: base.y - m,
+                width: base.width + 2.0 * m,
+                height: base.height + 2.0 * m,
+            };
+            let inner = radii.scaled_to_fit(grown.width, grown.height);
             (!inner.is_zero()).then_some(ClipShape::Rect {
-                rect: padding,
+                rect: grown,
                 radii: inner,
             })
         })
         .flatten();
     OverflowClip { rect, shape }
+}
+
+/// The `overflow-clip-margin` of `b` in px for the rounded shape: it only
+/// applies to `overflow: clip` (`hidden`, `scroll` and `auto` ignore it), and
+/// both axes must be `clip`.
+fn clip_margin(b: &lode_layout::LayoutBox) -> f32 {
+    let clip = lode_css::Overflow::Clip;
+    if b.style.overflow_x == clip && b.style.overflow_y == clip {
+        b.style.overflow_clip_margin
+    } else {
+        0.0
+    }
 }
 
 /// Opens `c` (a rectangle clip and, for rounded corners, a clip-path group around it) and
@@ -1628,11 +1672,35 @@ const UNBOUNDED_CLIP: f32 = 1.0e7;
 /// `overflow-x` / `overflow-y` clips, effectively unbounded on the other. A non-finite padding
 /// box stays non-finite, which culls everything as before.
 fn overflow_clip_rect(b: &lode_layout::LayoutBox) -> Rect {
-    overflow_clip_rect_of(
-        b.dimensions.padding_box(),
-        b.style.overflow_x.clips(),
-        b.style.overflow_y.clips(),
-    )
+    let d = &b.dimensions;
+    let base = match b.style.overflow_clip_box {
+        lode_css::OverflowClipBox::BorderBox => d.border_box(),
+        lode_css::OverflowClipBox::PaddingBox => d.padding_box(),
+        lode_css::OverflowClipBox::ContentBox => d.content,
+    };
+    let clip = lode_css::Overflow::Clip;
+    let m = b.style.overflow_clip_margin;
+    let mx = if b.style.overflow_x == clip { m } else { 0.0 };
+    let my = if b.style.overflow_y == clip { m } else { 0.0 };
+    // `overflow-clip-margin` only moves the edge of an axis whose `overflow` is `clip`; the
+    // other clipping axes keep the padding edge.
+    let pad = d.padding_box();
+    let mut r = base;
+    if b.style.overflow_x != clip {
+        r.x = pad.x;
+        r.width = pad.width;
+    } else {
+        r.x -= mx;
+        r.width += 2.0 * mx;
+    }
+    if b.style.overflow_y != clip {
+        r.y = pad.y;
+        r.height = pad.height;
+    } else {
+        r.y -= my;
+        r.height += 2.0 * my;
+    }
+    overflow_clip_rect_of(r, b.style.overflow_x.clips(), b.style.overflow_y.clips())
 }
 
 fn overflow_clip_rect_of(padding_box: Rect, clip_x: bool, clip_y: bool) -> Rect {

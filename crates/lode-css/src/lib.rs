@@ -933,6 +933,16 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
+/// The `<visual-box>` of `overflow-clip-margin` (CSS Overflow 3 §3.2): the box edge the clip
+/// starts from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum OverflowClipBox {
+    ContentBox,
+    #[default]
+    PaddingBox,
+    BorderBox,
+}
+
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
 /// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
 /// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
@@ -1996,6 +2006,10 @@ pub struct ComputedStyle {
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `overflow-clip-margin` (not inherited): the box edge and the outward growth in px (>= 0).
+    /// Only used for an axis whose `overflow` is `clip`.
+    pub overflow_clip_box: OverflowClipBox,
+    pub overflow_clip_margin: f32,
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
@@ -2185,6 +2199,8 @@ impl Default for ComputedStyle {
             align_self: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            overflow_clip_box: OverflowClipBox::PaddingBox,
+            overflow_clip_margin: 0.0,
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),

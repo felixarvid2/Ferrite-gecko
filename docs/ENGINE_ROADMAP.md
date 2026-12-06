@@ -1264,7 +1264,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
-  `overflow-clip-margin` is not supported.
+  `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
+  implemented for `overflow: clip` only: the clip starts from the content, padding or border edge and
+  grows outward by the length on every `clip` axis, and rounded corners (both axes `clip`) grow their
+  radius by the same amount (a square corner stays square); `hidden`/`scroll`/`auto` ignore it. The
+  computed length is clamped to 1e7 px; `calc()`, percentages and negative lengths are invalid.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
