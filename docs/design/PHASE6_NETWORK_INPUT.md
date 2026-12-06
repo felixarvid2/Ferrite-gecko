@@ -152,6 +152,16 @@ re-entered"), so its inputs must come from data the delegate owns.
 - **Images.** `image` with features `png`, `jpeg` (zune-jpeg), `gif` (first frame). `jpeg-decoder`
   alone was rejected (maintenance mode; `image` gives one `Limits` API). Decoded on the decode thread
   to premultiplied RGBA in `Arc<DecodedImage>`.
+- **Web fonts (`@font-face`, done in part).** `lodestone::fonts` is the third subresource kind next to images
+  and sheets, with destination `Font`: `lode_css::Stylesheet::font_faces(viewport)` gives the rules (their `url()`s are
+  resolved against the sheet URL by the sheet parser), a face is only requested when a computed `font-family` names its
+  family, `data:` / `file:` load during the style pass (so the first layout already has them), `http(s)` on the worker
+  pool through the same `Fetcher`, `ResourcePolicy` and `lode_net::policy` as images (mixed content blocks instead of
+  upgrading). Workers read the body under `MAX_FONT_BYTES` and validate it with `lode_text::WebFont::parse` (TrueType,
+  OpenType, WOFF 1.0), so the embedder thread only registers a validated face. `font-display` behaves as `swap`: the
+  fallback is drawn until the face arrives, then `pump()` drops the shaped-text cache, marks a relayout and invalidates
+  a frame, and `LoadFinished` waits for pending fonts like for images. Each page has its own `FontContext` fork. Not in
+  part 1: WOFF2, `local()`, font collections, variable axes, `font-stretch` matching, metric overrides.
 - **Layout.** `box_gen` emits `InlineItem::Replaced { node, style }` for `<img>`; `layout` gains an
   input `&dyn ReplacedSizes`. Used size: CSS `width`/`height`, else attributes, else intrinsic, else
   0×0 (no alt text in phase 6). One unbreakable piece on the baseline. Block images: M3.7b.
@@ -162,6 +172,7 @@ re-entered"), so its inputs must come from data the delegate owns.
 |---|---|
 | Document / stylesheet / encoded image bytes | 16 MiB (existing) / 4 MiB / 16 MiB each |
 | Subresource bytes total; requests | 128 MiB; 1024 |
+| Web font body; web fonts per page | 16 MiB; 64 MiB (256 declared rules, 256 faces) |
 | Concurrent fetches | 6 per view; `network_threads` per engine |
 | Decoded image | ≤ 16384 px per side and ≤ 2^25 px, checked from the header before allocating |
 | Decoded images total | 512 MiB; then new images fail (no eviction yet) |

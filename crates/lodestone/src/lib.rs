@@ -58,6 +58,7 @@
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
+mod fonts;
 mod fragment;
 mod images;
 mod keyboard;
@@ -84,6 +85,7 @@ pub use net::{ResourceDecision, ResourcePolicy, ResourceRequest, ViewServices};
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use fonts::FontStats;
 pub use images::ImageStats;
 pub use keyboard::Key;
 pub use lode_html::Encoding;
@@ -687,6 +689,9 @@ struct Page {
     layout: lode_layout::LayoutTree,
     /// The decoded images of the page's `<img>` elements (see [`images`]).
     images: images::PageImages,
+    /// The page's web fonts and the font context they live in (see [`fonts`]); every layout
+    /// and paint of the page uses `fonts.ctx`.
+    fonts: fonts::PageFonts,
     /// Fetched external stylesheets by URL, kept so that rebuilding `author` does not fetch
     /// again (see [`stylesheets`]).
     sheet_cache: stylesheets::SheetCache,
@@ -1162,6 +1167,7 @@ impl View {
         // finished (`LoadFinished` is queued if it was waiting for them).
         if let Some(page) = &mut self.page {
             page.images.cancel_pending();
+            page.fonts.cancel_pending();
             // Pending stylesheets are given up too: they count as failed and the page paints
             // with the sheets that arrived.
             if page.sheet_cache.cancel_pending() {
@@ -1217,6 +1223,7 @@ impl View {
         self.apply_net_results();
         self.apply_image_results();
         self.apply_sheet_results();
+        self.apply_font_results();
         self.run_pending_navigations();
         self.flush_rendering(true);
         // The first paint of a page waits for its pending sheets, but not past the deadline.
@@ -1284,12 +1291,29 @@ impl View {
             (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
-                &self.fonts,
+                &page.fonts.ctx,
                 self.viewport.style_viewport(),
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
             );
+            // A `@media`-gated `@font-face` may apply at the new size.
+            if page.fonts.update(
+                &sheets,
+                self.viewport.style_viewport(),
+                &page.styles.used_font_families(),
+            ) {
+                page.layout_cache = lode_layout::LayoutCache::new();
+                (page.styles, page.layout, _, _) = style_and_layout(
+                    &page.document,
+                    &sheets,
+                    &page.fonts.ctx,
+                    self.viewport.style_viewport(),
+                    self.viewport.css_size(),
+                    None,
+                    (&page.layout_cache, &page.images.by_node),
+                );
+            }
             page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
@@ -1467,7 +1491,7 @@ impl View {
             Some(page) if page.render_block.is_none() => lode_paint::rasterize_viewport_indexed(
                 &page.display_list,
                 &page.display_index,
-                &self.fonts,
+                &page.fonts.ctx,
                 w,
                 h,
                 scale,
@@ -1508,9 +1532,19 @@ impl View {
     /// reaches 0, so an embedder or test that pumps until it is 0 knows the subresources have
     /// settled (arrived, failed or were blocked).
     pub fn pending_subresources(&self) -> usize {
+        self.page.as_ref().map_or(0, |p| {
+            p.images.pending() + p.sheet_cache.pending() + p.fonts.pending()
+        })
+    }
+
+    /// What loading the current page's `@font-face` fonts did (all zero without a page): rules
+    /// declared, faces loaded, failed and still pending, and the encoded bytes read. Pending
+    /// fonts count in [`View::pending_subresources`] too.
+    pub fn font_stats(&self) -> FontStats {
         self.page
             .as_ref()
-            .map_or(0, |p| p.images.pending() + p.sheet_cache.pending())
+            .map(|p| p.fonts.stats)
+            .unwrap_or_default()
     }
 
     /// What loading the current page's external stylesheets (`<link rel=stylesheet>` and
@@ -1618,6 +1652,24 @@ impl View {
         }
     }
 
+    /// Applies the font results workers queued: a face that arrived is registered, and the page
+    /// is laid out again with it (shaped text is dropped; the next `flush_rendering` lays out
+    /// and invalidates the frame). Results of an earlier page are ignored. Releases the held
+    /// `LoadFinished` once nothing is pending.
+    fn apply_font_results(&mut self) {
+        let mut arrived = false;
+        while let Some(result) = self.net.try_recv_font() {
+            if let Some(page) = &mut self.page {
+                arrived |= page.fonts.apply(result);
+            }
+        }
+        if arrived && let Some(page) = &mut self.page {
+            page.layout_cache = lode_layout::LayoutCache::new();
+            page.dirty.relayout(&page.document);
+        }
+        self.queue_blocked_images();
+    }
+
     /// Queues `LoadFinished` if it was held back for images.
     fn release_load_finished(&mut self) {
         if let Some((nav, url)) = self.load_finished_waiting.take() {
@@ -1631,6 +1683,7 @@ impl View {
             return;
         };
         let (nav, blocked) = (page.nav, page.images.take_blocked());
+        let blocked_fonts = page.fonts.take_blocked();
         let Some(nav) = nav else {
             return;
         };
@@ -1639,6 +1692,13 @@ impl View {
                 nav,
                 url,
                 destination: Destination::Image,
+            });
+        }
+        for url in blocked_fonts {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Font,
             });
         }
     }
@@ -2034,17 +2094,41 @@ impl View {
             self.engine_config.allow_file_urls,
             Some(self.net.image_net()),
         );
+        let mut fonts = fonts::PageFonts::new(
+            &self.fonts,
+            &url,
+            self.engine_config.allow_file_urls,
+            Some(self.net.font_net()),
+        );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
-        let layout_cache = lode_layout::LayoutCache::new();
-        let (styles, layout, _, _) = style_and_layout(
+        let mut layout_cache = lode_layout::LayoutCache::new();
+        let (mut styles, mut layout, _, _) = style_and_layout(
             &document,
             &sheets,
-            &self.fonts,
+            &fonts.ctx,
             self.viewport.style_viewport(),
             self.viewport.css_size(),
             None,
             (&layout_cache, &images.by_node),
         );
+        // Web fonts of the families the text uses: `data:` and `file:` faces are there for the
+        // first layout, `http(s)` ones arrive later (see [`fonts`]).
+        if fonts.update(
+            &sheets,
+            self.viewport.style_viewport(),
+            &styles.used_font_families(),
+        ) {
+            layout_cache = lode_layout::LayoutCache::new();
+            (styles, layout, _, _) = style_and_layout(
+                &document,
+                &sheets,
+                &fonts.ctx,
+                self.viewport.style_viewport(),
+                self.viewport.css_size(),
+                None,
+                (&layout_cache, &images.by_node),
+            );
+        }
         images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
@@ -2062,6 +2146,7 @@ impl View {
             styles,
             layout,
             images,
+            fonts,
             sheet_cache,
             sheet_stats: loaded.stats,
             render_block: None,
@@ -2199,18 +2284,35 @@ impl View {
             (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
-                &self.fonts,
+                &page.fonts.ctx,
                 self.viewport.style_viewport(),
                 self.viewport.css_size(),
                 None,
                 (&page.layout_cache, &page.images.by_node),
             );
+            // A restyle may start using a family that has a declared `@font-face`.
+            if page.fonts.update(
+                &sheets,
+                self.viewport.style_viewport(),
+                &page.styles.used_font_families(),
+            ) {
+                page.layout_cache = lode_layout::LayoutCache::new();
+                (page.styles, page.layout, _, _) = style_and_layout(
+                    &page.document,
+                    &sheets,
+                    &page.fonts.ctx,
+                    self.viewport.style_viewport(),
+                    self.viewport.css_size(),
+                    None,
+                    (&page.layout_cache, &page.images.by_node),
+                );
+            }
             self.counters.restyles += 1;
         } else {
             page.layout = lode_layout::layout_with_images(
                 &page.document,
                 &page.styles,
-                &self.fonts,
+                &page.fonts.ctx,
                 self.viewport.css_size(),
                 Some(&page.layout_cache),
                 &page.images.by_node,

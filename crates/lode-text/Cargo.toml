@@ -16,3 +16,9 @@ harfrust.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 fontique.workspace = true
+
+# WOFF 1.0 tables are zlib streams. Already in the workspace (lode-net, png), same backend.
+[dependencies.flate2]
+version = "1"
+default-features = false
+features = ["rust_backend"]

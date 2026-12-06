@@ -68,7 +68,7 @@ pub enum Initiator<'a> {
 /// Whether a request for `url` with `destination` may use its scheme at all.
 ///
 /// - `Document`: `http`, `https`, `file`, `about:blank` and `data`.
-/// - `Style` and `Image`: `http`, `https`, `file` and `data`.
+/// - `Style`, `Image` and `Font`: `http`, `https`, `file` and `data`.
 ///
 /// `data:` documents and `file:` are further gated by [`check_request`].
 pub fn scheme_allowed(url: &Url, destination: Destination) -> bool {
@@ -118,7 +118,7 @@ pub fn is_potentially_trustworthy(url: &Url) -> bool {
 }
 
 /// Mixed Content Level 2 (answered question 4): on an `https:` document, an `http:` **image** is
-/// upgraded to `https:`, an `http:` **stylesheet** is blocked, and top-level navigations are not
+/// upgraded to `https:`, an `http:` **stylesheet** or **font** is blocked, and top-level navigations are not
 /// subresources, so they are allowed. Requests to potentially trustworthy URLs (loopback) and
 /// documents that are not `https:` are never mixed content.
 pub fn mixed_content(document_url: &Url, destination: Destination, url: &Url) -> Verdict {
@@ -138,7 +138,7 @@ pub fn mixed_content(document_url: &Url, destination: Destination, url: &Url) ->
                 Verdict::Block(BlockReason::MixedContent)
             }
         }
-        // Style and any destination added later: blockable by default.
+        // Style, Font and any destination added later: blockable by default.
         _ => Verdict::Block(BlockReason::MixedContent),
     }
 }

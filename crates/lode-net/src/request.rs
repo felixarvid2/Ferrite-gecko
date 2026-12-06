@@ -22,6 +22,8 @@ pub enum Destination {
     Style,
     /// An `<img>`.
     Image,
+    /// A web font (`@font-face` `src: url()`).
+    Font,
 }
 
 /// The request method. Only `GET` exists: the engine has no forms or script yet.

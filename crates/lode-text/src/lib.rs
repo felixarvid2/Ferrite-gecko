@@ -19,7 +19,7 @@
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The most face runs one [`FontContext::shape`] call splits a text into. Once a text would need
@@ -40,8 +40,16 @@ pub const FALLBACK_ORDER_NOTE: &str =
 mod system;
 #[cfg(test)]
 mod system_tests;
+mod web;
+#[cfg(test)]
+mod web_tests;
 use system::SystemFonts;
 pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
+pub use web::{
+    MAX_WEB_FACES, MAX_WEB_FONT_BYTES, MAX_WOFF_TABLES, WebFaceDesc, WebFont, WebFontError,
+    WebStyle,
+};
+use web::{WEB_FONT_ID_BASE, WebFonts};
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -404,9 +412,19 @@ fn sanitize_size(size_px: f32) -> f32 {
 /// Face indices: 0 sans, 1 sans bold, 2 serif, 3 monospace.
 #[derive(Debug)]
 pub struct FontContext {
-    faces: Vec<Face>,
+    faces: Arc<Vec<Face>>,
     /// Opt-in system faces, loaded lazily; ids from `FIRST_DYNAMIC_FONT_ID` on.
-    system: Option<SystemFonts>,
+    system: Option<Arc<SystemFonts>>,
+    /// `@font-face` faces added with [`FontContext::add_web_face`]; ids from 0x4000 on.
+    web: RwLock<WebFonts>,
+}
+
+impl std::fmt::Debug for WebFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebFonts")
+            .field("faces", &self.faces.len())
+            .finish()
+    }
 }
 
 /// A face borrowed from the bundled set or shared out of the system set.
@@ -435,8 +453,9 @@ impl FontContext {
             .filter_map(Face::parse)
             .collect();
         FontContext {
-            faces,
+            faces: Arc::new(faces),
             system: None,
+            web: RwLock::default(),
         }
     }
 
@@ -448,7 +467,10 @@ impl FontContext {
     /// [`MAX_FONT_FILE_BYTES`].
     pub fn with_system_fonts() -> FontContext {
         FontContext {
-            system: Some(SystemFonts::system(MAX_SYSTEM_FACES, MAX_FONT_FILE_BYTES)),
+            system: Some(Arc::new(SystemFonts::system(
+                MAX_SYSTEM_FACES,
+                MAX_FONT_FILE_BYTES,
+            ))),
             ..FontContext::with_bundled_fonts()
         }
     }
@@ -464,13 +486,48 @@ impl FontContext {
         max_file_bytes: u64,
     ) -> FontContext {
         FontContext {
-            system: Some(SystemFonts::from_paths(
+            system: Some(Arc::new(SystemFonts::from_paths(
                 paths,
                 max_faces.min(MAX_SYSTEM_FACES),
                 max_file_bytes.min(MAX_FONT_FILE_BYTES),
-            )),
+            ))),
             ..FontContext::with_bundled_fonts()
         }
+    }
+
+    /// A context that shares this one's bundled and system faces but has its own, empty set of
+    /// web faces. One per page: `@font-face` faces of a page never reach another page.
+    pub fn fork(&self) -> FontContext {
+        FontContext {
+            faces: Arc::clone(&self.faces),
+            system: self.system.clone(),
+            web: RwLock::default(),
+        }
+    }
+
+    /// Registers a validated web font under `desc` (CSS Fonts 4 §4: the face is found by
+    /// [`FontContext::select_named`] for its family name, and used for the characters of its
+    /// `unicode-range`). Faces are tried before system and bundled faces for a family list that
+    /// names the family. Adding a face changes what [`FontContext::select_named_with`] returns
+    /// for that family, so a caller that cached shaping must drop its cache.
+    pub fn add_web_face(&self, desc: WebFaceDesc, font: &WebFont) -> Result<(), WebFontError> {
+        let mut web = self.web.write().map_err(|_| WebFontError::Invalid)?;
+        web.add(desc, font).map(|_| ())
+    }
+
+    /// How many web faces are registered.
+    pub fn web_faces_loaded(&self) -> usize {
+        self.web.read().map_or(0, |w| w.faces.len())
+    }
+
+    /// Whether a web face is registered under the family `name`.
+    pub fn has_web_family(&self, name: &str) -> bool {
+        self.web.read().is_ok_and(|w| w.has_family(name))
+    }
+
+    /// Whether `font` is a web face.
+    pub fn is_web(&self, font: FontId) -> bool {
+        font.0 >= WEB_FONT_ID_BASE
     }
 
     /// Whether this context loads system (or extra path) fonts.
@@ -480,7 +537,7 @@ impl FontContext {
 
     /// How many system faces are loaded so far (never more than [`MAX_SYSTEM_FACES`]).
     pub fn system_faces_loaded(&self) -> usize {
-        self.system.as_ref().map_or(0, SystemFonts::len)
+        self.system.as_ref().map_or(0, |s| s.len())
     }
 
     /// Whether `font` is one of the bundled faces (as opposed to a system face).
@@ -490,6 +547,10 @@ impl FontContext {
 
     /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
     fn face(&self, font: FontId) -> Option<FaceRef<'_>> {
+        if font.0 >= WEB_FONT_ID_BASE {
+            let face = self.web.read().ok()?.get(font.0).map(|f| f.face.clone())?;
+            return Some(FaceRef::System(face));
+        }
         if font.0 >= FIRST_DYNAMIC_FONT_ID
             && let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0))
         {
@@ -555,6 +616,11 @@ impl FontContext {
         names: &[S],
         synthesize_bold: bool,
     ) -> FontId {
+        if !names.is_empty()
+            && let Some(id) = self.select_web(query, names)
+        {
+            return id;
+        }
         if let Some(system) = &self.system
             && !names.is_empty()
             && let Some(id) = system.select_named(query, names)
@@ -562,6 +628,21 @@ impl FontContext {
             return id;
         }
         self.select_with(query, synthesize_bold)
+    }
+
+    /// The best web face of the first listed family that has one.
+    fn select_web<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> Option<FontId> {
+        let web = self.web.read().ok()?;
+        if web.faces.is_empty() {
+            return None;
+        }
+        for name in names {
+            let family = name.as_ref().to_ascii_lowercase();
+            if let Some(&best) = web.ordered(&family, query.weight, query.italic).first() {
+                return Some(FontId(WEB_FONT_ID_BASE + u16::try_from(best).ok()?));
+            }
+        }
+        None
     }
 
     pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
@@ -710,7 +791,8 @@ impl FontContext {
         if text.is_empty() || self.face(font).is_none() {
             return empty;
         }
-        let runs = if text.is_ascii() {
+        // A web face may have a `unicode-range`, so even ASCII text needs the per-character check.
+        let runs = if text.is_ascii() && !self.is_web(font) {
             Vec::new()
         } else {
             self.face_runs(font, text)
@@ -742,10 +824,12 @@ impl FontContext {
     /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
     fn resolve(&self, font: FontId) -> FontId {
         if font.0 < FIRST_DYNAMIC_FONT_ID
-            || self
-                .system
-                .as_ref()
-                .is_some_and(|s| s.face(font.0).is_some())
+            || (font.0 >= WEB_FONT_ID_BASE && self.face(font).is_some())
+            || (font.0 < WEB_FONT_ID_BASE
+                && self
+                    .system
+                    .as_ref()
+                    .is_some_and(|s| s.face(font.0).is_some()))
         {
             font
         } else {
@@ -769,6 +853,19 @@ impl FontContext {
         // the real bundled faces, then system
         // faces loaded as script fallbacks; failing all of them a new fallback is looked up.
         let mut order: Vec<FontId> = vec![font];
+        // The other faces of a web face's family (same family, other subsets or weights), best
+        // match for the requested face first.
+        if self.is_web(font)
+            && let Ok(web) = self.web.read()
+            && let Some((family, weight, italic)) = web.query_of(font.0)
+        {
+            order.extend(
+                web.ordered(&family, weight, italic)
+                    .into_iter()
+                    .filter_map(|i| u16::try_from(i).ok())
+                    .map(|i| FontId(WEB_FONT_ID_BASE + i)),
+            );
+        }
         // The real faces in id order, without the one a synthetic bold is made from.
         let skip = self.synthetic_base(font);
         let bundled = (0..self.faces.len())
@@ -787,7 +884,15 @@ impl FontContext {
         }
         let mut seen = std::collections::HashSet::new();
         order.retain(|id| seen.insert(id.0));
-        let covers = |id: FontId, c: char| self.face(id).is_some_and(|f| f.covers(c));
+        let covers = |id: FontId, c: char| {
+            if self.is_web(id) {
+                return self
+                    .web
+                    .read()
+                    .is_ok_and(|w| w.get(id.0).is_some_and(|f| f.covers(c)));
+            }
+            self.face(id).is_some_and(|f| f.covers(c))
+        };
         let mut runs: Vec<(usize, FontId)> = Vec::new();
         let mut current = font;
         for (start, cluster) in text.grapheme_indices(true) {
