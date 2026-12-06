@@ -622,6 +622,27 @@ Planned, for the phases that need them:
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
 
+### Network workers and cancellation (`lodestone`, phase 6 M3.2)
+
+- A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
+  `http(s)` load of a deferred view, never grown. Jobs wait in a bounded queue (16); when it is
+  full the load fails at once with `LoadError::Network("network busy ...")` instead of spawning
+  or queueing more. At most one navigation per view is in flight, and starting another cancels
+  the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
+  token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
+  their read timeouts, `limits::READ_TIMEOUT`).
+- Workers never see the view, the delegate or the DOM: they hold `Arc`s to the fetcher, the cancel
+  token, the result channel and the waker. A panicking fetcher is caught and becomes
+  `LoadError::Network`; the worker survives. Results of cancelled navigations are dropped by id.
+- Dropping a view sets the cancel token; workers are not joined (a transport read cannot be
+  interrupted), so the embedder never blocks on a hung server. Pool threads exit when the engine
+  and its views are dropped.
+- The body is read under `max_document_bytes` (`LoadError::TooLarge`), the 120 s total deadline
+  and the cancel token (checked per 16 KiB chunk). Document URL policy (scheme, bad ports) runs
+  before the delegate and the fetcher.
+- Redirects are not followed yet (3xx fails with `RedirectNotSupported`), so a redirect cannot lead
+  to `file:` or to a tracker; the per-hop policy comes with M3.3.
+
 ## Review checklist (planned)
 
 Before a change is merged, a reviewer checks:

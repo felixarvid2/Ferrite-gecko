@@ -567,8 +567,8 @@ status = "supported"
 
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
-status = "planned"
-note = "Phase 6. lode-net has URL policy, origins, data: decoding, a redirect driver, MIME sniffing and an HTTP/1.1 fetcher (ureq, rustls; feature http-client). Not wired into View yet (M3.2); no cookies, cache or proxy"
+status = "partial"
+note = "Phase 6. Documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable); lode-net has URL policy, origins, data: decoding, a redirect driver, MIME sniffing and an HTTP/1.1 fetcher (ureq, rustls; feature http-client), not yet wired into View; no redirects followed by View, no subresources over the network, no cookies, cache or proxy"
 
 [[category.feature]]
 name = "Hit testing"
