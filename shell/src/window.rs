@@ -4,7 +4,9 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use lodestone::{Cursor, InputEvent, Modifiers, PointerButton, View, ViewConfig, ViewEvent};
+use lodestone::{
+    Cursor, InputEvent, Key as EngineKey, Modifiers, PointerButton, View, ViewConfig, ViewEvent,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -12,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
-/// Pixels scrolled per mouse-wheel line and per arrow-key press (CSS px).
+/// Pixels scrolled per mouse-wheel line (CSS px); keys scroll in the engine.
 const LINE_PX: f32 = 40.0;
 
 pub fn run(view: View, print_events: bool) -> Result<(), String> {
@@ -127,7 +129,7 @@ impl App {
         }
     }
 
-    /// Sends a pointer event and acts on the events it caused: the window cursor, new-view
+    /// Sends a pointer or key event and acts on the events it caused: the window cursor, new-view
     /// requests (this host has one view, so they are only reported) and a failed navigation. The
     /// events are taken here because the shared reporting (`report_events`) would drop them.
     fn pointer_input(&mut self, event: InputEvent) {
@@ -187,7 +189,6 @@ impl App {
     fn key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
         let ctrl = self.modifiers.control_key();
         let alt = self.modifiers.alt_key();
-        let page = self.view.viewport().height as f32 / self.view.viewport().scale_factor * 0.9;
         match key {
             Key::Named(NamedKey::Escape) => event_loop.exit(),
             Key::Character(c) if ctrl && c.eq_ignore_ascii_case("q") => event_loop.exit(),
@@ -201,12 +202,28 @@ impl App {
                 self.view.go_forward();
                 self.sync_events();
             }
-            Key::Named(NamedKey::ArrowDown) => self.scroll(LINE_PX),
-            Key::Named(NamedKey::ArrowUp) => self.scroll(-LINE_PX),
-            Key::Named(NamedKey::PageDown) => self.scroll(page),
-            Key::Named(NamedKey::PageUp) => self.scroll(-page),
-            Key::Named(NamedKey::Home) => self.scroll(f32::MIN / 2.0),
-            Key::Named(NamedKey::End) => self.scroll(f32::MAX / 2.0),
+            Key::Named(named) => {
+                let key = match named {
+                    NamedKey::Tab => EngineKey::Tab,
+                    NamedKey::Enter => EngineKey::Enter,
+                    NamedKey::Space => EngineKey::Space,
+                    NamedKey::ArrowUp => EngineKey::ArrowUp,
+                    NamedKey::ArrowDown => EngineKey::ArrowDown,
+                    NamedKey::ArrowLeft => EngineKey::ArrowLeft,
+                    NamedKey::ArrowRight => EngineKey::ArrowRight,
+                    NamedKey::PageUp => EngineKey::PageUp,
+                    NamedKey::PageDown => EngineKey::PageDown,
+                    NamedKey::Home => EngineKey::Home,
+                    NamedKey::End => EngineKey::End,
+                    _ => return,
+                };
+                let modifiers = self.pointer_modifiers();
+                self.pointer_input(InputEvent::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                });
+            }
             _ => {}
         }
     }

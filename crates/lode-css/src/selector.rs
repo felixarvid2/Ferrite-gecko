@@ -211,13 +211,20 @@ pub(crate) enum Logical {
 }
 
 /// `:hover` and `:active` read the interaction state the page keeps in the document
-/// ([`Document::hover`], [`Document::active`]); `:link` and `:any-link` match `a` and `area`
+/// ([`Document::hover`], [`Document::active`]); `:focus`, `:focus-visible` and `:focus-within`
+/// read [`Document::focus`]; `:link` and `:any-link` match `a` and `area`
 /// elements with an `href` (no history, so nothing is `:visited`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Hover,
     Active,
     Link,
+    /// The focused element ([`Document::focus`]).
+    Focus,
+    /// The focused element when focus came from the keyboard ([`Document::focus_visible`]).
+    FocusVisible,
+    /// The focused element and its ancestors.
+    FocusWithin,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -239,7 +246,7 @@ pub(crate) enum Pseudo {
     Logical(Logical, Vec<Complex>),
     /// `:has()` with its non-empty relative selector list (all arguments valid).
     Has(Vec<Relative>),
-    /// A state pseudo-class: `:hover`, `:active`, `:link` / `:any-link`.
+    /// A state pseudo-class: `:hover`, `:active`, `:link` / `:any-link`, the focus ones.
     State(State),
     /// The nesting selector `&` (CSS Nesting 1). Only a parse-time marker: it is replaced by
     /// `:is(<parent list>)` (nested rule) or `:root` (top level) before a [`Selector`] leaves
@@ -412,6 +419,9 @@ fn parse_compound(
                         "hover" => Some(Pseudo::State(State::Hover)),
                         "active" => Some(Pseudo::State(State::Active)),
                         "link" | "any-link" => Some(Pseudo::State(State::Link)),
+                        "focus" => Some(Pseudo::State(State::Focus)),
+                        "focus-visible" => Some(Pseudo::State(State::FocusVisible)),
+                        "focus-within" => Some(Pseudo::State(State::FocusWithin)),
                         other => return Err(format!("unsupported pseudo-class `:{other}`")),
                     };
                     c.pseudos.extend(pseudo);
@@ -575,7 +585,7 @@ fn complex_contains_has(parts: &[Part]) -> bool {
 fn compound_uses_pointer_state(c: &Compound) -> bool {
     c.pseudos.iter().any(|p| match p {
         Pseudo::State(State::Hover | State::Active) => true,
-        Pseudo::State(State::Link) => false,
+        Pseudo::State(_) => false,
         Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_pointer_state(&r.parts)),
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_pointer_state(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_pointer_state(a)),
@@ -1704,6 +1714,11 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
         Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
+        Pseudo::State(State::Focus) => el.doc.focus() == Some(el.node),
+        Pseudo::State(State::FocusVisible) => {
+            el.doc.focus_visible() && el.doc.focus() == Some(el.node)
+        }
+        Pseudo::State(State::FocusWithin) => el.doc.in_chain_of(el.node, el.doc.focus()),
         Pseudo::State(State::Link) => {
             (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }
@@ -2880,7 +2895,7 @@ mod tests {
             ":not(a",
             ":is(a b",
             ":not(::before)",
-            ":not(:focus)",
+            ":not(:visited)",
             ":is(::before)",
             ":has(:has(a))",
             ":not(a) :bogus",
@@ -3185,7 +3200,7 @@ mod tests {
             ":nth-of-type(2n+1 of .x)",
             ":nth-last-of-type(1 of p)",
             ":nth-child(2n+1 of ::before)",
-            ":nth-child(2n+1 of :focus)",
+            ":nth-child(2n+1 of :visited)",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -3472,8 +3487,8 @@ mod tests {
         assert_eq!(logical_args(":is(a,)"), 1);
         assert_eq!(logical_args(":where(,a)"), 1);
         assert_eq!(logical_args(":is(a,,b)"), 2);
-        assert_eq!(logical_args(":is(:focus)"), 0);
-        assert_eq!(logical_args(":is(:focus, a)"), 1);
+        assert_eq!(logical_args(":is(:visited)"), 0);
+        assert_eq!(logical_args(":is(:visited, a)"), 1);
         assert_eq!(logical_args(":is(a:unknown, b c)"), 1);
         assert_eq!(logical_args(":is(a >, > b, a > > b, 1, #1)"), 0);
         assert_eq!(logical_args(":where(a:nth-child(), b)"), 1);
@@ -3494,19 +3509,19 @@ mod tests {
             ":not(,a)",
             ":not(a >)",
             ":not(> a)",
-            ":not(a b, :focus)",
-            ":not(:focus, a)",
+            ":not(a b, :visited)",
+            ":not(:visited, a)",
             ":not(a b:unknown)",
             ":not(a b",
             ":not(a > > b)",
             ":not(1)",
-            "x:not(a, :focus)",
+            "x:not(a, :visited)",
         ] {
             assert!(parse(s).is_err(), "{s}");
         }
         // A `:not()` inside a forgiving `:is()`: the invalid `:not()` argument is dropped.
-        assert!(parse(":is(:not(a, :focus) b)").is_ok());
-        assert_eq!(logical_args(":is(:not(a, :focus) b)"), 0);
+        assert!(parse(":is(:not(a, :visited) b)").is_ok());
+        assert_eq!(logical_args(":is(:not(a, :visited) b)"), 0);
     }
 
     #[test]
@@ -3653,9 +3668,9 @@ mod tests {
         assert_eq!(tree_hits(&d, &e, "ul :is(:is(.a .b) em, .b)"), NONE);
         // Empty and fully dropped lists match nothing.
         assert_eq!(tree_hits(&d, &e, ":is()"), NONE);
-        assert_eq!(tree_hits(&d, &e, ":where(:focus)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":where(:visited)"), NONE);
         assert_eq!(tree_hits(&d, &e, "li:not(:is())"), [6, 7, 9]);
-        assert_eq!(tree_hits(&d, &e, "li:is(:focus, .c)"), [6]);
+        assert_eq!(tree_hits(&d, &e, "li:is(:visited, .c)"), [6]);
     }
 
     #[test]
@@ -3847,7 +3862,7 @@ mod tests {
             ":has(a:before)",
             ":has(a::marker)",
             ":has(:unknown)",
-            ":has(a, :focus)",
+            ":has(a, :visited)",
             ":has(p",
             ":has(a b >)",
             "p:has(> a",

@@ -75,7 +75,7 @@ fn invalid_preludes_drop_the_whole_block() {
         "@scope (.a) to (.b) x { p { width: 1px } }",
         "@scope (.a::before) { p { width: 1px } }",
         "@scope (.a) to (.b::after) { p { width: 1px } }",
-        "@scope (.a:focus) { p { width: 1px } }",
+        "@scope (.a:visited) { p { width: 1px } }",
         "@scope .a { p { width: 1px } }",
         "@scope (.a;",
         "@scope (.a);",

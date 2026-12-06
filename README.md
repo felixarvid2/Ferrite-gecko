@@ -73,7 +73,7 @@ cargo run -p lode-shell -- tests/fixtures/hello.html --png out.png
 ```
 
 `--window` shows the page in a window (winit and softbuffer). It was checked to start under Xvfb
-with a screenshot of the rendered page. Keyboard and wheel handling in the window has not been
+with a screenshot of the rendered page. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 ## Limitations
@@ -89,8 +89,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
-  cursor, link clicks, new-view requests); there is no keyboard input or focus and no event
-  dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
+  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link; there is no text input
+  and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are
@@ -110,7 +111,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
