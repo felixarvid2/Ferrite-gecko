@@ -4,7 +4,7 @@
 
 Last updated: 2026-12-05
 
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1313 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1438 passed,
   0 failed, 0 ignored.
   - lode-css 330 (75 unit, 146 in `tests/css.rs`, 13 in `tests/background_layers.rs`, 22 in `tests/calc.rs`, 11 in
     `tests/counters.rs`, 40 in `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in
