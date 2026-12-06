@@ -4,9 +4,9 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3260 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3292 passed,
   0 failed, 0 ignored.
-  - lode-css 735 (137 unit, 17 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
+  - lode-css 742 (144 unit, 17 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
     `tests/border_image.rs`, 29 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
     `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12
     in `tests/counters.rs`, 222 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
@@ -21,8 +21,8 @@ Last updated: 2026-12-06
     harness), lode-layout 860, lode-net 98 (0 unit, 8 in `tests/body.rs`, 9 in
     `tests/data_url.rs`, 6 in `tests/fetch.rs`, 19 in `tests/http.rs`, 5 in `tests/origin.rs`, 9
     in `tests/policy.rs`, 24 in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 13 in
-    `tests/sniff.rs`), lode-image 11, lode-paint 375, lode-text 40, lode-shell 22 (11 unit, 11
-    CLI), lodestone 970 (66 API tests, 6 in `tests/absolute_position.rs`, 5 in
+    `tests/sniff.rs`), lode-image 11, lode-paint 375, lode-text 49, lode-shell 22 (11 unit, 11
+    CLI), lodestone 986 (66 API tests, 6 in `tests/absolute_position.rs`, 5 in
     `tests/aspect_ratio.rs`, 12 in `tests/async_stylesheets.rs`, 19 in
     `tests/background_images.rs`, 13 in `tests/background_layers.rs`, 13 in `tests/base_url.rs`,
     13 in `tests/bidi.rs`, 10 in `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in
@@ -51,8 +51,8 @@ Last updated: 2026-12-06
     `tests/tables_part3.rs`, 7 in `tests/text_decoration_style.rs`, 8 in
     `tests/text_emphasis.rs`, 3 in `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
     `tests/text_underline_offset.rs`, 13 in `tests/text_wrap.rs`, 18 in `tests/transforms.rs`, 7
-    in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 15 in `tests/z_index.rs`,
-    and 1 reftest harness over 5 pages).
+    in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 16 in
+    `tests/web_fonts.rs`, 15 in `tests/z_index.rs`, and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
