@@ -21,7 +21,7 @@ Last updated: 2026-12-06
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Planned** |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
-| 8 | Ferrite integration (explicit approval only) | **Planned** |
+| 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
 ## Milestone 1: minimal pipeline
 
@@ -1116,13 +1116,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ## Next steps
 
-Suggested milestone 2: conformance and robustness.
+The plan from here to a working engine is [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md). The decisions
+behind it (networking dependencies, JavaScript engine, process model, GPU, Ferrite integration)
+are D10 to D14 in [DECISIONS.md](DECISIONS.md).
+
+Milestone 2 so far:
 
 - **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
 - **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
   iterations, 0 failures).
-- Write a dirty-tracking design (currently every change means full restyle and relayout; a resize
-  of a 5.4 MB page took 6.9 s).
+- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
+  Not implemented yet: every change still means a full restyle and relayout.
 
-Then phase 6: networking and input. Phase 6 design items are listed in
-[ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md) under "Known design risks".
+Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
+input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).
