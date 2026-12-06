@@ -182,7 +182,7 @@ status = "unsupported"
 [[category.feature]]
 name = "`@container` size queries"
 status = "partial"
-note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment; re-cascades after layout (at most 4 passes); no `style()`, `scroll-state()` or `cq*` units"
+note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment (also for flex and grid items and containers); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units (viewport fallback without an eligible container); re-cascades after layout (at most 4 passes); no `style()` or `scroll-state()`"
 demo = "queries"
 
 [[category]]

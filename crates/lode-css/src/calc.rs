@@ -8,7 +8,7 @@
 //! ```
 //!
 //! A *linear combination* ([`Lin`]) is a sum of one coefficient per unit (`px`, `em`, `rem`,
-//! `ch`, `ex`, `vw`, `vh`, `vmin`, `vmax`, `%`), which is closed under `+`, `-`, and `*` / `/` by a number.
+//! `ch`, `ex`, `vw`, `vh`, `vmin`, `vmax`, `cqw`, `cqh`, `cqmin`, `cqmax`, `%`), which is closed under `+`, `-`, and `*` / `/` by a number.
 //! `min`, `max` and `clamp` of linear arguments become bounds on the first one; bounds are
 //! dropped when one argument is at least as small in every coefficient (all units are
 //! non-negative quantities). A bounded value can be shifted and scaled by a number but two
@@ -46,16 +46,22 @@ pub(crate) struct Lin {
     pub pct: f64,
     pub ch: f64,
     pub ex: f64,
+    /// 1% of the query container's width / height / smaller side / larger side (`cqw` and `cqi`,
+    /// `cqh` and `cqb`, `cqmin`, `cqmax`).
+    pub cqw: f64,
+    pub cqh: f64,
+    pub cqmin: f64,
+    pub cqmax: f64,
 }
 
 impl Lin {
-    fn coefs(&self) -> [f64; 10] {
+    fn coefs(&self) -> [f64; 14] {
         [
             self.px, self.em, self.rem, self.vw, self.vh, self.vmin, self.vmax, self.pct, self.ch,
-            self.ex,
+            self.ex, self.cqw, self.cqh, self.cqmin, self.cqmax,
         ]
     }
-    fn from_coefs(c: [f64; 10]) -> Lin {
+    fn from_coefs(c: [f64; 14]) -> Lin {
         Lin {
             px: sane(c[0]),
             em: sane(c[1]),
@@ -67,6 +73,10 @@ impl Lin {
             pct: sane(c[7]),
             ch: sane(c[8]),
             ex: sane(c[9]),
+            cqw: sane(c[10]),
+            cqh: sane(c[11]),
+            cqmin: sane(c[12]),
+            cqmax: sane(c[13]),
         }
     }
     fn zip(self, o: Lin, f: impl Fn(f64, f64) -> f64) -> Lin {
