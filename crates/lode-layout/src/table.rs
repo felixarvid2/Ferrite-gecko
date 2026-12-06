@@ -1409,6 +1409,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
         children: Vec::new(),
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     }
 }
 
@@ -1637,6 +1638,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
         children: Vec::new(),
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     }
 }
 
@@ -1666,6 +1668,7 @@ fn internal_box(
         children,
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     };
     apply_relative(&mut b, cb);
     b

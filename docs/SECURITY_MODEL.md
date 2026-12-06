@@ -482,8 +482,8 @@ Known limits of these controls:
 
 ### URL policy and limits (`lode-net`, phase 6 M3.1)
 
-Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
-is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket code.
+Implemented as library code with tests; applied by the engine to `<img>` requests only (M3.7
+part 1, below); the wiring of navigation into `View` is M3.2, the redirect driver M3.3. `lode-net` has no HTTP client, TLS or socket code.
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -525,8 +525,37 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
-The image, subresource-total, concurrency, redirect and time limits are defined now and enforced
-by later milestones (M3.2, M3.3, M3.7).
+The concurrency, redirect and time limits are defined now and enforced by later milestones (M3.2,
+M3.3). The image limits are enforced since M3.7 part 1 (next section); the subresource totals
+(1024 URLs, 128 MiB) apply to images only so far.
+
+### Images (`lode-image`, phase 6 M3.7 part 1)
+
+- Format sniffing is by content (magic bytes); a MIME type or file name is never trusted. Only
+  PNG, JPEG, GIF and WebP decode (`image` 0.25 with no default features, D10: `png`, `jpeg`
+  (zune-jpeg), `gif`, `webp`); anything else, SVG included, is a broken image.
+- Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
+  bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
+  **header** before any pixel buffer is allocated: a PNG claiming 100000 x 100000 fails without
+  allocating) and 768 MiB of decoder allocation (`max_alloc`, passed to the decoder as well). A
+  decoder error, truncated or corrupt data is an `ImageError`, never a panic; the `image_decode`
+  fuzz target and tests with truncated files cover it. An animated GIF decodes its first frame
+  only, so an animation cannot multiply the memory.
+- Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
+  without fragment; a failure is remembered). At most 1024 distinct URLs, 128 MiB of encoded
+  bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the
+  `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
+  eviction). Decoding is synchronous during the page build, so a hostile page can make the load
+  take as long as decoding 512 MiB of pixels; moving it off-thread is part of the async work.
+- Policy: every image request goes through `lode_net::policy::check_request` with destination
+  `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
+  when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL
+  while file access is off, cannot read local files through an image). `data:` images are decoded
+  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (no
+  transport), so they are broken images and no request leaves the process.
+- Paint: an image is a pattern over the content box, so its work is bounded by the box area,
+  clipped to the surface. A replaced element's size comes from its image and the style, clamped
+  to the layout coordinate bound like every other length.
 
 Planned, for the phases that need them:
 

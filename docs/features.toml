@@ -526,7 +526,7 @@ demo = "tables"
 [[category.feature]]
 name = "`linear-gradient()` backgrounds"
 status = "partial"
-note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. No url() images, background-attachment or calc() in sizes; not painted on inline elements"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. No url() images yet, background-attachment or calc() in sizes; not painted on inline elements"
 demo = "paint"
 
 [[category.feature]]
@@ -543,8 +543,8 @@ demo = "paint"
 
 [[category.feature]]
 name = "Images (`<img>`, background images)"
-status = "unsupported"
-note = "Needs resource loading (phase 6)"
+status = "partial"
+note = "`<img>` with PNG, JPEG, GIF (first frame) and WebP from `data:` URLs and from `file:` URLs next to a `file:` document; decoded under limits (16384 px per side, 2^25 px); inline, block, float and flex/grid-item replaced layout with width/height attributes, CSS size, min/max, aspect-ratio; bilinear paint with opacity, transforms and border-radius. `http(s)` images are not loaded yet (no transport); a broken image paints nothing (no alt text). No object-fit, srcset or picture, no animation, no background-image url() yet"
 
 [[category.feature]]
 name = "CPU rendering (tiny-skia) and PNG output"

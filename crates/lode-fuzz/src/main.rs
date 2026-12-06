@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|css|style_attr|pipeline|decode|data_url|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -31,6 +31,13 @@ const DATA_URL_SNIPPETS: &[&str] = &[
     "text/html ; charset = \"a\\\"b\" ;BASE64, SGVs bG8",
     ",",
     "image/png;base64,%00%zz%",
+];
+
+/// Smallest real images (base64): 1x1 PNG, GIF and lossless WebP.
+const IMAGE_SEEDS: &[&str] = &[
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==",
 ];
 
 struct Args {
@@ -109,6 +116,10 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             .iter()
             .map(|s| s.as_bytes().to_vec())
             .collect(),
+        "image_decode" => IMAGE_SEEDS
+            .iter()
+            .filter_map(|s| lode_net::data_url::forgiving_base64_decode(s.as_bytes(), 1 << 16).ok())
+            .collect(),
         "style_attr" => STYLE_SNIPPETS
             .iter()
             .map(|s| s.as_bytes().to_vec())
@@ -152,6 +163,21 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
                 s.push_str(PIECES[rng.below(PIECES.len() as u32) as usize]);
             }
             s.into_bytes()
+        }
+        "image_decode" => {
+            // A format signature (or none) followed by random bytes: each decoder is chosen by
+            // the real format sniffing and fed noise.
+            const MAGIC: [&[u8]; 5] = [
+                b"\x89PNG\r\n\x1a\n",
+                b"GIF89a",
+                b"RIFF\0\0\0\0WEBPVP8L",
+                b"\xff\xd8\xff\xe0\0\x10JFIF\0",
+                b"",
+            ];
+            let mut v = MAGIC[rng.below(MAGIC.len() as u32) as usize].to_vec();
+            let n = rng.below(max_len.min(4096) as u32 + 1);
+            v.extend((0..n).map(|_| rng.next_u32() as u8));
+            v
         }
         "decode" => {
             // Raw bytes, optionally behind a BOM or a meta, or generated HTML.
@@ -265,7 +291,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR]"
+                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|image_decode|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR]"
             );
             return ExitCode::from(2);
         }

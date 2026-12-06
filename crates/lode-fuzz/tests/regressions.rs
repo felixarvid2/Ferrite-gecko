@@ -348,3 +348,27 @@ fn first_line_on_hostile_content() {
     run_all("mixed", &page(css, &mixed));
     fuzz_css(css.as_bytes());
 }
+
+#[test]
+fn image_decode_survives_hostile_inputs() {
+    use lode_fuzz::fuzz_image_decode;
+    // Signatures with no or truncated content, and a PNG header claiming 100000 x 100000.
+    let mut huge = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    huge.extend_from_slice(b"IHDR");
+    huge.extend_from_slice(&100_000u32.to_be_bytes());
+    huge.extend_from_slice(&100_000u32.to_be_bytes());
+    huge.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let inputs: [&[u8]; 8] = [
+        b"",
+        b"\x89PNG\r\n\x1a\n",
+        b"GIF89a",
+        b"GIF89a\xff\xff\xff\xff",
+        b"RIFF\0\0\0\0WEBPVP8L",
+        b"\xff\xd8\xff\xe0\0\x10JFIF\0",
+        b"\xff\xd8\xff\xc0\0\x0b\x08\xff\xff\xff\xff\x01\x01\x11\0",
+        &huge,
+    ];
+    for input in inputs {
+        fuzz_image_decode(input);
+    }
+}

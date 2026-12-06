@@ -59,6 +59,7 @@ use lode_dom::{Document, NodeData, NodeId};
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
+use crate::replaced::{ImageMap, ReplacedContent};
 use crate::table_grid::{MAX_TABLE_COLUMNS, collapse_table};
 use crate::whitespace::is_collapsible_ws;
 
@@ -104,6 +105,18 @@ pub(crate) enum BoxExtra {
     Marker(MarkerSpec, Option<Box<ComputedStyle>>),
     /// The resolved borders of a `border-collapse: collapse` table (see [`crate::table_grid`]).
     Collapsed(crate::table_grid::CollapsedBorders),
+    /// An `<img>`: the box is replaced content with no children (see [`crate::replaced`]).
+    Replaced(ReplacedContent),
+}
+
+impl BoxNode {
+    /// The replaced content of an `<img>` box.
+    pub(crate) fn replaced(&self) -> Option<&ReplacedContent> {
+        match self.extra.as_deref() {
+            Some(BoxExtra::Replaced(r)) => Some(r),
+            _ => None,
+        }
+    }
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -188,7 +201,11 @@ fn is_out_of_flow(s: &ComputedStyle) -> bool {
 }
 
 /// Builds the box of the root element, or `None` when it generates no box.
-pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxNode> {
+pub(crate) fn build_root(
+    doc: &Document,
+    styles: &StyledDocument,
+    images: &ImageMap,
+) -> Option<BoxNode> {
     let root = doc.document_element()?;
     let style = styles.get(root)?;
     if style.display == Display::None {
@@ -197,6 +214,7 @@ pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxN
     let builder = Builder {
         doc,
         styles,
+        images,
         counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
     };
     builder.enter(root, style);
@@ -206,6 +224,8 @@ pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxN
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyledDocument,
+    /// The decoded images of `<img>` elements.
+    images: &'a ImageMap,
     /// Counter and quote state. Boxes are generated in tree order exactly once, which is the
     /// order counters are defined in (see [`crate::counters`]).
     counters: RefCell<Counters>,
@@ -238,6 +258,20 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
+        // An `<img>` is a replaced element: no children, no `::before` / `::after`.
+        if self.doc.element(el).is_some_and(|e| e.name == "img") {
+            return BoxNode {
+                kind,
+                node: Some(el),
+                style: boxed_clone(style),
+                content: BoxContent::Blocks(Vec::new()),
+                extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
+                    image: self.images.get(&el).cloned(),
+                }))),
+                abs: Vec::new(),
+                first_line: None,
+            };
+        }
         match style.display {
             Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
@@ -615,6 +649,11 @@ impl Builder<'_> {
                         }
                         Display::Inline if e.name == "br" => {
                             out.push(Child::Inline(InlineItem::LineBreak));
+                        }
+                        // A replaced element is an atomic inline.
+                        Display::Inline if e.name == "img" => {
+                            let wrap = style.white_space.wraps();
+                            out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
                         Display::Inline => {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);

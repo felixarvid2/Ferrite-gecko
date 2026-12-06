@@ -48,9 +48,14 @@
 //! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
+//! Replaced elements: `<img>` is a replaced element (see [`replaced`]): atomic inline by default,
+//! or a block when `display: block`, sized from the decoded image (passed in as an [`ImageMap`]
+//! to [`layout_with_images`]) and the CSS sizing properties; the box carries
+//! [`LayoutBox::replaced`] for painting. Other replaced elements (`<video>`, `<canvas>`,
+//! `<iframe>`, `<svg>`) are not supported.
+//!
 //! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
-//! `list-style-position: inside`, list images, scrollable overflow, replaced
-//! elements (`<img>`), painting of
+//! `list-style-position: inside`, list images, scrollable overflow, painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
 //! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
@@ -69,6 +74,7 @@ mod inline;
 mod intrinsic;
 mod list;
 mod multicol;
+mod replaced;
 mod sticky;
 mod table;
 mod table_grid;
@@ -85,6 +91,7 @@ use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
 pub use list::{BulletShape, ListMarker};
+pub use replaced::{ImageMap, ReplacedContent};
 pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
@@ -300,6 +307,9 @@ pub struct LayoutBox {
     /// The outside list marker of a `display: list-item` box (`None` for
     /// `list-style-type: none` and for other boxes).
     pub marker: Option<ListMarker>,
+    /// The content of a replaced element (`<img>`): its content box ([`Dimensions::content`])
+    /// shows this instead of children or lines. `None` for every other box.
+    pub replaced: Option<ReplacedContent>,
 }
 
 /// The result of laying out a document.
@@ -361,6 +371,23 @@ pub fn layout_timed(
     (tree, timing::finish(began))
 }
 
+/// [`layout_timed`] with the decoded images of the document's `<img>` elements: `images` maps an
+/// `<img>` element to its image (an `<img>` without an entry is a broken image: a replaced box
+/// that paints nothing and has no natural size). The tree equals [`layout`]'s for a document
+/// without `<img>`.
+pub fn layout_with_images(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    fonts: &lode_text::FontContext,
+    viewport: Size,
+    cache: Option<&LayoutCache>,
+    images: &ImageMap,
+) -> (LayoutTree, LayoutTimings) {
+    let began = timing::start();
+    let tree = layout_images(doc, styles, fonts, viewport, cache, images);
+    (tree, timing::finish(began))
+}
+
 /// [`layout`] over any text system (unit tests use deterministic fake fonts).
 pub(crate) fn layout_with<T: TextSystem>(
     doc: &lode_dom::Document,
@@ -369,13 +396,25 @@ pub(crate) fn layout_with<T: TextSystem>(
     viewport: Size,
     cache: Option<&LayoutCache>,
 ) -> LayoutTree {
+    layout_images(doc, styles, text, viewport, cache, &ImageMap::new())
+}
+
+/// [`layout_with`] with the images of `<img>` elements.
+pub(crate) fn layout_images<T: TextSystem>(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    text: &T,
+    viewport: Size,
+    cache: Option<&LayoutCache>,
+    images: &ImageMap,
+) -> LayoutTree {
     let viewport = Size {
         width: non_negative(viewport.width),
         height: non_negative(viewport.height),
     };
     let built = {
         let _t = timing::scope(timing::Stage::BoxGen);
-        box_gen::build_root(doc, styles)
+        box_gen::build_root(doc, styles, images)
     };
     let mut root = built.map(|root_box| {
         let cb = ContainingBlock {
