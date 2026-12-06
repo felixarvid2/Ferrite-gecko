@@ -96,7 +96,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   not loaded (images are decoded synchronously while the page is built, which must not block on the
   network), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
-  text). Not supported: `object-fit`, `object-position`, `srcset` / `<picture>`, animated GIFs
+  text). Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,

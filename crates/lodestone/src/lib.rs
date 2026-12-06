@@ -1721,12 +1721,7 @@ impl View {
             None,
             (&layout_cache, &images.by_node),
         );
-        images::load_backgrounds(
-            &mut images,
-            &layout,
-            &url,
-            self.engine_config.allow_file_urls,
-        );
+        images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
         let html_errors = parsed.errors.len();
@@ -1781,6 +1776,11 @@ impl View {
         if page.document.has_pending_mutations() {
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &batch);
+            // An inserted or removed subtree or a changed `src` may change which images the
+            // page shows; the layout that follows is already requested by the dirty bits.
+            if images::affects(&batch) {
+                page.images.sync(&page.document);
+            }
             let title = page.document.title();
             if title != page.title {
                 page.title = title.clone();
@@ -1842,12 +1842,7 @@ impl View {
             .0;
         }
         self.counters.relayouts += 1;
-        images::load_backgrounds(
-            &mut page.images,
-            &page.layout,
-            &page.url,
-            self.engine_config.allow_file_urls,
-        );
+        images::load_backgrounds(&mut page.images, &page.layout);
         page.has_sticky = lode_layout::has_sticky(&page.layout);
         self.clamp_scroll();
         let scroll_y = self.scroll_y;

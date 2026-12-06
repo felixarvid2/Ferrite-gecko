@@ -632,6 +632,14 @@ for M3.2.
   `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
   eviction). Decoding is synchronous during the page build, so a hostile page can make the load
   take as long as decoding 512 MiB of pixels; moving it off-thread is part of the async work.
+- Mutations: an `<img>` inserted or given a new `src` by `View::mutate` loads at the next
+  rendering update through the same path and counts against the same per-page totals; the
+  resource map is never emptied, so inserting and removing images cannot be used to get past the
+  caps or to decode the same URL twice. The sync is a linear walk of the document, once per
+  update that has child-list or `src` mutations. No new cap was added.
+- Smoothing: an image shown at under half size is reduced by a 2x2 box filter per level (at most
+  12 levels) at each draw; the temporary is smaller than the image and the work is linear in its
+  pixels (already capped by the decoder limits). There is no cache.
 - Policy: every image request goes through `lode_net::policy::check_request` with destination
   `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
   when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL

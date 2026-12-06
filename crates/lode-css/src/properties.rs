@@ -202,9 +202,12 @@ pub(crate) enum Prop {
     ContainerName,
     Direction,
     UnicodeBidi,
+    ObjectFit,
+    ObjectPosition,
+    ImageRendering,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::UnicodeBidi as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ImageRendering as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -292,6 +295,7 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::ImageRendering
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::Hyphens
@@ -523,6 +527,12 @@ pub(crate) enum Value {
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
     Isolation(bool),
+    /// `object-fit`.
+    ObjectFit(crate::ObjectFit),
+    /// `object-position`.
+    ObjectPosition(SpecPoint),
+    /// `image-rendering`.
+    ImageRendering(crate::ImageRendering),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>),
     /// `container-type`.
@@ -914,6 +924,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
+        "object-fit" => vec![Prop::ObjectFit],
+        "object-position" => vec![Prop::ObjectPosition],
+        "image-rendering" => vec![Prop::ImageRendering],
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -3214,6 +3227,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 Value::ContainerName(parse_container_names(names)?),
             );
             spec(out, Prop::ContainerType, Value::ContainerType(ty));
+        }
+        "object-fit" => {
+            let v = match kw(one()?)?.as_str() {
+                "fill" => crate::ObjectFit::Fill,
+                "contain" => crate::ObjectFit::Contain,
+                "cover" => crate::ObjectFit::Cover,
+                "none" => crate::ObjectFit::None,
+                "scale-down" => crate::ObjectFit::ScaleDown,
+                _ => return None,
+            };
+            spec(out, Prop::ObjectFit, Value::ObjectFit(v));
+        }
+        "object-position" => spec(
+            out,
+            Prop::ObjectPosition,
+            Value::ObjectPosition(crate::gradient::parse_position(toks)?),
+        ),
+        "image-rendering" => {
+            // `smooth` and `high-quality` are hints for the default smoothing.
+            let v = match kw(one()?)?.as_str() {
+                "auto" | "smooth" | "high-quality" => crate::ImageRendering::Auto,
+                "pixelated" => crate::ImageRendering::Pixelated,
+                "crisp-edges" => crate::ImageRendering::CrispEdges,
+                _ => return None,
+            };
+            spec(out, Prop::ImageRendering, Value::ImageRendering(v));
         }
         "aspect-ratio" => spec(
             out,

@@ -995,6 +995,32 @@ pub enum Visibility {
     Collapse,
 }
 
+/// `object-fit` (CSS Images 3 §5.5): how a replaced element's image fits its content box.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretched to the box, ignoring the aspect ratio (initial).
+    #[default]
+    Fill,
+    /// Scaled to fit inside, keeping the ratio.
+    Contain,
+    /// Scaled to cover, keeping the ratio; the overflow is clipped.
+    Cover,
+    /// Natural size.
+    None,
+    /// `none` or `contain`, whichever is smaller.
+    ScaleDown,
+}
+
+/// `image-rendering` (CSS Images 3 §5.3): the resampling of a scaled image. `smooth` and
+/// `high-quality` compute to `Auto`. `crisp-edges` is drawn like `pixelated` (nearest neighbour).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ImageRendering {
+    #[default]
+    Auto,
+    Pixelated,
+    CrispEdges,
+}
+
 /// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
 /// and at most 1e7 (px or spaces); a calc that is negative computes to 0.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1856,6 +1882,13 @@ pub struct ComputedStyle {
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
     pub container_name: Vec<Arc<str>>,
+    /// `object-fit` (not inherited).
+    pub object_fit: ObjectFit,
+    /// `object-position` (not inherited): where the image sits in the content box, as
+    /// `percent * (box - image) + px` per axis. Initial `50% 50%`.
+    pub object_position: GradientPoint,
+    /// `image-rendering` (inherited).
+    pub image_rendering: ImageRendering,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
     /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>`: the `auto`
     /// part only prefers a replaced element's natural ratio, and no replaced element has one yet.
@@ -2024,6 +2057,9 @@ impl Default for ComputedStyle {
             container_name: Vec::new(),
             mask: Vec::new(),
             aspect_ratio: None,
+            object_fit: ObjectFit::Fill,
+            object_position: GradientPoint::CENTER,
+            image_rendering: ImageRendering::Auto,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
@@ -2088,6 +2124,7 @@ impl ComputedStyle {
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
+            image_rendering: parent.image_rendering,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
             font_synthesis_weight: parent.font_synthesis_weight,
