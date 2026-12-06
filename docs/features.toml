@@ -322,6 +322,12 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
+name = "`word-spacing`"
+status = "supported"
+note = "`normal` or a length (negative allowed, also `calc()`); added to every word separator in breaking, intrinsic widths and painted advances; percentages are invalid"
+demo = "text"
+
+[[category.feature]]
 name = "`text-decoration` (underline, overline, line-through, color)"
 status = "supported"
 note = "Styles other than solid are painted solid"

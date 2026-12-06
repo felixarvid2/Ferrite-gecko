@@ -589,9 +589,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
   `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
   values (invalid) and inheritance.
-- [ ] (claimed: claude) `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
+- [x] `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
   (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
   `text-align: justify` and `letter-spacing`.
+  Done: `word-spacing` (`normal` | length | `calc()`, negative allowed, inherited, percentages
+  invalid) added to every cluster of U+0020, U+00A0 and the other CSS Text 3 §8.1 separators in
+  line breaking, intrinsic widths and painted advances; preserved `pre` spaces get it, collapsed ones
+  do not; justification adds on top.
 - [ ] (claimed: claude) `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
   than `auto` even when `position: static` (CSS Flexbox §4.3, Grid §9.5). Pixel tests with
   overlapping items, negative values and `order`.

@@ -785,6 +785,13 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.letter_spacing,
     };
+    s.word_spacing = match act(cascaded, Prop::WordSpacing) {
+        Act::Inherit => parent.word_spacing,
+        Act::Initial => 0.0,
+        Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(_) => parent.word_spacing,
+    };
     s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
         Act::Inherit => parent.border_spacing,
         Act::Initial => (0.0, 0.0),

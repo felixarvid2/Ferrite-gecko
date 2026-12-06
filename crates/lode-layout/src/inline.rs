@@ -545,7 +545,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let body_end = p.hang_start(range.start, range.end);
         let clusters = cluster_widths(self.text, p, range.start..body_end, |item| {
             let f = self.item_font(item);
-            let spacing = self.item_style(item).map_or(0.0, |s| s.letter_spacing);
+            let spacing = self
+                .item_style(item)
+                .map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
             let atomic = self
                 .atomics
                 .get(item)
@@ -639,7 +641,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 }
                 let f = self.item_font(run.item);
-                let spacing = self.item_style(run.item).map_or(0.0, |s| s.letter_spacing);
+                let spacing = self
+                    .item_style(run.item)
+                    .map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
                 let shaped = shape_spaced(self.text, f.font, f.size, &p.text[lo..hi], spacing);
                 pieces.push(Piece {
                     edge: Edge::None,
@@ -1234,9 +1238,9 @@ fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32))
     Place::Shift(*frame, finite(pdy + finite(shift)))
 }
 
-/// What [`cluster_widths`] needs to know about an inline item: font, size, letter spacing and, for
+/// What [`cluster_widths`] needs to know about an inline item: font, size, (letter, word) spacing and, for
 /// an atomic inline, its advance.
-pub(crate) type RunInfo = (FontId, f32, f32, Option<f32>);
+pub(crate) type RunInfo = (FontId, f32, (f32, f32), Option<f32>);
 
 /// The grapheme clusters of `range` of the paragraph as (start offset, width px), in text order:
 /// the shaper's clusters per run, one cluster per atomic inline. A run boundary is a cluster

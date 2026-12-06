@@ -2837,6 +2837,46 @@ fn letter_spacing_values() {
 }
 
 #[test]
+fn word_spacing_values() {
+    assert_eq!(one("").word_spacing, 0.0);
+    assert_eq!(one("word-spacing: normal").word_spacing, 0.0);
+    assert_eq!(one("word-spacing: 4px").word_spacing, 4.0);
+    assert_eq!(one("word-spacing: -3.5px").word_spacing, -3.5);
+    assert_eq!(one("word-spacing: 0").word_spacing, 0.0);
+    assert_eq!(
+        one("font-size: 20px; word-spacing: 0.25em").word_spacing,
+        5.0
+    );
+    assert_eq!(one("word-spacing: calc(1px + 2px)").word_spacing, 3.0);
+    // Hostile lengths are clamped finite.
+    let big = one("word-spacing: 1e30px").word_spacing;
+    assert!(big.is_finite() && big > 0.0 && big < 1e10, "{big}");
+    let small = one("word-spacing: -1e30px").word_spacing;
+    assert!(small.is_finite() && small < 0.0 && small > -1e10, "{small}");
+    // Computed as an absolute length and inherited; `initial` resets.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 10px; word-spacing: 1em")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    let reset = el(&mut d, outer, "p", &[("style", "word-spacing: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().word_spacing, 10.0);
+    assert_eq!(st.get(reset).unwrap().word_spacing, 0.0);
+    // Percentages are not implemented, so they are invalid, like every other bad value.
+    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto", "-"] {
+        assert_eq!(
+            one(&format!("word-spacing: 7px; word-spacing: {bad}")).word_spacing,
+            7.0,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn text_indent_values() {
     assert_eq!(one("").text_indent, LengthPercentage::Px(0.0));
     assert_eq!(

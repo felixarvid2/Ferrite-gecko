@@ -77,33 +77,50 @@ pub(crate) fn finite(v: f32) -> f32 {
     }
 }
 
+/// Whether `c` is a word-separator character for `word-spacing` (CSS Text 3 §8.1): U+0020, U+00A0,
+/// Ethiopic word space U+1361, Aegean word separators U+10100 and U+10101, Ugaritic word divider
+/// U+1039F and Phoenician word separator U+1091F.
+pub(crate) fn is_spacing_separator(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\u{a0}' | '\u{1361}' | '\u{10100}' | '\u{10101}' | '\u{1039f}' | '\u{1091f}'
+    )
+}
+
 /// Shapes `s` and adds `spacing` px (`letter-spacing`) after every cluster, i.e. to the advance of
 /// the last glyph of each run of glyphs sharing a cluster, and to the run's width. Painted glyph
 /// positions accumulate those advances, so measured and painted text agree. Spacing is added
-/// after the last character of a run too, as browsers do.
+/// after the last character of a run too, as browsers do. `spacing` is `(letter, word)`: the
+/// `word-spacing` px are added on top to the cluster of every word separator.
 pub(crate) fn shape_spaced<T: TextSystem>(
     text: &T,
     font: FontId,
     size_px: f32,
     s: &str,
-    spacing: f32,
+    spacing: (f32, f32),
 ) -> ShapedRun {
     let mut run = text.shape(font, size_px, s);
-    let spacing = finite(spacing);
-    if spacing == 0.0 {
+    let (spacing, word) = (finite(spacing.0), finite(spacing.1));
+    if spacing == 0.0 && word == 0.0 {
         return run;
     }
-    let mut clusters = 0usize;
+    let mut total = 0.0f32;
     for i in 0..run.glyphs.len() {
         let ends_cluster = run
             .glyphs
             .get(i + 1)
             .is_none_or(|next| next.cluster != run.glyphs[i].cluster);
         if ends_cluster {
-            run.glyphs[i].x_advance = finite(run.glyphs[i].x_advance + spacing);
-            clusters += 1;
+            let start = usize::try_from(run.glyphs[i].cluster).unwrap_or(usize::MAX);
+            let separator = s
+                .get(start..)
+                .and_then(|r| r.chars().next())
+                .is_some_and(is_spacing_separator);
+            let extra = if separator { spacing + word } else { spacing };
+            run.glyphs[i].x_advance = finite(run.glyphs[i].x_advance + extra);
+            total += extra;
         }
     }
-    run.width = finite(run.width + spacing * clusters as f32);
+    run.width = finite(run.width + total);
     run
 }
