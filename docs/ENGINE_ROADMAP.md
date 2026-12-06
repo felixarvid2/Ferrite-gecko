@@ -277,8 +277,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
   decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
-  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
-  laid out as outside). `list-style-image` is not supported. The markers are the value of the
+  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+  the marker left of the content box; `inside` makes it the first inline of the first line (in the
+  first line of the first plain block descendant; before a table, flex container, scroll container
+  or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
+  U+25AA instead of shapes. `list-style-image` is not supported. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated

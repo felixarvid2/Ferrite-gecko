@@ -441,7 +441,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
-- [ ] (claimed: claude) `list-style-position: inside` (the marker as the first inline box of the first line).
+- [x] `list-style-position: inside` (the marker as the first inline box of the first line).
+  Done: box generation (`box_gen::attach_marker`, `insert_inside_marker`) puts the marker as generated
+  inline text of the item (the ordinal plus a space; bullets are the font glyphs U+2022 / U+25E6 /
+  U+25AA plus a space) at the start of the first line, so it takes part in line breaking,
+  `text-align` and `text-indent`, uses the item's font and colour, and hits the list item. A first
+  child that is a plain block (also nested, also an anonymous block) receives it into its first line;
+  before a table, flex container, scroll container (`overflow` not `visible`) or an atomic box the
+  marker gets an anonymous block of its own (the old-browser simplification). An empty item gets a
+  line holding the marker; `none` shows nothing; the `list-item` counter is unchanged. Tests in
+  `lode-layout` (`list_markers::inside_*`) and `crates/lodestone/tests/list_inside.rs`.
 - [x] `background-size`, `background-position`, `background-repeat`,
   `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
   gradient layers (CSS Backgrounds 3 §3).

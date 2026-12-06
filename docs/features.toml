@@ -203,7 +203,7 @@ note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "disc, circle, square, decimal, roman, alpha; outside position only; no `list-style-image`; markers are the `list-item` counter"
+note = "disc, circle, square, decimal, roman, alpha; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
 demo = "lists"
 
 [[category.feature]]
