@@ -114,6 +114,8 @@ To keep that rare:
   needs: no reflowing or reordering of other entries, and new backlog tasks go at the end.
 - While a DeepSeek run is in progress or a `deepseek` PR is open, merge at most one PR that
   touches those files, and update test counts in that same PR rather than in separate commits.
+- Only Claude sessions update the test-count lines. The DeepSeek agent leaves them alone (see
+  `.github/deepseek/PROMPT.md`), so the counts can lag behind its merges until the next Claude PR.
 - If an approved agent PR conflicts anyway, resolve it (merge `main` into its branch, keep both
   sides' doc lines, re-run the checks) instead of leaving it open.
 

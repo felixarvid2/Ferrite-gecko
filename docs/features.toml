@@ -77,8 +77,8 @@ demo = "selectors"
 
 [[category.feature]]
 name = "`:nth-child(An+B of S)`"
-status = "partial"
-note = "`:nth-child()` and `:nth-last-child()` with a list of compound selectors as S (complex selectors in S make the rule invalid); not on `*-of-type`; the sibling walk shares the 512 sibling steps per match, beyond that the selector does not match"
+status = "supported"
+note = "`:nth-child()` and `:nth-last-child()` with a complex selector list as S (descendant, >, +, ~, nested up to 8; unforgiving; specificity of the pseudo-class plus the most specific selector of S); not on `*-of-type`; the sibling walk and S's combinators share the 512 sibling steps and 8192 complex-argument steps per match, beyond that the selector does not match"
 demo = "selectors"
 
 [[category.feature]]
@@ -126,6 +126,12 @@ note = "Fallbacks, cycle detection, `var()` in calc and shorthands; bounded expa
 demo = "variables"
 
 [[category.feature]]
+name = "`@property`"
+status = "supported"
+note = "Registered custom properties: `syntax` (`*`, or `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`, `<custom-ident>` with `+`, `#` and `|`; any other syntax string makes the rule invalid), `inherits`, `initial-value` (must be computationally independent); unset properties take the initial value, `inherits: false` resets children, values are computed (em to px, colours resolved) before inheritance and a value that does not match behaves as `unset`; last rule wins, also inside `@media` / `@supports`; no `CSS.registerProperty`, no keyword syntax components, no `calc()` in percentage, angle and integer values; 256 rules per stylesheet, 256 per document"
+demo = "queries"
+
+[[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
 note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; no constants or calc in non-length properties"
@@ -170,8 +176,14 @@ note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!impor
 demo = "layout"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@container`"
+name = "`@font-face`"
 status = "unsupported"
+
+[[category.feature]]
+name = "`@container` size queries"
+status = "partial"
+note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment; re-cascades after layout (at most 4 passes); no `style()`, `scroll-state()` or `cq*` units"
+demo = "queries"
 
 [[category]]
 name = "Box model and layout"
@@ -322,7 +334,7 @@ demo = "tables"
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center, justify (word spaces only) and text-align-last; no justify-all or match-parent"
+note = "left, right, center, start, end, justify (word spaces only), justify-all, match-parent (ltr only) and text-align-last; no <string> alignment, no inter-character justification"
 demo = "paint"
 
 [[category.feature]]

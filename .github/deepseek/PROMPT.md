@@ -23,7 +23,10 @@ and `docs/ENGINE_TESTING.md` before you change anything.
 4. Implement the task completely, with tests.
 5. Tick the task off in `BACKLOG.md` (`- [x]`) and add one line about what was done.
 6. Update the status in `README.md`, `docs/ENGINE_ROADMAP.md` and `docs/ENGINE_TESTING.md` where
-   the change makes them inaccurate. Test counts must be numbers you saw printed.
+   the change makes them inaccurate. Do not edit the test-count lines (the "Test results ... N
+   passed" bullets, the per-crate and per-file numbers): Claude sessions merge into `main` all the
+   time and rewrite them, so editing them makes your PR conflict and get closed. Report the counts
+   you saw in your PR description instead.
    Update the matching entry in `docs/features.toml` (the browser-feature table on the progress
    page): set `status` to what the change really delivers and keep `note` short and accurate.
    Add an entry if the feature is not listed. It must stay valid TOML.

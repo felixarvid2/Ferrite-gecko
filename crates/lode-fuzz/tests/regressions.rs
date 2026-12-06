@@ -145,6 +145,38 @@ fn nested_wrapping_flex_measures_each_box_once() {
 }
 
 #[test]
+fn nested_stretched_grid_items_lay_out_once_per_level() {
+    // A flex row whose text item makes the line taller than its other item, a chain of nested
+    // grids with 1000 columns each (or flex containers, or both in turn): the line stretches
+    // that item, so it is laid out again at a definite height, which stretches its own item,
+    // and so on down. Each of those layouts measured its item's whole subtree at an auto height
+    // again first, so the work grew with the square of the depth times the track count (CI
+    // fuzz-smoke, pipeline seed 109: 3.3 s in a release build). Auto-height item measures are
+    // memoized per layout pass now, and every level is laid out about twice: the stretched
+    // chain costs a small multiple of the same chain without the text item (laid out once per
+    // level), whatever the machine's speed. It was about ten times slower than that before.
+    let grid = "display:grid;grid-template-columns:repeat(2147483647,1fr);gap:1e30px;width:1e30px";
+    for styles in [&[grid][..], &["display:flex"], &["display:flex", grid]] {
+        let chain: String = (0..220)
+            .map(|i| format!("<div style=\"{}\">", styles[i % styles.len()]))
+            .collect();
+        let time = |text: &str| {
+            let body = format!("<div style=\"display:flex\">{text}{chain}");
+            let start = Instant::now();
+            run_all("nested stretched grid items", &page("", &body));
+            start.elapsed()
+        };
+        let plain = time("");
+        let stretched = time("x");
+        assert!(
+            stretched < plain * 4 + Duration::from_millis(200),
+            "nested stretched items {styles:?}: took {stretched:?}, {plain:?} unstretched \
+             (item measures must be memoized)"
+        );
+    }
+}
+
+#[test]
 fn huge_border_radius() {
     let css = "div{width:50px;height:50px;border:3px solid red;\
                border-radius:1e30px;background:#00f;overflow:hidden}\

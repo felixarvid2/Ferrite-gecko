@@ -141,3 +141,49 @@ fn word_spacing_ignored_for_collapsed_spaces_and_inherited() {
     );
     assert_eq!(right_ink(&child, 0, 24).unwrap(), one);
 }
+
+#[test]
+fn justify_all_justifies_the_last_line_and_a_single_line() {
+    let plain = render(&page("text-align:justify", WORDS), 200, 80);
+    let all = render(&page("text-align:justify-all", WORDS), 200, 80);
+    let last_y = |f: &Frame| (0..f.height).rev().find(|&y| has_ink(f, y)).unwrap();
+    // With `justify` the last line stays at the start; with `justify-all` it reaches the edge.
+    let (py, ay) = (last_y(&plain), last_y(&all));
+    assert_eq!(py, ay, "same number of lines");
+    assert!(right_ink(&plain, py, py + 1).unwrap() < 140);
+    let r = right_ink(&all, ay, ay + 1).unwrap();
+    assert!((140..150).contains(&r), "justified last line: {r}");
+    // A paragraph of one line is its own last line.
+    let single = render(&page("text-align:justify-all", "HH HH HH"), 200, 40);
+    let r = right_ink(&single, 0, 24).unwrap();
+    assert!((140..150).contains(&r), "single justified line: {r}");
+    let single_plain = render(&page("text-align:justify", "HH HH HH"), 200, 40);
+    assert!(right_ink(&single_plain, 0, 24).unwrap() < 140);
+}
+
+/// Leftmost x with ink in rows `0..24`.
+fn left_ink(f: &Frame) -> u32 {
+    (0..f.width)
+        .find(|&x| (0..24).any(|y| px(f, x, y) != WHITE))
+        .unwrap()
+}
+
+#[test]
+fn explicit_text_align_last_wins_over_justify_all() {
+    let f = render(
+        &page("text-align:justify-all;text-align-last:right", "HH HH HH"),
+        200,
+        40,
+    );
+    // Right-aligned (ends at the edge, but starts far from x=0), not stretched from 0.
+    assert!(left_ink(&f) > 40, "starts at {}", left_ink(&f));
+    assert!(right_ink(&f, 0, 24).unwrap() >= 140);
+}
+
+#[test]
+fn match_parent_aligns_like_the_parent() {
+    let html = "<!DOCTYPE html><style>body{margin:0}div{width:150px;font-size:20px;text-align:end}\
+                p{margin:0;text-align:match-parent}</style><div><p>HH</p></div>";
+    let f = render(html, 200, 40);
+    assert!(left_ink(&f) > 100, "starts at {}", left_ink(&f));
+}

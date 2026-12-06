@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed, 0
-  failed, 0 ignored. Per crate: lode-css 505, lode-dom 9, lode-fuzz 20, lode-html 95,
-  lode-layout 719, lode-paint 365, lode-text 13, lodestone 549, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2356 passed, 0
+  failed, 0 ignored. Per crate: lode-css 549, lode-dom 9, lode-fuzz 21, lode-html 95,
+  lode-layout 719, lode-paint 365, lode-text 13, lodestone 572, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -118,10 +118,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     also under `:not()`). **Implemented**.
   - Caps: nesting 8; 512 compounds per selector; 512 sibling steps per match. Consequence: `a ~ b`
     does not match when the nearest `a` is more than 512 siblings back (documented deviation).
-  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of compound selectors (as
-    in `:is()`); a complex selector in S invalidates the rule. Specificity: the pseudo-class plus
-    the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
-    as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
+  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of complex selectors
+    (descendant, `>`, `+`, `~`, nested up to the usual depth 8; matched like the arguments of
+    `:not()`); the list is unforgiving (one invalid selector invalidates the rule). Specificity:
+    the pseudo-class plus the most specific selector of S. The sibling walk spends the same 512
+    sibling steps per match as `+`/`~` (and, for combinators inside S, the 8192 complex-argument
+    steps and the global budget); when exhausted the whole match fails, even under `:not()`, so
+    a 2000-sibling list with a complex S stays linear (tested). Elements further than 512
+    siblings from the counting end do not match `of S` (documented deviation).
     **Implemented** (partial: no `of S` on `*-of-type`).
   - `:has()` (Selectors 4): relative selector lists (`:has(p)`, `:has(> p)`, `:has(+ p)`,
     `:has(~ p)`, compound and complex arguments such as `:has(> ul li.active)`, comma lists),
@@ -131,7 +135,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
-  - Not supported: complex selectors in `of S`, other
+  - Not supported: other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
@@ -237,8 +241,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     ends at a soft hyphen. Under `none` it is dropped. Deviations: no hyphen is added by
     `overflow-wrap` emergency breaks.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
-    excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
-    `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
+    excluded); the last line and lines before a forced break use `text-align-last`. `start`/`end`
+    resolve to left/right (ltr only). `match-parent` computes to the parent's computed value.
+    `justify-all` is `justify` plus `text-align-last: justify` (the two longhands are set together,
+    so a later `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
+    other word-separator characters, inter-character justification.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
@@ -257,7 +264,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
   act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
-- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
+- `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
+  `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
+  `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
+  `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
+  the rule invalid. Unset properties take the initial value (found by `var()`), `inherits: false`
+  resets children to it, declared values are computed (lengths in px, colours resolved) before they
+  are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
+  last rule wins, also inside `@media` and `@supports`. Not supported: `CSS.registerProperty`,
+  keyword and other syntax components, `calc()` in percentage, angle and integer values, and a
+  `font-size` set with `var()` for the `em` of registered values on the same element. Caps: 256
+  rules per stylesheet and per document, 256-byte syntax, 1024-token initial value
+  ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
   `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
@@ -278,6 +296,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
+- `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
+  (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
+  `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
+  (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
+  grammar: `width`, `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation`
+  (plain, `min-` / `max-` and range syntax), `and`, `or`, `not`, nesting; `em` resolves against the
+  container's font. A rule applies when its condition holds for the nearest ancestor container
+  (the originating element for a pseudo-element; with a name, the nearest one with that name)
+  against its content-box size; without such a container the rule does not match, even under
+  `not`. An `inline-size` container answers only the inline axis (width = inline-size, the engine
+  has only horizontal writing mode): block-axis, `aspect-ratio` and `orientation` features on it
+  are unknown (false, also under `not`). `style()`, `scroll-state()`, viewport features and
+  unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
+  intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
+  also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
+  separate passes, so `lodestone` lays out with all `@container` rules false, records the container
+  sizes (`lode_layout::container_sizes`), re-runs the cascade with them
+  (`compute_styles_with_containers`) and lays out again, until the sizes stop changing or
+  `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
+  `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
+  counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
+  containment is not applied to flex, grid or table items' own sizing algorithms or to margin
+  collapsing through the container; the container query length units (`cqw`, `cqh`, `cqi`,
+  `cqb`, `cqmin`, `cqmax`) and `container-type: scroll-state` are not supported (invalid).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`). System font keywords are not
@@ -316,7 +358,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
+- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 

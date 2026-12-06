@@ -130,6 +130,8 @@ In place or being built:
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
+    `:nth-child(An+B of S)` with a complex S: no new cap; the sibling walk and S's combinators spend
+    the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
   - `:has()`: every node visited while matching a relative selector (descendants, children,
@@ -159,6 +161,13 @@ In place or being built:
     paints nothing (content is lost, never shown outside the clip).
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
+  - `@container`: shares the `@media` caps (4096 prelude tokens, 32 parenthesis levels, the
+    16-level nesting cap and the 4096 blocks per sheet); `container-name` takes at most 16 names of
+    at most 256 bytes. Evaluation: a block is evaluated once per element, only the nearest 256
+    container ancestors are searched for a name (a farther match is not found, the query is
+    false), and a document-wide budget of 4096 + 16 per node block evaluations turns later
+    ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
+    document without `@container` rules), so the work is at most four times that of one pass.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the
@@ -320,6 +329,13 @@ In place or being built:
   looked up in a hash map by name (O(1) per operation) and removed in creation order when their
   frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
   the depth limit are not visited and generate no counters.
+- `@property` (`lode-css` `registered.rs`): at most 256 rules per stylesheet (`MAX_PROPERTY_RULES`,
+  more are dropped with one diagnostic) and 256 registered properties in a document
+  (`MAX_REGISTRATIONS`, rules for further names are ignored); a `syntax` over 256 bytes
+  (`MAX_SYNTAX_BYTES`) or an `initial-value` over 1024 tokens (`MAX_INITIAL_TOKENS`) makes the rule
+  invalid. Syntax matching is linear in the value; each typed value is charged one `var()`
+  substitution budget unit per token, and resetting non-inheriting properties costs one lookup
+  per such registration per element (at most 256).
 - Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
   (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
   document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per

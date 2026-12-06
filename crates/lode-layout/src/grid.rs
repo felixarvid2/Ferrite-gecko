@@ -1582,6 +1582,10 @@ struct GItem<'b> {
     /// row's first-baseline sharing group, and the shift (from the area's top) that lines it up.
     base: Option<f32>,
     shift: f32,
+    /// Content height of the item's layout at its used width with an auto height.
+    natural: f32,
+    /// That layout, unless it was measured earlier in the pass (see
+    /// [`BlockLayout::measure_auto`]).
     measured: Option<Box<Measured<'b>>>,
 }
 
@@ -1923,6 +1927,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             pct_height: is_pct(st.height) || is_pct(st.min_height) || is_pct(st.max_height),
             base: None,
             shift: 0.0,
+            natural: 0.0,
             measured: None,
         }
     }
@@ -1933,8 +1938,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         for it in items.iter_mut() {
             let (_, area_w) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             it.width = used_width(it, area_w);
-            let m = self.measure_item(it.node, it.width, None, area_w, None);
-            let natural = non_negative(m.layout.dimensions.content.height);
+            let (size, m) = self.measure_auto(it.node, it.width, area_w, None);
+            let natural = non_negative(size.height);
+            it.natural = natural;
             it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
             // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline`
             // and no auto block margins joins the group of its start row. Without a baseline of
@@ -1943,10 +1949,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 && it.margins[0].is_some()
                 && it.margins[2].is_some()
             {
-                let bb = m.layout.dimensions.border_box();
-                it.base = Some(m.baseline.map_or_else(|| finite(bb.y + bb.height), finite));
+                it.base = Some(
+                    size.baseline
+                        .map_or_else(|| finite(size.border_bottom), finite),
+                );
             }
-            it.measured = Some(m);
+            it.measured = m;
         }
         // The largest baseline offset per start row; every member is shifted down to it, and its
         // row contribution grows by that shift so the row is tall enough (§11.5 "baseline-shared").
@@ -1990,11 +1998,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 it.margins[1],
             );
             let forced = stretched_height(it, ah);
-            let natural = it
-                .measured
-                .as_ref()
-                .map_or(0.0, |m| non_negative(m.layout.dimensions.content.height));
-            let content_h = forced.unwrap_or(natural);
+            let content_h = forced.unwrap_or(it.natural);
             let (mut oy, mt, mb) = align_axis(
                 it.align,
                 ah - (content_h + it.pv + it.margin_sum(0, 2)),
@@ -2040,6 +2044,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// The item's final layout: the measured one unless its height is forced to something else
     /// or it needs its area's height for percentages (see [`crate::flex::MAX_FLEX_RELAYOUTS`]).
+    /// The decision uses the measured height, so an item whose measured layout was not kept
+    /// (see [`BlockLayout::measure_auto`]) is laid out once, not first at an auto height again.
     #[inline(never)]
     fn grid_final_item<'b>(
         &self,
@@ -2048,12 +2054,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         area_w: f32,
         area_h: f32,
     ) -> Box<Measured<'b>> {
-        let mut m = match it.measured.take() {
-            Some(m) => m,
-            None => self.measure_item(it.node, it.width, None, area_w, None),
-        };
-        let natural = m.layout.dimensions.content.height;
-        let height_differs = forced.is_some_and(|h| (natural - h).abs() > 0.01);
+        let height_differs = forced.is_some_and(|h| (it.natural - h).abs() > 0.01);
         if height_differs || it.pct_height {
             let budget = self.flex_budget.get();
             let work = self.grid_relayout_work.get();
@@ -2061,12 +2062,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 self.flex_budget.set(budget - 1);
                 let cb_height = it.pct_height.then_some(area_h);
                 let before = self.block_layouts.get();
-                m = self.measure_item(it.node, it.width, forced, area_w, cb_height);
+                let m = self.measure_item(it.node, it.width, forced, area_w, cb_height);
                 let spent = self.block_layouts.get().saturating_sub(before);
                 self.grid_relayout_work.set(work.saturating_sub(spent));
-            } else if let (true, Some(h)) = (height_differs, forced) {
-                m.layout.dimensions.content.height = non_negative(h);
+                return m;
             }
+        }
+        let mut m = match it.measured.take() {
+            Some(m) => m,
+            None => self.measure_item(it.node, it.width, None, area_w, None),
+        };
+        if let (true, Some(h)) = (height_differs, forced) {
+            m.layout.dimensions.content.height = non_negative(h);
         }
         m
     }

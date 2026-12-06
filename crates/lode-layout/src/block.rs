@@ -560,6 +560,13 @@ pub(crate) struct BlockLayout<'a, T> {
     /// is measured once per layout, not once per ancestor that measures it.
     pub intrinsics:
         std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
+    /// What the auto-height layouts of flex and grid items measured, by box address and the
+    /// sizes they were laid out at ([`Self::measure_auto`]), so that a container laid out again
+    /// (for example with a stretched height) does not lay its items' subtrees out again only to
+    /// measure them.
+    pub item_sizes: std::cell::RefCell<
+        std::collections::HashMap<crate::flex::ItemSizeKey, crate::flex::ItemSize>,
+    >,
     /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
     pub table_cache:
         std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
@@ -1256,7 +1263,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         };
         let (cursor, pending) = (st.cursor, st.pending);
+        // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
+        // ignores the contents, which overflow.
+        let contained = b.style.container_type == lode_css::ContainerType::Size;
         let (height, margin_out) = match g.specified_height {
+            None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
             Some(hgt) => (
                 ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(g.mb),
