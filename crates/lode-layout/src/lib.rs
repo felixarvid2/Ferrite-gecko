@@ -67,6 +67,7 @@ mod box_gen;
 mod cache;
 mod counters;
 mod ellipsis;
+mod emphasis;
 mod first_letter;
 mod first_line;
 mod flex;
@@ -92,6 +93,7 @@ use lode_dom::NodeId;
 use lode_text::{FontId, ShapedGlyph};
 
 pub use box_gen::MAX_DEPTH;
+pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
 pub use replaced::{ImageMap, ReplacedContent};
 pub use sticky::{apply_sticky, has_sticky};
@@ -218,6 +220,8 @@ pub struct TextFragment {
     /// `FontStyle::skew`); 0 for upright text. Advances and `width` are those of the upright
     /// glyphs; painting skews the outlines about the baseline.
     pub skew: f32,
+    /// `text-emphasis` marks over or under this fragment's characters, if it has any.
+    pub emphasis: Option<EmphasisMarks>,
 }
 
 /// One line box of an inline formatting context.

@@ -337,6 +337,11 @@ In place or being built:
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps.
+- `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
+  (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
+  carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
+  glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
+  count and that cap. The mark is shaped once per fragment.
 - Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
   outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
   cached like any glyph path; the added advance is a constant fraction of the font size, so no

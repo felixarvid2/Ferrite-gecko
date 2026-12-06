@@ -449,6 +449,12 @@ note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from
 demo = "typography"
 
 [[category.feature]]
+name = "`text-emphasis` (style, color, position)"
+status = "partial"
+note = "inherited marks over or under each non-space, non-punctuation character (dot, circle, double-circle, triangle, sesame, or a string); the line box makes room; horizontal text only (left/right ignored), no text-shadow on marks, sesame has no glyph in the bundled faces"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-decoration` (line, color, style, thickness)"
 status = "supported"
 note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"

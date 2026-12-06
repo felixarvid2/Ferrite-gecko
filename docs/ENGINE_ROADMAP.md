@@ -1095,6 +1095,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
+  shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
+  [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill
+  `filled`) and a `<string>` (its first grapheme cluster, at most 8 characters). A mark is the
+  style's character (U+2022/25E6 dot, U+25CF/25CB circle, U+25C9/25CE double circle, U+25B2/25B3
+  triangle, U+FE45/FE46 sesame) shaped at half the font size with the text's family (font
+  fallback applies), centred over (`over`) or under (`under`) each cluster whose first character
+  is not a separator (Z*), control (Cc) or punctuation (P*; a table for ASCII, Latin-1, General
+  Punctuation, CJK and fullwidth forms). The line box ascent (descent) grows to the text's
+  ascent (descent) plus the mark's height unless the leading already has room, so marks do not
+  overlap other lines. At most 4096 marks per text fragment. Limits: `left` / `right` are parsed
+  but vertical text does not exist, so they change nothing; marks are not covered by
+  `text-shadow`; a ligature gets one mark; the sesame marks are not in the bundled faces, so
+  nothing is drawn for them (no missing-glyph box) while the line still makes room; the other
+  nine shapes and strings render with the bundled faces; not applied in `::first-line` rules.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.

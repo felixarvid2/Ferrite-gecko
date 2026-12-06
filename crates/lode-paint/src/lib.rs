@@ -2333,6 +2333,29 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
         },
         extent,
     );
+    // `text-emphasis` marks: one more text item (no shadow, no skew).
+    if let Some(m) = &f.emphasis {
+        let color = fade(m.color, opacity);
+        let advance: f32 = m.glyphs.iter().map(|g| g.x_advance).sum();
+        if !color.is_transparent() && !m.glyphs.is_empty() {
+            out.push(
+                DisplayItem::Text {
+                    origin: m.origin,
+                    font: m.font,
+                    font_size: m.font_size,
+                    color,
+                    glyphs: m.glyphs.clone(),
+                    skew: 0.0,
+                },
+                Extent::of(
+                    m.origin.x - 0.5 * m.font_size,
+                    m.origin.y - 1.5 * m.font_size,
+                    m.origin.x + advance + 0.5 * m.font_size,
+                    m.origin.y + 0.75 * m.font_size,
+                ),
+            );
+        }
+    }
     for d in f
         .decorations
         .iter()
@@ -5951,6 +5974,7 @@ mod tests {
             visible: true,
             hittable: true,
             skew: 0.0,
+            emphasis: None,
         }
     }
 

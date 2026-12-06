@@ -139,6 +139,7 @@ pub(crate) fn apply_ellipsis<T: TextSystem>(
         visible: style.visibility == lode_css::Visibility::Visible,
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,
         skew: style.synthetic_skew(),
+        emphasis: None,
     });
 }
 
@@ -280,5 +281,6 @@ fn apply_ellipsis_rtl<T: TextSystem>(
         visible: style.visibility == lode_css::Visibility::Visible,
         hittable: style.pointer_events == lode_css::PointerEvents::Auto,
         skew: style.font_style.skew(),
+        emphasis: None,
     });
 }
