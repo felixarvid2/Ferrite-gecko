@@ -2281,24 +2281,68 @@ fn is_block_container(d: Display) -> bool {
     )
 }
 
-/// The declarations an element's presentational attributes stand for. Only `<img>` `width` and
+/// The declarations an element's presentational attributes stand for. `<img>` `width` and
 /// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
 /// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
-/// a length). Not mapped: `border`, `align`, `hspace`/`vspace` and the table attributes.
+/// a length), and the size of form controls: a text field's `size` (default 20) is
+/// `width: <size>ch` and a `textarea`'s `cols` (default 20) / `rows` (default 2) are
+/// `width: <cols>ch` and `height: <rows * 1.2>em` (the UA `line-height` of a textarea is 1.2).
+/// Browsers use the font's average character width; `ch` (the advance of `0`) is the engine's
+/// approximation. Values are positive integers (zero and garbage fall back to the default) and
+/// are capped at [`MAX_CONTROL_COLS`] / [`MAX_CONTROL_ROWS`]. Not mapped: `border`, `align`,
+/// `hspace`/`vspace` and the table attributes.
 fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
-    if data.name != "img" {
-        return Vec::new();
-    }
     let mut css = String::new();
-    for name in ["width", "height"] {
-        if let Some(v) = data.attr(name).and_then(html_dimension) {
-            css.push_str(&format!("{name}:{v};"));
+    let html = data.namespace == lode_dom::Namespace::Html;
+    match data.name.as_str() {
+        "img" => {
+            for name in ["width", "height"] {
+                if let Some(v) = data.attr(name).and_then(html_dimension) {
+                    css.push_str(&format!("{name}:{v};"));
+                }
+            }
         }
+        "input" if html => {
+            if lode_dom::forms::input_type(data).is_some_and(|t| t.is_text_field()) {
+                let n = control_count(data.attr("size"), 20, MAX_CONTROL_COLS);
+                css.push_str(&format!("width:{n}ch;"));
+            }
+        }
+        "textarea" if html => {
+            let cols = control_count(data.attr("cols"), 20, MAX_CONTROL_COLS);
+            let rows = control_count(data.attr("rows"), 2, MAX_CONTROL_ROWS);
+            css.push_str(&format!(
+                "width:{cols}ch;height:{}em;",
+                f64::from(rows) * 1.2
+            ));
+        }
+        _ => {}
     }
     if css.is_empty() {
         return Vec::new();
     }
     parse_declarations(&tokenize(&css), &mut Vec::new())
+}
+
+/// The largest `size` / `cols` of a form control that is used (larger ones are clamped).
+pub const MAX_CONTROL_COLS: u32 = 1000;
+/// The largest `rows` of a `textarea` that is used.
+pub const MAX_CONTROL_ROWS: u32 = 1000;
+
+/// A `size` / `cols` / `rows` value: leading digits, positive; `default` when missing, zero or
+/// not a number; clamped to `max`.
+fn control_count(v: Option<&str>, default: u32, max: u32) -> u32 {
+    let digits: String = v
+        .map(|v| v.trim_matches(|c: char| c.is_ascii_whitespace()))
+        .unwrap_or("")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(9)
+        .collect();
+    match digits.parse::<u32>() {
+        Ok(0) | Err(_) => default,
+        Ok(n) => n.min(max),
+    }
 }
 
 /// HTML §2.4.4.4 "rules for parsing dimension values", reduced to the common forms: `12`,

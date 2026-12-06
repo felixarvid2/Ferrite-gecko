@@ -112,7 +112,7 @@ status = "supported"
 [[category.feature]]
 name = "`<link rel=stylesheet>` and `@import`"
 status = "partial"
-note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). Loading is synchronous in the page build (2 s budget for network sheets), not asynchronous; no `@import layer()` / `supports()`, UTF-8 only"
+note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). In Deferred mode network sheets load asynchronously on the worker pool (cancelled by `stop()` and navigation; arrival restyles; document order kept; `@import`s of a late sheet load async too; the first paint waits at most 2 s for sheets pending at the build, then paints and restyles on arrival; `LoadFinished` waits for them); Immediate mode (default) fetches inline with a 2 s shared budget; no `load`/`error` events, no `@import layer()` / `supports()`, UTF-8 only"
 
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"
@@ -264,7 +264,7 @@ demo = "layout"
 [[category.feature]]
 name = "`position: sticky`"
 status = "supported"
-note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor with zero scroll) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor's padding box, which may be scrolled) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
@@ -275,7 +275,7 @@ demo = "layout"
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; no scrollbars, no `overflow-anchor`, no scroll snapping); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
 demo = "effects"
 
 [[category.feature]]
@@ -605,7 +605,7 @@ note = "Each entry remembers its scroll position; back and forward restore it (r
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "partial"
-note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); images load over the network asynchronously (see the Images entry), stylesheets over the network are fetched synchronously with a 2 s budget, no cookies, cache or proxy"
+note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); images load over the network asynchronously (see the Images entry), stylesheets over the network load asynchronously in Deferred mode (inline with a 2 s budget in Immediate mode), no cookies, cache or proxy"
 
 [[category.feature]]
 name = "Fragment navigation and error pages"
@@ -630,7 +630,7 @@ note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow
 [[category.feature]]
 name = "Scrolling"
 status = "partial"
-note = "Vertical page scrolling (wheel events in the API and the shell window); no scrollbars, horizontal scrolling or scrolling containers"
+note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; no scrollbars, no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
 
 [[category.feature]]
 name = "JavaScript"
@@ -639,4 +639,5 @@ note = "Phase 7 (Boa evaluation, DOM bindings)"
 
 [[category.feature]]
 name = "Forms and form controls"
-status = "unsupported"
+status = "partial"
+note = "Part 1, rendering from attributes only: `<input>` (text, password, search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden; any other type acts as text), `<textarea>`, `<button>`, `<select>` (drop-down closed state: the selected option's label and an arrow) are inline-block boxes with UA styles, `size` / `cols` / `rows` sizes (in `ch`, an approximation of the average character width), value / placeholder / password bullets painted clipped on one line (textarea wraps), a drawn check and dot, disabled greyed; `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`, `:default`, `:indeterminate`, `:read-only`, `:read-write`, `:required`, `:optional` read from the attributes. Not done: editing, caret, toggling, focus of controls, form submission, `:valid` / `:invalid`, list boxes (`multiple`, `size` above 1 show one line), select pop-up, `<input type=file|color|date|range|image>` (shown as text), `<progress>`, `<meter>`, `<datalist>`, `<label>` behaviour, the `form` attribute"

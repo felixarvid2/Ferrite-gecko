@@ -626,8 +626,12 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
 imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
 (`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
-128 MiB of sheet text per page, and 2 s in total for the network fetches of one page build (`BLOCKING_TIMEOUT`; a late
-sheet is dropped). An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
+128 MiB of sheet text per page, and 2 s (`BLOCKING_TIMEOUT`) both as the total budget of the inline network fetches of
+one build in `LoadMode::Immediate` (a sheet past it loads asynchronously) and as the longest the first paint waits for
+pending sheets in `Deferred` mode. Asynchronous sheet fetches share the 6-fetch per-view concurrency limit, wait in a
+queue bounded by the 256-sheet cap, run on the fixed worker pool and are cancelled by `stop()`, a new navigation or
+dropping the view; each arrival collects the sheets again, so the work per arrival is bounded by the 256-sheet and
+4 MiB caps and arrivals of one pump are coalesced. An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
 only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
 request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
 Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.
@@ -728,6 +732,25 @@ Planned, for the phases that need them:
   never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
 - The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
   it has no subresources and no script, and uses only the document's own inline style.
+
+### Form controls (`lode-dom::forms`, `lode-css`, `lode-layout`, part 1: rendering)
+
+- Controls are rendered from attributes only; no value, selection or checked state is stored, and
+  nothing is submitted or sent anywhere. A password's characters are never painted (U+2022 per
+  character); the value stays in the DOM attribute as for any other attribute.
+- Text a control paints is capped at `MAX_CONTROL_CHARS` (2000 characters) per value, placeholder,
+  label or textarea content, taken lazily from the attribute or text nodes (a 300 KB value costs 2000
+  characters of shaping).
+- Every scan of the DOM that a form pseudo-class or a control needs is bounded: at most
+  `MAX_SCAN_NODES` (512) nodes per query (the options of a select, the members of a radio group, the
+  buttons of a form, the text of an option) and `MAX_ANCESTOR_STEPS` (512) ancestors (form owner,
+  disabled fieldset, `contenteditable`). Options or radios beyond the cap are not seen by the query.
+  The worst case is still linear in the number of controls times the cap (for example 100000 radio
+  buttons cost about 5 x 10^7 node visits for `:indeterminate`), measured in the tests with 5000 options
+  and 3000 radios.
+- `size` and `cols` are clamped to 1000 and `rows` to 1000 (`MAX_CONTROL_COLS`, `MAX_CONTROL_ROWS` in
+  `lode-css`); zero, negative and non-numeric values use the defaults. A control is one box with one line
+  or a wrapped text: no new layout recursion.
 
 ## Review checklist (planned)
 

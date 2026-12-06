@@ -55,7 +55,7 @@
 //! `<iframe>`, `<svg>`) are not supported.
 //!
 //! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
-//! `list-style-position: inside`, list images, scrollable overflow, painting of
+//! `list-style-position: inside`, list images, painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
 //! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
@@ -78,6 +78,7 @@ mod line_clamp;
 mod list;
 mod multicol;
 mod replaced;
+mod scroll;
 mod sticky;
 mod table;
 mod table_grid;
@@ -95,7 +96,8 @@ use lode_text::{FontId, ShapedGlyph};
 pub use box_gen::MAX_DEPTH;
 pub use emphasis::{EmphasisMarks, MAX_EMPHASIS_MARKS};
 pub use list::{BulletShape, ListMarker};
-pub use replaced::{ImageMap, ReplacedContent};
+pub use replaced::{ControlMark, ImageMap, ReplacedContent};
+pub use scroll::{ScrollContainer, apply_scroll, scroll_containers};
 pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};

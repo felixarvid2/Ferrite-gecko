@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3195 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3260 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -93,10 +93,16 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link; there is no text input
   and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
+- Form controls only render: `<input>` (text-like types, checkbox, radio, buttons, hidden), `<textarea>`,
+  `<button>` and `<select>` (closed state) are drawn from their attributes, and `:checked`, `:disabled`,
+  `:required` and the other form pseudo-classes match. Not supported: typing, a caret, toggling,
+  focusing controls, form submission, validation (`:valid` / `:invalid`), list boxes (`multiple`,
+  `size` above 1), the select pop-up, `file` / `color` / `date` / `range` inputs (drawn as text),
+  `<progress>`, `<meter>`, `<datalist>`.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
-  `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
+  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows nothing (no alt
   text). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
@@ -140,7 +146,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. `overflow-x`/`-y`
-  clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
+  clip per axis; `scroll`/`auto` boxes scroll from the wheel and keys (no scrollbars are drawn), `hidden` by script only.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other

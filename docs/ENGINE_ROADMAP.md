@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3195 passed, 0
-  failed, 0 ignored. Per crate: lode-css 727, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 850, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 932,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3260 passed, 0
+  failed, 0 ignored. Per crate: lode-css 735, lode-dom 32, lode-fuzz 22, lode-html 95,
+  lode-layout 860, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 970,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -490,11 +490,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   embedder's `ResourcePolicy` (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked`.
   Sheets apply in tree order with `<style>` elements, a sheet's imports in place before its own rules. `media` on a
   link or import gates the sheet like an `@media` block: the sheet is loaded either way and follows the viewport. At
-  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`. **Deviations
-  from the design:** loading is synchronous inside the page build (and again for new URLs when a `<link>` is changed by
-  a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
-  fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
-  embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
+  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`.
+  **Asynchronous loading: Implemented** (`LoadMode::Deferred`): `http(s)` sheets (also `@import`s of a late sheet and
+  `<link>`s inserted or changed later) are fetched on the worker pool with a cancel token and generation, applied by
+  `pump`, which restyles and relays out and queues `FrameInvalidated`; sheets stay in document order whatever the
+  arrival order. The first paint of a page waits for the sheets pending at the build for at most 2 s from the start of
+  the build (blank frame, no `FrameInvalidated`, `next_wakeup` = deadline), then paints with what arrived;
+  `LoadFinished` waits for pending sheets and images; `stop()` and a new navigation cancel them. `LoadMode::Immediate`
+  (default) keeps the deterministic inline fetch with the 2 s shared budget (a sheet past the budget then loads
+  asynchronously); `ResourcePolicy` runs on a worker in `Deferred` mode and on the embedder thread in `Immediate`
+  mode. **Deviations from the design:** the render block covers the first paint only and shows a blank page, not the
+  previous page; no `load`/`error` events, no `rel=preload`; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
   name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); `<base href>` is honoured
   (see the pointer entry: first `<base href>`, `data:` / `javascript:` / unparsable bases fall back to the document
   URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
@@ -805,8 +811,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned block ancestor).
 - `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
   stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
-  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box with
-  zero scroll, inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
+  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box (the
+  container's content is scrolled first, see "Scroll containers"), inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
   when over-constrained) without leaving the parent's content box (margin box). Deviations: block-level
   boxes only (an inline element or `inline-block` is not moved); `View` rebuilds the display list
   and hit map from a copy of the layout tree on every scroll change of a page with sticky boxes
@@ -1298,7 +1304,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
-  Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
+  Scrolling: a box with `hidden`, `scroll` or `auto` on an axis is a scroll container (see "Scroll containers"
+  below); no scrollbars are painted and no gutter is reserved. Deviations: `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
@@ -1306,6 +1313,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   grows outward by the length on every `clip` axis, and rounded corners (both axes `clip`) grow their
   radius by the same amount (a square corner stays square); `hidden`/`scroll`/`auto` ignore it. The
   computed length is clamped to 1e7 px; `calc()`, percentages and negative lengths are invalid.
+- Scroll containers (CSS Overflow 3 §2): **Implemented** (partial). Boxes with `overflow-x/y` of `auto`,
+  `scroll` or `hidden` have a scroll offset per element (`lode_layout::scroll_containers` gives each box's
+  padding box and scrollable overflow area: padding box united with the descendants' border boxes and line
+  extents, plus the end padding; a nested box clipping both axes contributes its border box only; start
+  overflow and transforms are not scrollable/followed). Offsets are clamped, re-clamped after layout, kept
+  across restyle and relayout (resize) and dropped on navigation; the content is painted translated inside
+  the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
+  deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
+  `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
+  and fragments scroll through the container ancestors. Not supported: scrollbars (none painted, no gutter),
+  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, `scroll-padding` and
+  `scroll-margin`, scrolling by dragging, horizontal scrolling of the page. `position: sticky` inside a
+  container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
@@ -1381,12 +1401,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the top), and emits `UrlChanged` only: no fetch, no rebuild, no `NavigationStarted` or
   `LoadFinished`. A fresh load scrolls to its fragment. Limits: an element without a box (empty
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
-  than the viewport are not scrolled.
+  than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
+  follows (horizontal alignment is not done).
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
-  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling
+  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")
   not exercised.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
@@ -1453,7 +1474,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
   broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
-  `Content-Type` check (the type is sniffed), `<link>` sheets are still fetched synchronously.
+  `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
   in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,
@@ -1503,6 +1524,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
   `HttpFetcher` (platform verifier, no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)),
   reachable from `View` through an embedder-supplied fetcher and the shell's `--allow-network`. The `file:` gate and size limit are **Implemented**.
+- Form controls, phase C part 1 (rendering only, `lode-dom::forms`, UA sheet, `box_gen`, `lode-paint::controls`):
+  **Done** (partial; editing, toggling and submission are part 2). `<input>` types text, password,
+  search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden (`display: none`);
+  every other `type` (including `file`, `color`, `date`, `range`, `image`) acts as text. `<textarea>`,
+  `<button>` (lays out its children), `<select>` are inline-block boxes with UA styles (13.333px
+  sans-serif, `2px inset` borders, `1px 2px` padding, a grey button face, the font not inherited).
+  Intrinsic sizes: a text field is `size` characters wide (default 20, as `width: <n>ch`, a
+  presentational hint below author rules; browsers use the average character width, `ch` is the
+  advance of `0`), a textarea `cols` x `rows` (default 20 x 2, line-height 1.2), checkbox and radio
+  13 x 13, a button or `input type=submit | reset | button` its label (`value`, else "Submit" /
+  "Reset"), a select the selected option's label plus the arrow room. Content: the value (a password as
+  U+2022 bullets, `number` only when it parses, line breaks removed), else the `placeholder` in grey
+  (#757575), one line clipped to the content box; a textarea shows its text, wrapped; an empty
+  control keeps one line (a no-break space). Checkbox and radio are replaced boxes
+  (`ReplacedContent::control`) painted with a check or dot from rounded rects and discs, accent blue
+  when checked, grey when disabled; a select draws a four-row arrow (`BoxExtra::Decor`). A select shows
+  the last `selected` option, else the first that is not disabled. Selectors: `:checked`, `:disabled`,
+  `:enabled` (including a disabled `fieldset` except its first `legend`), `:placeholder-shown`,
+  `:default`, `:indeterminate` (radio groups without a checked member, `progress` without `value`),
+  `:read-only`, `:read-write` (also `contenteditable`), `:required`, `:optional`, all from the
+  attributes. Hit testing reports the controls like any element. Caps: see "Form controls" in
+  SECURITY_MODEL.md. Not done: list boxes (`multiple` / `size` above 1 show one line and no arrow), the
+  drop-down pop-up, `<option>` styling, `<optgroup>` labels, `<label>`, `<fieldset>` / `<legend>`
+  borders beyond the generic block UA style, `<progress>`, `<meter>`, `<datalist>`, `appearance`
+  (an author background or border on a checkbox is drawn around the mark, not instead of it), the
+  `form` attribute, `:valid` / `:invalid` / `:in-range`, `:user-valid`.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
