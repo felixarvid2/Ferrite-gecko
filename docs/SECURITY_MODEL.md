@@ -491,6 +491,27 @@ Known limits of these controls:
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
+### Mutation log and rendering updates (`lode-dom`, `lodestone`)
+
+- The mutation log holds at most `max(1024, nodes / 8)` records
+  (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
+  `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
+  the log, and the cost of a flush after any number of edits is at most one full restyle and
+  relayout. The log is off while the parser builds the tree, so a document costs nothing until it
+  is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
+  of the nodes inserted or removed by that one call.
+- Dirty bits are one byte per node, allocated when the first mutation of a flush is absorbed;
+  marking a node walks its ancestors and stops at the first one already marked, so a flush costs
+  at most the cap times the tree depth.
+- The mutation methods and the embedder's `DomEditor` never panic on an id outside the arena (the
+  call fails); ids are not generation-checked yet (step 4), so a stale id that is in range acts
+  on whatever node has that index. Nodes created through the editor are never freed before the
+  document is (no collection yet), so an embedder that creates nodes in a loop grows the arena.
+- Entries of `LayoutCache` are verified by text equality, so keeping the cache across mutation
+  flushes cannot show stale text; it stays bounded by the same 64 MiB cap.
+- `View::pump` and `View::render` do the rendering update on the caller's thread; the waker is
+  called from the thread that queued the work and must only schedule a pump.
+
 ### URL policy and limits (`lode-net`, phase 6 M3.1)
 
 Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`

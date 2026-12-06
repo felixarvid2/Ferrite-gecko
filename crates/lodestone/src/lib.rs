@@ -8,12 +8,31 @@
 //! [`Engine`] and [`View`] are deliberately `!Send`: the embedding model is
 //! single-threaded, so create and use them on one thread (the embedder's UI
 //! thread). The shared font context is an `Arc` and is itself thread-safe, so
-//! this restriction can be lifted later without changing its ownership. Loading is synchronous in this milestone (local files
-//! and strings only). The view never calls back into the embedder except
-//! through [`EmbedderDelegate`] decision methods, and those must not call back
-//! into the view. Everything else is reported as [`ViewEvent`]s that the
-//! embedder drains with [`View::drain_events`] when it is ready — the same
-//! "defer, then handle" model Ferrite uses for CEF callbacks.
+//! this restriction can be lifted later without changing its ownership. The view never calls
+//! back into the embedder except through [`EmbedderDelegate`] decision methods (and the optional
+//! waker, see below), and those must not call back into the view. Everything else is reported
+//! as [`ViewEvent`]s that the embedder drains with [`View::drain_events`] when it is ready, the
+//! same "defer, then handle" model Ferrite uses for CEF callbacks.
+//!
+//! # Event loop: `pump`, `render` and the waker
+//!
+//! [`View::pump`] is the engine's turn: it performs queued navigations and runs the one
+//! coalesced rendering update for everything that changed since the last turn (document
+//! mutations, see [`View::mutate`]). It never blocks and returns a [`PumpStatus`]. An embedder
+//! that wants to be told when to call it sets a waker with [`View::set_waker`]. [`View::render`]
+//! runs the same rendering update first, so a frame always shows the latest document even if
+//! the embedder never pumped.
+//!
+//! Loading is still synchronous (local files and strings only), but it already has the final
+//! shape: `load_url`, `load_html`, `reload`, `go_back` and `go_forward` queue a navigation and
+//! return its [`NavigationId`], every navigation event carries that id, and a navigation that
+//! was superseded before it ran is dropped (its only event is `LoadFailed` with
+//! [`LoadError::Aborted`]). [`LoadMode`] decides when a queued navigation runs: by default
+//! ([`LoadMode::Immediate`]) the load request itself runs it before returning, which is what
+//! simple embedders and the tests want; with [`LoadMode::Deferred`] only `pump()` runs it.
+//! Everything that reads the document ([`View::title`], [`View::hit_test`],
+//! [`View::document_height`], ...) shows the state of the last navigation or rendering update,
+//! so in deferred mode call `pump()` (or `render()`) first.
 //!
 //! # Status
 //!
@@ -28,6 +47,10 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
+
+mod dirty;
+use dirty::DirtySet;
 
 use lode_layout::Size;
 use lode_text::FontContext;
@@ -102,6 +125,13 @@ impl Engine {
             page: None,
             scroll_y: 0.0,
             events: VecDeque::new(),
+            load_mode: LoadMode::default(),
+            pending: Vec::new(),
+            next_navigation: 1,
+            waker: None,
+            wake_sent: false,
+            frame_wanted: false,
+            counters: DebugCounters::default(),
             _not_send: PhantomData,
         }
     }
@@ -387,6 +417,8 @@ pub enum LoadError {
     /// An I/O failure. Non-regular `file:` targets (directories, devices,
     /// FIFOs) fail with the message `not a regular file` without being opened.
     Io(String),
+    /// A newer navigation was requested before this one ran, so it was dropped without starting.
+    Aborted,
 }
 
 impl fmt::Display for LoadError {
@@ -398,31 +430,53 @@ impl fmt::Display for LoadError {
             LoadError::Denied => f.write_str("navigation denied by the embedder"),
             LoadError::TooLarge { limit } => write!(f, "document larger than {limit} bytes"),
             LoadError::Io(e) => write!(f, "I/O error: {e}"),
+            LoadError::Aborted => f.write_str("superseded by a newer navigation"),
         }
     }
 }
 
 impl std::error::Error for LoadError {}
 
+/// Identifies one navigation request (a `load_*`, `reload`, `go_back` or `go_forward` call). Ids
+/// are unique within a view and increase in request order. Every navigation event carries the id
+/// of the request that caused it, so an embedder can tell the events of a superseded or older
+/// navigation from the current one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NavigationId(u64);
+
+impl NavigationId {
+    /// The numeric value, for logging.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Things that happened in a view, in order. A successful load emits
 /// `NavigationStarted`, `UrlChanged`, `TitleChanged` (only if the title
 /// changed), `Diagnostics` (only if there were problems), `FrameInvalidated`
-/// and `LoadFinished`, in that order.
+/// and `LoadFinished`, in that order; the navigation events carry the
+/// [`NavigationId`] of the request. A later change of the title by a document
+/// mutation emits `TitleChanged` too, and a rendering update that changed the
+/// output emits `FrameInvalidated`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewEvent {
     NavigationStarted {
+        nav: NavigationId,
         url: Url,
     },
     UrlChanged {
+        nav: NavigationId,
         url: Url,
     },
     TitleChanged {
         title: Option<String>,
     },
     LoadFinished {
+        nav: NavigationId,
         url: Url,
     },
     LoadFailed {
+        nav: NavigationId,
         url: String,
         error: LoadError,
     },
@@ -493,6 +547,10 @@ struct Page {
     /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
     has_sticky: bool,
+    /// Changes since the last rendering update, from the document's mutation log.
+    dirty: DirtySet,
+    /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
+    title: Option<String>,
 }
 
 impl Page {
@@ -522,6 +580,129 @@ impl NodeHandle {
     /// Position of the element in the document's node arena (document order of creation).
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+}
+
+impl NodeHandle {
+    fn of(id: lode_dom::NodeId) -> NodeHandle {
+        NodeHandle(id.index() as u32)
+    }
+}
+
+/// Edits the document of a view, see [`View::mutate`]. Every successful change is recorded in
+/// the document's mutation log and applied by the next rendering update.
+///
+/// Handles are not generation-checked yet: a handle that is out of range for the document, or
+/// belongs to a node of another document at the same index, is the caller's responsibility, but
+/// no method panics on one. Methods taking a handle fail (`false`, `None`, empty) when it does
+/// not name a node.
+pub struct DomEditor<'a> {
+    doc: &'a mut lode_dom::Document,
+}
+
+impl fmt::Debug for DomEditor<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DomEditor").finish_non_exhaustive()
+    }
+}
+
+impl DomEditor<'_> {
+    fn id(&self, h: NodeHandle) -> Option<lode_dom::NodeId> {
+        self.doc.id_at(h.index())
+    }
+
+    /// The first element with this `id` attribute in tree order.
+    pub fn element_by_id(&self, id: &str) -> Option<NodeHandle> {
+        let root = self.doc.root();
+        self.doc
+            .descendants(root)
+            .find(|&n| self.doc.element(n).and_then(|e| e.id()) == Some(id))
+            .map(NodeHandle::of)
+    }
+
+    /// Every element named `tag` (ASCII case-insensitive) in tree order.
+    pub fn elements_by_tag(&self, tag: &str) -> Vec<NodeHandle> {
+        let root = self.doc.root();
+        self.doc
+            .elements_by_tag_name(root, tag)
+            .map(NodeHandle::of)
+            .collect()
+    }
+
+    /// The children of `node` in order (empty for a bad handle).
+    pub fn children(&self, node: NodeHandle) -> Vec<NodeHandle> {
+        match self.id(node) {
+            Some(n) => self.doc.children(n).map(NodeHandle::of).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The concatenated text of `node`'s descendants (empty for a bad handle).
+    pub fn text_content(&self, node: NodeHandle) -> String {
+        self.id(node)
+            .map(|n| self.doc.text_content(n))
+            .unwrap_or_default()
+    }
+
+    /// A new, detached HTML element.
+    pub fn create_element(&mut self, tag: &str) -> NodeHandle {
+        NodeHandle::of(self.doc.create_element(tag, Vec::new()))
+    }
+
+    /// A new, detached text node.
+    pub fn create_text(&mut self, text: &str) -> NodeHandle {
+        NodeHandle::of(self.doc.create_text(text))
+    }
+
+    /// Sets an attribute (name lower-cased). False if `node` is not an element.
+    pub fn set_attribute(&mut self, node: NodeHandle, name: &str, value: &str) -> bool {
+        self.id(node)
+            .is_some_and(|n| self.doc.set_attribute(n, name, value))
+    }
+
+    /// Removes an attribute. False if there was none or `node` is not an element.
+    pub fn remove_attribute(&mut self, node: NodeHandle, name: &str) -> bool {
+        self.id(node)
+            .is_some_and(|n| self.doc.remove_attribute(n, name))
+    }
+
+    /// Replaces the data of a text or comment node. False for any other node.
+    pub fn set_text(&mut self, node: NodeHandle, text: &str) -> bool {
+        self.id(node).is_some_and(|n| self.doc.set_text(n, text))
+    }
+
+    /// Appends `child` to `parent` (moving it if it is attached). False if a handle is bad, the
+    /// child is the document node or the move would make a node its own ancestor.
+    pub fn append_child(&mut self, parent: NodeHandle, child: NodeHandle) -> bool {
+        self.insert_before(parent, child, None)
+    }
+
+    /// Inserts `child` before `reference` (at the end for `None`). False under the conditions of
+    /// [`DomEditor::append_child`], or when `reference` is not a child of `parent`.
+    pub fn insert_before(
+        &mut self,
+        parent: NodeHandle,
+        child: NodeHandle,
+        reference: Option<NodeHandle>,
+    ) -> bool {
+        let (Some(p), Some(c)) = (self.id(parent), self.id(child)) else {
+            return false;
+        };
+        let r = match reference {
+            Some(h) => match self.id(h) {
+                Some(r) => Some(r),
+                None => return false,
+            },
+            None => None,
+        };
+        self.doc.insert_before(p, c, r).is_ok()
+    }
+
+    /// Removes `node` from its parent (it stays valid and can be inserted again).
+    pub fn detach(&mut self, node: NodeHandle) {
+        if let Some(n) = self.id(node) {
+            self.doc.detach(n);
+        }
     }
 }
 
@@ -557,6 +738,80 @@ struct HistoryEntry {
     source: Source,
 }
 
+/// When a queued navigation runs, see [`View::set_load_mode`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum LoadMode {
+    /// `load_url`, `load_html`, `reload`, `go_back` and `go_forward` run the navigation before they
+    /// return (as if `pump()` had been called right after), so the events, the title and the
+    /// frame are there at once. The default: this is how loading worked before `pump()`
+    /// existed, and what a test host or a simple tool wants.
+    #[default]
+    Immediate,
+    /// A navigation only runs inside [`View::pump`]. Navigations requested before the next
+    /// pump supersede each other: only the last one runs, the others end with
+    /// `LoadFailed { error: LoadError::Aborted }`. This is the contract for an embedder with an
+    /// event loop, and the only mode that will exist once loading is asynchronous.
+    Deferred,
+}
+
+/// What [`View::pump`] reports.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PumpStatus {
+    /// When the engine wants to be pumped again even if nothing else happens (a timer), or
+    /// `None`. Always `None` until there are timers (phase 7).
+    pub next_wakeup: Option<Instant>,
+    /// A frame is wanted: the output changed since the last [`View::render`].
+    pub wants_frame: bool,
+}
+
+/// Called when the engine has work for [`View::pump`] (a navigation was queued in
+/// [`LoadMode::Deferred`], or the document was mutated). It may be called from inside any `View`
+/// method that queues work, with the view borrowed, so it must only schedule a pump (post a
+/// task, signal an event loop) and must not call back into the view. Calls are coalesced: after
+/// one call there is no other until the next `pump()`.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// How often the rendering pipeline ran for a view, for tests and tools: proof that several
+/// changes were coalesced into one update, and that a no-op update did nothing. They only
+/// count work the view itself did for a document (a load, a resize, a rendering update).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DebugCounters {
+    /// Full cascades (style computation over the whole document).
+    pub restyles: u64,
+    /// Layout runs (after a restyle, or alone when only text changed).
+    pub relayouts: u64,
+    /// Display list builds.
+    pub display_list_builds: u64,
+}
+
+/// A navigation request waiting for [`View::pump`] (or, in [`LoadMode::Immediate`], for the end of
+/// the request call).
+struct PendingNavigation {
+    id: NavigationId,
+    cause: NavigationCause,
+    target: NavTarget,
+}
+
+enum NavTarget {
+    /// A new history entry.
+    Push(HistoryEntry),
+    /// An existing entry (back, forward, reload).
+    Traverse { index: usize, entry: HistoryEntry },
+    /// The request itself was invalid (`load_url` with an unparsable string).
+    Invalid { url: String, error: LoadError },
+}
+
+impl PendingNavigation {
+    fn url(&self) -> String {
+        match &self.target {
+            NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => e.url.to_string(),
+            NavTarget::Invalid { url, .. } => url.clone(),
+        }
+    }
+}
+
 /// One browsing context: a document, its session history and its viewport.
 pub struct View {
     engine_config: EngineConfig,
@@ -568,6 +823,16 @@ pub struct View {
     page: Option<Page>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
+    load_mode: LoadMode,
+    /// Navigations requested and not run yet, oldest first.
+    pending: Vec<PendingNavigation>,
+    next_navigation: u64,
+    waker: Option<Waker>,
+    /// The waker was called and `pump()` has not run since (coalescing).
+    wake_sent: bool,
+    /// The output changed since the last `render()`.
+    frame_wanted: bool,
+    counters: DebugCounters,
     /// Keeps the view `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
 }
@@ -583,30 +848,31 @@ impl fmt::Debug for View {
 }
 
 impl View {
-    /// Navigates to `url`. Supported: `about:blank`, and `file:` when enabled.
-    pub fn load_url(&mut self, url: &str) {
-        match Url::parse(url) {
-            Ok(u) => self.navigate(
-                HistoryEntry {
-                    url: u,
-                    source: Source::Url,
-                },
-                NavigationCause::Embedder,
-            ),
-            Err(e) => self.events.push_back(ViewEvent::LoadFailed {
+    /// Navigates to `url`. Supported: `about:blank`, and `file:` when enabled. Returns the
+    /// request's id; see [`LoadMode`] for when the navigation runs. An unparsable `url` is
+    /// reported as `LoadFailed` with [`LoadError::InvalidUrl`] when the request runs.
+    pub fn load_url(&mut self, url: &str) -> NavigationId {
+        let target = match Url::parse(url) {
+            Ok(u) => NavTarget::Push(HistoryEntry {
+                url: u,
+                source: Source::Url,
+            }),
+            Err(e) => NavTarget::Invalid {
                 url: url.to_string(),
                 error: LoadError::InvalidUrl(e.to_string()),
-            }),
-        }
+            },
+        };
+        self.request(NavigationCause::Embedder, target)
     }
 
-    /// Loads `html` as a document whose URL is `base_url`.
-    pub fn load_html(&mut self, html: &str, base_url: Url) {
+    /// Loads `html` as a document whose URL is `base_url`. Returns the request's id; see
+    /// [`LoadMode`].
+    pub fn load_html(&mut self, html: &str, base_url: Url) -> NavigationId {
         let entry = HistoryEntry {
             url: base_url,
             source: Source::Html(Rc::from(html)),
         };
-        self.navigate(entry, NavigationCause::Embedder);
+        self.request(NavigationCause::Embedder, NavTarget::Push(entry))
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -618,31 +884,87 @@ impl View {
             .is_some_and(|i| i + 1 < self.history.len())
     }
 
-    /// Goes back one entry. Like reload and forward, the page is rebuilt and
-    /// the scroll position resets to the top (it is not restored).
-    pub fn go_back(&mut self) {
-        if let Some(i) = self.history_index.filter(|&i| i > 0) {
-            self.traverse(i - 1, NavigationCause::BackForward);
-        }
+    /// Goes back one entry; `None` if there is none. Like reload and forward, the page is
+    /// rebuilt and the scroll position resets to the top (it is not restored). The target is
+    /// chosen when this is called, from the entries committed so far.
+    pub fn go_back(&mut self) -> Option<NavigationId> {
+        let i = self.history_index.filter(|&i| i > 0)?;
+        Some(self.request_traverse(i - 1, NavigationCause::BackForward))
     }
 
-    /// Goes forward one entry; the scroll position resets to the top.
-    pub fn go_forward(&mut self) {
-        if let Some(i) = self.history_index.filter(|&i| i + 1 < self.history.len()) {
-            self.traverse(i + 1, NavigationCause::BackForward);
-        }
+    /// Goes forward one entry; `None` if there is none. The scroll position resets to the top.
+    pub fn go_forward(&mut self) -> Option<NavigationId> {
+        let i = self.history_index.filter(|&i| i + 1 < self.history.len())?;
+        Some(self.request_traverse(i + 1, NavigationCause::BackForward))
     }
 
-    /// Reloads the current entry; the scroll position resets to the top.
-    pub fn reload(&mut self) {
-        if let Some(i) = self.history_index {
-            self.traverse(i, NavigationCause::Reload);
-        }
+    /// Reloads the current entry (`None` without one); the scroll position resets to the top.
+    pub fn reload(&mut self) -> Option<NavigationId> {
+        let i = self.history_index?;
+        Some(self.request_traverse(i, NavigationCause::Reload))
     }
 
-    /// Stops loading. Loads are synchronous in this milestone, so there is
-    /// never a load in flight when the embedder can call this; it does nothing.
+    /// Stops loading. Loads are synchronous in this milestone and a navigation either has run
+    /// or is queued until the next `pump()`; this does nothing yet. It will cancel real loads
+    /// once they are asynchronous.
     pub fn stop(&mut self) {}
+
+    /// Sets when queued navigations run (default [`LoadMode::Immediate`]).
+    pub fn set_load_mode(&mut self, mode: LoadMode) {
+        self.load_mode = mode;
+    }
+
+    pub fn load_mode(&self) -> LoadMode {
+        self.load_mode
+    }
+
+    /// Sets the waker (see [`Waker`]). Replaces a previous one.
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// One turn of the engine, never blocking: runs the queued navigation (only the newest;
+    /// older ones are dropped with `LoadFailed { error: LoadError::Aborted }` first), then the
+    /// one coalesced rendering update for all document mutations since the last turn
+    /// (restyle and relayout at most once, nothing at all if nothing changed). `now` is the
+    /// embedder's clock reading; it is for timers, which do not exist yet. Events are queued for
+    /// [`View::drain_events`].
+    pub fn pump(&mut self, now: Instant) -> PumpStatus {
+        let _ = now;
+        self.wake_sent = false;
+        self.run_pending_navigations();
+        self.flush_rendering(true);
+        PumpStatus {
+            next_wakeup: None,
+            wants_frame: self.frame_wanted,
+        }
+    }
+
+    /// How often the pipeline ran so far, see [`DebugCounters`].
+    pub fn debug_counters(&self) -> DebugCounters {
+        self.counters
+    }
+
+    /// Edits the current document with `f` (`None` if there is no document). The changes are
+    /// recorded in the document's mutation log, the view is marked dirty and the waker is
+    /// called; nothing is restyled or laid out until the next `pump()` or `render()`, which
+    /// apply all edits made in between in one rendering update.
+    ///
+    /// This is the embedder-and-test interface for what scripts will do in phase 7. The
+    /// [`NodeHandle`]s the editor takes are not checked against the document's generation yet
+    /// (`docs/design/INVALIDATION_AND_NODE_IDS.md`, step 4): a handle from before a navigation
+    /// is the caller's responsibility, and the editor only guarantees that a bad one never
+    /// panics (the call fails, or acts on whatever node has that index).
+    pub fn mutate<R>(&mut self, f: impl FnOnce(&mut DomEditor<'_>) -> R) -> Option<R> {
+        let page = self.page.as_mut()?;
+        let r = f(&mut DomEditor {
+            doc: &mut page.document,
+        });
+        if page.document.has_pending_mutations() {
+            self.wake();
+        }
+        Some(r)
+    }
 
     /// Changes the viewport (device pixels and scale factor) and re-lays out.
     pub fn resize(&mut self, config: ViewConfig) {
@@ -650,6 +972,9 @@ impl View {
         if config == self.viewport {
             return;
         }
+        // Edits that are still waiting apply at the old size first, so the pass below starts
+        // from a document whose sheets, styles and dirty bits are current.
+        self.flush_rendering(false);
         self.viewport = config;
         if let Some(page) = &mut self.page {
             // Viewport units resolve against the new size, so styles are recomputed first.
@@ -665,13 +990,16 @@ impl View {
                 &page.layout_cache,
             );
             page.has_sticky = lode_layout::has_sticky(&page.layout);
+            self.counters.restyles += 1;
+            self.counters.relayouts += 1;
         }
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
         if let Some(page) = &mut self.page {
             page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
         }
-        self.events.push_back(ViewEvent::FrameInvalidated);
+        self.invalidate_frame();
     }
 
     pub fn send_input(&mut self, event: InputEvent) {
@@ -687,8 +1015,9 @@ impl View {
                     let scroll_y = self.scroll_y;
                     if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
                         page.rebuild_paint(scroll_y);
+                        self.counters.display_list_builds += 1;
                     }
-                    self.events.push_back(ViewEvent::FrameInvalidated);
+                    self.invalidate_frame();
                 }
             }
         }
@@ -793,8 +1122,12 @@ impl View {
     }
 
     /// Renders the visible part of the document (or a white frame when no
-    /// document is loaded).
-    pub fn render(&self) -> Frame {
+    /// document is loaded). Applies pending document edits first (the same rendering update
+    /// as [`View::pump`], without its event), so the frame shows the latest state even when
+    /// the embedder did not pump; it does not run queued navigations.
+    pub fn render(&mut self) -> Frame {
+        self.flush_rendering(false);
+        self.frame_wanted = false;
         let (w, h, scale) = (
             self.viewport.width,
             self.viewport.height,
@@ -840,27 +1173,87 @@ impl View {
         self.scroll_y = self.scroll_y.clamp(0.0, max);
     }
 
-    fn navigate(&mut self, entry: HistoryEntry, cause: NavigationCause) {
-        if self.load_entry(&entry, cause) {
-            let next = self.history_index.map_or(0, |i| i + 1);
-            self.history.truncate(next);
-            self.history.push(entry);
-            self.history_index = Some(next);
+    fn invalidate_frame(&mut self) {
+        self.frame_wanted = true;
+        self.events.push_back(ViewEvent::FrameInvalidated);
+    }
+
+    /// Calls the waker unless it was called since the last `pump()`.
+    fn wake(&mut self) {
+        if let Some(w) = &self.waker
+            && !self.wake_sent
+        {
+            self.wake_sent = true;
+            w();
         }
     }
 
-    fn traverse(&mut self, index: usize, cause: NavigationCause) {
+    fn request_traverse(&mut self, index: usize, cause: NavigationCause) -> NavigationId {
         let entry = self.history[index].clone();
-        if self.load_entry(&entry, cause) {
-            self.history_index = Some(index);
+        self.request(cause, NavTarget::Traverse { index, entry })
+    }
+
+    /// Queues a navigation; in [`LoadMode::Immediate`] runs it right away.
+    fn request(&mut self, cause: NavigationCause, target: NavTarget) -> NavigationId {
+        let id = NavigationId(self.next_navigation);
+        self.next_navigation += 1;
+        self.pending.push(PendingNavigation { id, cause, target });
+        match self.load_mode {
+            LoadMode::Immediate => self.run_pending_navigations(),
+            LoadMode::Deferred => self.wake(),
+        }
+        id
+    }
+
+    /// Runs the newest queued navigation and drops the older ones.
+    fn run_pending_navigations(&mut self) {
+        let mut pending = std::mem::take(&mut self.pending);
+        let Some(newest) = pending.pop() else { return };
+        // Stale: superseded before it ran. Nothing of it is performed (no delegate call, no
+        // history entry, no page); the embedder is told once.
+        for stale in pending {
+            self.events.push_back(ViewEvent::LoadFailed {
+                nav: stale.id,
+                url: stale.url(),
+                error: LoadError::Aborted,
+            });
+        }
+        let PendingNavigation { id, cause, target } = newest;
+        match target {
+            NavTarget::Invalid { url, error } => {
+                self.events.push_back(ViewEvent::LoadFailed {
+                    nav: id,
+                    url,
+                    error,
+                });
+            }
+            NavTarget::Push(entry) => {
+                if self.load_entry(id, &entry, cause) {
+                    let next = self.history_index.map_or(0, |i| i + 1);
+                    self.history.truncate(next);
+                    self.history.push(entry);
+                    self.history_index = Some(next);
+                }
+            }
+            NavTarget::Traverse { index, entry } => {
+                if self.load_entry(id, &entry, cause) {
+                    self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
+                }
+            }
         }
     }
 
     /// Runs the whole load; returns whether a new page was committed.
-    fn load_entry(&mut self, entry: &HistoryEntry, cause: NavigationCause) -> bool {
+    fn load_entry(
+        &mut self,
+        nav: NavigationId,
+        entry: &HistoryEntry,
+        cause: NavigationCause,
+    ) -> bool {
         let url = entry.url.clone();
         let fail = |this: &mut Self, error: LoadError| {
             this.events.push_back(ViewEvent::LoadFailed {
+                nav,
                 url: url.to_string(),
                 error,
             });
@@ -886,8 +1279,10 @@ impl View {
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
             return fail(self, LoadError::Denied);
         }
-        self.events
-            .push_back(ViewEvent::NavigationStarted { url: url.clone() });
+        self.events.push_back(ViewEvent::NavigationStarted {
+            nav,
+            url: url.clone(),
+        });
         let html = if matches!(entry.source, Source::Url) && url.scheme() == "file" {
             match read_file(&url, self.engine_config.max_document_bytes) {
                 Ok((text, enc)) => {
@@ -909,8 +1304,10 @@ impl View {
         }
         self.page = Some(page);
         self.scroll_y = 0.0;
-        self.events
-            .push_back(ViewEvent::UrlChanged { url: url.clone() });
+        self.events.push_back(ViewEvent::UrlChanged {
+            nav,
+            url: url.clone(),
+        });
         let title = self.title();
         if title != old_title {
             self.events.push_back(ViewEvent::TitleChanged { title });
@@ -921,15 +1318,17 @@ impl View {
                 css_errors,
             });
         }
-        self.events.push_back(ViewEvent::FrameInvalidated);
-        self.events.push_back(ViewEvent::LoadFinished { url });
+        self.invalidate_frame();
+        self.events.push_back(ViewEvent::LoadFinished { nav, url });
         true
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
     fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
-        let document = parsed.document;
+        let mut document = parsed.document;
+        // The parser built the tree without a log; from here on every change is recorded.
+        document.enable_mutation_log();
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
@@ -947,6 +1346,7 @@ impl View {
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
         let html_errors = parsed.errors.len();
+        let title = document.title();
         let mut page = Page {
             url,
             html,
@@ -963,9 +1363,84 @@ impl View {
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_sticky,
+            dirty: DirtySet::default(),
+            title,
         };
         page.rebuild_paint(0.0);
+        self.counters.restyles += 1;
+        self.counters.relayouts += 1;
+        self.counters.display_list_builds += 1;
         (page, html_errors, css_errors)
+    }
+
+    /// The one coalesced rendering update: turns the document's mutation log into dirty bits and,
+    /// if anything that renders changed, restyles (only if a style bit is set), lays out and
+    /// rebuilds the display list, once however many mutations arrived. Does nothing at all when
+    /// nothing changed. `notify` queues `FrameInvalidated` (not wanted when the caller renders
+    /// right after).
+    ///
+    /// There is no incremental restyle yet (step 6): any style bit restyles the whole document.
+    /// A change that only touches text keeps the styles and runs layout alone. The layout cache is
+    /// kept: its entries are verified by text equality (see [`lode_layout::LayoutCache`]), so a
+    /// stale one can never be used; only the entries of nodes whose text changed are dropped,
+    /// to free their memory.
+    fn flush_rendering(&mut self, notify: bool) {
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        if page.document.has_pending_mutations() {
+            let batch = page.document.take_mutations();
+            page.dirty.absorb(&page.document, &batch);
+            let title = page.document.title();
+            if title != page.title {
+                page.title = title.clone();
+                self.events.push_back(ViewEvent::TitleChanged { title });
+            }
+        }
+        if page.dirty.is_clean() {
+            return;
+        }
+        page.layout_cache.forget_nodes(&page.dirty.take_text());
+        if page.dirty.sheets_dirty() {
+            page.author = lode_css::author_stylesheets(&page.document);
+        }
+        let restyle = page.dirty.needs_restyle();
+        page.dirty.clear();
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(page.author.iter());
+        // Container queries restyle against the sizes of the layout before them, so a layout
+        // alone is only enough for a document without any.
+        if restyle || lode_css::needs_container_pass(&page.document, &sheets) {
+            (page.styles, page.layout, _, _) = style_and_layout(
+                &page.document,
+                &sheets,
+                &self.fonts,
+                self.viewport.style_viewport(),
+                self.viewport.css_size(),
+                None,
+                &page.layout_cache,
+            );
+            self.counters.restyles += 1;
+        } else {
+            page.layout = lode_layout::layout_cached(
+                &page.document,
+                &page.styles,
+                &self.fonts,
+                self.viewport.css_size(),
+                &page.layout_cache,
+            );
+        }
+        self.counters.relayouts += 1;
+        page.has_sticky = lode_layout::has_sticky(&page.layout);
+        self.clamp_scroll();
+        let scroll_y = self.scroll_y;
+        if let Some(page) = self.page.as_mut() {
+            page.rebuild_paint(scroll_y);
+            self.counters.display_list_builds += 1;
+        }
+        if notify {
+            self.invalidate_frame();
+        }
     }
 }
 

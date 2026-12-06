@@ -33,7 +33,7 @@ const BASE: &str = "<!DOCTYPE html><style>body{margin:0;background:#fff}\
 #[test]
 fn cells_paint_side_by_side_with_the_default_spacing() {
     // The UA style sheet gives `table` a 2px `border-spacing`.
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<table><tr><td style='background:red'></td>\
              <td style='background:blue'></td></tr></table>"
@@ -54,7 +54,7 @@ fn cells_paint_side_by_side_with_the_default_spacing() {
 
 #[test]
 fn header_group_paints_above_the_body_and_footer_below_whatever_the_source_order() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tfoot><tr><td style='background:green'></td></tr></tfoot>\
@@ -72,7 +72,7 @@ fn header_group_paints_above_the_body_and_footer_below_whatever_the_source_order
 
 #[test]
 fn display_values_build_a_table_from_divs_and_a_stray_cell_works() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>.t{{display:table}}.r{{display:table-row}}\
              .c{{display:table-cell}}</style>\
@@ -94,7 +94,7 @@ fn display_values_build_a_table_from_divs_and_a_stray_cell_works() {
 
 #[test]
 fn th_is_centred_and_a_caption_is_above() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0;background:#fff;font:16px monospace}\
          table{border-spacing:0;width:200px}th,td{padding:0}caption{background:red}</style>\
          <table><caption>cap</caption><tr><th style='background:blue'>x</th></tr></table>",
@@ -129,7 +129,7 @@ fn hit_testing_finds_cells_rows_and_the_table() {
 
 #[test]
 fn tables_in_inline_blocks_flex_items_and_overflow_clips() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0;background:#fff}\
          table{border-spacing:0}td{padding:0;width:30px;height:10px;background:red}\
          .f{display:flex}.ib{display:inline-block;overflow:hidden;height:5px;background:blue;vertical-align:top}\
@@ -151,7 +151,7 @@ fn tables_in_inline_blocks_flex_items_and_overflow_clips() {
 
 #[test]
 fn a_positioned_cell_with_z_index_paints_over_the_next_row() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tr><td style='background:red;position:relative;top:10px;z-index:1'></td></tr>\
@@ -179,14 +179,14 @@ fn hostile_tables_do_not_hang_or_panic() {
         html.push_str("</tr>");
     }
     html.push_str("</table>");
-    let v = view(&html, 200, 100);
+    let mut v = view(&html, 200, 100);
     let _ = v.render();
     let mut nested = String::from("<!DOCTYPE html>");
     for _ in 0..60 {
         nested.push_str("<table><tr><td>");
     }
     nested.push('x');
-    let v = view(&nested, 200, 100);
+    let mut v = view(&nested, 200, 100);
     let _ = v.render();
 }
 
@@ -194,7 +194,7 @@ fn hostile_tables_do_not_hang_or_panic() {
 
 #[test]
 fn colspan_and_rowspan_cells_paint_over_the_slots_they_span() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tr><td colspan=2 style='background:red'></td><td rowspan=2 style='background:green'></td></tr>\
@@ -216,7 +216,7 @@ fn colspan_and_rowspan_cells_paint_over_the_slots_they_span() {
 
 #[test]
 fn a_rowspan_cell_paints_over_the_background_of_the_next_row() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tr><td rowspan=2 style='background:red'></td><td style='background:blue'></td></tr>\
@@ -233,7 +233,7 @@ fn a_rowspan_cell_paints_over_the_background_of_the_next_row() {
 
 #[test]
 fn invalid_and_huge_span_attributes_render() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tr><td colspan=0 style='background:red'></td>\
@@ -258,7 +258,7 @@ const COLLAPSED: &str = "<style>table{border-collapse:collapse;border-spacing:9p
 
 #[test]
 fn collapsed_borders_are_painted_on_the_grid_lines() {
-    let v = view(
+    let mut v = view(
         &format!("{BASE}{COLLAPSED}<table><tr><td></td><td></td></tr></table>"),
         300,
         100,
@@ -287,7 +287,7 @@ fn collapsed_borders_are_painted_on_the_grid_lines() {
 
 #[test]
 fn the_wider_collapsed_border_wins_and_hidden_removes_it() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}{COLLAPSED}<table><tr>\
              <td style='border-right:6px solid blue'></td><td></td></tr></table>\
@@ -313,7 +313,7 @@ fn the_wider_collapsed_border_wins_and_hidden_removes_it() {
 
 #[test]
 fn the_collapsed_table_border_is_half_outside_the_table() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-collapse:collapse;margin:10px;border:4px solid blue}}\
              </style><table><tr><td></td></tr></table>"
@@ -333,7 +333,7 @@ fn the_collapsed_table_border_is_half_outside_the_table() {
 
 #[test]
 fn caption_side_bottom_puts_the_caption_below_the_grid() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}caption{{caption-side:bottom;height:20px;background:red}}\
              </style><table><caption></caption><tr><td style='background:blue'></td></tr></table>"
@@ -349,7 +349,7 @@ fn caption_side_bottom_puts_the_caption_below_the_grid() {
 
 #[test]
 fn cells_align_their_content_with_vertical_align() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}\
              td div{{height:10px;background:green}}</style><table><tr>\
@@ -376,7 +376,7 @@ fn cells_align_their_content_with_vertical_align() {
 
 #[test]
 fn empty_cells_hide_skips_the_background_of_empty_cells() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0;empty-cells:hide}}</style><table><tr>\
              <td style='background:red'></td><td style='background:red'>&nbsp;</td>\
@@ -427,7 +427,7 @@ fn hit_testing_follows_spans_and_collapsed_borders() {
 
 #[test]
 fn a_positioned_spanning_cell_with_z_index_and_hostile_spans_render() {
-    let v = view(
+    let mut v = view(
         &format!(
             "{BASE}<style>table{{border-spacing:0}}</style><table>\
              <tr><td rowspan=2 style='background:red;position:relative;top:10px;z-index:1'></td>\
@@ -453,6 +453,6 @@ fn a_positioned_spanning_cell_with_z_index_and_hostile_spans_render() {
         );
     }
     html.push_str("</table>");
-    let v = view(&html, 200, 100);
+    let mut v = view(&html, 200, 100);
     let _ = v.render();
 }

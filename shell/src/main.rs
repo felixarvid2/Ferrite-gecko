@@ -11,7 +11,7 @@ mod window;
 
 use std::process::ExitCode;
 
-use lodestone::{AllowAll, Engine, EngineConfig, View, ViewConfig, ViewEvent};
+use lodestone::{AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent};
 
 use cli::{Command, Options};
 
@@ -89,6 +89,9 @@ fn run(options: &Options) -> Result<(), String> {
         scale_factor: options.scale,
     };
     let mut view = engine.create_view(config, Box::new(AllowAll));
+    // The shell drives the view the way an embedder with an event loop does: loads run in
+    // `pump()` (called by `report_events`).
+    view.set_load_mode(LoadMode::Deferred);
     view.load_url(url.as_str());
     report_events(&mut view, options.events)?;
 
@@ -98,8 +101,10 @@ fn run(options: &Options) -> Result<(), String> {
     }
 }
 
-/// Drains and reports events; a `LoadFailed` becomes an error.
+/// Pumps the view (runs queued loads and rendering updates), then drains and reports events; a
+/// `LoadFailed` becomes an error.
 pub(crate) fn report_events(view: &mut View, print_all: bool) -> Result<(), String> {
+    view.pump(std::time::Instant::now());
     let mut failure = None;
     for event in view.drain_events() {
         if print_all {
@@ -115,7 +120,7 @@ pub(crate) fn report_events(view: &mut View, print_all: bool) -> Result<(), Stri
             } if !print_all => {
                 eprintln!("diagnostics: {html_errors} HTML error(s), {css_errors} CSS error(s)");
             }
-            ViewEvent::LoadFailed { url, error } => {
+            ViewEvent::LoadFailed { url, error, .. } => {
                 failure = Some(format!("failed to load {url}: {error}"));
             }
             _ => {}

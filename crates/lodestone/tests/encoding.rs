@@ -48,7 +48,7 @@ fn windows_1252_page_renders_the_right_text() {
     bytes.extend_from_slice(b"</title><p>caf");
     bytes.push(0xE9);
     bytes.push(0x80); // euro sign
-    let v = load_bytes(&bytes);
+    let mut v = load_bytes(&bytes);
     assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
     assert_eq!(v.document_encoding().unwrap().name(), "windows-1252");
     assert_eq!(v.title().as_deref(), Some("café"));

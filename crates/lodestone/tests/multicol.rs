@@ -157,7 +157,7 @@ fn text_flows_across_columns_and_lines_never_split() {
          #c{width:300px;column-count:3;column-gap:0;color:#000}</style>\
          <div id=c>one two three four five six seven eight nine ten eleven twelve \
          thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty</div>";
-    let v = view(html, 320, 300);
+    let mut v = view(html, 320, 300);
     let f = v.render();
     // Every column has ink at its top (balanced), and none below the balanced height.
     let ink = |x0: u32, x1: u32, y0: u32, y1: u32| {
