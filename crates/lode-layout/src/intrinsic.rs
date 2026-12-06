@@ -150,6 +150,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
+        // Inline-size containment (`container-type: inline-size | size`, CSS Containment 2 §3):
+        // the intrinsic inline size is that of a box without contents.
+        if b.style.container_type != lode_css::ContainerType::Normal {
+            return Intrinsic::default();
+        }
         let single = self.content_intrinsic_single(b);
         let st = &b.style;
         if !st.is_multicol()

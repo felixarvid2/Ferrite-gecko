@@ -278,6 +278,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
+- `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
+  (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
+  `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
+  (`<name>+ [/ <type>]`). `@container [<name>] <condition> { rules }` with the `@media` condition
+  grammar: `width`, `height`, `inline-size`, `block-size`, `aspect-ratio` and `orientation`
+  (plain, `min-` / `max-` and range syntax), `and`, `or`, `not`, nesting; `em` resolves against the
+  container's font. A rule applies when its condition holds for the nearest ancestor container
+  (the originating element for a pseudo-element; with a name, the nearest one with that name)
+  against its content-box size; without such a container the rule does not match, even under
+  `not`. An `inline-size` container answers only the inline axis (width = inline-size, the engine
+  has only horizontal writing mode): block-axis, `aspect-ratio` and `orientation` features on it
+  are unknown (false, also under `not`). `style()`, `scroll-state()`, viewport features and
+  unknown features are unknown (false). Containment: `inline-size` and `size` make the box's
+  intrinsic inline size (shrink-to-fit, `fit-content`, flex basis) that of an empty box; `size`
+  also gives an `auto` height of 0 for block boxes (the contents overflow). Style and layout are
+  separate passes, so `lodestone` lays out with all `@container` rules false, records the container
+  sizes (`lode_layout::container_sizes`), re-runs the cascade with them
+  (`compute_styles_with_containers`) and lays out again, until the sizes stop changing or
+  `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
+  `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
+  counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
+  containment is not applied to flex, grid or table items' own sizing algorithms or to margin
+  collapsing through the container; the container query length units (`cqw`, `cqh`, `cqi`,
+  `cqb`, `cqmin`, `cqmax`) and `container-type: scroll-state` are not supported (invalid).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`). System font keywords are not

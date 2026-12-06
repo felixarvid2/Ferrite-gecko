@@ -64,7 +64,7 @@ fn bad_declarations_are_dropped_up_to_semicolon() {
 
 #[test]
 fn unknown_at_rules_and_blocks_are_skipped() {
-    let css = "@import url(x.css); @container (min-width: 1px) { p { color: red } a { b: c } } \
+    let css = "@import url(x.css); @scope (.a) { p { color: red } a { b: c } } \
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);

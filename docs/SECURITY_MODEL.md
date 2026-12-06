@@ -159,6 +159,13 @@ In place or being built:
     paints nothing (content is lost, never shown outside the clip).
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
+  - `@container`: shares the `@media` caps (4096 prelude tokens, 32 parenthesis levels, the
+    16-level nesting cap and the 4096 blocks per sheet); `container-name` takes at most 16 names of
+    at most 256 bytes. Evaluation: a block is evaluated once per element, only the nearest 256
+    container ancestors are searched for a name (a farther match is not found, the query is
+    false), and a document-wide budget of 4096 + 16 per node block evaluations turns later
+    ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
+    document without `@container` rules), so the work is at most four times that of one pass.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the

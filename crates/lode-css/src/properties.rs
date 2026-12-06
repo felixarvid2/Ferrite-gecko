@@ -189,9 +189,11 @@ pub(crate) enum Prop {
     BorderImageWidth,
     BorderImageOutset,
     BorderImageRepeat,
+    ContainerType,
+    ContainerName,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::BorderImageRepeat as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ContainerName as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -490,6 +492,46 @@ pub(crate) enum Value {
     Isolation(bool),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>),
+    /// `container-type`.
+    ContainerType(crate::ContainerType),
+    /// `container-name`: empty for `none`.
+    ContainerName(Vec<Arc<str>>),
+}
+
+/// Container names kept per element (`container-name: a b c ...`); a longer list is invalid.
+pub const MAX_CONTAINER_NAMES: usize = 16;
+
+/// `container-name`: `none | <custom-ident>+` (CSS Containment 3 §3.2).
+fn parse_container_names(toks: &[Token]) -> Option<Vec<Arc<str>>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    if toks.is_empty() || toks.len() > MAX_CONTAINER_NAMES {
+        return None;
+    }
+    let mut names = Vec::with_capacity(toks.len());
+    for t in toks {
+        let n = ident(t)?;
+        if crate::media::is_reserved_container_name(n)
+            || n.len() > crate::media::MAX_CONTAINER_NAME_BYTES
+        {
+            return None;
+        }
+        names.push(Arc::from(n));
+    }
+    Some(names)
+}
+
+/// `container-type`: `normal | size | inline-size`. (`scroll-state` is not supported.)
+fn parse_container_type(tok: &Token) -> Option<crate::ContainerType> {
+    Some(match kw(tok)?.as_str() {
+        "normal" => crate::ContainerType::Normal,
+        "size" => crate::ContainerType::Size,
+        "inline-size" => crate::ContainerType::InlineSize,
+        _ => return None,
+    })
 }
 
 /// A specified grid track breadth.
@@ -803,6 +845,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
+        "container-type" => vec![Prop::ContainerType],
+        "container-name" => vec![Prop::ContainerName],
+        "container" => vec![Prop::ContainerName, Prop::ContainerType],
         "position" => vec![Prop::Position],
         "float" => vec![Prop::Float],
         "z-index" => vec![Prop::ZIndex],
@@ -2852,6 +2897,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Isolation, Value::Isolation(v));
+        }
+        "container-type" => spec(
+            out,
+            Prop::ContainerType,
+            Value::ContainerType(parse_container_type(one()?)?),
+        ),
+        "container-name" => spec(
+            out,
+            Prop::ContainerName,
+            Value::ContainerName(parse_container_names(toks)?),
+        ),
+        "container" => {
+            // `<container-name> [ / <container-type> ]`; an omitted type is `normal`.
+            let (names, ty) = match toks.iter().position(|t| *t == Token::Delim('/')) {
+                Some(i) => match &toks[i + 1..] {
+                    [t] => (&toks[..i], parse_container_type(t)?),
+                    _ => return None,
+                },
+                None => (toks, crate::ContainerType::Normal),
+            };
+            spec(
+                out,
+                Prop::ContainerName,
+                Value::ContainerName(parse_container_names(names)?),
+            );
+            spec(out, Prop::ContainerType, Value::ContainerType(ty));
         }
         "aspect-ratio" => spec(
             out,

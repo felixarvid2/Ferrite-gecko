@@ -9,9 +9,17 @@
 //! parentheses. Anything else (unknown features, bad values, malformed queries) evaluates
 //! to false, as the specification requires.
 //!
+//! The same condition grammar serves `@container` preludes (CSS Containment 3 §5, see
+//! [`parse_container_prelude`]): there `width`, `height`, `inline-size`, `block-size`,
+//! `aspect-ratio` and `orientation` are evaluated against a query container's content box
+//! and every other feature is unknown (false). A feature whose axis the container does not
+//! contain (`height` on an `inline-size` container) is unknown too.
+//!
 //! Queries are parsed once into a small tree; evaluating them allocates nothing. Parsing is
 //! bounded: [`MAX_QUERIES_PER_LIST`] queries per list, [`MAX_PRELUDE_TOKENS`] tokens per
 //! prelude and [`MAX_CONDITION_DEPTH`] levels of parentheses.
+
+use std::sync::Arc;
 
 use crate::Viewport;
 use crate::parser::skip_block;
@@ -67,6 +75,10 @@ impl Tri {
 enum Feature {
     Width,
     Height,
+    /// `inline-size` / `block-size` (container queries only; horizontal writing mode, so
+    /// they are the width and the height).
+    InlineSize,
+    BlockSize,
     AspectRatio,
     Orientation,
     Hover,
@@ -82,6 +94,8 @@ impl Feature {
         Some(match n {
             "width" => Feature::Width,
             "height" => Feature::Height,
+            "inline-size" => Feature::InlineSize,
+            "block-size" => Feature::BlockSize,
             "aspect-ratio" => Feature::AspectRatio,
             "orientation" => Feature::Orientation,
             "hover" => Feature::Hover,
@@ -96,7 +110,11 @@ impl Feature {
     fn is_range(self) -> bool {
         matches!(
             self,
-            Feature::Width | Feature::Height | Feature::AspectRatio
+            Feature::Width
+                | Feature::Height
+                | Feature::InlineSize
+                | Feature::BlockSize
+                | Feature::AspectRatio
         )
     }
     /// The accepted keywords of a discrete feature.
@@ -110,16 +128,10 @@ impl Feature {
             _ => &[],
         }
     }
-    /// The environment's value of a discrete feature.
+    /// The environment's value of a discrete feature (media queries).
     fn current(self, vp: Viewport) -> &'static str {
         match self {
-            Feature::Orientation => {
-                if vp.height >= vp.width {
-                    "portrait"
-                } else {
-                    "landscape"
-                }
-            }
+            Feature::Orientation => orientation(vp.width, vp.height),
             Feature::Hover | Feature::AnyHover => "hover",
             Feature::Pointer | Feature::AnyPointer => "fine",
             Feature::ColorScheme => "light",
@@ -127,13 +139,72 @@ impl Feature {
         }
     }
     /// Whether the feature is true in the boolean context `(feature)`.
-    fn boolean(self, vp: Viewport) -> Tri {
+    fn boolean(self, env: Env) -> Tri {
         match self {
-            Feature::Width => Tri::of(vp.width > 0.0),
-            Feature::Height => Tri::of(vp.height > 0.0),
-            Feature::AspectRatio => Tri::of(vp.width > 0.0 && vp.height > 0.0),
-            Feature::ReducedMotion => Tri::False,
-            _ => Tri::of(Feature::current(self, vp) != "none"),
+            Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => {
+                env.size(self).map_or(Tri::Unknown, |s| Tri::of(s > 0.0))
+            }
+            Feature::AspectRatio => match env.both() {
+                Some((w, h)) => Tri::of(w > 0.0 && h > 0.0),
+                None => Tri::Unknown,
+            },
+            _ => match env {
+                Env::Viewport(_) if self == Feature::ReducedMotion => Tri::False,
+                Env::Viewport(vp) => Tri::of(self.current(vp) != "none"),
+                Env::Container(_) if self == Feature::Orientation && env.both().is_some() => {
+                    Tri::True
+                }
+                Env::Container(_) => Tri::Unknown,
+            },
+        }
+    }
+}
+
+fn orientation(w: f32, h: f32) -> &'static str {
+    if h >= w { "portrait" } else { "landscape" }
+}
+
+/// What a condition is evaluated against.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Env {
+    /// `@media`: the viewport.
+    Viewport(Viewport),
+    /// `@container`: a query container.
+    Container(ContainerEnv),
+}
+
+/// A query container as seen by a container condition: its content-box size along the axes
+/// it contains (`None`: not contained, so features on that axis are unknown), the font sizes
+/// that `em` / `rem` resolve against, and the viewport for viewport units.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ContainerEnv {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub font_size: f32,
+    pub root_font_size: f32,
+    pub viewport: Viewport,
+}
+
+impl Env {
+    /// The size the size feature `f` measures, if this environment has it.
+    fn size(self, f: Feature) -> Option<f32> {
+        match (self, f) {
+            (Env::Viewport(vp), Feature::Width) => Some(vp.width),
+            (Env::Viewport(vp), Feature::Height) => Some(vp.height),
+            (Env::Container(c), Feature::Width | Feature::InlineSize) => c.width,
+            (Env::Container(c), Feature::Height | Feature::BlockSize) => c.height,
+            _ => None,
+        }
+    }
+    /// Both sizes, for features that need both axes (`aspect-ratio`, `orientation`).
+    fn both(self) -> Option<(f32, f32)> {
+        Some((self.size(Feature::Width)?, self.size(Feature::Height)?))
+    }
+    /// The length resolution context of the environment.
+    fn ctx(self) -> Ctx {
+        match self {
+            Env::Viewport(vp) => Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, vp),
+            Env::Container(c) => Ctx::new(c.font_size, c.root_font_size, c.viewport),
         }
     }
 }
@@ -188,35 +259,45 @@ enum Cond {
 }
 
 impl Cond {
-    fn eval(&self, vp: Viewport) -> Tri {
+    fn eval(&self, env: Env) -> Tri {
         match self {
             Cond::Unknown => Tri::Unknown,
-            Cond::Bool(f) => f.boolean(vp),
-            Cond::Keyword(f, k) => Tri::of(f.current(vp) == *k),
-            Cond::Compare(f, op, o) => eval_compare(*f, *op, *o, vp),
-            Cond::Not(c) => c.eval(vp).not(),
-            Cond::And(cs) => cs.iter().fold(Tri::True, |a, c| a.and(c.eval(vp))),
-            Cond::Or(cs) => cs.iter().fold(Tri::False, |a, c| a.or(c.eval(vp))),
+            Cond::Bool(f) => f.boolean(env),
+            Cond::Keyword(f, k) => match env {
+                Env::Viewport(vp) => Tri::of(f.current(vp) == *k),
+                Env::Container(_) if *f == Feature::Orientation => env
+                    .both()
+                    .map_or(Tri::Unknown, |(w, h)| Tri::of(orientation(w, h) == *k)),
+                Env::Container(_) => Tri::Unknown,
+            },
+            Cond::Compare(f, op, o) => eval_compare(*f, *op, *o, env),
+            Cond::Not(c) => c.eval(env).not(),
+            Cond::And(cs) => cs.iter().fold(Tri::True, |a, c| a.and(c.eval(env))),
+            Cond::Or(cs) => cs.iter().fold(Tri::False, |a, c| a.or(c.eval(env))),
         }
     }
 }
 
-fn eval_compare(f: Feature, op: Cmp, o: Operand, vp: Viewport) -> Tri {
+fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
     match (f, o) {
-        (Feature::Width | Feature::Height, Operand::Dim(l)) => {
-            // Lengths resolve through the cascade's own unit logic, against the initial font.
-            let ctx = Ctx::new(INITIAL_FONT_SIZE, INITIAL_FONT_SIZE, vp);
-            let side = if f == Feature::Width {
-                vp.width
-            } else {
-                vp.height
+        (
+            Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize,
+            Operand::Dim(l),
+        ) => {
+            let Some(side) = env.size(f) else {
+                return Tri::Unknown;
             };
-            Tri::of(op.holds(f64::from(side), f64::from(l.resolve(&ctx))))
+            // Lengths resolve through the cascade's own unit logic (against the initial font
+            // in media queries, the container's font in container queries).
+            Tri::of(op.holds(f64::from(side), f64::from(l.resolve(&env.ctx()))))
         }
         (Feature::AspectRatio, Operand::Ratio(n, d)) => {
-            // Viewport w/h against n/d by cross-multiplication, so a zero part needs no
-            // special case (both viewport sides are positive here).
-            let (w, h) = (f64::from(vp.width), f64::from(vp.height));
+            // w/h against n/d by cross-multiplication, so a zero part needs no special case
+            // (both sides are positive here).
+            let Some((w, h)) = env.both() else {
+                return Tri::Unknown;
+            };
+            let (w, h) = (f64::from(w), f64::from(h));
             if (n == 0.0 && d == 0.0) || w <= 0.0 || h <= 0.0 {
                 return Tri::Unknown;
             }
@@ -241,6 +322,7 @@ enum Query {
 
 impl Query {
     fn matches(&self, vp: Viewport) -> bool {
+        let env = Env::Viewport(vp);
         match self {
             Query::NotAll => false,
             Query::Q {
@@ -249,7 +331,7 @@ impl Query {
                 cond,
             } => {
                 let t = type_matches.map_or(Tri::True, Tri::of);
-                let c = cond.as_ref().map_or(Tri::True, |c| c.eval(vp));
+                let c = cond.as_ref().map_or(Tri::True, |c| c.eval(env));
                 let r = t.and(c);
                 (if *negate { r.not() } else { r }) == Tri::True
             }
@@ -313,6 +395,79 @@ pub(crate) fn parse_media_query_list(prelude: &[Token]) -> Result<MediaQueryList
             .map(|p| parse_query(p).unwrap_or(Query::NotAll))
             .collect(),
     })
+}
+
+/// A parsed `@container` prelude: the optional container name and the condition.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ContainerQuery {
+    /// `<container-name>`: only containers with this name qualify.
+    pub name: Option<Arc<str>>,
+    cond: Cond,
+}
+
+impl ContainerQuery {
+    /// Whether the condition is true for the container `env` (unknown counts as false).
+    pub(crate) fn matches(&self, env: ContainerEnv) -> bool {
+        self.cond.eval(Env::Container(env)) == Tri::True
+    }
+}
+
+/// Longest container name, in bytes.
+pub(crate) const MAX_CONTAINER_NAME_BYTES: usize = 256;
+
+/// Parses an `@container` prelude, `[<container-name>]? <container-condition>` (CSS Containment
+/// 3 §5.1). The condition is a media-condition of size features, so `and` / `or` / `not`, nesting
+/// and the range syntax work as in `@media`; `style()`, `scroll-state()` and other functions
+/// are general-enclosed (unknown, so false). A malformed prelude (no condition, a reserved
+/// name, mixed `and`/`or`) is an error and the whole rule is dropped.
+pub(crate) fn parse_container_prelude(prelude: &[Token]) -> Result<ContainerQuery, String> {
+    if prelude.len() > MAX_PRELUDE_TOKENS {
+        return Err(format!(
+            "@container rule dropped: prelude longer than {MAX_PRELUDE_TOKENS} tokens"
+        ));
+    }
+    let toks: Vec<Token> = prelude
+        .iter()
+        .filter(|t| **t != Token::Whitespace)
+        .cloned()
+        .collect();
+    let bad = |why: &str| format!("@container rule dropped: {why}");
+    let mut name = None;
+    let mut rest: &[Token] = &toks;
+    if let Some(Token::Ident(n)) = toks.first()
+        && !n.eq_ignore_ascii_case("not")
+    {
+        // A <custom-ident>: not a CSS-wide keyword, `none` or a condition keyword.
+        if is_reserved_container_name(n) || n.len() > MAX_CONTAINER_NAME_BYTES {
+            return Err(bad("invalid container name"));
+        }
+        name = Some(Arc::from(n.as_str()));
+        rest = &toks[1..];
+    }
+    if rest.is_empty() {
+        return Err(bad("no condition"));
+    }
+    match parse_condition(rest, 0, true) {
+        Some(cond) => Ok(ContainerQuery { name, cond }),
+        None => Err(bad("invalid condition")),
+    }
+}
+
+/// Words that are not a `<custom-ident>` for `container-name` and `@container`.
+pub(crate) fn is_reserved_container_name(n: &str) -> bool {
+    matches!(
+        n.to_ascii_lowercase().as_str(),
+        "none"
+            | "and"
+            | "or"
+            | "not"
+            | "initial"
+            | "inherit"
+            | "unset"
+            | "revert"
+            | "revert-layer"
+            | "default"
+    )
 }
 
 fn ident_lc(t: &Token) -> Option<String> {
@@ -430,7 +585,7 @@ fn parse_in_parens(toks: &[Token], depth: usize) -> Option<(Cond, usize)> {
 
 fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
     match feature {
-        Feature::Width | Feature::Height => match t {
+        Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => match t {
             [tok] => parse_length(tok).map(Operand::Dim),
             _ => None,
         },
@@ -725,5 +880,94 @@ mod tests {
         assert!(!m(&deep(MAX_CONDITION_DEPTH + 5), d()));
         assert!(!m(&deep(100_000), d()));
         assert!(!m(&"not (".repeat(100_000), d()));
+    }
+
+    fn cenv(w: Option<f32>, h: Option<f32>) -> ContainerEnv {
+        ContainerEnv {
+            width: w,
+            height: h,
+            font_size: 20.0,
+            root_font_size: 16.0,
+            viewport: Viewport::default(),
+        }
+    }
+
+    fn c(q: &str, e: ContainerEnv) -> bool {
+        parse_container_prelude(&tokenize(q)).is_ok_and(|q| q.matches(e))
+    }
+
+    #[test]
+    fn container_conditions() {
+        let both = cenv(Some(400.0), Some(200.0));
+        let inline = cenv(Some(400.0), None);
+        assert!(c("(min-width: 400px)", both));
+        assert!(!c("(min-width: 401px)", both));
+        assert!(c("(400px <= width <= 800px)", both));
+        assert!(c("(width > 399px) and (height < 201px)", both));
+        assert!(c("(inline-size = 400px)", both));
+        assert!(c("(min-block-size: 200px)", both));
+        assert!(c("(orientation: landscape)", both));
+        assert!(c("(aspect-ratio: 2/1)", both));
+        assert!(c("not (width < 1px)", both));
+        assert!(c("(width < 1px) or (height > 1px)", both));
+        // em resolves against the container's font (20px), vw against the viewport.
+        assert!(c("(width: 20em)", both));
+        assert!(c("(width: 50vw)", both));
+        // An inline-size container has no block axis: those features are unknown.
+        assert!(c("(width > 1px)", inline));
+        assert!(!c("(height > 1px)", inline));
+        assert!(!c("not (height > 1px)", inline));
+        assert!(!c("(block-size)", inline));
+        assert!(!c("(aspect-ratio: 2/1)", inline));
+        assert!(!c("(orientation: landscape)", inline));
+        assert!(!c("not (orientation: landscape)", inline));
+        assert!(c("(height > 1px) or (width > 1px)", inline));
+        // Features of the viewport and functions are unknown, never true.
+        assert!(!c("(hover: hover)", both));
+        assert!(!c("(prefers-color-scheme: light)", both));
+        assert!(!c("style(--a: b)", both));
+        assert!(!c("not style(--a: b)", both));
+        assert!(!c("scroll-state(stuck: top)", both));
+        // A name, when given, is parsed off; it does not change the condition.
+        let q = parse_container_prelude(&tokenize("card (width > 1px)")).unwrap();
+        assert_eq!(q.name.as_deref(), Some("card"));
+        let q = parse_container_prelude(&tokenize("(width > 1px)")).unwrap();
+        assert!(q.name.is_none());
+        let q = parse_container_prelude(&tokenize("not (width > 1px)")).unwrap();
+        assert!(q.name.is_none());
+    }
+
+    #[test]
+    fn inline_size_is_not_a_media_feature() {
+        // `inline-size` / `block-size` exist only in container queries.
+        assert!(!m("(inline-size > 1px)", d()));
+        assert!(!m("(block-size > 1px)", d()));
+        assert!(!m("not (inline-size > 1px)", d()));
+    }
+
+    #[test]
+    fn container_prelude_errors_and_caps() {
+        for bad in [
+            "",
+            "card",
+            "none (width>1px)",
+            "and (width>1px)",
+            "(width>1px) or",
+            "(width>1px), (width<5px)",
+            "card card (width>1px)",
+            "(width>1px) and (height>1px) or (width>3px)",
+        ] {
+            assert!(parse_container_prelude(&tokenize(bad)).is_err(), "{bad}");
+        }
+        let long = "(width>1px) and ".repeat(MAX_PRELUDE_TOKENS) + "(width>1px)";
+        assert!(parse_container_prelude(&tokenize(&long)).is_err());
+        let deep = |n: usize| "(".repeat(n) + "width > 1px" + &")".repeat(n);
+        let e = cenv(Some(10.0), None);
+        assert!(c(&deep(MAX_CONDITION_DEPTH), e));
+        assert!(!c(&deep(MAX_CONDITION_DEPTH + 5), e));
+        assert!(!c(&deep(100_000), e));
+        assert!(!c(&"not (".repeat(100_000), e));
+        let name = "a".repeat(MAX_CONTAINER_NAME_BYTES + 1);
+        assert!(parse_container_prelude(&tokenize(&format!("{name} (width>1px)"))).is_err());
     }
 }

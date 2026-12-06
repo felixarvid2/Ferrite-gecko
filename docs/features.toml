@@ -170,8 +170,13 @@ note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!impor
 demo = "layout"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@container`"
+name = "`@font-face`, `@property`"
 status = "unsupported"
+
+[[category.feature]]
+name = "`@container` size queries"
+status = "partial"
+note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment; re-cascades after layout (at most 4 passes); no `style()`, `scroll-state()` or `cq*` units"
 
 [[category]]
 name = "Box model and layout"
