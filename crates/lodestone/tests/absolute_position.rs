@@ -28,7 +28,7 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 #[test]
 fn absolute_box_is_placed_against_the_positioned_ancestor_and_leaves_the_flow() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\
          #p{position:relative;margin-left:20px;margin-top:30px;width:100px;height:60px;background:blue}\
          #a{position:absolute;left:10px;top:5px;width:20px;height:10px;background:red}\
@@ -58,7 +58,7 @@ fn absolute_box_is_placed_against_the_positioned_ancestor_and_leaves_the_flow() 
 
 #[test]
 fn absolute_box_without_positioned_ancestor_uses_the_viewport() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\
          #a{position:absolute;right:10px;bottom:10px;width:30px;height:20px;background:red}\
          #w{margin:40px;height:5px}</style><div id=w></div><div id=a></div>",
@@ -77,7 +77,7 @@ fn absolute_box_without_positioned_ancestor_uses_the_viewport() {
 
 #[test]
 fn overflow_hidden_clips_only_when_it_is_the_containing_block_or_above() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\
          #c{position:relative;width:50px;height:50px;overflow:hidden}\
          #a{position:absolute;left:30px;top:30px;width:50px;height:50px;background:red}\
@@ -99,7 +99,7 @@ fn overflow_hidden_clips_only_when_it_is_the_containing_block_or_above() {
 
 #[test]
 fn fixed_box_is_placed_against_the_viewport() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0}\
          #p{position:relative;margin:50px;width:40px;height:40px}\
          #f{position:fixed;left:5px;top:5px;width:10px;height:10px;background:green}</style>\

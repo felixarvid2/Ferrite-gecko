@@ -1,7 +1,7 @@
 # Phase 6 design: networking, navigation, input, hit testing
 
-Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)), nothing
-implemented yet. The answered owner questions are at the end. Changes to the CONTRACT types of
+Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 and
+M3.1 are **implemented** (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
 `lode-layout`, `lode-paint` and `lode-css` need the architect's agreement.
 
 ## Decisions
@@ -227,7 +227,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
 
 | Task | Content | Tests |
 |---|---|---|
-| M3.0 | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped |
+| M3.0 (**done**) | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped. Done: `View::pump(now) -> PumpStatus { next_wakeup, wants_frame }` (`#[non_exhaustive]`; `next_wakeup` is always `None` until timers exist), `View::set_waker(Arc<dyn Fn() + Send + Sync>)` (stored on the view, coalesced until the next pump; it is per view, not `Engine::set_waker` as sketched in section 2, because nothing is shared between views yet). `NavigationId` is returned by `load_url`, `load_html` and (as `Option`) `reload`, `go_back`, `go_forward`, and carried by `NavigationStarted`, `UrlChanged`, `LoadFinished` and `LoadFailed`. A request queues the navigation and `pump()` performs only the newest; older ones end with `LoadFailed { error: Aborted }` and nothing else of them happens (no delegate call, no history entry). `LoadMode::Immediate` (the default) runs the queued navigation before the request call returns, so existing callers and the reftests are unchanged; `LoadMode::Deferred` (used by `lode-shell`) leaves it to `pump()`. `stop()` is still a no-op: there is nothing in flight yet. |
 | M3.1 | **Done.** `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
 | M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
 | M3.3 | Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |

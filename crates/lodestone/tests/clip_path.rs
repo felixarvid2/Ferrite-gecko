@@ -106,7 +106,7 @@ fn invalid_values_leave_the_box_unclipped() {
 
 #[test]
 fn clip_path_is_not_inherited_and_does_not_make_a_containing_block() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0;background:#fff}\
          #p{position:absolute;left:0;top:0;width:100px;height:100px;clip-path:inset(0)}\
          #c{width:50px;height:50px;background:red}\
@@ -138,7 +138,7 @@ fn hit_testing_follows_the_shape() {
 
 #[test]
 fn supports_reports_the_supported_forms() {
-    let v = view(
+    let mut v = view(
         "<!DOCTYPE html><style>body{margin:0;background:#fff}\
          #a{width:20px;height:20px;background:red}\
          @supports (clip-path: circle(5px)) { #a { background:blue } }\

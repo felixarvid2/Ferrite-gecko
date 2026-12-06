@@ -1206,6 +1206,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
   returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
 - Pointer and keyboard input, event dispatch: **Planned** (phase 6)
+- `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
+  M3.0; loads are still synchronous, `stop()` does nothing yet).
+- Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
+  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
+  change still restyles and relays out the whole document (once per flush); text-only changes
+  skip the restyle. Incremental restyle and relayout are **Planned** (steps 6 and 7).
 
 ### Later phases
 
@@ -1230,13 +1236,15 @@ Milestone 2 so far:
 - **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
 - **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
   iterations, 0 failures).
-- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
-  Not implemented yet: every change still means a full restyle and relayout.
+- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)),
+  and its step 2: a bounded mutation log, dirty bits and one coalesced rendering update per
+  `pump()`. Every style change still means a full restyle and relayout (steps 6 and 7).
 - **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
   time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
   cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB
   page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
   processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
-Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
-input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).
+Next: phase A of the long-term plan (node ids with generations, parent-relative layout, incremental
+restyle, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+[design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).

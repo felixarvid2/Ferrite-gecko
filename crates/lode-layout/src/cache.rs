@@ -11,9 +11,10 @@
 //! slice in its paragraph, font, size, spacing, direction)` and is used only if its stored text
 //! equals the text being shaped. A changed text, a restyle that changes the font, or a new
 //! document reusing node indices therefore misses (and is shaped and stored again) rather than
-//! returning stale glyphs. [`LayoutCache::clear`] only bounds the memory: the page clears the cache
-//! when it rebuilds the document (there is no mutation log yet, see
-//! `docs/design/INVALIDATION_AND_NODE_IDS.md`) and keeps it across a resize.
+//! returning stale glyphs. [`LayoutCache::clear`] and [`LayoutCache::forget_nodes`] only bound the
+//! memory: the page clears the cache when it rebuilds the document, drops the entries of nodes
+//! whose text a mutation changed, and keeps the rest across a resize or a mutation flush (see
+//! `docs/design/INVALIDATION_AND_NODE_IDS.md`).
 //!
 //! The cache must be used with one `FontContext` for its whole life: it does not record which
 //! fonts produced an entry.
@@ -99,6 +100,20 @@ impl LayoutCache {
     /// Drops everything (call when the document is rebuilt).
     pub fn clear(&self) {
         *self.store.borrow_mut() = Store::default();
+    }
+
+    /// Drops the entries of the nodes whose arena index is in `nodes` (their text changed). Only
+    /// memory hygiene, as with [`LayoutCache::clear`]: entries are verified by text, so a stale
+    /// one could never be used. The glyph and text arenas keep the dropped bytes until `clear`
+    /// (and still count against the cap), so repeated edits stay bounded by it.
+    pub fn forget_nodes(&self, nodes: &std::collections::HashSet<u32>) {
+        if nodes.is_empty() {
+            return;
+        }
+        self.store
+            .borrow_mut()
+            .map
+            .retain(|key, _| !nodes.contains(&key.node));
     }
 
     /// Number of cached shaped slices.
@@ -274,6 +289,19 @@ mod tests {
         c.put(key(2), "a", &far);
         c.put(key(3), &"x".repeat(70_000), &run(1));
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn forgets_only_the_given_nodes() {
+        let c = LayoutCache::new();
+        c.put(key(1), "ab ", &run(3));
+        c.put(key(2), "cd ", &run(3));
+        c.forget_nodes(&std::collections::HashSet::new());
+        assert_eq!(c.len(), 2);
+        c.forget_nodes(&std::collections::HashSet::from([key(1).node]));
+        assert_eq!(c.get(&key(1), "ab "), None);
+        assert!(c.get(&key(2), "cd ").is_some());
+        assert_eq!(c.len(), 1);
     }
 
     #[test]
