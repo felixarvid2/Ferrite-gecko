@@ -35,15 +35,16 @@ use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
-    BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges, EmptyCells,
-    FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, Gap,
-    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite, MaskLayerStyle,
-    MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Direction, Display, Edges,
+    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
+    FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
+    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite,
+    MaskLayerStyle, MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword,
+    StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
+    TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow,
+    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize,
+    TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport, Visibility,
+    WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1051,12 +1052,30 @@ fn compute_element(
         Act::Value(_) => parent.font_family,
     };
     let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
+    s.direction = match act(cascaded, Prop::Direction) {
+        Act::Inherit => parent.direction,
+        Act::Initial => Direction::Ltr,
+        Act::Value(Value::Direction(v)) => *v,
+        Act::Value(_) => parent.direction,
+    };
+    s.unicode_bidi = match act(cascaded, Prop::UnicodeBidi) {
+        Act::Inherit => parent.unicode_bidi,
+        Act::Initial => UnicodeBidi::Normal,
+        Act::Value(Value::UnicodeBidi(v)) => *v,
+        Act::Value(_) => UnicodeBidi::Normal,
+    };
+    // `match-parent` (CSS Text 3 §6.1) computes to the parent's value, with `start` / `end`
+    // flipped when the element's `direction` differs from the parent's.
+    let flipped = s.direction != parent.direction;
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
         Act::Value(Value::TextAlign(v)) => *v,
-        // `start`/`end` are already left/right (ltr only), so this is the parent's value.
-        Act::Value(Value::TextAlignMatchParent) => parent.text_align,
+        Act::Value(Value::TextAlignMatchParent) => match (parent.text_align, flipped) {
+            (TextAlign::Start, true) => TextAlign::End,
+            (TextAlign::End, true) => TextAlign::Start,
+            (v, _) => v,
+        },
         Act::Value(_) => parent.text_align,
     };
     s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
@@ -2237,6 +2256,7 @@ fn run_with_budget(
     let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
     let mut generated_bytes = 0usize;
+    let mut auto_dir_budget = crate::MAX_AUTO_DIR_VISITS;
     // `::first-line` contexts, parallel to `path` (see `FirstLineFrame`), and the number of
     // first-line styles made per root and in all.
     let mut fl_frames: Vec<Option<FirstLineFrame>> = Vec::new();
@@ -2294,6 +2314,11 @@ fn run_with_budget(
             &mut var_budget,
         );
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp));
+        // `dir=auto` and `<bdi>` take their direction from their text (see `bidi.rs`); a
+        // `direction` declared by the author wins.
+        if crate::bidi::is_auto(data) && cascaded[Prop::Direction as usize].is_none() {
+            style.direction = crate::bidi::auto_direction(doc, el, &mut auto_dir_budget);
+        }
         if Some(el) == root_el {
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,

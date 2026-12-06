@@ -7,13 +7,27 @@
 //! baseline at the glyph's pen position.
 //!
 //! Limitations (by design for now):
-//! - Text is shaped as left-to-right only; there is no bidi reordering.
-//! - There is no glyph fallback across faces: characters missing from the
-//!   selected face render as that face's `.notdef` glyph. DejaVu covers
-//!   Latin, Greek and Cyrillic.
+//! - Shaping takes one bidi run at a time (`shape_dir`); reordering is done by the layout.
+//! - Glyph fallback across the bundled faces (CSS Fonts 4 §5) is per grapheme cluster, see
+//!   [`FontContext::shape`] and [`FALLBACK_ORDER_NOTE`]; characters no bundled face has render
+//!   as the `.notdef` glyph of the selected face. DejaVu covers Latin, Greek, Cyrillic and
+//!   much more, the monospace face less.
 //! - There is no bundled italic, and no bold for serif/monospace; those
 //!   queries fall back to the regular face (no synthetic bold). A synthetic
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
+
+use std::sync::OnceLock;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// The most face runs one [`FontContext::shape`] call splits a text into. Once a text would need
+/// more, the rest of it is shaped with the requested face (tofu for what it lacks). Bounds the
+/// shaping calls a hostile string that alternates faces every character can cause.
+pub const MAX_FALLBACK_RUNS: usize = 64;
+
+/// How fallback faces are ordered, for documentation: the requested face first, then the other
+/// bundled faces in id order (sans, sans bold, serif, monospace).
+pub const FALLBACK_ORDER_NOTE: &str =
+    "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -68,6 +82,9 @@ impl DecorationMetrics {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ShapedGlyph {
+    /// The face `glyph_id` belongs to: the face asked for, or the fallback face that has the
+    /// character (see [`FontContext::shape`]). Outlines must be fetched with this id.
+    pub font: FontId,
     pub glyph_id: u16,
     /// Byte offset into the shaped text of the cluster this glyph belongs to.
     pub cluster: u32,
@@ -141,6 +158,9 @@ const MONO: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
 struct Face {
     font: skrifa::Font,
     units_per_em: f32,
+    /// Coverage cache: sorted, merged, inclusive codepoint ranges that map to a real glyph.
+    /// Built on first use (the ASCII fast path never needs it).
+    coverage: OnceLock<Vec<(u32, u32)>>,
 }
 
 impl Face {
@@ -150,7 +170,34 @@ impl Face {
         Some(Face {
             font,
             units_per_em: if upem > 0.0 { upem } else { 1000.0 },
+            coverage: OnceLock::new(),
         })
+    }
+
+    /// Whether the face has a glyph (other than `.notdef`) for `c`.
+    fn covers(&self, c: char) -> bool {
+        let ranges = self.coverage.get_or_init(|| {
+            let mut points: Vec<u32> = self
+                .font
+                .charmap()
+                .unicodes()
+                .filter(|(_, g)| g.to_u32() != 0)
+                .map(|(c, _)| c)
+                .collect();
+            points.sort_unstable();
+            points.dedup();
+            let mut ranges: Vec<(u32, u32)> = Vec::new();
+            for p in points {
+                match ranges.last_mut() {
+                    Some(last) if last.1 + 1 == p => last.1 = p,
+                    _ => ranges.push((p, p)),
+                }
+            }
+            ranges
+        });
+        let c = c as u32;
+        let i = ranges.partition_point(|r| r.1 < c);
+        ranges.get(i).is_some_and(|r| r.0 <= c)
     }
 }
 
@@ -312,15 +359,126 @@ impl FontContext {
         }
     }
 
-    /// Shapes `text` (one line, no line breaking) at `size_px`. Left-to-right only.
+    /// Shapes `text` (one line, no line breaking) at `size_px`, left to right.
+    ///
+    /// Font fallback (CSS Fonts 4 §5): the text is cut into grapheme clusters (a base with its
+    /// combining marks, a variation selector or a ZWJ sequence stays together) and each cluster
+    /// is drawn with the first face of [`FALLBACK_ORDER_NOTE`] that has glyphs for all its
+    /// non-ignorable characters; failing that, the first face that has its base character; failing
+    /// that, `font` itself (its `.notdef`). A cluster of only white space, controls or invisible
+    /// format characters stays on the face of the cluster before it. Consecutive clusters on one
+    /// face are shaped together, each [`ShapedGlyph::font`] names its face, and `cluster` is the
+    /// byte offset into the whole `text`. Kerning and ligatures do not cross a face boundary.
+    /// Pure ASCII text, and any text the requested face covers completely, is shaped as one run
+    /// with no further work. At most [`MAX_FALLBACK_RUNS`] runs are made; the rest of the text
+    /// then uses `font`.
     pub fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
+        self.shape_dir(font, size_px, text, false)
+    }
+
+    /// Shapes `text` as [`FontContext::shape`] does, right to left when `rtl`: the glyphs come
+    /// in visual (left to right) order, so their clusters descend, and mirrored characters
+    /// (brackets) get their mirrored glyphs (UAX #9 L4). `text` must be one bidi run (one level).
+    /// With font fallback, the face sub-runs are placed right to left as well.
+    pub fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
         let empty = ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
         };
-        if text.is_empty() {
+        if text.is_empty() || self.face(font).is_none() {
             return empty;
         }
+        let runs = if text.is_ascii() {
+            Vec::new()
+        } else {
+            self.face_runs(font, text)
+        };
+        if runs.len() <= 1 {
+            let face = runs.first().map_or(font, |r| r.1);
+            return self.shape_with(face, size_px, text, 0, rtl);
+        }
+        let mut parts: Vec<ShapedRun> = runs
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, face))| {
+                let end = runs.get(i + 1).map_or(text.len(), |r| r.0);
+                self.shape_with(face, size_px, &text[start..end], start, rtl)
+            })
+            .collect();
+        if rtl {
+            // Visual order: the logically first sub-run ends up rightmost.
+            parts.reverse();
+        }
+        let mut out = empty;
+        for part in parts {
+            out.width += part.width;
+            out.glyphs.extend(part.glyphs);
+        }
+        out
+    }
+
+    fn face_index(&self, font: FontId) -> usize {
+        let i = usize::from(font.0);
+        if i < self.faces.len() { i } else { 0 }
+    }
+
+    /// `(byte offset, face)` runs of `text`. Empty or one entry on `font` when no fallback is
+    /// needed; the first run always starts at 0.
+    fn face_runs(&self, font: FontId, text: &str) -> Vec<(usize, FontId)> {
+        let order: Vec<FontId> = std::iter::once(self.face_index(font))
+            .chain((0..self.faces.len()).filter(|&i| i != self.face_index(font)))
+            .map(|i| FontId(u16::try_from(i).unwrap_or(0)))
+            .collect();
+        let covers = |id: FontId, c: char| self.faces[self.face_index(id)].covers(c);
+        let mut runs: Vec<(usize, FontId)> = Vec::new();
+        let mut current = font;
+        for (start, cluster) in text.grapheme_indices(true) {
+            let required = || cluster.chars().filter(|&c| !is_neutral(c));
+            let face = if required().next().is_none() {
+                current
+            } else {
+                order
+                    .iter()
+                    .copied()
+                    .find(|&id| required().all(|c| covers(id, c)))
+                    .or_else(|| {
+                        let base = required().next()?;
+                        order.iter().copied().find(|&id| covers(id, base))
+                    })
+                    .unwrap_or(font)
+            };
+            match runs.last() {
+                None => runs.push((0, face)),
+                Some(&(_, last)) if last != face => {
+                    if runs.len() + 1 >= MAX_FALLBACK_RUNS {
+                        // Cap reached: the rest uses the requested face.
+                        if last != font {
+                            runs.push((start, font));
+                        }
+                        break;
+                    }
+                    runs.push((start, face));
+                }
+                Some(_) => {}
+            }
+            current = face;
+        }
+        runs
+    }
+
+    /// Shapes `text` with one face, right to left when `rtl`; clusters are offset by `base` bytes.
+    fn shape_with(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        rtl: bool,
+    ) -> ShapedRun {
+        let empty = ShapedRun {
+            glyphs: Vec::new(),
+            width: 0.0,
+        };
         let Some(face) = self.face(font) else {
             return empty;
         };
@@ -328,12 +486,17 @@ impl FontContext {
         let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(harfrust::Direction::LeftToRight);
+        buffer.set_direction(if rtl {
+            harfrust::Direction::RightToLeft
+        } else {
+            harfrust::Direction::LeftToRight
+        });
         // Shaping runs in font units; advances and offsets are scaled below.
         let shaper_font = harfrust::ShaperFont::new(&face.font);
         if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
             return empty;
         }
+        let base = u32::try_from(base).unwrap_or(u32::MAX);
         let mut width = 0.0;
         let glyphs: Vec<ShapedGlyph> = buffer
             .glyph_infos()
@@ -343,9 +506,10 @@ impl FontContext {
                 let x_advance = pos.x_advance as f32 * scale;
                 width += x_advance;
                 ShapedGlyph {
+                    font,
                     // Glyph ids are 16-bit in TrueType fonts.
                     glyph_id: u16::try_from(info.glyph_id).unwrap_or(0),
-                    cluster: info.cluster,
+                    cluster: info.cluster.saturating_add(base),
                     x_advance,
                     x_offset: pos.x_offset as f32 * scale,
                     y_offset: pos.y_offset as f32 * scale,
@@ -376,6 +540,24 @@ impl FontContext {
             commands: builder.commands,
         })
     }
+}
+
+/// Characters that never decide the face of a cluster: white space, controls and invisible
+/// format characters (soft hyphen, zero-width space and joiners, direction marks, word joiner,
+/// invisible operators, variation selectors, BOM).
+fn is_neutral(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
 /// Scales font units to px and flips y (font space is y-up, output is y-down).
@@ -719,5 +901,185 @@ mod tests {
         let _ = ctx.shape(FontId(0), f32::INFINITY, "a\u{0}\u{200d}\u{1F600}\r\n");
         let _ = ctx.glyph_outline(FontId(0), 5, f32::NAN);
         let _ = break_opportunities("\u{1F600}\r\n\u{0}");
+    }
+
+    /// First char in `range` that face `has` covers and face `lacks` does not.
+    fn only_in(ctx: &FontContext, has: usize, lacks: usize, range: std::ops::Range<u32>) -> char {
+        range
+            .filter_map(char::from_u32)
+            .find(|&c| ctx.faces[has].covers(c) && !ctx.faces[lacks].covers(c) && !is_neutral(c))
+            .expect("bundled faces differ in coverage")
+    }
+
+    const MONO_ID: FontId = FontId(3);
+
+    #[test]
+    fn missing_glyph_falls_back_to_a_face_that_has_it() {
+        let ctx = FontContext::with_bundled_fonts();
+        // Sans has Arabic/Hebrew/etc. that Sans Mono lacks.
+        // Coptic Shei (used by the lodestone pixel test) is in Sans only.
+        assert!(ctx.faces[0].covers('\u{3e2}') && !ctx.faces[2].covers('\u{3e2}'));
+        assert!(!ctx.faces[3].covers('\u{3e2}'));
+        let c = only_in(&ctx, 0, 3, 0x0370..0x3000);
+        let text = format!("a{c}b");
+        let run = ctx.shape(MONO_ID, 20.0, &text);
+        let fonts: Vec<FontId> = run.glyphs.iter().map(|g| g.font).collect();
+        assert_eq!(fonts, vec![MONO_ID, FontId(0), MONO_ID], "{text:?}");
+        assert!(run.glyphs.iter().all(|g| g.glyph_id != 0));
+        // Clusters are byte offsets into the whole text; the width is the sum of the advances.
+        let want = [0, 1, 1 + c.len_utf8() as u32];
+        assert_eq!(
+            run.glyphs.iter().map(|g| g.cluster).collect::<Vec<_>>(),
+            want
+        );
+        let sum: f32 = run.glyphs.iter().map(|g| g.x_advance).sum();
+        assert!((run.width - sum).abs() < 1e-3);
+        // The glyph has an outline in its own face.
+        assert!(
+            ctx.glyph_outline(FontId(0), run.glyphs[1].glyph_id, 20.0)
+                .is_some()
+                || c.is_whitespace()
+        );
+        // Without fallback the requested face would give .notdef.
+        assert_eq!(
+            ctx.shape_with(MONO_ID, 20.0, &c.to_string(), 0, false)
+                .glyphs[0]
+                .glyph_id,
+            0
+        );
+    }
+
+    #[test]
+    fn rtl_fallback_places_face_runs_right_to_left() {
+        let ctx = FontContext::with_bundled_fonts();
+        // "a", then Coptic Shei (Sans only), then "b": three face runs, laid out visually from
+        // the logical end, so the clusters descend and the faces mirror the LTR order.
+        let text = "a\u{3e2}b";
+        let run = ctx.shape_dir(MONO_ID, 20.0, text, true);
+        let fonts: Vec<FontId> = run.glyphs.iter().map(|g| g.font).collect();
+        assert_eq!(fonts, vec![MONO_ID, FontId(0), MONO_ID]);
+        let clusters: Vec<u32> = run.glyphs.iter().map(|g| g.cluster).collect();
+        assert_eq!(clusters, vec![3, 1, 0]);
+        let ltr = ctx.shape(MONO_ID, 20.0, text);
+        assert!((run.width - ltr.width).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_character_no_face_has_is_tofu_of_the_requested_face() {
+        let ctx = FontContext::with_bundled_fonts();
+        let c = '\u{4e2d}';
+        assert!((0..4).all(|i| !ctx.faces[i].covers(c)));
+        for id in [0u16, 1, 2, 3] {
+            let run = ctx.shape(FontId(id), 16.0, &format!("a{c}b"));
+            assert_eq!(run.glyphs.len(), 3);
+            assert!(run.glyphs.iter().all(|g| g.font == FontId(id)));
+            assert_eq!(run.glyphs[1].glyph_id, 0);
+        }
+    }
+
+    #[test]
+    fn plain_ascii_and_covered_text_are_not_split() {
+        let ctx = FontContext::with_bundled_fonts();
+        for id in 0..4 {
+            let run = ctx.shape(FontId(id), 16.0, "Hello, world! 0123 {}~\t");
+            assert!(run.glyphs.iter().all(|g| g.font == FontId(id)));
+        }
+        // The ASCII fast path builds no coverage table.
+        assert!(ctx.faces.iter().all(|f| f.coverage.get().is_none()));
+        // Text the requested face covers completely is one run.
+        assert_eq!(ctx.face_runs(MONO_ID, "caf\u{e9} \u{3b1}\u{3b2}").len(), 1);
+        assert_eq!(ctx.face_runs(MONO_ID, "caf\u{e9}")[0], (0, MONO_ID));
+        // Text another face covers completely is one run on that face.
+        let c = only_in(&ctx, 0, 3, 0x0370..0x3000);
+        let runs = ctx.face_runs(MONO_ID, &format!("{c}{c}"));
+        assert_eq!(runs, vec![(0, FontId(0))]);
+        let run = ctx.shape(MONO_ID, 16.0, &format!("{c}{c}"));
+        assert!(
+            run.glyphs
+                .iter()
+                .all(|g| g.font == FontId(0) && g.glyph_id != 0)
+        );
+    }
+
+    #[test]
+    fn spaces_stay_on_the_face_of_the_text_before_them() {
+        let ctx = FontContext::with_bundled_fonts();
+        let c = only_in(&ctx, 0, 3, 0x0370..0x3000);
+        let runs = ctx.face_runs(MONO_ID, &format!("{c} {c} x"));
+        // Sans for "c c ", then back to mono for "x" (the space before it stays on sans).
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_eq!(runs[0], (0, FontId(0)));
+        assert_eq!(runs[1].1, MONO_ID);
+    }
+
+    #[test]
+    fn combining_marks_and_variation_selectors_stay_with_their_base() {
+        let ctx = FontContext::with_bundled_fonts();
+        // A mark Sans has and Mono lacks, on a base both have: the whole cluster moves.
+        let mark = only_in(&ctx, 0, 3, 0x0300..0x0370);
+        let text = format!("xa{mark}y");
+        let run = ctx.shape(MONO_ID, 20.0, &text);
+        let a = run
+            .glyphs
+            .iter()
+            .filter(|g| (1..1 + 'a'.len_utf8() + mark.len_utf8()).contains(&(g.cluster as usize)));
+        let cluster_fonts: Vec<FontId> = a.map(|g| g.font).collect();
+        assert!(!cluster_fonts.is_empty());
+        assert!(
+            cluster_fonts.iter().all(|&f| f == FontId(0)),
+            "{cluster_fonts:?}"
+        );
+        assert_eq!(run.glyphs.first().map(|g| g.font), Some(MONO_ID));
+        assert_eq!(run.glyphs.last().map(|g| g.font), Some(MONO_ID));
+        // Every glyph of the cluster is on one face, whatever the run split.
+        let runs = ctx.face_runs(MONO_ID, &text);
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert_eq!(runs[1], (1, FontId(0)));
+        assert_eq!(runs[2].0, 1 + 1 + mark.len_utf8());
+        // A variation selector follows its base, onto the fallback face too.
+        let c = only_in(&ctx, 0, 3, 0x0370..0x3000);
+        for vs in ['\u{fe0e}', '\u{fe0f}'] {
+            let t = format!("a{c}{vs}b");
+            let runs = ctx.face_runs(MONO_ID, &t);
+            assert_eq!(
+                runs.iter().map(|r| r.1).collect::<Vec<_>>(),
+                vec![MONO_ID, FontId(0), MONO_ID],
+                "{t:?}"
+            );
+            assert_eq!(runs[2].0, 1 + c.len_utf8() + vs.len_utf8());
+        }
+        // A ZWJ sequence is one cluster as well.
+        let t = format!("{c}\u{200d}{c}");
+        assert_eq!(ctx.face_runs(MONO_ID, &t), vec![(0, FontId(0))]);
+    }
+
+    #[test]
+    fn alternating_faces_are_capped_and_fast() {
+        let ctx = FontContext::with_bundled_fonts();
+        let c = only_in(&ctx, 0, 3, 0x0370..0x3000);
+        let n = 20_000;
+        let text: String = (0..n).flat_map(|_| ['a', c]).collect();
+        let runs = ctx.face_runs(MONO_ID, &text);
+        assert!(runs.len() <= MAX_FALLBACK_RUNS, "{}", runs.len());
+        // One short of the cap when the run before the cap already is on the requested face.
+        assert!(runs.len() + 1 >= MAX_FALLBACK_RUNS);
+        let start = std::time::Instant::now();
+        let run = ctx.shape(MONO_ID, 16.0, &text);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        // Everything is shaped, in order, and the tail is on the requested face.
+        assert_eq!(run.glyphs.len(), text.chars().count());
+        assert!(run.glyphs.windows(2).all(|w| w[0].cluster < w[1].cluster));
+        assert_eq!(run.glyphs.last().map(|g| g.font), Some(MONO_ID));
+        let mut changes = 0;
+        for w in run.glyphs.windows(2) {
+            changes += usize::from(w[0].font != w[1].font);
+        }
+        assert!(changes < MAX_FALLBACK_RUNS, "{changes}");
+        // The tail has .notdef for the sans-only characters.
+        assert_eq!(run.glyphs[run.glyphs.len() - 1].glyph_id, 0);
     }
 }

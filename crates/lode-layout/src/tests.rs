@@ -58,10 +58,11 @@ impl TextSystem for FakeText {
             strikeout_thickness: 0.1 * size,
         }
     }
-    fn shape(&self, _font: FontId, size: f32, text: &str) -> ShapedRun {
+    fn shape(&self, font: FontId, size: f32, text: &str) -> ShapedRun {
         let glyphs: Vec<ShapedGlyph> = text
             .char_indices()
             .map(|(i, _)| ShapedGlyph {
+                font,
                 glyph_id: 1,
                 cluster: i as u32,
                 x_advance: 0.5 * size,

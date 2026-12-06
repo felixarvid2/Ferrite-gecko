@@ -56,6 +56,7 @@
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
 mod aspect;
+mod bidi;
 mod block;
 mod box_gen;
 mod counters;

@@ -3996,10 +3996,10 @@ fn draw_text_shadow(
     let run = sh.run;
     let mut pen = 0.0f32;
     for g in run.glyphs {
-        let key = (run.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
+        let key = (g.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
         let path = cache
             .entry(key)
-            .or_insert_with(|| glyph_path(fonts, run.font, g.glyph_id, run.size, run.skew));
+            .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, run.size, run.skew));
         if let Some(path) = path {
             let x = run.origin.x + pen + g.x_offset;
             let y = run.origin.y - g.y_offset;
@@ -4321,7 +4321,6 @@ type GlyphCache = HashMap<(FontId, u16, u32, u32), Option<Path>>;
 /// A shaped run to draw.
 struct GlyphRun<'a> {
     origin: Point,
-    font: FontId,
     size: f32,
     glyphs: &'a [ShapedGlyph],
     skew: f32,
@@ -4338,15 +4337,10 @@ impl GlyphRun<'_> {
     ) {
         let mut pen = 0.0f32;
         for g in self.glyphs {
-            let key = (
-                self.font,
-                g.glyph_id,
-                self.size.to_bits(),
-                self.skew.to_bits(),
-            );
+            let key = (g.font, g.glyph_id, self.size.to_bits(), self.skew.to_bits());
             let path = cache
                 .entry(key)
-                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size, self.skew));
+                .or_insert_with(|| glyph_path(fonts, g.font, g.glyph_id, self.size, self.skew));
             if let Some(path) = path {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
@@ -5155,7 +5149,7 @@ fn rasterize_inner(
             }
             DisplayItem::TextShadow {
                 origin,
-                font,
+                font: _,
                 font_size,
                 glyphs,
                 lines,
@@ -5189,7 +5183,6 @@ fn rasterize_inner(
                 }
                 let run = GlyphRun {
                     origin: *origin,
-                    font: *font,
                     size: *font_size,
                     glyphs,
                     skew: *skew,
@@ -5387,7 +5380,7 @@ fn rasterize_inner(
             }
             DisplayItem::Text {
                 origin,
-                font,
+                font: _,
                 font_size,
                 color,
                 glyphs,
@@ -5407,7 +5400,6 @@ fn rasterize_inner(
                 let paint = paint_for(color);
                 let run = GlyphRun {
                     origin: *origin,
-                    font: *font,
                     size: *font_size,
                     glyphs,
                     skew: *skew,
@@ -5604,6 +5596,7 @@ mod tests {
             color: Color::BLACK,
             origin: Point { x: 5.0, y: 20.0 },
             glyphs: vec![ShapedGlyph {
+                font: FontId(0),
                 glyph_id: 1,
                 cluster: 0,
                 x_advance: 8.0,

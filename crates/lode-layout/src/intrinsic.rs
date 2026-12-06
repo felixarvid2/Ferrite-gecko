@@ -323,7 +323,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         };
         match self.items.get(of) {
             Some(InlineItem::Open(o)) => {
-                let (start, end) = edge_widths(&o.style, 0.0);
+                let (start, end) = edge_widths(&o.style, 0.0, false);
                 if open { start } else { end }
             }
             _ => 0.0,

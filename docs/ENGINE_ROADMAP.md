@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2356 passed, 0
-  failed, 0 ignored. Per crate: lode-css 549, lode-dom 9, lode-fuzz 21, lode-html 95,
-  lode-layout 719, lode-paint 365, lode-text 13, lodestone 572, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2497 passed, 0
+  failed, 0 ignored. Per crate: lode-css 625, lode-dom 9, lode-fuzz 21, lode-html 95,
+  lode-layout 736, lode-paint 365, lode-text 20, lodestone 613, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -21,7 +21,7 @@ Last updated: 2026-12-06
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
 | 6 | Resource loading, navigation, input, security boundaries | **Planned** |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
-| 8 | Ferrite integration (explicit approval only) | **Planned** |
+| 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
 ## Milestone 1: minimal pipeline
 
@@ -426,8 +426,53 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
   face (no italic glyph shapes).
-- No synthesized bold for the serif and mono families, no bidi (LTR only), and no fallback across
-  faces for missing glyphs.
+- Font fallback (CSS Fonts 4 §5, bundled faces only): when the requested face has no glyph for a
+  character, `FontContext::shape` takes it from the first face with one in a fixed order:
+  requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
+  base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
+  its non-invisible characters must be covered, else the first face that has the base character);
+  white space, controls and invisible format characters stay on the preceding cluster's face. A
+  character no bundled face has stays the `.notdef` tofu of the requested face. Consecutive
+  clusters on a face are shaped together as a sub-run (each `ShapedGlyph` carries its `font`, and
+  `cluster` stays a byte offset into the whole text), so line breaking, justification and
+  letter/word-spacing work across boundaries unchanged. Kerning and ligatures do not cross a face
+  boundary (each sub-run is shaped alone). Cost: pure ASCII text and text the requested face
+  covers are one shaping call with no splitting (coverage is a per-face range table built on first
+  non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
+  uses the requested face (tofu for what it lacks). Line height and baseline still follow the
+  requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
+  which now appears in Sans instead of tofu. There is no synthesized bold for serif and
+  monospace (they use the regular face) and no system fonts.
+- Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
+  rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
+  plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
+  to `direction` and `unicode-bidi: isolate` in the UA sheet (`ltr`, `rtl`, case-insensitive);
+  `dir=auto` and `<bdi>` resolve the direction from the first strong character of their text
+  (`lode-css` `bidi.rs`; skips `script`, `style`, `textarea`, `bdi` and elements with their own
+  `dir`; none: ltr); `<bdo>` is `isolate-override`. Layout runs the algorithm per paragraph (text
+  between forced breaks) with the `unicode-bidi` crate: the paragraph level comes from the block's
+  `direction` (`unicode-bidi: plaintext` on the block: P2 / P3), inline elements with embed,
+  isolate, override and plaintext become LRE/RLE, LRI/RLI, LRO/RLO and FSI with their closers
+  (an override on a block wraps its content), atomic inlines are U+FFFC. Lines break in logical
+  order; each line's runs are then reordered (L2, with L1 for trailing white space); RTL runs
+  are shaped right to left (mirrored brackets, Arabic joining, L4) and cut at level changes. The
+  start and end edges of inline boxes (padding, border, margin, background) follow the visual
+  sides; an inline box split visually by reordering is painted as one rectangle over its extent.
+  `text-align` `start` / `end` / `match-parent` and `text-align-last` resolve against `direction`
+  at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
+  is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
+  side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
+  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  inserted formatting characters per paragraph, 4096 runs per reordered line (see
+  `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
+  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
+  modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
+  physical right end), justification across reordered runs is per run as on LTR lines, the
+  `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
+  a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
+  list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
+  the direction it had before the first-strong resolution.
+- No synthesized bold for the serif and mono families.
 - System font discovery: **Planned** (not in M1)
 
 ### Layout
@@ -480,7 +525,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   element (any element, not just `li`); only `color`, `font-*` and the `font` shorthand,
   `white-space`, `text-transform`, `letter-spacing`, `word-spacing`, `content` and custom properties apply (all
   others are ignored (`text-shadow` is only inherited from the item; `direction` and
-  `unicode-bidi` are not supported properties), inherited from the list item. `content`: `normal` keeps the
+  `unicode-bidi` do not apply to the marker itself), inherited from the list item. `content`: `normal` keeps the
   `list-style-type` marker, `none` removes the marker, strings, `counter()`, `counters()`,
   `attr()` and quotes replace its text as is (no added `". "`), also with `list-style-type: none`;
   evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
@@ -1061,7 +1106,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
   ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
   behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; only the end edge of a left-to-right line (no bidi, no `direction: rtl`);
+  text decoration; only the end edge of a left-to-right line (it is not bidi-aware: on an RTL line it truncates at the physical right end);
   clusters are the shaper's, so ligature parts may separate.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
@@ -1101,13 +1146,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ## Next steps
 
-Suggested milestone 2: conformance and robustness.
+The plan from here to a working engine is [LONG_TERM_PLAN.md](LONG_TERM_PLAN.md). The decisions
+behind it (networking dependencies, JavaScript engine, process model, GPU, Ferrite integration)
+are D10 to D14 in [DECISIONS.md](DECISIONS.md).
+
+Milestone 2 so far:
 
 - **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
 - **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
   iterations, 0 failures).
-- Write a dirty-tracking design (currently every change means full restyle and relayout; a resize
-  of a 5.4 MB page took 6.9 s).
+- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
+  Not implemented yet: every change still means a full restyle and relayout.
 
-Then phase 6: networking and input. Phase 6 design items are listed in
-[ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md) under "Known design risks".
+Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
+input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).

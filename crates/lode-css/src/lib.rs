@@ -8,6 +8,7 @@
 
 mod aspect;
 mod background;
+mod bidi;
 mod border_image;
 mod calc;
 mod cascade;
@@ -37,6 +38,7 @@ mod varmap;
 
 use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
+pub use bidi::{MAX_AUTO_DIR_VISITS, first_strong};
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
@@ -774,6 +776,11 @@ pub enum LineHeight {
 pub enum TextAlign {
     Left,
     Right,
+    /// The inline-start side: left for `direction: ltr`, right for `rtl`. Resolved against the
+    /// block's `direction` in layout (CSS Text 3 §6.1).
+    Start,
+    /// The inline-end side (see [`TextAlign::Start`]).
+    End,
     Center,
     /// Stretches the word spaces of every line but the last and those before a forced break.
     Justify,
@@ -786,8 +793,36 @@ pub enum TextAlignLast {
     Auto,
     Left,
     Right,
+    Start,
+    End,
     Center,
     Justify,
+}
+
+/// `direction` (CSS Writing Modes 3 §2.1; inherited): the inline base direction of a block and
+/// the embedding direction of an inline element.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// `unicode-bidi` (CSS Writing Modes 3 §2.4; not inherited).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum UnicodeBidi {
+    #[default]
+    Normal,
+    /// An embedding in the element's `direction`.
+    Embed,
+    /// An isolate in the element's `direction`.
+    Isolate,
+    /// An override (all characters strong in the element's `direction`).
+    BidiOverride,
+    /// An isolate and an override.
+    IsolateOverride,
+    /// An isolate whose direction comes from its first strong character (UAX #9 P2, P3).
+    Plaintext,
 }
 
 /// `vertical-align` (CSS 2.1 §10.8.1; not inherited). `Length` is the computed
@@ -1558,6 +1593,10 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// Inherited.
     pub text_align_last: TextAlignLast,
+    /// Inherited.
+    pub direction: Direction,
+    /// Not inherited.
+    pub unicode_bidi: UnicodeBidi,
     pub white_space: WhiteSpace,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
@@ -1801,8 +1840,10 @@ impl Default for ComputedStyle {
             font_weight: 400,
             font_style: FontStyle::Normal,
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
             text_align_last: TextAlignLast::Auto,
+            direction: Direction::Ltr,
+            unicode_bidi: UnicodeBidi::Normal,
             white_space: WhiteSpace::Normal,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
@@ -1930,6 +1971,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
+            direction: parent.direction,
             white_space: parent.white_space,
             visibility: parent.visibility,
             text_transform: parent.text_transform,

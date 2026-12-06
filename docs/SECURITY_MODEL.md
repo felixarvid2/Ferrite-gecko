@@ -371,6 +371,10 @@ In place or being built:
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
   ever requested.
+- Font fallback: a shaped text is split into at most 64 face runs (`lode_text::MAX_FALLBACK_RUNS`);
+  past that the rest is shaped with the requested face, so a string that alternates faces every
+  character costs at most 64 shaping calls plus one linear grapheme and coverage scan (binary
+  search in a per-face range table, built once per face). Pure ASCII skips the scan.
 - Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
@@ -412,6 +416,18 @@ In place or being built:
   (was 1.9), nested flex containers about 1.1 MiB (was 1.8), nested blocks about 0.7 MiB (was
   1.2). `maximum_nesting_fits_in_a_two_mib_stack` and the other deep-nesting tests lay out on a
   2 MiB thread; do not grow these frames without re-measuring.
+
+- Bidirectional text (`crates/lode-layout/src/bidi.rs`, UAX #9 through the `unicode-bidi` crate):
+  the embedding depth is 125 (UAX #9 `max_depth`, so levels never exceed 126); at most 4096
+  explicit formatting characters (`MAX_BIDI_CONTROLS`) are inserted per paragraph for
+  `unicode-bidi` elements, and elements past that behave like `unicode-bidi: normal`; a line of
+  more than 4096 runs (`MAX_BIDI_RUNS_PER_LINE`) is not reordered and stays in logical order; the
+  reordering (L2) is at most 126 linear passes over a line's runs; a paragraph of plain
+  left-to-right text skips the algorithm (every level 0). `dir=auto` / `<bdi>` resolution
+  (`crates/lode-css/src/bidi.rs`) spends at most 1 000 000 node visits per document
+  (`MAX_AUTO_DIR_VISITS`); after that such elements are `ltr`. Hostile tests: 20 000 nested embeds
+  and a 200 000 character mixed paragraph (`bidi.rs`), 5000 nested `<bdo>` / `<span dir>` and a
+  20 000 word mixed line (`crates/lodestone/tests/bidi.rs`).
 
 Known limits of these controls:
 

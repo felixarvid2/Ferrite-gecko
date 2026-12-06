@@ -78,12 +78,13 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize, TextAlign,
-    TextAlignLast, TextDecoration, TextDecorationThickness, TextUnderlineOffset,
+    ComputedStyle, Direction, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize,
+    TextAlign, TextAlignLast, TextDecoration, TextDecorationThickness, TextUnderlineOffset,
     TextUnderlinePosition, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
+use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
     resolve_lp, resolve_margin, width_sizes,
@@ -147,6 +148,10 @@ pub(crate) fn layout_inline<T: TextSystem>(
         ellipsis: ellipsis.then_some(block_style),
         align: block_style.text_align,
         align_last: block_style.text_align_last,
+        block: block_style,
+        rtl: block_style.direction == Direction::Rtl,
+        bidi: None,
+        open_levels: vec![0; items.len() * 2],
         x,
         y,
         width,
@@ -291,7 +296,7 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
 /// Widths of the start and end edges (padding + border + margin on that side) of an inline element
 /// whose containing block is `cbw` wide. Auto margins are 0; a negative margin may make an edge
 /// negative.
-pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32) -> (f32, f32) {
+pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32, flipped: bool) -> (f32, f32) {
     let margin = |m| resolve_margin(m, cbw).unwrap_or(0.0);
     let start = resolve_lp(style.padding.left, cbw)
         + non_negative(style.border_width.left)
@@ -299,7 +304,11 @@ pub(crate) fn edge_widths(style: &ComputedStyle, cbw: f32) -> (f32, f32) {
     let end = resolve_lp(style.padding.right, cbw)
         + non_negative(style.border_width.right)
         + margin(style.margin.right);
-    (finite(start), finite(end))
+    if flipped {
+        (finite(end), finite(start))
+    } else {
+        (finite(start), finite(end))
+    }
 }
 
 /// An atomic inline laid out with its margin box's top left corner at (0, 0),
@@ -435,6 +444,9 @@ struct Piece {
     /// A preserved space hanging at the end of the line (set when the line is finished): it is
     /// not part of alignment and gets no justification.
     hung: bool,
+    /// The bidi embedding level (UAX #9; 0 without bidi text). Odd levels are shaped right to
+    /// left and are not merged with their neighbours (see [`InlineContext::finish_line`]).
+    level: u8,
 }
 
 struct InlineContext<'a, T> {
@@ -464,6 +476,15 @@ struct InlineContext<'a, T> {
     ellipsis: Option<&'a ComputedStyle>,
     align: TextAlign,
     align_last: TextAlignLast,
+    /// The block's own style (its `direction` and `unicode-bidi` start the bidi analysis).
+    block: &'a ComputedStyle,
+    /// The block's `direction` is `rtl`: `text-align: start | end` and `text-indent` follow it.
+    rtl: bool,
+    /// The bidi levels of the paragraph being laid out (`None`: plain left-to-right text).
+    bidi: Option<ParaBidi>,
+    /// The bidi level of the edges of each `Open` item (by item index), set when its start edge
+    /// is made so that the end edge gets the same one.
+    open_levels: Vec<u8>,
     x: f32,
     y: f32,
     width: f32,
@@ -487,9 +508,54 @@ impl<T: TextSystem> InlineContext<'_, T> {
         non_negative(self.width - self.line_indent())
     }
 
-    /// Left edge of the line being built.
+    /// Left edge of the line being built (the indent is at the right end in a right-to-left
+    /// block).
     fn line_x(&self) -> f32 {
-        finite(self.x + self.line_indent())
+        if self.rtl {
+            finite(self.x)
+        } else {
+            finite(self.x + self.line_indent())
+        }
+    }
+
+    /// The paragraph level of the paragraph being laid out (0 without bidi text).
+    fn base_level(&self) -> u8 {
+        self.bidi.as_ref().map_or(0, |b| b.base)
+    }
+
+    /// The bidi level of the character at byte `offset` of the paragraph.
+    fn level_at(&self, offset: usize) -> u8 {
+        self.bidi.as_ref().map_or(0, |b| b.level_at(offset))
+    }
+
+    /// The end and level of the stretch of `at..hi` of the paragraph text that has one level.
+    fn level_span(&self, at: usize, hi: usize) -> (usize, u8) {
+        let Some(b) = &self.bidi else {
+            return (hi, 0);
+        };
+        let level = b.level_at(at);
+        let end = (at + 1..hi).find(|&i| b.level_at(i) != level).unwrap_or(hi);
+        (end, level)
+    }
+
+    /// The bidi level of the edges of the element opened by `item` at paragraph offset `offset`.
+    /// An element that sets up its own embedding or isolate takes the level of its content;
+    /// others sit at the lower level of what is around them, so that their edges end up on the
+    /// outside of their content when the line is reordered.
+    fn open_edge_level(&self, item: usize, offset: usize) -> u8 {
+        let Some(b) = &self.bidi else {
+            return 0;
+        };
+        let next = b.level_at(offset);
+        let sets_up = self
+            .open_style(item)
+            .is_some_and(|s| s.unicode_bidi != lode_css::UnicodeBidi::Normal);
+        if sets_up {
+            next
+        } else {
+            let prev = offset.checked_sub(1).map_or(b.base, |o| b.level_at(o));
+            prev.min(next)
+        }
     }
 
     /// The strut of the line being built.
@@ -613,6 +679,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
             }
             return;
         }
+        self.bidi = {
+            let open: Vec<&ComputedStyle> = self
+                .open
+                .iter()
+                .filter_map(|&i| self.open_style(i))
+                .collect();
+            bidi::analyze(p, self.block, &open, |item| self.open_style(item))
+        };
         let cuts = break_cuts(self.text, p);
         let mut line: Vec<Piece> = std::mem::take(&mut self.carry);
         let mut line_width = line.iter().map(|p| p.width).sum::<f32>();
@@ -786,6 +860,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             hang: false,
             keep: false,
             hung: false,
+            level: self.base_level(),
         }
     }
 
@@ -827,7 +902,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 while let Some(&(offset, item, open)) = marks.get(next_mark)
                     && offset <= lo
                 {
-                    let e = self.edge_piece(item, open);
+                    let e = self.edge_piece(item, open, offset);
                     x = finite(x + e.width);
                     pieces.push(e);
                     next_mark += 1;
@@ -849,6 +924,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         hang,
                         keep: false,
                         hung: false,
+                        level: self.level_at(lo),
                     });
                     continue;
                 }
@@ -861,66 +937,94 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
-                let slice = &p.text[lo..hi];
-                let tab_ctx = slice
+                let tab_ctx = p.text[lo..hi]
                     .contains('\t')
                     .then(|| TabContext::new(self.text, f.font, f.size, spacing));
-                for chunk in slice.split_inclusive('\t') {
-                    let (body, is_tab) = match chunk.strip_suffix('\t') {
-                        Some(b) => (b, true),
-                        None => (chunk, false),
-                    };
-                    if !body.is_empty() {
-                        let shaped = shape_spaced(self.text, f.font, f.size, body, spacing);
-                        let width = non_negative(shaped.width);
-                        x = finite(x + width);
-                        pieces.push(Piece {
-                            edge: Edge::None,
-                            item: run.item,
-                            text: body.to_string(),
-                            glyphs: shaped.glyphs,
-                            width,
-                            small: run.small,
-                            hang,
-                            keep: !run.collapsible,
-                            hung: false,
-                        });
-                    }
-                    if let (true, Some(ctx)) = (is_tab, &tab_ctx) {
-                        let width = ctx.advance(tab, x);
-                        x = finite(x + width);
-                        pieces.push(Piece {
-                            edge: Edge::None,
-                            item: run.item,
-                            text: "\t".to_string(),
-                            glyphs: vec![ctx.glyph(width)],
-                            width,
-                            small: false,
-                            hang,
-                            keep: !run.collapsible,
-                            hung: false,
-                        });
+                // One level at a time: a run is shaped in the direction of its level.
+                let mut at = lo;
+                while at < hi {
+                    let (end, level) = self.level_span(at, hi);
+                    let slice = &p.text[at..end];
+                    at = end;
+                    for chunk in slice.split_inclusive('\t') {
+                        let (body, is_tab) = match chunk.strip_suffix('\t') {
+                            Some(b) => (b, true),
+                            None => (chunk, false),
+                        };
+                        if !body.is_empty() {
+                            let shaped = shape_spaced(
+                                self.text,
+                                f.font,
+                                f.size,
+                                body,
+                                spacing,
+                                level % 2 == 1,
+                            );
+                            let width = non_negative(shaped.width);
+                            x = finite(x + width);
+                            pieces.push(Piece {
+                                edge: Edge::None,
+                                item: run.item,
+                                text: body.to_string(),
+                                glyphs: shaped.glyphs,
+                                width,
+                                small: run.small,
+                                hang,
+                                keep: !run.collapsible,
+                                hung: false,
+                                level,
+                            });
+                        }
+                        if let (true, Some(ctx)) = (is_tab, &tab_ctx) {
+                            let width = ctx.advance(tab, x);
+                            x = finite(x + width);
+                            pieces.push(Piece {
+                                edge: Edge::None,
+                                item: run.item,
+                                text: "\t".to_string(),
+                                glyphs: vec![ctx.glyph(width)],
+                                width,
+                                small: false,
+                                hang,
+                                keep: !run.collapsible,
+                                hung: false,
+                                level,
+                            });
+                        }
                     }
                 }
             }
         }
-        for &(_, item, open) in &marks[next_mark..] {
-            pieces.push(self.edge_piece(item, open));
+        for &(offset, item, open) in &marks[next_mark..] {
+            pieces.push(self.edge_piece(item, open, offset));
         }
         pieces
     }
 
     /// The zero-text piece for the start (`open`) or end edge of an inline element.
-    fn edge_piece(&mut self, item: usize, open: bool) -> Piece {
-        let width = if open {
+    ///
+    /// At an odd bidi level the edges swap sides: the start edge (the first one in logical
+    /// order) is then the element's physical right one.
+    fn edge_piece(&mut self, item: usize, open: bool, offset: usize) -> Piece {
+        let (level, width) = if open {
+            let level = self.open_edge_level(item, offset);
+            if let Some(slot) = self.open_levels.get_mut(item) {
+                *slot = level;
+            }
             self.shaping_open.push(item);
-            self.open_style(item)
-                .map_or(0.0, |s| edge_widths(s, self.width).0)
+            let width = self
+                .open_style(item)
+                .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).0);
+            (level, width)
         } else {
-            self.shaping_open
-                .pop()
+            let opener = self.shaping_open.pop();
+            let level = opener
+                .and_then(|i| self.open_levels.get(i).copied())
+                .unwrap_or_else(|| self.base_level());
+            let width = opener
                 .and_then(|i| self.open_style(i))
-                .map_or(0.0, |s| edge_widths(s, self.width).1)
+                .map_or(0.0, |s| edge_widths(s, self.width, level % 2 == 1).1);
+            (level, width)
         };
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
@@ -932,6 +1036,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             hang: false,
             keep: false,
             hung: false,
+            level,
         }
     }
 
@@ -1019,7 +1124,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// `bottom` aligned element) and the resulting line box height. `runs` are the merged runs
     /// of the line; the elements in `self.open` are open at its start. Linear in the number of
     /// runs and open elements.
-    fn align_line(&mut self, runs: &[(usize, String, Vec<ShapedGlyph>, f32, bool)]) -> LineAlign {
+    fn align_line(&mut self, runs: &[LineRun]) -> LineAlign {
         let strut = self.cur_strut();
         let mut frames = vec![Frame {
             top_bottom: None,
@@ -1270,27 +1375,64 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let (line_x, avail) = (self.line_x(), self.line_width());
         // Soft-wrapped lines follow `text-align`; the last line of the block and lines before a
         // forced break (the calls without `carry`) follow `text-align-last`.
+        // `start` / `end` are the left / right side of a left-to-right block and the right / left
+        // side of a right-to-left one (CSS Text 3 §6.1).
+        let (start, end) = if self.rtl {
+            (TextAlign::Right, TextAlign::Left)
+        } else {
+            (TextAlign::Left, TextAlign::Right)
+        };
         let align = if carry {
             self.align
         } else {
             match self.align_last {
-                TextAlignLast::Auto if self.align == TextAlign::Justify => TextAlign::Left,
+                TextAlignLast::Auto if self.align == TextAlign::Justify => TextAlign::Start,
                 TextAlignLast::Auto => self.align,
                 TextAlignLast::Left => TextAlign::Left,
                 TextAlignLast::Right => TextAlign::Right,
+                TextAlignLast::Start => TextAlign::Start,
+                TextAlignLast::End => TextAlign::End,
                 TextAlignLast::Center => TextAlign::Center,
                 TextAlignLast::Justify => TextAlign::Justify,
             }
         };
+        let align = match align {
+            TextAlign::Start => start,
+            TextAlign::End => end,
+            a => a,
+        };
+        // Bidi: the line's pieces are reordered visually below when any of them is not at
+        // level 0 or the paragraph is right to left.
+        let line_bidi = self.base_level() != 0 || pieces.iter().any(|p| p.level != 0);
+        if line_bidi {
+            // L1: white space at the end of the line takes the paragraph level.
+            let base = self.base_level();
+            for p in pieces.iter_mut().rev() {
+                if p.edge != Edge::None {
+                    continue;
+                }
+                if !p.text.is_empty() && p.text.chars().all(char::is_whitespace) {
+                    p.level = base;
+                } else {
+                    break;
+                }
+            }
+        }
         if align == TextAlign::Justify {
             justify(&mut pieces, avail);
         }
-        // (item, text, glyphs, width, small capitals)
-        let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32, bool)> = Vec::new();
+        // (item, text, glyphs, width, small capitals, bidi level). Pieces at an odd level are not
+        // merged: their glyphs are in visual order, so joining two would swap them.
+        let mut runs: Vec<LineRun> = Vec::new();
         for piece in pieces {
             let piece_text = piece.text;
             match runs.last_mut() {
-                Some(last) if last.0 == piece.item && last.4 == piece.small => {
+                Some(last)
+                    if last.0 == piece.item
+                        && last.4 == piece.small
+                        && last.5 == piece.level
+                        && piece.level % 2 == 0 =>
+                {
                     let offset = u32::try_from(last.1.len()).unwrap_or(u32::MAX);
                     last.1.push_str(&piece_text);
                     last.2.extend(piece.glyphs.into_iter().map(|mut g| {
@@ -1305,6 +1447,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     piece.glyphs,
                     piece.width,
                     piece.small,
+                    piece.level,
                 )),
             }
         }
@@ -1312,14 +1455,38 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let slack = non_negative(avail - content_width);
         let shift = match align {
             // A justified line is already full; one that could not be stretches from the start.
-            TextAlign::Left | TextAlign::Justify => 0.0,
+            TextAlign::Left | TextAlign::Justify | TextAlign::Start | TextAlign::End => 0.0,
             TextAlign::Right => slack,
             TextAlign::Center => slack / 2.0,
+        };
+        // A line that overflows starts at the start edge, which is the right one in a
+        // right-to-left block.
+        let shift = if self.rtl && content_width > avail {
+            finite(avail - content_width)
+        } else {
+            shift
         };
         let align = self.align_line(&runs);
         let height = align.height;
         let baseline = align.root_baseline;
         let mut pen = finite(line_x + shift);
+        // Bidi lines: the left edge of every run after the visual reordering (L2), and the
+        // extent of the line's content. Runs stay in logical order below, so the bookkeeping of
+        // open elements is unchanged; only their positions come from here.
+        let xs: Option<Vec<f32>> = (line_bidi && runs.len() <= MAX_BIDI_RUNS_PER_LINE).then(|| {
+            let levels: Vec<u8> = runs.iter().map(|r| r.5).collect();
+            let mut xs = vec![0.0; runs.len()];
+            let mut x = pen;
+            for i in bidi::visual_order(&levels) {
+                xs[i] = x;
+                x = finite(x + runs[i].3);
+            }
+            xs
+        });
+        let content = xs
+            .as_ref()
+            .map(|_| (pen, finite(pen + runs.iter().map(|r| r.3).sum::<f32>())));
+        let mut spans: Vec<BoxSpan> = Vec::new();
         let mut fragments = Vec::with_capacity(runs.len());
         let mut atomics = Vec::new();
         // Inline element fragments of this line (tree order), and for the elements open on it,
@@ -1331,12 +1498,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let own = align.baseline(align.start.get(i).copied());
             active.push(self.start_box(open, pen, own, 0, false).map(|b| {
                 boxes.push(b);
+                spans.push(BoxSpan::new(open, self.open_levels.get(open)));
                 boxes.len() - 1
             }));
         }
-        let first_pen = pen;
-        for (run_index, (item, text, glyphs, width, small)) in runs.into_iter().enumerate() {
+        let mut first_pen = pen;
+        for (run_index, (item, text, glyphs, width, small, _)) in runs.into_iter().enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
+            if let Some(xs) = &xs {
+                pen = xs[run_index];
+            }
             match self.items.get(self.real(item)) {
                 Some(InlineItem::Open(_)) => {
                     self.open.push(item);
@@ -1344,6 +1515,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         self.start_box(item, pen, base, fragments.len(), true)
                             .map(|b| {
                                 boxes.push(b);
+                                let mut span = BoxSpan::new(item, self.open_levels.get(item));
+                                span.opened = Some((pen, width));
+                                spans.push(span);
                                 boxes.len() - 1
                             }),
                     );
@@ -1351,6 +1525,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 }
                 Some(InlineItem::Close) => {
+                    if let Some(Some(slot)) = active.last()
+                        && let Some(span) = spans.get_mut(*slot)
+                    {
+                        span.closed = Some((pen, width));
+                    }
                     if let (Some(open), Some(slot)) = (self.open.pop(), active.pop())
                         && let Some(b) = slot.and_then(|i| boxes.get_mut(i))
                         && let Some(os) = self.open_style(open)
@@ -1416,6 +1595,51 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 b.rect.width = finite(pen - b.rect.x);
             }
         }
+        // Bidi lines: the inline boxes span their own edges (and the line's content where an
+        // edge is on another line), on the sides their direction gives them. A box whose
+        // content is split visually by the reordering is drawn as one rectangle over its extent.
+        if let Some((lo, hi)) = content {
+            for (b, sp) in boxes.iter_mut().zip(&spans) {
+                let Some(os) = self.open_style(sp.item) else {
+                    continue;
+                };
+                let margin = |m| resolve_margin(m, self.width).unwrap_or(0.0);
+                let (ml, mr) = (margin(os.margin.left), margin(os.margin.right));
+                let bw = os.border_width;
+                let (left, right);
+                if sp.rtl {
+                    right = sp.opened.map_or(hi, |(x, w)| x + w - mr);
+                    left = sp.closed.map_or(lo, |(x, _)| x + ml);
+                    b.border.right = if sp.opened.is_some() {
+                        non_negative(bw.right)
+                    } else {
+                        0.0
+                    };
+                    b.border.left = if sp.closed.is_some() {
+                        non_negative(bw.left)
+                    } else {
+                        0.0
+                    };
+                } else {
+                    left = sp.opened.map_or(lo, |(x, _)| x + ml);
+                    right = sp.closed.map_or(hi, |(x, w)| x + w - mr);
+                    b.border.left = if sp.opened.is_some() {
+                        non_negative(bw.left)
+                    } else {
+                        0.0
+                    };
+                    b.border.right = if sp.closed.is_some() {
+                        non_negative(bw.right)
+                    } else {
+                        0.0
+                    };
+                }
+                b.rect.x = finite(left);
+                b.rect.width = finite(right - left);
+            }
+            first_pen = lo;
+            pen = hi;
+        }
         // The background of the `::first-line` wrapper: an inline box around the whole line.
         if self.lines.is_empty()
             && !self.probe
@@ -1468,6 +1692,33 @@ impl<T: TextSystem> InlineContext<'_, T> {
         });
         self.y = finite(self.y + height);
         carried
+    }
+}
+
+/// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
+type LineRun = (usize, String, Vec<ShapedGlyph>, f32, bool, u8);
+
+/// Where the edges of an inline box that paints are on a reordered line (see
+/// [`InlineContext::finish_line`]): `(left, width)` of its start and end edge pieces when they
+/// are on the line.
+#[derive(Debug, Clone, Copy)]
+struct BoxSpan {
+    /// The `Open` item of the element.
+    item: usize,
+    opened: Option<(f32, f32)>,
+    closed: Option<(f32, f32)>,
+    /// The edges are at an odd bidi level: the start edge is the right one.
+    rtl: bool,
+}
+
+impl BoxSpan {
+    fn new(item: usize, level: Option<&u8>) -> BoxSpan {
+        BoxSpan {
+            item,
+            opened: None,
+            closed: None,
+            rtl: level.is_some_and(|l| l % 2 == 1),
+        }
     }
 }
 
@@ -1559,8 +1810,9 @@ impl TabContext {
         size: f32,
         spacing: (f32, f32),
     ) -> Self {
-        let shaped = shape_spaced(text, font, size, " ", spacing);
+        let shaped = shape_spaced(text, font, size, " ", spacing, false);
         let glyph = shaped.glyphs.first().copied().unwrap_or(ShapedGlyph {
+            font,
             glyph_id: 0,
             cluster: 0,
             x_advance: 0.0,
@@ -1615,7 +1867,7 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     x: f32,
 ) -> f32 {
     if !s.contains('\t') {
-        return non_negative(shape_spaced(text, font, size, s, spacing).width);
+        return non_negative(shape_spaced(text, font, size, s, spacing, false).width);
     }
     let ctx = TabContext::new(text, font, size, spacing);
     let mut at = x;
@@ -1623,7 +1875,9 @@ pub(crate) fn tabbed_width<T: TextSystem>(
         let body = chunk.strip_suffix('\t');
         let plain = body.unwrap_or(chunk);
         if !plain.is_empty() {
-            at = finite(at + non_negative(shape_spaced(text, font, size, plain, spacing).width));
+            at = finite(
+                at + non_negative(shape_spaced(text, font, size, plain, spacing, false).width),
+            );
         }
         if body.is_some() {
             at = finite(at + ctx.advance(tab, at));
@@ -1664,7 +1918,7 @@ pub(crate) fn cluster_widths<T: TextSystem>(
             out.push((lo, non_negative(atomic.unwrap_or(0.0))));
             continue;
         }
-        let shaped = shape_spaced(text, font, size, slice, spacing);
+        let shaped = shape_spaced(text, font, size, slice, spacing, false);
         let mut run_clusters: Vec<(usize, f32)> = Vec::new();
         for g in &shaped.glyphs {
             let at = lo.saturating_add(usize::try_from(g.cluster).unwrap_or(usize::MAX));
@@ -1764,13 +2018,13 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     size_px: f32,
     spacing: (f32, f32),
 ) -> (String, lode_text::ShapedRun) {
-    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing);
+    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false);
     if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
         return ("\u{2010}".to_string(), first);
     }
     (
         "-".to_string(),
-        shape_spaced(text, font, size_px, "-", spacing),
+        shape_spaced(text, font, size_px, "-", spacing, false),
     )
 }
 
