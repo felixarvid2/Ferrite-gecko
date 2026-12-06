@@ -3188,7 +3188,7 @@ fn visibility_values_inherit_and_reject_invalid() {
     use lode_css::Visibility;
     assert_eq!(one("").visibility, Visibility::Visible);
     assert_eq!(one("visibility: hidden").visibility, Visibility::Hidden);
-    assert_eq!(one("visibility: collapse").visibility, Visibility::Hidden);
+    assert_eq!(one("visibility: collapse").visibility, Visibility::Collapse);
     assert_eq!(one("visibility: HIDDEN").visibility, Visibility::Hidden);
     assert_eq!(one("visibility: visible").visibility, Visibility::Visible);
     // Invalid values are dropped, so an earlier valid declaration stays.

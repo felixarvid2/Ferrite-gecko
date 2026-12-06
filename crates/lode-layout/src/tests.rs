@@ -26,6 +26,7 @@ mod grid_tests;
 mod size_keywords;
 mod small_caps;
 mod table;
+mod table_collapse;
 mod table_minmax;
 mod table_part2;
 mod table_part3;

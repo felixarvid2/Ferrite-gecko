@@ -605,8 +605,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       keywords there act as `auto` (`width: <percentage>` works as before). Extra table width can
       still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
       first-row cell is ignored in the fixed algorithm.
-    - Not supported: `visibility: collapse` on
-      columns, the percentage-of-table-border-box nuances above, a row group without rows
+    - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
@@ -761,8 +760,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   available space is unknown. **Not supported:** grid items, table boxes and cells, and absolutely
   positioned boxes treat the keywords as `auto` / `0` / `none`; flex items honour them on `width`,
   `min-width` and `max-width` (row main size, column cross size) but not on `flex-basis`.
-- `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
-  `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
+- `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
+  `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
+  and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes
+  no height / width and no `border-spacing`, so the table shrinks; its cells are not shown (even
+  `visibility: visible` ones), cells that span into it start at their first track and are clipped
+  to the tracks that remain; a collapsed row group / column group collapses all its rows / columns.
+  Deviations: a table that itself computes to `collapse` (inherited) collapses nothing; collapsed
+  borders are not re-resolved around a collapsed track (its two border lines overlap, its own
+  segments are not painted); the table's intrinsic widths still count collapsed columns. A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
   opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
   (faded and clipped as usual).
