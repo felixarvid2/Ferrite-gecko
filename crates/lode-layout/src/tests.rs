@@ -22,6 +22,7 @@ mod generated;
 mod grid_tests;
 mod table;
 mod table_part2;
+mod table_part3;
 
 struct FakeText;
 

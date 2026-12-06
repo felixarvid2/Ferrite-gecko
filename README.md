@@ -105,9 +105,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Grid (part 1) supports explicit tracks, line and `span` placement
-  and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Tables have no `table-layout: fixed`, percentage column
-  widths or `<col>` / `<colgroup>` styling (`colspan` / `rowspan`, `border-collapse`,
-  `caption-side`, `vertical-align` in cells and `empty-cells` are supported).
+  and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Tables support `table-layout: fixed`, percentage column
+  widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
+  `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells and `empty-cells`
+  (no table wrapper box, no `min-width` / `max-width` on cells).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
   `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font

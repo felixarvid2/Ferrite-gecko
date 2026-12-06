@@ -25,7 +25,9 @@
 //!   is not a table are wrapped in an anonymous table (stage 3, in [`group`]); whitespace-only
 //!   runs between proper children generate nothing. A table's content is its captions first, then
 //!   the first `table-header-group`, the other groups in tree order, and the first
-//!   `table-footer-group` last. `table-column(-group)` elements generate no box.
+//!   `table-footer-group` last. `table-column(-group)` elements generate content-less boxes that
+//!   only carry style for the table (see [`crate::table_grid::ColDef`]); outside a table they
+//!   generate nothing.
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
@@ -56,7 +58,7 @@ use lode_dom::{Document, NodeData, NodeId};
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
-use crate::table_grid::collapse_table;
+use crate::table_grid::{MAX_TABLE_COLUMNS, collapse_table};
 use crate::whitespace::is_collapsible_ws;
 
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
@@ -263,6 +265,30 @@ impl Builder<'_> {
             collapse_table(&mut node, self.doc);
         }
         node
+    }
+
+    /// A `col` or `colgroup`: a box without content that only carries the style the table reads
+    /// (`width`, background, collapsed borders); a column group's content is its `col` children
+    /// (at most [`MAX_TABLE_COLUMNS`]; anything else in it generates nothing, CSS 2.1 §17.2.1).
+    #[inline(never)]
+    fn column_box(&self, el: NodeId, style: &ComputedStyle) -> BoxNode {
+        let mut cols = Vec::new();
+        if style.display == Display::TableColumnGroup {
+            for c in self.doc.children(el) {
+                if cols.len() >= MAX_TABLE_COLUMNS {
+                    break;
+                }
+                let Some(cs) = self.styles.get(c) else {
+                    continue;
+                };
+                if self.doc.element(c).is_some() && cs.display == Display::TableColumn {
+                    cols.push(column_leaf(c, cs));
+                }
+            }
+        }
+        let mut b = column_leaf(el, style);
+        b.content = BoxContent::Blocks(cols);
+        b
     }
 
     /// A flex or grid container (CSS Flexbox 1 §4, CSS Grid 1 §6): its in-flow children are the flex items, each
@@ -534,8 +560,9 @@ impl Builder<'_> {
                         | Display::TableCaption => {
                             out.push(Child::Table(self.block(c, cs, depth + 1)));
                         }
-                        // Columns have no box (their `width` and background are ignored).
-                        Display::TableColumn | Display::TableColumnGroup => {}
+                        Display::TableColumn | Display::TableColumnGroup => {
+                            out.push(Child::Table(self.column_box(c, cs)));
+                        }
                         Display::InlineBlock
                         | Display::InlineFlex
                         | Display::InlineGrid
@@ -699,6 +726,23 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// The box of the column element `el`: no content.
+fn column_leaf(el: NodeId, style: &ComputedStyle) -> BoxNode {
+    BoxNode {
+        kind: BoxKind::Block,
+        node: Some(el),
+        style: boxed_clone(style),
+        content: BoxContent::Blocks(Vec::new()),
+        extra: None,
+        abs: Vec::new(),
+    }
+}
+
+/// Whether `display` is `table-column` or `table-column-group`.
+fn is_column(display: Display) -> bool {
+    matches!(display, Display::TableColumn | Display::TableColumnGroup)
 }
 
 /// Whether an inline element needs its own box in the item list: it paints a background or
@@ -966,6 +1010,8 @@ fn is_proper(level: Level, display: Display) -> bool {
         Level::Table => matches!(
             display,
             Display::TableCaption
+                | Display::TableColumn
+                | Display::TableColumnGroup
                 | Display::TableRowGroup
                 | Display::TableHeaderGroup
                 | Display::TableFooterGroup
@@ -1011,6 +1057,8 @@ fn fix_children(
     let mut run: Vec<Child> = Vec::new();
     for c in children {
         match c {
+            // Columns only belong directly in a table; elsewhere they generate nothing.
+            Child::Table(b) if level != Level::Table && is_column(b.style.display) => {}
             Child::Table(b) if is_proper(level, b.style.display) => {
                 wrap_run(level, &mut run, &mut out, style, doc);
                 out.push(b);
@@ -1105,6 +1153,8 @@ fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -
     };
     for c in children {
         match c {
+            // A column outside a table generates nothing.
+            Child::Table(ref b) if is_column(b.style.display) => {}
             Child::Table(_) => {
                 seen_internal = true;
                 run.push(c);

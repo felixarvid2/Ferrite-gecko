@@ -511,5 +511,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
   also never collapsed through. `contain` does not exist yet; floats must add `float` to
   `establishes_bfc` (Floats, part 2).
-- [ ] (claimed: claude) Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
-  widths and backgrounds, borders and padding on rows and row groups.
+- [x] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+  widths and backgrounds, borders and padding on rows and row groups. Done: `table-layout: auto |
+  fixed` is a real, non-inherited property now (it was not parsed before); fixed layout (only with
+  a non-`auto` table width) takes widths from `<col>` and the first row's cells and never measures
+  content; percentage columns (cell `width: N%` on one-column cells, `<col>` / `<colgroup>`) in
+  automatic layout, cut at 100% in total and raising the table's max-content width; `<col>` /
+  `<colgroup>` generate content-less boxes modelled by `ColDef` in the slot grid (`width` px / %,
+  `span` 1..1000, columns beyond the cells make empty columns when there are rows); column and
+  column group backgrounds painted as boxes over the column's cells in the §17.5.1 order (table,
+  column groups, columns, row groups, rows, cells), at most 10 000 boxes; column and column
+  group borders in the collapsed conflict resolution; rows' and row groups' borders / padding
+  verified to do nothing when separated. Not done: `min-width` / `max-width` on cells,
+  percentages on cells that span columns (act as `auto`), `visibility: collapse` on columns;
+  row backgrounds cover the spacing inside the row.

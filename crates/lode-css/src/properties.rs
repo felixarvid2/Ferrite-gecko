@@ -19,8 +19,8 @@ use crate::{
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
     GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
     MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
-    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -135,6 +135,7 @@ pub(crate) enum Prop {
     BorderSpacing,
     BorderCollapse,
     CaptionSide,
+    TableLayout,
     EmptyCells,
     CounterReset,
     CounterIncrement,
@@ -304,6 +305,7 @@ pub(crate) enum Value {
     WordBreak(WordBreak),
     BorderCollapse(BorderCollapse),
     CaptionSide(CaptionSide),
+    TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
     FlexDirection(FlexDirection),
@@ -541,6 +543,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
+        "table-layout" => vec![Prop::TableLayout],
         "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
@@ -2059,6 +2062,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "table-layout" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => TableLayout::Auto,
+                "fixed" => TableLayout::Fixed,
+                _ => return None,
+            };
+            spec(out, Prop::TableLayout, Value::TableLayout(v));
         }
         "empty-cells" => {
             let v = match kw(one()?)?.as_str() {
