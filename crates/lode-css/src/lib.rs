@@ -1758,6 +1758,10 @@ impl StyledDocument {
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::LetterSpacing => s.letter_spacing = fl.letter_spacing,
                 Prop::WordSpacing => s.word_spacing = fl.word_spacing,
+                Prop::TextUnderlineOffset => s.text_underline_offset = fl.text_underline_offset,
+                Prop::TextUnderlinePosition => {
+                    s.text_underline_position = fl.text_underline_position
+                }
                 Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
                 Prop::VerticalAlign => s.vertical_align = fl.vertical_align,
                 Prop::TextDecorationLine

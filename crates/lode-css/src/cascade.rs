@@ -1578,7 +1578,7 @@ const MARKER_PROPS: [Prop; 10] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 47] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 49] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -1593,6 +1593,8 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 47] = [
     Prop::TextDecorationColor,
     Prop::TextDecorationStyle,
     Prop::TextDecorationThickness,
+    Prop::TextUnderlineOffset,
+    Prop::TextUnderlinePosition,
     Prop::VerticalAlign,
     Prop::BackgroundColor,
     Prop::BackgroundImage,

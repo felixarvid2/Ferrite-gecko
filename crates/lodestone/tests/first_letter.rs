@@ -240,3 +240,32 @@ fn background_and_padding_make_a_box_around_the_letter() {
     // The box is the letter plus 10px of padding on both sides.
     assert!(a == 0 && (30..60).contains(&b), "{a}..{b}");
 }
+
+#[test]
+fn first_letter_underline_offset_applies_to_its_own_underline() {
+    // The letter's own underline takes the offset from the `::first-letter` rule.
+    let css = "p { font-size: 40px; color: black }
+               p::first-letter { text-decoration: underline red; text-underline-offset: 12px }";
+    let shifted = layout_tree(css, "<p>Abc</p>");
+    let plain = layout_tree(
+        "p { font-size: 40px; color: black }
+         p::first-letter { text-decoration: underline red }",
+        "<p>Abc</p>",
+    );
+    fn first_underline(b: &LayoutBox) -> Option<f32> {
+        for l in &b.lines {
+            for f in &l.fragments {
+                if let Some(d) = f.decorations.first() {
+                    return Some(d.y);
+                }
+            }
+        }
+        b.children.iter().find_map(first_underline)
+    }
+    let a = first_underline(shifted.root.as_ref().unwrap()).expect("underline");
+    let b = first_underline(plain.root.as_ref().unwrap()).expect("underline");
+    assert!(
+        a > b,
+        "offset underline {a} should sit below the default {b}"
+    );
+}
