@@ -437,6 +437,19 @@ Known limits of these controls:
   on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
+- System fonts (opt-in, `EngineConfig::system_fonts`, `lode-shell --system-fonts`; off by default):
+  the font files come from the local machine (the OS font database, found through `fontique`),
+  never from the page, which can only name a family in `font-family`. They are still bounded and
+  parsed defensively: at most 64 system faces are loaded per `FontContext`
+  (`lode_text::MAX_SYSTEM_FACES`, named matches and script fallbacks together), a file over
+  32 MiB (`lode_text::MAX_FONT_FILE_BYTES`) is skipped by its size before it is read, and a font
+  skrifa cannot parse is skipped (the lookup then ends on the bundled faces). A `font-family` list
+  keeps at most 16 names of at most 128 bytes each; the name and fallback lookup caches hold at most
+  1024 entries. A page can only choose among fonts the user already has installed, but which of them
+  exist is observable through layout (a fingerprinting surface), which is why the default is off.
+  Font files are memory mapped by `fontique`; a file truncated by another process while mapped
+  could fault the process, as with any mapped system font. With system fonts off, `fontique` is
+  never called and output depends only on the bundled fonts.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
 - A page can exhaust its `:has()` visit budget (2^22 + 32 per node; 2^18 per match call): `:has()`
   then stops matching for the rest of the document. A legitimate `:has()` on a huge flat page

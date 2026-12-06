@@ -1584,6 +1584,9 @@ pub struct ComputedStyle {
     // Inherited
     pub color: Color,
     pub font_family: GenericFamily,
+    /// The named families of `font-family` before its first generic keyword, in order. Used
+    /// only when the embedder enables system fonts; `font_family` is what bundled fonts use.
+    pub font_family_names: Arc<[String]>,
     /// px
     pub font_size: f32,
     /// 100..=900
@@ -1836,6 +1839,7 @@ impl Default for ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             font_family: GenericFamily::SansSerif,
+            font_family_names: Arc::from([]),
             font_size: 16.0,
             font_weight: 400,
             font_style: FontStyle::Normal,
@@ -1965,6 +1969,7 @@ impl ComputedStyle {
         ComputedStyle {
             color: parent.color,
             font_family: parent.font_family,
+            font_family_names: parent.font_family_names.clone(),
             font_size: parent.font_size,
             font_weight: parent.font_weight,
             font_style: parent.font_style,
@@ -2176,7 +2181,10 @@ impl StyledDocument {
                 Prop::FontSize => s.font_size = fl.font_size,
                 Prop::FontWeight => s.font_weight = fl.font_weight,
                 Prop::FontStyle => s.font_style = fl.font_style,
-                Prop::FontFamily => s.font_family = fl.font_family,
+                Prop::FontFamily => {
+                    s.font_family = fl.font_family;
+                    s.font_family_names = fl.font_family_names.clone();
+                }
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,

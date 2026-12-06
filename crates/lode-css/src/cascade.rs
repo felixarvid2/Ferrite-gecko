@@ -1045,11 +1045,14 @@ fn compute_element(
         Act::Value(Value::FontVariantCaps(v)) => *v,
         Act::Value(_) => parent.font_variant_caps,
     };
-    s.font_family = match act(cascaded, Prop::FontFamily) {
-        Act::Inherit => parent.font_family,
-        Act::Initial => ComputedStyle::default().font_family,
-        Act::Value(Value::FontFamily(v)) => *v,
-        Act::Value(_) => parent.font_family,
+    (s.font_family, s.font_family_names) = match act(cascaded, Prop::FontFamily) {
+        Act::Inherit => (parent.font_family, parent.font_family_names.clone()),
+        Act::Initial => {
+            let d = ComputedStyle::default();
+            (d.font_family, d.font_family_names)
+        }
+        Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
+        Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
     let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {

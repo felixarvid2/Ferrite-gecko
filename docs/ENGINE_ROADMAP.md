@@ -247,7 +247,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     so a later `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
     other word-separator characters, inter-character justification.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
-  - Font families map to three generics: serif, sans-serif, monospace.
+  - Font families map to three generics: serif, sans-serif, monospace. The named families before the
+    first generic keyword are also kept (`ComputedStyle::font_family_names`, at most 16 of at most 128
+    bytes) for system fonts, see Text.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
   `ch` is the advance of "0" and `ex` the x-height of the bundled
@@ -417,7 +419,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### Text
 
 - Bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono): **Implemented**. Font selection uses
-  these faces only.
+  these faces only, unless the embedder turns system fonts on (below).
+- System fonts: **Implemented, opt-in** (`EngineConfig::system_fonts`, default false;
+  `lode-shell --system-fonts`; `FontContext::with_system_fonts`). Discovery is `fontique` (fontconfig
+  loaded with `dlopen` on Linux, so no build-time library; DirectWrite, Core Text elsewhere). A named
+  `font-family` (the entries before the first generic keyword, tried in order) is matched
+  case-insensitively against the system collection by weight and style; width is always normal (there is
+  no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
+  name. Faces load lazily and get new `FontId`s from 4 on. Fallback order: requested face, system faces
+  matched by name, the bundled faces, system faces loaded earlier as script fallbacks, then a new lookup
+  through the platform's fallback list for a rough script of the character (regular weight, upright).
+  Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
+  `font-stretch`, variable-font axes, synthetic bold for system faces, `@font-face`, `font-family` names
+  in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
+  machine; tests, reftests and demos use the bundled fonts only.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
@@ -426,7 +441,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
   face (no italic glyph shapes).
-- Font fallback (CSS Fonts 4 §5, bundled faces only): when the requested face has no glyph for a
+- Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): when the requested face has no glyph for a
   character, `FontContext::shape` takes it from the first face with one in a fixed order:
   requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
   base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
@@ -442,7 +457,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
   which now appears in Sans instead of tofu. There is no synthesized bold for serif and
-  monospace (they use the regular face) and no system fonts.
+  monospace (they use the regular face); system fonts are opt-in (above).
 - Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
   rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
   plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
@@ -473,7 +488,6 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
   the direction it had before the first-strong resolution.
 - No synthesized bold for the serif and mono families.
-- System font discovery: **Planned** (not in M1)
 
 ### Layout
 

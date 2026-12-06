@@ -45,6 +45,12 @@ pub struct EngineConfig {
     pub allow_file_urls: bool,
     /// Largest document (in bytes) that will be loaded from a file.
     pub max_document_bytes: u64,
+    /// Whether `font-family` names are matched against the operating system's fonts, loaded
+    /// lazily (at most `lode_text::MAX_SYSTEM_FACES` faces, none from a file over
+    /// `lode_text::MAX_FONT_FILE_BYTES`). Off by default: text then uses only the bundled
+    /// faces and renders the same on every machine. The generic families keep their bundled
+    /// faces; system fonts are tried for named families and for characters no loaded face has.
+    pub system_fonts: bool,
 }
 
 impl Default for EngineConfig {
@@ -52,6 +58,7 @@ impl Default for EngineConfig {
         EngineConfig {
             allow_file_urls: false,
             max_document_bytes: 16 * 1024 * 1024,
+            system_fonts: false,
         }
     }
 }
@@ -67,9 +74,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Engine {
+        let fonts = if config.system_fonts {
+            FontContext::with_system_fonts()
+        } else {
+            FontContext::with_bundled_fonts()
+        };
         Engine {
             config,
-            fonts: Arc::new(FontContext::with_bundled_fonts()),
+            fonts: Arc::new(fonts),
             _not_send: PhantomData,
         }
     }

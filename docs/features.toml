@@ -332,15 +332,20 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
+name = "System fonts (opt-in)"
+status = "partial"
+note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes, `@font-face` or synthetic bold; output then depends on the machine"
+
+[[category.feature]]
 name = "Font fallback across the bundled faces"
 status = "partial"
-note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu; no system fonts, no bold synthesis for serif and monospace"
+note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu unless system fonts are on; no bold synthesis for serif and monospace"
 demo = "text"
 
 [[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
-note = "Families map to serif, sans-serif and monospace"
+note = "Families map to serif, sans-serif and monospace (bundled faces); named families are also matched against system fonts when the embedder opts in"
 demo = "text"
 
 [[category.feature]]

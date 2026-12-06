@@ -36,6 +36,7 @@ unicode-linebreak = "0.1"
 unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 unicode-segmentation = "1"
 url = "2.5"
+fontique = { version = "0.14", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -92,7 +92,7 @@ use crate::block::{
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
+    MAX_COORD, TextSystem, finite, font_size, non_negative, select_font, shape_spaced,
 };
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
@@ -270,7 +270,7 @@ fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
 
 pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
     let size = font_size(style);
-    let font = text.select(&font_query(style));
+    let font = select_font(text, style);
     let m = text.metrics(font, size);
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);
@@ -1276,7 +1276,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }) else {
             return;
         };
-        let font = self.text.select(&font_query(style));
+        let font = select_font(self.text, style);
         let size = font_size(style);
         let run = self.text.shape(font, size, "\u{2026}");
         let budget = finite(limit - non_negative(finite(run.width))).max(left) + FIT_EPSILON;

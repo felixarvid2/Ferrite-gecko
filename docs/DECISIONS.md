@@ -176,6 +176,13 @@ architecture: a `lode-net` crate with the URL policy, origins and limits, and an
   behind an embedder `CookieStore` trait so a browser can keep its own jar.
 - System fonts and web fonts: `fontique` (same Linebender stack as skrifa and harfrust) for
   discovery; WOFF2 decoding is chosen when `@font-face` is built.
+  Added (system fonts, opt-in): `fontique` 0.14 (Apache-2.0 OR MIT) with `default-features = false`
+  and `std`, `system`, `fontconfig-dlopen`. On Linux the `system` backend uses `yeslogic-fontconfig-sys`
+  (MIT); with `dlopen` it needs no pkg-config or fontconfig headers at build time and loads
+  `libfontconfig` at run time (without it, only the bundled fonts and named paths work). New crates:
+  fontique, parlance, linebender_resource_handle, hashbrown 0.17, memmap2, dlib, libloading and
+  yeslogic-fontconfig-sys; `cargo deny check` passes. `fontique` memory-maps font files (its own
+  `unsafe`; `lode-text` still forbids it).
 - HTTP/2 needs `hyper`/`h2` and an async runtime. It is deferred. The `Fetcher` trait lets a
   second transport be added without changing the engine.
 

@@ -21,6 +21,7 @@ fn new_view() -> View {
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
         max_document_bytes: 1 << 20,
+        ..EngineConfig::default()
     });
     engine.create_view(
         ViewConfig {

@@ -16,7 +16,8 @@
 //!   queries fall back to the regular face (no synthetic bold). A synthetic
 //!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The most face runs one [`FontContext::shape`] call splits a text into. Once a text would need
@@ -28,6 +29,17 @@ pub const MAX_FALLBACK_RUNS: usize = 64;
 /// bundled faces in id order (sans, sans bold, serif, monospace).
 pub const FALLBACK_ORDER_NOTE: &str =
     "requested face, then sans, sans bold, serif, monospace (skipping the requested one)";
+
+mod system;
+
+/// The first [`FontId`] that is not built in. Ids below it are the bundled (and any virtual)
+/// faces; system faces are allocated from here on, in load order. The only place that knows
+/// how many built-in ids exist.
+pub(crate) const FIRST_DYNAMIC_FONT_ID: u16 = 4;
+#[cfg(test)]
+mod system_tests;
+use system::SystemFonts;
+pub use system::{MAX_FONT_FILE_BYTES, MAX_SYSTEM_FACES};
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -165,7 +177,11 @@ struct Face {
 
 impl Face {
     fn parse(data: &'static [u8]) -> Option<Face> {
-        let font = skrifa::Font::new(data, 0)?;
+        Face::from_source(data, 0)
+    }
+
+    fn from_source(source: impl Into<skrifa::font::Source>, index: u32) -> Option<Face> {
+        let font = skrifa::Font::new(source, index)?;
         let upem = f32::from(font.units_per_em());
         Some(Face {
             font,
@@ -224,6 +240,24 @@ fn sanitize_size(size_px: f32) -> f32 {
 #[derive(Debug)]
 pub struct FontContext {
     faces: Vec<Face>,
+    /// Opt-in system faces, loaded lazily; ids from `FIRST_DYNAMIC_FONT_ID` on.
+    system: Option<SystemFonts>,
+}
+
+/// A face borrowed from the bundled set or shared out of the system set.
+enum FaceRef<'a> {
+    Bundled(&'a Face),
+    System(Arc<Face>),
+}
+
+impl std::ops::Deref for FaceRef<'_> {
+    type Target = Face;
+    fn deref(&self) -> &Face {
+        match self {
+            FaceRef::Bundled(f) => f,
+            FaceRef::System(f) => f,
+        }
+    }
 }
 
 impl FontContext {
@@ -235,14 +269,69 @@ impl FontContext {
             .into_iter()
             .filter_map(Face::parse)
             .collect();
-        FontContext { faces }
+        FontContext {
+            faces,
+            system: None,
+        }
+    }
+
+    /// The bundled faces plus the operating system's fonts, which are discovered and loaded
+    /// lazily when a query names a family (see [`FontContext::select_named`]) or no loaded face
+    /// has a character. Local machine fonts make output machine dependent: use
+    /// [`FontContext::with_bundled_fonts`] wherever output must be deterministic. At most
+    /// [`MAX_SYSTEM_FACES`] system faces are loaded, none from a file over
+    /// [`MAX_FONT_FILE_BYTES`].
+    pub fn with_system_fonts() -> FontContext {
+        FontContext {
+            system: Some(SystemFonts::system(MAX_SYSTEM_FACES, MAX_FONT_FILE_BYTES)),
+            ..FontContext::with_bundled_fonts()
+        }
+    }
+
+    /// The bundled faces plus the fonts found in `paths` (directories or font files), loaded as
+    /// [`FontContext::with_system_fonts`] loads them, with the operating system's fonts left
+    /// out. For embedders that ship their own fonts, and for tests. `max_faces` and
+    /// `max_file_bytes` lower the system caps ([`MAX_SYSTEM_FACES`], [`MAX_FONT_FILE_BYTES`]);
+    /// they cannot raise them.
+    pub fn with_font_paths(
+        paths: &[PathBuf],
+        max_faces: usize,
+        max_file_bytes: u64,
+    ) -> FontContext {
+        FontContext {
+            system: Some(SystemFonts::from_paths(
+                paths,
+                max_faces.min(MAX_SYSTEM_FACES),
+                max_file_bytes.min(MAX_FONT_FILE_BYTES),
+            )),
+            ..FontContext::with_bundled_fonts()
+        }
+    }
+
+    /// Whether this context loads system (or extra path) fonts.
+    pub fn has_system_fonts(&self) -> bool {
+        self.system.is_some()
+    }
+
+    /// How many system faces are loaded so far (never more than [`MAX_SYSTEM_FACES`]).
+    pub fn system_faces_loaded(&self) -> usize {
+        self.system.as_ref().map_or(0, SystemFonts::len)
+    }
+
+    /// Whether `font` is one of the bundled faces (as opposed to a system face).
+    pub fn is_bundled(&self, font: FontId) -> bool {
+        font.0 < FIRST_DYNAMIC_FONT_ID
     }
 
     /// Face for an id; an invalid id falls back to face 0. `None` only if no face loaded.
-    fn face(&self, font: FontId) -> Option<&Face> {
-        self.faces
-            .get(usize::from(font.0))
-            .or_else(|| self.faces.first())
+    fn face(&self, font: FontId) -> Option<FaceRef<'_>> {
+        if let Some(face) = self.faces.get(usize::from(font.0)) {
+            return Some(FaceRef::Bundled(face));
+        }
+        if let Some(face) = self.system.as_ref().and_then(|s| s.face(font.0)) {
+            return Some(FaceRef::System(face));
+        }
+        self.faces.first().map(FaceRef::Bundled)
     }
 
     /// Best face for the query; never fails (falls back to the regular sans face).
@@ -263,6 +352,21 @@ impl FontContext {
         } else {
             FontId(0)
         }
+    }
+
+    /// As [`FontContext::select`], but with the `font-family` names of the style (the named
+    /// families before the first generic keyword, in order). With system fonts on, the first
+    /// name the system collection has is matched by weight and style (width is always normal)
+    /// and its face is returned; with them off, or when no name matches, this is exactly
+    /// `select(query)`, so the generic families keep their bundled faces.
+    pub fn select_named<S: AsRef<str>>(&self, query: &FontQuery, names: &[S]) -> FontId {
+        if let Some(system) = &self.system
+            && !names.is_empty()
+            && let Some(id) = system.select_named(query, names)
+        {
+            return id;
+        }
+        self.select(query)
     }
 
     pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
@@ -417,19 +521,42 @@ impl FontContext {
         out
     }
 
-    fn face_index(&self, font: FontId) -> usize {
-        let i = usize::from(font.0);
-        if i < self.faces.len() { i } else { 0 }
+    /// The id a lookup of `font` ends up using: itself when it names a loaded face, else 0.
+    fn resolve(&self, font: FontId) -> FontId {
+        if font.0 < FIRST_DYNAMIC_FONT_ID
+            || self
+                .system
+                .as_ref()
+                .is_some_and(|s| s.face(font.0).is_some())
+        {
+            font
+        } else {
+            FontId(0)
+        }
     }
 
     /// `(byte offset, face)` runs of `text`. Empty or one entry on `font` when no fallback is
     /// needed; the first run always starts at 0.
     fn face_runs(&self, font: FontId, text: &str) -> Vec<(usize, FontId)> {
-        let order: Vec<FontId> = std::iter::once(self.face_index(font))
-            .chain((0..self.faces.len()).filter(|&i| i != self.face_index(font)))
-            .map(|i| FontId(u16::try_from(i).unwrap_or(0)))
-            .collect();
-        let covers = |id: FontId, c: char| self.faces[self.face_index(id)].covers(c);
+        let font = self.resolve(font);
+        // The requested face, the system faces matched by name, the bundled faces, then system
+        // faces loaded as script fallbacks; failing all of them a new fallback is looked up.
+        let mut order: Vec<FontId> = vec![font];
+        let bundled = (0..self.faces.len()).filter_map(|i| u16::try_from(i).ok());
+        match &self.system {
+            Some(system) => order.extend(
+                system
+                    .named_ids()
+                    .into_iter()
+                    .chain(bundled)
+                    .chain(system.fallback_ids())
+                    .map(FontId),
+            ),
+            None => order.extend(bundled.map(FontId)),
+        }
+        let mut seen = std::collections::HashSet::new();
+        order.retain(|id| seen.insert(id.0));
+        let covers = |id: FontId, c: char| self.face(id).is_some_and(|f| f.covers(c));
         let mut runs: Vec<(usize, FontId)> = Vec::new();
         let mut current = font;
         for (start, cluster) in text.grapheme_indices(true) {
@@ -444,6 +571,15 @@ impl FontContext {
                     .or_else(|| {
                         let base = required().next()?;
                         order.iter().copied().find(|&id| covers(id, base))
+                    })
+                    .or_else(|| {
+                        // No loaded face has the base character: ask the system's fallback.
+                        let base = required().next()?;
+                        let found = self.system_fallback(base)?;
+                        if !order.contains(&found) {
+                            order.push(found);
+                        }
+                        Some(found)
                     })
                     .unwrap_or(font)
             };
@@ -464,6 +600,16 @@ impl FontContext {
             current = face;
         }
         runs
+    }
+
+    /// A system face with a glyph for `c` (script-based fallback), loading it on first use.
+    fn system_fallback(&self, c: char) -> Option<FontId> {
+        let query = FontQuery {
+            family: Family::SansSerif,
+            weight: 400,
+            italic: false,
+        };
+        self.system.as_ref()?.fallback_for(c, &query)
     }
 
     /// Shapes `text` with one face, right to left when `rtl`; clusters are offset by `base` bytes.

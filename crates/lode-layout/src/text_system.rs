@@ -9,6 +9,12 @@ use lode_text::{
 
 pub(crate) trait TextSystem {
     fn select(&self, query: &FontQuery) -> FontId;
+    /// As `select`, with the named `font-family` entries of the style. The default ignores the
+    /// names (text systems without system fonts).
+    fn select_named(&self, query: &FontQuery, names: &[String]) -> FontId {
+        let _ = names;
+        self.select(query)
+    }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
@@ -29,6 +35,9 @@ impl TextSystem for FontContext {
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
     }
+    fn select_named(&self, query: &FontQuery, names: &[String]) -> FontId {
+        FontContext::select_named(self, query, names)
+    }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
     }
@@ -44,6 +53,11 @@ impl TextSystem for FontContext {
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
     }
+}
+
+/// The face for a computed style: its named families first (system fonts), then its generic one.
+pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
+    text.select_named(&font_query(style), &style.font_family_names)
 }
 
 /// The font query for a computed style.
