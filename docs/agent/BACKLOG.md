@@ -668,7 +668,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 6
 
-- [ ] Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
+- [ ] (claimed: claude) Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
   under `manual` (the initial value) that shows a hyphen glyph only when the line breaks there,
   and is never a break opportunity under `none`; it is invisible otherwise and adds no width.
   `hyphens: auto` stays invalid (no dictionaries). Tests for both values, intrinsic widths, `pre`
@@ -677,7 +677,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `font` / `font-variant` shorthands, synthesized by uppercasing lowercase letters at 0.7em when the
   font has no `smcp` feature. Tests for widths, mixed-case text, `text-transform` interaction and
   invalid values.
-- [ ] `text-underline-offset` (`auto`, lengths, percentages of 1em) and
+- [ ] (claimed: claude) `text-underline-offset` (`auto`, lengths, percentages of 1em) and
   `text-underline-position: auto | under`. Pixel tests that the underline moves and that
   overlines and line-throughs do not.
 - [ ] `:has()` with relative selectors (`:has(> p)`, `:has(+ x)`, `:has(~ x)`, descendants), with a
