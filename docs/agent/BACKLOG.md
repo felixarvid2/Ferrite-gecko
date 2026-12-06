@@ -634,6 +634,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
   WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
   access). Round-trip tests per encoding and label alias tests.
-- [ ] (claimed: claude) Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+- [x] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
   fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
-  the maximum and that percentages keep working.
+  the maximum and that percentages keep working. Done: px (and constant `calc()`) limits, in
+  `box-sizing` terms, on cells and `<col>` / `<colgroup>`. Auto algorithm: a minimum raises the
+  cell's / column's minimum and maximum contribution, a maximum caps the maximum contribution but
+  never below the minimum, the minimum wins; spanning cells contribute their clamped bounds. Fixed
+  algorithm: the widths taken from the `<col>`s and the first row are clamped (minimum wins).
+  Percentages and intrinsic keywords in `min-` / `max-width` act as `auto` (documented choice);
+  `width: <percentage>` keeps working. Not done: extra table width can still stretch an auto column
+  past its `max-width`, a first-row `auto`-width cell's `min-width` is ignored in the fixed
+  algorithm. No new caps.

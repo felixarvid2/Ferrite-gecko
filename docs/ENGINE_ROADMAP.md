@@ -544,7 +544,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       column > column group > table).
     - Caps: see SECURITY_MODEL.md (`<col span>` counts towards the 1000 columns; column and
       column group backgrounds are at most 10 000 boxes per table).
-    - Not supported: `min-width` / `max-width` on cells and columns, `visibility: collapse` on
+    - `min-width` / `max-width` on cells, `<col>` and `<colgroup>` (px lengths): in the automatic
+      algorithm a minimum raises the minimum and maximum width of the column, a maximum caps the
+      maximum width but never below the minimum (the minimum wins); in `table-layout: fixed` they
+      clamp the widths taken from the `<col>`s and the first row. Percentages and intrinsic
+      keywords there act as `auto` (`width: <percentage>` works as before). Extra table width can
+      still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
+      first-row cell is ignored in the fixed algorithm.
+    - Not supported: `visibility: collapse` on
       columns, the percentage-of-table-border-box nuances above, a row group without rows
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
