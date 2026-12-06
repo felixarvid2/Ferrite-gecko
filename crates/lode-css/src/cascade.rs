@@ -13,7 +13,7 @@ use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecTrack, Value,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTrack, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -29,9 +29,10 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TextDecoration,
+    TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
+    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -522,6 +523,16 @@ fn grid_line(a: Act<'_>, inherited: GridLine) -> GridLine {
         Act::Inherit => inherited,
         Act::Value(Value::GridLine(l)) => *l,
         Act::Initial | Act::Value(_) => GridLine::Auto,
+    }
+}
+
+/// An intrinsic size keyword. On the block axis they compute to `auto` instead (§5.1).
+fn resolve_size_kw(k: &SpecSize, ctx: &Ctx) -> SizeKeyword {
+    match k {
+        SpecSize::MinContent => SizeKeyword::MinContent,
+        SpecSize::MaxContent => SizeKeyword::MaxContent,
+        SpecSize::FitContent => SizeKeyword::FitContent,
+        SpecSize::FitContentLp(lp) => SizeKeyword::FitContentLp(resolve_lp(lp, ctx)),
     }
 }
 
@@ -1067,11 +1078,11 @@ fn compute_element(
     s.background_color_clip = at(&clips, count - 1, BackgroundBox::BorderBox);
     s.background_image = images.into_iter().flatten().collect();
 
-    s.width = match act(cascaded, Prop::Width) {
-        Act::Inherit => parent.width,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
+        Act::Inherit => (parent.width, parent.size_keywords.width),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     s.height = match act(cascaded, Prop::Height) {
         Act::Inherit => parent.height,
@@ -1080,17 +1091,17 @@ fn compute_element(
         Act::Value(_) => LengthPercentageAuto::Auto,
     };
 
-    s.min_width = match act(cascaded, Prop::MinWidth) {
-        Act::Inherit => parent.min_width,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.min_width, s.size_keywords.min_width) = match act(cascaded, Prop::MinWidth) {
+        Act::Inherit => (parent.min_width, parent.size_keywords.min_width),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
-    s.max_width = match act(cascaded, Prop::MaxWidth) {
-        Act::Inherit => parent.max_width,
-        Act::Initial => LengthPercentageAuto::Auto,
-        Act::Value(Value::Lpa(v)) => resolve_lpa(v, &ctx),
-        Act::Value(_) => LengthPercentageAuto::Auto,
+    (s.max_width, s.size_keywords.max_width) = match act(cascaded, Prop::MaxWidth) {
+        Act::Inherit => (parent.max_width, parent.size_keywords.max_width),
+        Act::Value(Value::Lpa(v)) => (resolve_lpa(v, &ctx), SizeKeyword::None),
+        Act::Value(Value::Size(k)) => (LengthPercentageAuto::Auto, resolve_size_kw(k, &ctx)),
+        _ => (LengthPercentageAuto::Auto, SizeKeyword::None),
     };
     s.min_height = match act(cascaded, Prop::MinHeight) {
         Act::Inherit => parent.min_height,
