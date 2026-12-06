@@ -1,0 +1,235 @@
+name: DeepSeek agent
+
+# An autonomous coding agent (DeepSeek through openscale, driven by the Claude Code CLI) that takes
+# one task at a time from docs/agent/BACKLOG.md. A task DeepSeek failed twice is escalated to Claude
+# (Anthropic API). Every change is reviewed by Claude and merged into main only after the guard,
+# the review and the full CI pass. See docs/agent/README.md.
+#
+# Pause it: set the repository variable DEEPSEEK_AGENT_PAUSED to true, or disable this workflow in
+# the Actions tab.
+
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+# One run at a time; a new scheduled run waits for the current one, so the agent works around the
+# clock.
+concurrency:
+  group: deepseek-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  AGENT_MODEL: deepseek/deepseek-v4.1-flash
+  CLAUDE_CODE_VERSION: 2.1.337
+
+jobs:
+  agent:
+    if: github.ref == 'refs/heads/main' && vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      has_change: ${{ steps.result.outputs.has_change }}
+      mode: ${{ steps.choose.outputs.mode }}
+      task: ${{ steps.choose.outputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Install the toolchain and Claude Code
+        run: |
+          rustup show
+          npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Prepare tools and context
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-out" "$RUNNER_TEMP/agent-context" "$RUNNER_TEMP/agent-tools"
+          cp .github/deepseek/PROMPT.md .github/deepseek/checks.sh .github/deepseek/agent.sh "$RUNNER_TEMP/agent-tools/"
+          gh pr list --repo "$GITHUB_REPOSITORY" --label deepseek --state closed --limit 15 \
+            --json title,body,mergedAt \
+            --jq '.[] | select(.mergedAt == null) | "## \(.title)\n\n\(.body | .[0:2000])\n"' \
+            > "$RUNNER_TEMP/agent-context/recent-failures.md" || true
+      - name: Choose DeepSeek or Claude (escalation)
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          CAP: ${{ vars.CLAUDE_ESCALATIONS_PER_DAY || '3' }}
+        run: |
+          gh pr list --repo "$GITHUB_REPOSITORY" --label deepseek --state all --limit 60 \
+            --json number,state,mergedAt,labels,body,createdAt > "$RUNNER_TEMP/prs.json" \
+            || echo '[]' > "$RUNNER_TEMP/prs.json"
+          python3 .github/deepseek/choose.py decide --backlog docs/agent/BACKLOG.md \
+            --prs "$RUNNER_TEMP/prs.json" --cap "$CAP" --has-key "$HAS_KEY"
+      - name: Run the agent (DeepSeek)
+        if: steps.choose.outputs.mode != 'claude'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out
+          AGENT_CONTEXT: ${{ runner.temp }}/agent-context
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+          ANTHROPIC_BASE_URL: https://api.openscale.so
+          ANTHROPIC_AUTH_TOKEN: ${{ secrets.OPENSCALE_API_KEY }}
+          ANTHROPIC_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: ${{ env.AGENT_MODEL }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ env.AGENT_MODEL }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ env.AGENT_MODEL }}
+          DISABLE_TELEMETRY: "1"
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: bash "$RUNNER_TEMP/agent-tools/agent.sh"
+      - name: Run the agent (Claude, escalated task)
+        if: steps.choose.outputs.mode == 'claude'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out
+          AGENT_CONTEXT: ${{ runner.temp }}/agent-context
+          AGENT_TOOLS: ${{ runner.temp }}/agent-tools
+          FORCED_TASK: ${{ steps.choose.outputs.task }}
+          # Shorter limits than DeepSeek's: every Claude token is paid from the API balance.
+          AGENT_TIME_LIMIT: 50m
+          AGENT_MAX_TURNS: "200"
+          AGENT_REPAIR_ROUNDS: "1"
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
+          CLAUDE_CODE_SUBAGENT_MODEL: ${{ vars.CLAUDE_AGENT_MODEL || 'claude-sonnet-5-5' }}
+          DISABLE_TELEMETRY: "1"
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: bash "$RUNNER_TEMP/agent-tools/agent.sh"
+      - id: result
+        run: |
+          if [ -s "$RUNNER_TEMP/agent-out/change.patch" ]; then
+            echo "has_change=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_change=false" >> "$GITHUB_OUTPUT"
+            echo "The agent made no change." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+          retention-days: 14
+
+  # Claude reviews the change before it can be merged. Read-only, and the patch is sent to the API as
+  # data (no tools, nothing executed). review.py comes from the base commit, not from the patch.
+  review:
+    needs: agent
+    if: needs.agent.outputs.has_change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+      - name: Install the Anthropic SDK
+        run: python3 -m pip install --quiet --upgrade "anthropic>=2.17,<3"
+      - name: Review the change
+        id: review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-sonnet-5-5' }}
+          FORCED_TASK: ${{ needs.agent.outputs.task }}
+        run: |
+          python3 .github/deepseek/review.py --agent-out "$RUNNER_TEMP/agent-out" \
+            --prompt .github/deepseek/PROMPT.md --out "$RUNNER_TEMP/review"
+          cat "$RUNNER_TEMP/review/review.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review
+          path: ${{ runner.temp }}/review
+          retention-days: 14
+
+  # Fresh runner with write access. It applies the patch as data and never runs agent-written code;
+  # the full CI runs on the pushed branch in ci.yml with read-only access.
+  publish:
+    needs: [agent, review]
+    # Runs even if the review job failed: then the verdict is empty, treated as `error`, and the PR
+    # is left open for a person instead of being merged.
+    if: always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.agent.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: agent-out
+          path: ${{ runner.temp }}/agent-out
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: review
+          path: ${{ runner.temp }}/review
+      - name: Guard, push, open the PR, run CI and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.agent.outputs.base }}
+          AGENT_OUT: ${{ runner.temp }}/agent-out
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MODE: ${{ needs.agent.outputs.mode }}
+          FORCED_TASK: ${{ needs.agent.outputs.mode == 'claude' && needs.agent.outputs.task || '' }}
+          REVIEW_VERDICT: ${{ needs.review.outputs.verdict || 'error' }}
+        run: |
+          cp .github/deepseek/guard.sh .github/deepseek/publish.sh .github/deepseek/choose.py "$RUNNER_TEMP/"
+          GUARD="$RUNNER_TEMP/guard.sh" CHOOSE="$RUNNER_TEMP/choose.py" \
+            REVIEW_MD="$RUNNER_TEMP/review/review.md" bash "$RUNNER_TEMP/publish.sh"
+
+  next:
+    # Keeps the agent busy around the clock without depending on GitHub's cron, which can start
+    # late or not at all for hours: a run whose agent produced a change starts the next run,
+    # whether that change was merged or rejected (recent-failures.md steers the next run away from
+    # a failing task). A run that produced nothing, for example during an outage of the model API,
+    # does not chain (the cron schedule takes over), so it cannot turn into a tight loop. The
+    # concurrency group queues the new run until this one has finished. Pausing
+    # (DEEPSEEK_AGENT_PAUSED=true) also stops the chain.
+    needs: [agent, publish]
+    if: >-
+      always() && needs.agent.result == 'success' && needs.agent.outputs.has_change == 'true' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'failure') &&
+      vars.DEEPSEEK_AGENT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next agent run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run deepseek-agent.yml --ref main

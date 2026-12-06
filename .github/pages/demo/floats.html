@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Floats and clear</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.5}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.box{width:680px;background:#fff;border-radius:8px;padding:12px 14px}
+.box p{margin:0 0 8px}
+.fl{float:left;width:150px;height:96px;margin:0 14px 6px 0;border-radius:8px;background:linear-gradient(135deg,#e63946,#f1a208);color:#fff;font-weight:bold;text-align:center;line-height:96px}
+.fr{float:right;width:120px;height:130px;margin:0 0 6px 14px;border-radius:8px;background:linear-gradient(135deg,#457b9d,#2a9d8f);color:#fff;font-weight:bold;text-align:center;line-height:130px}
+.small{float:left;width:60px;height:40px;margin:0 8px 4px 0;border-radius:6px;background:#a8dadc}
+.clear{clear:both;background:#f1faee;border:2px dashed #2a9d8f;border-radius:6px;padding:6px 10px}
+.bfc{overflow:hidden;background:#fff3d6;border-radius:6px;padding:8px 10px}
+</style></head><body>
+<h1>Floats and clear</h1>
+<p class="cap">Left and right floats, lines shortened beside them, clear, and a block formatting context placed next to a float, rendered by Lodestone.</p>
+<h2>Text flows around a left and a right float</h2>
+<div class="box"><div class="fl">left</div><div class="fr">right</div>
+<p>Each line box starts after the margin boxes of the left floats and ends before those of the right floats that are beside it. When the floats end, the lines return to the full width of the containing block. Lodestone keeps one list of floats per block formatting context, so floats also shorten the lines of nested blocks that do not establish their own context.</p>
+<p>This second paragraph is a separate block, but it shares the floats of its parent, so its first lines are still short. A word that does not fit beside a float moves the line below the float instead of overlapping it, and the work stays bounded: each line looks at no more than 128 floats.</p></div>
+<h2>clear: both moves a box below the floats</h2>
+<div class="box"><div class="fl">float</div><p>A short paragraph beside the float.</p><div class="clear">This box has clear: both, so its top edge sits below the bottom of the float.</div></div>
+<h2>A block formatting context next to a float</h2>
+<div class="box"><div class="fr">float</div><div class="bfc">This box has overflow: hidden, which makes it a block formatting context. Its border box must not overlap the float, so it is narrowed to the space beside it instead of having its lines shortened.</div><p style="clear:right;margin-top:8px">After the clear the text uses the whole width again.</p></div>
+<h2>Many small floats</h2>
+<div class="box"><div class="small"></div><div class="small"></div><div class="small"></div><p>Several floats stack side by side on the left, and the lines next to them start after the last one. Below them the paragraph continues at full width, the way text wraps around a row of thumbnails in an article.</p></div>
+</body></html>

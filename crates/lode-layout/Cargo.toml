@@ -1,0 +1,18 @@
+[package]
+name = "lode-layout"
+description = "Lodestone: box generation and layout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lode-dom.workspace = true
+lode-css.workspace = true
+lode-text.workspace = true
+lode-image.workspace = true
+unicode-bidi.workspace = true

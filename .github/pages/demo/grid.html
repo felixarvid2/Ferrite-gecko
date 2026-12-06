@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Grid, aspect-ratio and blend modes</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.grid{display:grid;grid-template-columns:120px 1fr 2fr;grid-auto-rows:minmax(44px,auto);gap:8px;width:560px;background:#fff;padding:8px;border-radius:8px}
+.grid div{background:#457b9d;color:#fff;border-radius:6px;padding:6px 10px}
+.grid .wide{grid-column:span 2;background:#e63946}
+.grid .tall{grid-column:3;grid-row:1 / 3;background:#2a9d8f}
+.grid .end{justify-self:end;background:#f1a208}
+.ig{display:inline-grid;grid-template-columns:repeat(4,28px);gap:4px;vertical-align:middle;margin:0 6px}
+.ig span{height:28px;border-radius:4px;background:#a8dadc}
+.ratio{display:inline-block;margin:0 12px 0 0;border-radius:8px;color:#fff;text-align:center;font-weight:bold}
+.r1{width:160px;aspect-ratio:16 / 9;background:#1d3557;line-height:90px}
+.r2{width:90px;aspect-ratio:1;background:#e63946;line-height:90px}
+.r3{height:90px;aspect-ratio:1 / 2;background:#2a9d8f;line-height:90px}
+.stage{position:relative;width:560px;height:120px;border-radius:8px;background:linear-gradient(90deg,#f1a208,#2a9d8f)}
+.b{position:absolute;top:20px;width:110px;height:80px;border-radius:8px;background:#e63946;color:#fff;text-align:center;line-height:80px;font-weight:bold}
+.m1{left:20px;mix-blend-mode:multiply}.m2{left:150px;mix-blend-mode:screen}.m3{left:280px;mix-blend-mode:difference}.m4{left:410px}
+ol.in{list-style-position:inside;background:#fff;border-radius:8px;padding:8px 14px;width:320px;margin:0}
+</style></head><body>
+<h1>Grid, aspect-ratio and blend modes</h1>
+<p class="cap">CSS Grid, aspect-ratio, mix-blend-mode and list-style-position: inside, rendered by Lodestone.</p>
+<h2>display: grid with 120px 1fr 2fr, spans and justify-self</h2>
+<div class="grid"><div>120px</div><div>1fr</div><div class="tall">2fr, rows 1-2</div><div class="wide">span 2</div><div class="end">end</div><div>auto row</div></div>
+<h2>display: inline-grid</h2>
+<p>text before<span class="ig"><span></span><span></span><span></span><span></span></span>text after</p>
+<h2>aspect-ratio: 16 / 9, 1, and 1 / 2 from a height</h2>
+<div><span class="ratio r1">16:9</span><span class="ratio r2">1:1</span><span class="ratio r3">1:2</span></div>
+<h2>mix-blend-mode: multiply, screen, difference, normal</h2>
+<div class="stage"><div class="b m1">multiply</div><div class="b m2">screen</div><div class="b m3">difference</div><div class="b m4">normal</div></div>
+<h2>list-style-position: inside</h2>
+<ol class="in"><li>The marker is the first inline box</li><li>of the first line, inside the content box</li></ol>
+</body></html>

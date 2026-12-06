@@ -1,0 +1,644 @@
+# Browser features: what Lodestone supports right now.
+#
+# The progress page (https://felixarvid2.github.io/Lodestone/) renders this file as a table.
+# Keep it in step with docs/ENGINE_ROADMAP.md: whoever implements, extends or removes a feature
+# updates its entry in the same change. Statuses:
+#   supported   - implemented and covered by tests (deviations go in `note`)
+#   partial     - implemented for a documented subset
+#   planned     - not implemented yet, on the roadmap or the agent backlog
+#   unsupported - not implemented and not planned for the current milestone
+# `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
+
+updated = "2026-12-06"
+
+[[category]]
+name = "HTML parsing"
+
+[[category.feature]]
+name = "WHATWG tokenizer"
+status = "supported"
+note = "All states, including script-data escapes and processing instructions; 2231 named character references"
+
+[[category.feature]]
+name = "WHATWG tree construction"
+status = "supported"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby, SVG/MathML foreign content; scripting flag; html5lib: 1877 passed, 0 failed"
+
+[[category.feature]]
+name = "`<template>`"
+status = "partial"
+note = "Parsed with the \"in template\" insertion mode; contents are a separate arena node, not a fragment with its own owner document"
+
+[[category.feature]]
+name = "Fragment parsing (`innerHTML`-style)"
+status = "supported"
+note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix and optional start-tag attributes): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; an `annotation-xml` context with an `encoding` attribute is an HTML integration point"
+
+[[category.feature]]
+name = "SVG and MathML (foreign content)"
+status = "partial"
+note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling; laid out and painted as ordinary boxes (no SVG or MathML rendering)"
+
+[[category.feature]]
+name = "Encoding sniffing (`<meta charset>`, BOM)"
+status = "partial"
+note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no HTTP charset, no late meta re-decoding, default UTF-8"
+
+[[category]]
+name = "CSS selectors"
+
+[[category.feature]]
+name = "Type, universal, `#id`, `.class`"
+status = "supported"
+demo = "selectors"
+
+[[category.feature]]
+name = "Attribute selectors"
+status = "supported"
+note = "`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=` with identifier or string values and the `i`/`s` flags (ASCII case-insensitive values); attribute names match ASCII case-insensitively on every element; no namespaces (`ns|attr`)"
+demo = "selectors"
+
+[[category.feature]]
+name = "Combinators: descendant, `>`, `+`, `~`"
+status = "supported"
+demo = "selectors"
+
+[[category.feature]]
+name = "Structural pseudo-classes"
+status = "supported"
+note = "`:root`, `:first-child`, `:last-child`, `:only-child`, `*-of-type`, `:nth-child()` and the other `:nth-*()` (an+b)"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:not()`, `:is()`, `:where()`"
+status = "partial"
+note = "Complex-selector arguments (descendant, >, +, ~, nested up to 8); forgiving lists for :is()/:where(), unforgiving :not(); Selectors 4 specificity; ancestor steps in arguments are budgeted (8192 per match plus the global ancestor budget)"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:nth-child(An+B of S)`"
+status = "supported"
+note = "`:nth-child()` and `:nth-last-child()` with a complex selector list as S (descendant, >, +, ~, nested up to 8; unforgiving; specificity of the pseudo-class plus the most specific selector of S); not on `*-of-type`; the sibling walk and S's combinators share the 512 sibling steps and 8192 complex-argument steps per match, beyond that the selector does not match"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:has()`"
+status = "supported"
+note = "Relative selector lists (descendant, >, +, ~, compound/complex arguments, comma lists); not forgiving, no nested :has(); specificity of the most specific argument; node visits are budgeted (2^22 + 32 per node per document, 2^18 per match), beyond that :has() stops matching"
+demo = "color"
+
+[[category.feature]]
+name = "`:hover`, `:focus` and other dynamic pseudo-classes"
+status = "partial"
+note = "`:hover` and `:active` (the element under the pointer or being pressed, and its ancestors; driven by View pointer events, restyled through the mutation log; a page without such rules is not restyled when the pointer moves), `:link` / `:any-link` (a/area with href), `:focus`, `:focus-visible` (true after keyboard focus, false after pointer focus) and `:focus-within` (the focused element and its ancestors; held in the document and logged like hover); no `:visited`, `:target`, `:checked` or other state pseudo-classes"
+
+[[category.feature]]
+name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
+status = "partial"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); no `::selection`"
+
+[[category]]
+name = "CSS cascade and values"
+demo = "typography"
+
+[[category.feature]]
+name = "Cascade: origins, `!important`, specificity, `style` attribute"
+status = "supported"
+
+[[category.feature]]
+name = "`<style>` elements"
+status = "supported"
+
+[[category.feature]]
+name = "`<link rel=stylesheet>` and `@import`"
+status = "partial"
+note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). In Deferred mode network sheets load asynchronously on the worker pool (cancelled by `stop()` and navigation; arrival restyles; document order kept; `@import`s of a late sheet load async too; the first paint waits at most 2 s for sheets pending at the build, then paints and restyles on arrival; `LoadFinished` waits for them); Immediate mode (default) fetches inline with a 2 s shared budget; no `load`/`error` events, no `@import layer()` / `supports()`, UTF-8 only"
+
+[[category.feature]]
+name = "`inherit`, `initial`, `unset`"
+status = "supported"
+note = "`revert` and `revert-layer` act as `unset`"
+
+[[category.feature]]
+name = "Custom properties and `var()`"
+status = "supported"
+note = "Fallbacks, cycle detection, `var()` in calc and shorthands; bounded expansion"
+demo = "variables"
+
+[[category.feature]]
+name = "`@property`"
+status = "supported"
+note = "Registered custom properties: `syntax` (`*`, or `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`, `<custom-ident>` with `+`, `#` and `|`; any other syntax string makes the rule invalid), `inherits`, `initial-value` (must be computationally independent); unset properties take the initial value, `inherits: false` resets children, values are computed (em to px, colours resolved) before inheritance and a value that does not match behaves as `unset`; last rule wins, also inside `@media` / `@supports`; no `CSS.registerProperty`, no keyword syntax components, no `calc()` in percentage, angle and integer values; 256 rules per stylesheet, 256 per document"
+demo = "queries"
+
+[[category.feature]]
+name = "`calc()`, `min()`, `max()`, `clamp()`"
+status = "partial"
+note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; also round(), mod(), rem(), abs(), sign() and the constants e, pi, infinity, NaN (no nesting of non-linear terms in lengths, no trig/pow/sqrt/log); no calc in non-length properties"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Units: `px`, `em`, `rem`, `%`, `pt`, `vw`, `vh`, `vmin`, `vmax`"
+status = "supported"
+demo = "variables"
+
+[[category.feature]]
+name = "Units: `ch`, `ex`"
+status = "supported"
+note = "From the bundled face's \"0\" advance and x-height (per generic family and bold); in media queries the initial font"
+demo = "layout"
+
+[[category.feature]]
+name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
+status = "supported"
+
+[[category.feature]]
+name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
+status = "partial"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. Out-of-gamut is clipped per channel (no CSS gamut mapping); `currentcolor` in color-mix, `color()`, relative colour syntax and legacy commas are invalid"
+demo = "color"
+
+[[category.feature]]
+name = "`@media` queries"
+status = "partial"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); no `scripting`, `update`, `display-mode` or `prefers-reduced-transparency`"
+demo = "variables"
+
+[[category.feature]]
+name = "`@supports`"
+status = "supported"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (`display: table`) are false"
+
+[[category.feature]]
+name = "`@layer`"
+status = "supported"
+note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!important` reverses it) across `<style>` elements, `@media` and `@supports`; no `@import layer()` and no `revert-layer`"
+demo = "layout"
+
+[[category.feature]]
+name = "`@scope`"
+status = "supported"
+note = "`@scope [(<scope-start>)] [to (<scope-end>)] { rules }` with selector lists, donut scopes, the prelude-less form (rooted at the `<style>` parent), `:scope`, implicit relative selectors, nesting in `@media`/`@supports`/`@layer`/`@scope`, and scope proximity after specificity; proximity counts generations only; no `&` (the engine has no CSS Nesting yet), at most 64 `@scope` blocks per sheet, 8 levels, 8 roots per scope"
+demo = "nesting"
+
+[[category.feature]]
+name = "`@font-face`"
+status = "partial"
+note = "Rules in `@media` / `@supports` / `@layer` with `font-family`, `src` (`url()` with `format()` / `tech()`; `local()` is parsed and skipped), `font-weight` and `font-style` ranges, `unicode-range` and `font-display` (parsed; text always uses the fallback until the face arrives, then the page is laid out again); TrueType, OpenType and WOFF 1.0 from `data:`, `file:` and `http(s)` (async), fetched only when a style uses the family; matching follows CSS Fonts 4 within a family; no WOFF2, font collections, `local()`, variable axes, `font-stretch` matching, metric overrides or synthetic bold/italic; caps: 256 rules per sheet and per page, 16 sources, 256 ranges, 16 MiB per font, 64 MiB per page, 256 faces"
+
+[[category.feature]]
+name = "CSS Nesting"
+status = "supported"
+note = "Nested style rules with `&` in any position, relative selectors (`.b`, `> .b`, `+ .b`, `~ .b`), selector lists, declarations after nested rules in cascade order, and nested `@media`, `@supports`, `@container`, `@layer {}`; `&` is `:is(parent list)`; other nested at-rules are dropped; capped at 16 levels, 512 compounds and 8 `:is()` levels per selector; no nested `@scope` / `@starting-style`"
+demo = "nesting"
+
+[[category.feature]]
+name = "`@container` size queries"
+status = "partial"
+note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment (also for flex and grid items and containers); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units (viewport fallback without an eligible container); re-cascades after layout (at most 4 passes); no `style()` or `scroll-state()`"
+demo = "queries"
+
+[[category]]
+name = "Box model and layout"
+
+[[category.feature]]
+name = "Block layout with margin collapsing"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "`display: flow-root` and block formatting contexts"
+status = "partial"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+
+[[category.feature]]
+name = "Margin, padding, border widths"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "`width`, `height`, `min-*`, `max-*`, `box-sizing`"
+status = "supported"
+note = "For block boxes"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Inline layout and line breaking (UAX #14)"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "`display: inline-block`"
+status = "supported"
+note = "Shrink-to-fit width, baseline alignment"
+demo = "inline-block"
+
+[[category.feature]]
+name = "Inline elements' own background, border and padding"
+status = "supported"
+note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius` on inline fragments)"
+
+[[category.feature]]
+name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
+status = "supported"
+note = "`list-style-type` with every predefined counter style of CSS Counter Styles 3 §6 (decimal, roman, alpha, greek, armenian, georgian, hebrew, Indic and CJK digits, hiragana, katakana, bullets), `@counter-style` rules and strings; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
+demo = "lists"
+
+[[category.feature]]
+name = "CSS counters, `attr()` and quotes in `content`"
+status = "partial"
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7); no `reversed()` or typed `attr()`; documented caps"
+demo = "tables"
+
+[[category.feature]]
+name = "`position: relative`"
+status = "supported"
+note = "Block-level boxes only; relatively positioned inline elements and `inline-block`s are not offset themselves"
+demo = "effects"
+
+[[category.feature]]
+name = "`position: absolute`, `fixed`"
+status = "partial"
+note = "Containing block, CSS 2.1 10.3.7/10.6.4 equations, static position, out of flow, painted in z-index order; `fixed` scrolls with the page; an inline element is not a containing block"
+demo = "layout"
+
+[[category.feature]]
+name = "`position: sticky`"
+status = "supported"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor's padding box, which may be scrolled) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
+
+[[category.feature]]
+name = "`z-index` and stacking contexts"
+status = "partial"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). Not supported: other stacking-context triggers (will-change, ...), floats' own paint step (they paint in tree order with the in-flow content)"
+demo = "layout"
+
+[[category.feature]]
+name = "`overflow`, `overflow-x`, `overflow-y`"
+status = "partial"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; no scrollbars, no `overflow-anchor`, no scroll snapping); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
+demo = "effects"
+
+[[category.feature]]
+name = "`overflow-clip-margin`"
+status = "partial"
+note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; negative lengths, percentages and `calc()` are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
+
+[[category.feature]]
+name = "`text-overflow`: `clip`, `ellipsis`"
+status = "partial"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"
+demo = "layout"
+
+[[category.feature]]
+name = "Floats and `clear`"
+status = "supported"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block formatting context (then in flow); floats establish a block formatting context and paint in tree order. `clear: none | left | right | both` (not inherited; inline-start/inline-end invalid) moves a block-level box or float so its top border edge is below the floats it clears, its top margin still collapsing above the clearance, which counts in the parent's height. Lines are shortened around floats (also in nested blocks that do not establish a BFC; a word that does not fit moves the line below the float), a BFC box in flow is narrowed beside floats or moved below them, `clear` sees an ancestor's floats, and a BFC's auto height includes its floats unless it is definite or size-contained (`min-height`/`max-height` clamp it). Deviations: only block-level block boxes float (a floated flex container, grid or table is laid out in flow), and text after a float in the same paragraph starts a new line"
+demo = "floats"
+
+[[category.feature]]
+name = "`vertical-align`"
+status = "supported"
+note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; in table cells `top`, `middle`, `bottom`, `baseline` (other values act as baseline)"
+
+[[category.feature]]
+name = "Flexbox"
+status = "partial"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right"
+demo = "layout"
+
+[[category.feature]]
+name = "Grid"
+status = "partial"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift); `direction: rtl` numbers column lines from the right"
+demo = "grid"
+
+[[category.feature]]
+name = "Logical properties and place-* shorthands"
+status = "partial"
+note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`. On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `scroll-*`, `contain-intrinsic-*` or `*-inline`/`-block` forms of other properties, no vertical writing modes"
+demo = "layout"
+
+[[category.feature]]
+name = "Multi-column layout"
+status = "partial"
+note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); `column-span: none | all` on direct block children of the container (up to 64 spanners; a spanner nested in a block is not promoted, unlike browsers); not supported: `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
+demo = "columns"
+
+[[category.feature]]
+name = "Tables (CSS table layout)"
+status = "partial"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; no table wrapper box"
+demo = "tables"
+
+[[category]]
+name = "Text and fonts"
+
+[[category.feature]]
+name = "Shaping (HarfBuzz-compatible, harfrust)"
+status = "supported"
+
+[[category.feature]]
+name = "Bundled fonts: DejaVu Sans, Sans Bold, Serif, Sans Mono"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "System fonts (opt-in)"
+status = "partial"
+note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes or synthetic bold (`@font-face` is separate); output then depends on the machine"
+
+[[category.feature]]
+name = "Font fallback across the bundled faces"
+status = "partial"
+note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu unless system fonts are on"
+demo = "text"
+
+[[category.feature]]
+name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
+status = "supported"
+note = "Families map to serif, sans-serif and monospace (bundled faces); named families are also matched against system fonts when the embedder opts in"
+demo = "text"
+
+[[category.feature]]
+name = "Synthesized bold (serif and monospace) and `font-synthesis`"
+status = "supported"
+note = "Serif and monospace have no bold face: `font-weight >= 600` outlines grow by about size/24 (size/32 from 36px) and advances widen by the same amount; `font-synthesis: none | weight || style || small-caps` and the three longhands switch the synthetic bold, oblique and small capitals; `font-synthesis-position` is invalid"
+demo = "typography"
+
+[[category.feature]]
+name = "Italic and system fonts"
+status = "partial"
+note = "`font-style: italic | oblique [<angle>]` is a synthetic oblique (outlines skewed about the baseline, 14deg by default, at most 30deg; advances unchanged); no italic face is bundled and there is no system font discovery"
+demo = "tables"
+
+[[category.feature]]
+name = "`text-align`"
+status = "partial"
+note = "left, right, center, start, end, justify (word spaces only), justify-all, match-parent (ltr only) and text-align-last; no <string> alignment, no inter-character justification"
+demo = "paint"
+
+[[category.feature]]
+name = "`white-space`"
+status = "supported"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
+demo = "text"
+
+[[category.feature]]
+name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"
+status = "partial"
+note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats); longer blocks, justified text and blocks with atomic inlines wrap normally. `stable` and `pretty` are not supported (invalid)"
+demo = "wrapping"
+
+[[category.feature]]
+name = "`line-clamp`, `-webkit-line-clamp`"
+status = "partial"
+note = "`line-clamp: none | <integer>` on block containers and `-webkit-line-clamp` with `display: -webkit-box` + `-webkit-box-orient: vertical` (a `-webkit-box` lays out as a block; no legacy flex-like box layout): at most N lines counted over the block's own lines and its in-flow block descendants in document order, the content ends after line N (auto height; a specified height is kept), later boxes take no space, and line N ends in U+2026 (at the left end in a right-to-left block). Not supported: `line-clamp: auto`, the block-ellipsis and percentage forms, lines in tables, flex or grid items, inline-blocks and floats after the cut"
+demo = "wrapping"
+
+[[category.feature]]
+name = "`tab-size`"
+status = "supported"
+note = "number of spaces (fractions allowed, includes letter-spacing) or length, non-negative, inherited; `word-spacing` not added yet"
+demo = "typography"
+
+[[category.feature]]
+name = "`line-break`"
+status = "partial"
+note = "`anywhere` (a wrap opportunity between every two grapheme clusters, also in min-content), inherited; `auto`, `loose`, `normal`, `strict` parse but all break like `auto` (plain UAX #14, no strictness tailoring)"
+demo = "paint"
+
+[[category.feature]]
+name = "`overflow-wrap` / `word-wrap`, `word-break`"
+status = "supported"
+note = "`break-word`, `anywhere` (also in min-content), `break-all`, `keep-all`, `word-break: break-word`; breaks between shaped clusters, never under `nowrap` or `pre`"
+demo = "paint"
+
+[[category.feature]]
+name = "`hyphens` and soft hyphens (`&shy;`)"
+status = "partial"
+note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity under `manual` that shows U+2010 (else `-`) counted in the line width only when the line breaks there, invisible and zero-width otherwise, min-content includes the hyphen; `hyphens: auto` is invalid (no dictionaries); no break next to spaces or hyphens, no hyphen inside `overflow-wrap` emergency breaks"
+demo = "typography"
+
+[[category.feature]]
+name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
+status = "partial"
+note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; `petite-caps`, `unicase`, `titling-caps` and other `font-variant` values are invalid"
+demo = "color"
+
+[[category.feature]]
+name = "`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`"
+status = "partial"
+note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, calt, lnum/onum, pnum/tnum, frac/afrc, ordn, zero), `font-feature-settings` applied last so it wins, at most 32 settings (more is invalid), part of the shaping cache key; features a face lacks have no effect (the bundled DejaVu faces ligate fi/fl/ffi, and st with dlig, but have no tnum/onum/frac/zero); no `font-variant` shorthand values for them, no -position/-east-asian/-alternates/-emoji, no `font-variation-settings`"
+demo = "typography"
+
+[[category.feature]]
+name = "`text-transform`, `letter-spacing`, `text-indent`"
+status = "supported"
+demo = "text"
+
+[[category.feature]]
+name = "`word-spacing`"
+status = "supported"
+note = "`normal` or a length (negative allowed, also `calc()`); added to every word separator in breaking, intrinsic widths and painted advances; percentages are invalid"
+demo = "typography"
+
+[[category.feature]]
+name = "`text-underline-offset`, `text-underline-position`"
+status = "partial"
+note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto or under only (no from-font, left, right); only underlines move"
+demo = "typography"
+
+[[category.feature]]
+name = "`text-emphasis` (style, color, position)"
+status = "partial"
+note = "inherited marks over or under each non-space, non-punctuation character (dot, circle, double-circle, triangle, sesame, or a string); the line box makes room; horizontal text only (left/right ignored), no text-shadow on marks, sesame has no glyph in the bundled faces"
+demo = "typography"
+
+[[category.feature]]
+name = "`text-decoration` (line, color, style, thickness)"
+status = "supported"
+note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
+demo = "typography"
+
+[[category.feature]]
+name = "Bidirectional text (RTL)"
+status = "partial"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
+demo = "bidi"
+
+[[category]]
+name = "Painting"
+
+[[category.feature]]
+name = "Background colors and solid borders (per-side colors)"
+status = "supported"
+demo = "boxmodel"
+
+[[category.feature]]
+name = "Dashed, dotted and double borders"
+status = "supported"
+note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
+demo = "borders"
+
+[[category.feature]]
+name = "`border-radius`"
+status = "supported"
+note = "Backgrounds, borders of every painted style and the overflow clip of descendants follow the rounded corners (inner radius = outer minus border)"
+demo = "effects"
+
+[[category.feature]]
+name = "`opacity` (group compositing)"
+status = "supported"
+demo = "effects"
+
+[[category.feature]]
+name = "2D transforms (`transform`, `transform-origin`)"
+status = "supported"
+note = "matrix, translate, scale, rotate, skew; painted through an offscreen surface; creates a stacking context and a containing block for absolute/fixed boxes; no 3D, upscaled content is resampled"
+demo = "layout"
+
+[[category.feature]]
+name = "`filter` (blur, colour matrices, drop-shadow)"
+status = "supported"
+note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
+
+[[category.feature]]
+name = "`clip-path` (basic shapes)"
+status = "supported"
+note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; no url()/path()/SVG boxes, no edge-offset positions, ignored on non-atomic inline elements; past the layer limits the element paints nothing"
+
+[[category.feature]]
+name = "`mask-image` and the `mask-*` properties (gradient masks)"
+status = "partial"
+note = "mask-image (none or gradients, up to 16 layers), mask-mode, -repeat, -position, -size, -origin, -clip (incl. no-clip), -composite and the mask shorthand; alpha and luminance masks multiply the element and its descendants through an offscreen group; a stacking context, does not affect hit testing; no url() or SVG <mask> references (invalid), no SVG boxes, mask-border, mask-type or -webkit-mask aliases; groups over 2^24 pixels paint nothing"
+demo = "borders"
+
+[[category.feature]]
+name = "`mix-blend-mode` and `isolation`"
+status = "supported"
+note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated box is a stacking context (not a containing block) painted through an offscreen group that also isolates its descendants; a group past the layer limits is painted with normal blending"
+demo = "grid"
+
+[[category.feature]]
+name = "`aspect-ratio`"
+status = "partial"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+demo = "grid"
+
+[[category.feature]]
+name = "`min-content`, `max-content`, `fit-content` sizes"
+status = "partial"
+note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percentage>)`) for block, inline-block and flex items, using the memoized intrinsic widths; `height` and `min-`/`max-height` accept them but compute to `auto` / `none` as specified. Grid items, tables and out-of-flow boxes treat them as `auto`; `flex-basis` does not take them"
+
+[[category.feature]]
+name = "`visibility` (`visible`, `hidden`, `collapse`)"
+status = "supported"
+note = "`collapse` acts as `hidden` outside tables; on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
+demo = "color"
+
+[[category.feature]]
+name = "Canvas background propagation"
+status = "supported"
+note = "Root (or body) background-color fills the whole frame at any scroll position; colors only: a gradient on root/body paints in that element's own box"
+
+[[category.feature]]
+name = "`outline` (width, style, color, offset)"
+status = "supported"
+note = "Follows border-radius (curve grown by the offset, clamped at 0 when negative; solid, dashed, dotted and double along it); inline elements get one ring per line fragment (at most 4096 per display list)"
+
+[[category.feature]]
+name = "`box-shadow` (outer, inset, blur, spread, several layers)"
+status = "supported"
+note = "Blur is three box passes approximating a Gaussian, capped at 100px; at most 16 layers; not painted for inline elements"
+demo = "paint"
+
+[[category.feature]]
+name = "`text-shadow` (offset, blur, colour, several layers)"
+status = "supported"
+note = "Inherited; covers underlines and the ellipsis; blur capped at 100px, at most 16 layers"
+demo = "tables"
+
+[[category.feature]]
+name = "`linear-gradient()` backgrounds"
+status = "partial"
+note = "Angles and to-side/corner, stops with positions, hints, premultiplied interpolation, several layers, background-size/position/repeat (space, round)/origin/clip per layer (the clip also applies to background-color, with border-radius inner radii) and the background shorthand with position / size and box keywords; max 256 stops and 16 layers, 64 tiles per layer. url() images: see the Images entry. No background-attachment or calc() in sizes; not painted on inline elements"
+demo = "paint"
+
+[[category.feature]]
+name = "Radial, conic and repeating gradients"
+status = "partial"
+note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
+demo = "tables"
+
+[[category.feature]]
+name = "`border-image` with gradient sources"
+status = "partial"
+note = "border-image-source (none or a gradient; url() is invalid), -slice (with fill), -width, -outset, -repeat (stretch, repeat, round, space) and the shorthand; nine-slice drawing per CSS Backgrounds 3 §6.5 with width scaling, not clipped by border-radius; max 64 tiles per region (then stretched). No image sources, not painted on inline elements or ::first-letter"
+demo = "paint"
+
+[[category.feature]]
+name = "Images (`<img>`, background images)"
+status = "partial"
+note = "`<img>` with PNG, JPEG, GIF (first frame) and WebP from `data:` URLs, from `file:` URLs next to a `file:` document and over `http(s)` through the view's embedder `Fetcher` (asynchronous: fetched and decoded on the worker pool, redirects with the policy per hop, mixed content upgraded to https, the embedder `ResourcePolicy` asked; a pending image is a broken image until `pump()` applies it and lays the page out again; one fetch per URL; at most 6 fetches in flight per view, the rest queued; a new navigation or `stop()` cancels them; `LoadFinished` waits for them; `View::pending_subresources()`); decoded under limits (16384 px per side, 2^25 px); inline, block, float and flex/grid-item replaced layout with width/height attributes, CSS size, min/max, aspect-ratio; bilinear paint (box-filtered when shrunk below half) with opacity, transforms and border-radius; `object-fit`, `object-position`, `image-rendering` (pixelated, crisp-edges); images inserted or changed by DOM mutation load on the next rendering update under the page caps; every `<img src>` loads, also under `display: none` or `loading=lazy`. `background-image: url()` (data/file, same loader and limits, several layers with gradients, size auto/cover/contain/lengths/percentages with the intrinsic ratio, position, repeat incl. space/round, origin, clip, border-radius; a broken image paints nothing for its layer; max 10 000 `space` tiles; relative to the document URL; not on inline elements). Without a fetcher `http(s)` images stay broken; a broken image paints nothing (no alt text). No srcset or picture, no animation, no url() in list-style-image, border-image or mask-image"
+demo = "images"
+
+[[category.feature]]
+name = "CPU rendering (tiny-skia) and PNG output"
+status = "supported"
+
+[[category.feature]]
+name = "GPU rendering (wgpu)"
+status = "planned"
+
+[[category]]
+name = "Browser platform"
+
+[[category.feature]]
+name = "Local files (`file:`) and in-memory HTML"
+status = "supported"
+
+[[category.feature]]
+name = "History: back, forward, reload"
+status = "supported"
+note = "Each entry remembers its scroll position; back and forward restore it (re-fetched pages after layout, fragment entries without a rebuild); reload starts at the top or the fragment target; no bfcache or HTTP cache"
+
+[[category.feature]]
+name = "Networking (HTTP/HTTPS)"
+status = "partial"
+note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); images load over the network asynchronously (see the Images entry), stylesheets over the network load asynchronously in Deferred mode (inline with a 2 s budget in Immediate mode), no cookies, cache or proxy"
+
+[[category.feature]]
+name = "Fragment navigation and error pages"
+status = "supported"
+note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
+
+[[category.feature]]
+name = "Hit testing"
+status = "partial"
+note = "View::hit_test: topmost element by paint order, inline elements and links per line fragment, clips, visibility, pointer-events (auto | none), scroll, border-radius and 2D transforms; reports whether the point is over text and the nearest a[href] as a resolved URL; no opacity:0 subtrees"
+
+[[category.feature]]
+name = "Mouse and keyboard input, event dispatch, links"
+status = "partial"
+note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, target names other than _blank, drag, touch, selection, scripts"
+
+[[category.feature]]
+name = "`cursor` and `pointer-events`"
+status = "partial"
+note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow elsewhere; UA gives links pointer); no url() cursor images. `pointer-events: auto | none` (inherited) for hit testing and pointer input; the SVG keywords are invalid"
+
+[[category.feature]]
+name = "Scrolling"
+status = "partial"
+note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; no scrollbars, no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
+
+[[category.feature]]
+name = "JavaScript"
+status = "planned"
+note = "Phase 7 (Boa evaluation, DOM bindings)"
+
+[[category.feature]]
+name = "Forms and form controls"
+status = "partial"
+note = "Part 1, rendering from attributes only: `<input>` (text, password, search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden; any other type acts as text), `<textarea>`, `<button>`, `<select>` (drop-down closed state: the selected option's label and an arrow) are inline-block boxes with UA styles, `size` / `cols` / `rows` sizes (in `ch`, an approximation of the average character width), value / placeholder / password bullets painted clipped on one line (textarea wraps), a drawn check and dot, disabled greyed; `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`, `:default`, `:indeterminate`, `:read-only`, `:read-write`, `:required`, `:optional` read from the attributes. Not done: editing, caret, toggling, focus of controls, form submission, `:valid` / `:invalid`, list boxes (`multiple`, `size` above 1 show one line), select pop-up, `<input type=file|color|date|range|image>` (shown as text), `<progress>`, `<meter>`, `<datalist>`, `<label>` behaviour, the `form` attribute"

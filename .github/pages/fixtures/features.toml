@@ -1,0 +1,44 @@
+updated = "2026-12-05"
+
+[[category]]
+name = "HTML parsing"
+
+[[category.feature]]
+name = "WHATWG tokenizer"
+status = "supported"
+note = "All tokenizer states; `code` in backticks allowed"
+
+[[category.feature]]
+name = "Templates"
+status = "planned"
+
+[[category]]
+name = "CSS"
+
+[[category.feature]]
+name = "Selectors"
+status = "supported"
+note = "Combinators and `:nth-child()`"
+demo = "selectors"
+
+[[category.feature]]
+name = "Custom properties"
+status = "partial"
+note = "<script>alert('xss')</script> is only text"
+demo = "variables"
+
+[[category.feature]]
+name = "Container queries"
+status = "unsupported"
+
+[[category]]
+name = "Layout"
+
+[[category.feature]]
+name = "Floats"
+status = "planned"
+note = "Not started"
+
+[[category.feature]]
+name = "Grid"
+status = "unsupported"

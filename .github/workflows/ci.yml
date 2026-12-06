@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The DeepSeek agent starts CI on its branches this way (PRs it opens with the workflow token do
+  # not trigger pull_request runs).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +26,16 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+  agent-tools:
+    # Unit tests for the agent pipeline (.github/deepseek) and the progress page (.github/pages).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Agent pipeline tests
+        run: python3 -m unittest discover -s .github/deepseek -p 'test_*.py' -v
+      - name: Progress page tests
+        run: python3 -m unittest discover -s .github/pages -p 'test_*.py' -v
+
   clippy:
     runs-on: ubuntu-latest
     steps:
@@ -32,6 +45,8 @@ jobs:
         run: rustup show
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (lode-net with the http-client feature)
+        run: cargo clippy -p lode-net --all-targets --features http-client -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -42,6 +57,8 @@ jobs:
         run: rustup show
       - name: Test
         run: cargo test --workspace
+      - name: Test lode-net with the http-client feature (local sockets only)
+        run: cargo test -p lode-net --features http-client
 
   deny:
     runs-on: ubuntu-latest
@@ -68,3 +85,45 @@ jobs:
             echo "Forbidden rendering-engine crate found in the dependency graph (see above)."
             exit 1
           fi
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show
+      - name: Fuzz (stable driver)
+        run: cargo run --release -p lode-fuzz -- all --iterations 20000 --seed "$GITHUB_RUN_NUMBER"
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-smoke-artifacts
+          path: fuzz/artifacts
+
+  fuzz-libfuzzer:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - name: Run each target for 60 s
+        working-directory: fuzz
+        run: |
+          for t in html css style_attr pipeline decode data_url image_decode; do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60
+          done
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-libfuzzer-artifacts
+          path: fuzz/artifacts

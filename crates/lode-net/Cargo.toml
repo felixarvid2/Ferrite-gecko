@@ -1,0 +1,44 @@
+[package]
+name = "lode-net"
+description = "Lodestone: URL policy, origins, fetch types, limits, data: and file: loading (no transport)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+url.workspace = true
+
+[features]
+default = []
+# The built-in HTTP(S) fetcher (`HttpFetcher`): ureq 3, rustls with the ring provider and the
+# platform certificate verifier, gzip/deflate/br decoding. Not a default feature (D10).
+http-client = ["dep:ureq", "dep:rustls", "dep:flate2", "dep:brotli-decompressor"]
+
+[dependencies.ureq]
+version = "3.6"
+default-features = false
+# `rustls-no-provider` + `platform-verifier`: no aws-lc-rs and no webpki-roots (licence).
+# Decompression is done here (ureq has no `deflate`), so ureq's gzip/brotli stay off.
+features = ["rustls-no-provider", "platform-verifier"]
+optional = true
+
+[dependencies.rustls]
+version = "0.23"
+default-features = false
+features = ["ring", "std", "logging", "tls12"]
+optional = true
+
+[dependencies.flate2]
+version = "1"
+default-features = false
+features = ["rust_backend"]
+optional = true
+
+[dependencies.brotli-decompressor]
+version = "5"
+optional = true

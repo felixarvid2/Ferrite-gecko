@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><style>
+body { margin: 0; background: #ffffff; }
+div.row { height: 30px; margin: 5px; }
+div { background: #888888; }
+.cls { background: #ff0000; }
+div.cls { background: #ffa500; }
+#byid { background: #0000ff; }
+#byid.cls { background: #00ffff; }
+.imp { background: #008000 !important; }
+#imp2 { background: #800000; }
+.imp2 { background: #00ff00 !important; }
+.later { background: #111111; }
+.later { background: #ff00ff; }
+.parent { color: #ff0000; height: 30px; margin: 5px; }
+.parent span { background: currentColor; display: block; height: 20px; }
+.nest { background: #cccccc; padding: 5px; margin: 5px; }
+</style></head><body>
+<div class="row"></div>
+<div class="row cls"></div>
+<div class="row cls" id="byid"></div>
+<div class="row imp" id="imp2" style="background: #123456"></div>
+<div class="row" id="imp2" style="background: #abcdef"></div>
+<div class="row later"></div>
+<div class="row" style="background: #ff1493"></div>
+<div class="parent"><span></span></div>
+<div class="nest" style="background: #ffd700"></div>
+</body></html>

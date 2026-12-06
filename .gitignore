@@ -1,2 +1,9 @@
 /target
 *.png.actual
+tests/reftests/*.actual.png
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
+/_site
+/_data
+__pycache__/

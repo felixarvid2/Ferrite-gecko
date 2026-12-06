@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Flexbox, transforms and layers</title>
+<style>
+@layer base, theme;
+@layer theme { .layered { background: #2a9d8f } }
+@layer base { .layered { background: #e63946 } }
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.row{display:flex;background:#fff;border-radius:8px;padding:8px;height:70px;align-items:center}
+.row > div{height:44px;border-radius:6px;color:#fff;text-align:center;line-height:44px;margin:0 4px}
+.a{background:#457b9d;flex:1}
+.b{background:#1d3557;flex:2}
+.c{background:#e63946;width:90px;flex-shrink:0}
+.spread{justify-content:space-between}
+.spread > div{width:80px;background:#2a9d8f}
+.col{display:flex;flex-direction:column;width:200px;background:#fff;border-radius:8px;padding:8px}
+.col > div{background:#a8dadc;margin:3px 0;padding:4px 8px;border-radius:4px}
+.end{align-self:flex-end;background:#f1a208}
+.stage{position:relative;height:120px;background:#fff;border-radius:8px}
+.t{position:absolute;top:30px;width:90px;height:60px;color:#fff;text-align:center;line-height:60px;border-radius:6px}
+.t1{left:20px;background:#457b9d;transform:rotate(-12deg)}
+.t2{left:150px;background:#e63946;transform:scale(1.25)}
+.t3{left:290px;background:#2a9d8f;transform:skewX(-18deg)}
+.t4{left:420px;background:#6a1b4d;transform:translate(20px,-14px) rotate(30deg)}
+.z{position:relative;height:110px}
+.z div{position:absolute;width:110px;height:70px;border-radius:6px;color:#fff;padding:6px}
+.z1{left:0;top:0;background:#1d3557;z-index:3}
+.z2{left:60px;top:20px;background:#e63946;z-index:1}
+.z3{left:120px;top:40px;background:#f1a208;z-index:2}
+.layered{color:#fff;padding:8px 12px;border-radius:6px;width:320px}
+.units{background:#fff;padding:6px;margin:0 0 6px;font-family:monospace}
+.ch{width:20ch;background:#a8dadc}
+.ex{height:4ex;width:4ex;background:#e63946}
+.clip{width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#fff;padding:6px 10px;border-radius:6px}
+</style></head><body>
+<h1>Flexbox, transforms and layers</h1>
+<p class="cap">display: flex, transform, z-index, @layer, ch/ex units and text-overflow, rendered by Lodestone.</p>
+<h2>display: flex with flex-grow 1 : 2 and a fixed item</h2>
+<div class="row"><div class="a">1</div><div class="b">2</div><div class="c">90px</div></div>
+<h2>justify-content: space-between</h2>
+<div class="row spread"><div>a</div><div>b</div><div>c</div><div>d</div></div>
+<h2>flex-direction: column, align-self: flex-end</h2>
+<div class="col"><div>first</div><div class="end">end</div><div>third</div></div>
+<h2>transform: rotate, scale, skew, translate + rotate</h2>
+<div class="stage"><div class="t t1">rotate</div><div class="t t2">scale</div><div class="t t3">skewX</div><div class="t t4">both</div></div>
+<h2>z-index (dark 3, orange 2, red 1)</h2>
+<div class="z"><div class="z1">z-index: 3</div><div class="z2">z-index: 1</div><div class="z3">z-index: 2</div></div>
+<h2>@layer</h2>
+<div class="layered">Teal: the later layer "theme" wins over "base".</div>
+<h2>ch and ex units</h2>
+<div class="units ch">20ch wide</div>
+<div class="units"><div class="ex"></div></div>
+<h2>text-overflow: ellipsis</h2>
+<div class="clip">This sentence is far too long for its box, so it ends in an ellipsis.</div>
+</body></html>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Text and fonts</title>
+<style>
+body{margin:0;padding:24px;background:#faf8f5;color:#2b2d42;font-family:sans-serif;font-size:16px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#3d405b}
+h2{margin:22px 0 4px;font-size:18px;color:#3d405b;border-bottom:2px solid #e07a5f}
+.cap{margin:0 0 6px;font-size:13px;color:#6b6e85}
+.serif{font-family:serif}.mono{font-family:monospace}
+.big{font-size:28px}.small{font-size:12px}
+.u{text-decoration:underline}.o{text-decoration:overline}.l{text-decoration:line-through}
+.uc{text-transform:uppercase}.lc{text-transform:lowercase}.cp{text-transform:capitalize}
+.ls{letter-spacing:4px}.ls2{letter-spacing:-1px}
+.ti{text-indent:40px;width:480px}
+.c{text-align:center}.r{text-align:right}
+.pre{white-space:pre;background:#f0ece4;padding:8px;font-family:monospace;font-size:14px}
+.col{text-decoration:underline;text-decoration-color:#e07a5f}
+</style></head><body>
+<h1>Text and fonts</h1>
+<p class="cap">Bundled DejaVu faces, shaped and drawn by Lodestone.</p>
+<h2>Font families</h2>
+<p>Sans: The quick brown fox jumps over the lazy dog.</p>
+<p class="serif">Serif: The quick brown fox jumps over the lazy dog.</p>
+<p class="mono">Mono: The quick brown fox jumps over the lazy dog.</p>
+<h2>Weight and size</h2>
+<p><b>Bold sans</b> next to regular, <span class="big">28px</span> and <span class="small">12px</span>.</p>
+<h2>Decoration</h2>
+<p><span class="u">underline</span> &middot; <span class="o">overline</span> &middot; <span class="l">line-through</span> &middot; <span class="col">coloured underline</span></p>
+<h2>Transform and spacing</h2>
+<p class="uc">uppercase text</p>
+<p class="lc">LOWERCASE TEXT</p>
+<p class="cp">capitalize every word here</p>
+<p class="ls">letter-spacing 4px</p>
+<p class="ls2">letter-spacing -1px</p>
+<h2>Indent and alignment</h2>
+<p class="ti">This paragraph has a text-indent of 40px on its first line only; the following lines start at the left edge of the box.</p>
+<p class="c">centered</p>
+<p class="r">right-aligned</p>
+<h2>Preformatted</h2>
+<div class="pre">fn main() {
+    println!("white-space: pre");
+}</div>
+</body></html>

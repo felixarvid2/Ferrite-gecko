@@ -1,0 +1,527 @@
+#data
+Hello
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "Hello"
+
+#data
+
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE html><p>a<p>b
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <p>
+|       "b"
+
+#data
+<div><p>x</div>y
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       <p>
+|         "x"
+|     "y"
+
+#data
+<ul><li>a<li>b</ul>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <ul>
+|       <li>
+|         "a"
+|       <li>
+|         "b"
+
+#data
+<dl><dt>a<dd>b<dt>c</dl>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <dl>
+|       <dt>
+|         "a"
+|       <dd>
+|         "b"
+|       <dt>
+|         "c"
+
+#data
+<h1>a<h2>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <h1>
+|       "a"
+|     <h2>
+|       "b"
+
+#data
+<select><option>a<option>b</select>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <select>
+|       <option>
+|         "a"
+|       <option>
+|         "b"
+
+#data
+<title>T &amp; <b></title>x
+#errors
+#document
+| <html>
+|   <head>
+|     <title>
+|       "T & <b>"
+|   <body>
+|     "x"
+
+#data
+<style>a<b>&amp;</style>
+#errors
+#document
+| <html>
+|   <head>
+|     <style>
+|       "a<b>&amp;"
+|   <body>
+
+#data
+<textarea>
+abc</textarea>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <textarea>
+|       "abc"
+
+#data
+<pre>
+
+x</pre>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <pre>
+|       "
+x"
+
+#data
+<br></br>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <br>
+|     <br>
+
+#data
+<body></p>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+
+#data
+<!--c--><!DOCTYPE html>
+#errors
+#document
+| <!-- c -->
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+
+#data
+<!DOCTYPE html PUBLIC "a" "b"><p>
+#errors
+#document
+| <!DOCTYPE html "a" "b">
+| <html>
+|   <head>
+|   <body>
+|     <p>
+
+#data
+<a href=1 href=2 CLASS=x>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       class="x"
+|       href="1"
+
+#data
+<body>a</body>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "ab"
+
+#data
+<html><head></head><body></body></html><!--x-->
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+| <!-- x -->
+
+#data
+<p>a</p></body><!--x--></html>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|   <!-- x -->
+
+#data
+<table><tr><td>a<td>b<tr><td>c</table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "a"
+|           <td>
+|             "b"
+|         <tr>
+|           <td>
+|             "c"
+
+#data
+<p>a<table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|       <table>
+
+#data
+<!DOCTYPE html><p>a<table>
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <table>
+
+#data
+<img src=a><input>x
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <img>
+|       src="a"
+|     <input>
+|     "x"
+
+#data
+&copy &amp;&notit;
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "© &¬it;"
+
+#data
+&#65;&#x1F600;&#0;&#x80;
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "A😀�€"
+
+#data
+<a href="?x=1&copy=2&amp;y">
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <a>
+|       href="?x=1&copy=2&y"
+
+#data
+<script>if (a<b && c) {}</script>x
+#errors
+#document
+| <html>
+|   <head>
+|     <script>
+|       "if (a<b && c) {}"
+|   <body>
+|     "x"
+
+#data
+  <!DOCTYPE html>  <html>  <p>x
+#errors
+#document
+| <!DOCTYPE html>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<p><?x?>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <?x ?>
+
+#data
+<?a b?><html><body><p><?c d?></p></body></html>
+#errors
+#document
+| <?a b?>
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <?c d?>
+
+#data
+<?xml version="1.0"><p>x</p>
+#errors
+#document
+| <!-- ?xml version="1.0" -->
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "x"
+
+#data
+<div id=a class="b c">t</div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       class="b c"
+|       id="a"
+|       "t"
+
+#data
+<plaintext><b>x
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <plaintext>
+|       "<b>x"
+
+#data
+<button><button>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <button>
+|     <button>
+
+#data
+<!--abc
+#errors
+#document
+| <!-- abc -->
+| <html>
+|   <head>
+|   <body>
+
+#data
+<li>a</li>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <li>
+|       "a"
+
+#data
+<p>a<div>b</div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <div>
+|       "b"
+
+#data
+<p><title>x</title>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <title>
+|         "x"
+
+#data
+<p>a<hr>b
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "a"
+|     <hr>
+|     "b"
+
+#data
+<head><meta charset=utf-8><link rel=x><p>a<base>
+#errors
+#document
+| <html>
+|   <head>
+|     <meta>
+|       charset="utf-8"
+|     <link>
+|       rel="x"
+|   <body>
+|     <p>
+|       "a"
+|       <base>
+
+#data
+x<html lang=en><body class=a>
+#errors
+#document
+| <html>
+|   lang="en"
+|   <head>
+|   <body>
+|     class="a"
+|     "x"
+
+#data
+<noscript><b>x</b></noscript>
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x</b>"
+|   <body>
+
+#data
+<p><noscript><b>x</b></noscript>
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       <noscript>
+|         "<b>x</b>"
+
+#data
+<noscript><b>x</NOSCRIPT>y
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x"
+|   <body>
+|     "y"
+
+#data
+<noscript><b>x
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       "<b>x"
+|   <body>
+
+#data
+<figure></figure>
+#errors
+#document-fragment
+math annotation-xml encoding="text/html"
+#document
+| <figure>
+
+#data
+<figure></figure>
+#errors
+#document-fragment
+math annotation-xml
+#document
+| <math figure>
