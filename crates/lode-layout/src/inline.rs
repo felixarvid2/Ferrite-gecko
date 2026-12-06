@@ -187,22 +187,13 @@ pub(crate) fn layout_inline<T: TextSystem>(
     let mut atomics = None;
     let mut styling = Styling::default();
     if first_line.is_some() {
-        // Find where the first line ends with the first-line styles on everything.
-        let probe = process_with(items, engine.doc, Styling::probe());
-        if probe.is_empty() {
+        let Some((probed, until)) = probe_first_line(&make, items, engine, || {
+            layout_atomics(engine, items, width, cb_height)
+        }) else {
             return Vec::new();
-        }
-        let mut cx = make(layout_atomics(engine, items, width, cb_height), true);
-        let mut end = (items.len(), 0);
-        for p in &probe {
-            cx.layout_paragraph(p);
-            if let Some(cut) = cx.cut {
-                end = p.source_after(cut).unwrap_or(end);
-                break;
-            }
-        }
-        atomics = Some(std::mem::take(&mut cx.atomics));
-        styling = Styling::until(end);
+        };
+        atomics = Some(probed);
+        styling = until;
     }
     let paragraphs = process_with(items, engine.doc, styling);
     if paragraphs.is_empty() {
@@ -213,23 +204,44 @@ pub(crate) fn layout_inline<T: TextSystem>(
     for p in &paragraphs {
         cx.layout_paragraph(p);
     }
-    let lines = std::mem::take(&mut cx.lines);
-    // `text-wrap: balance`: with no atomic inline in the way (they are laid out once and consumed)
-    // and a block of 2 to `MAX_BALANCE_LINES` lines.
-    let balance = block_style.text_wrap_style == lode_css::TextWrapStyle::Balance
-        && block_style.wraps()
-        && block_style.text_align != TextAlign::Justify
-        && block_style.text_align_last != TextAlignLast::Justify
-        && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
-        && (2..=lode_css::MAX_BALANCE_LINES).contains(&lines.len());
-    if !balance {
-        return lines;
-    }
-    balance_lines(&make, &paragraphs, lines, width)
+    balance_lines(
+        &make,
+        &paragraphs,
+        std::mem::take(&mut cx.lines),
+        (items, block_style, width),
+    )
 }
 
-/// `text-wrap: balance`: binary search for the narrowest line width that keeps the line count of
-/// `lines`, laid out at the full `width`. `hi` always holds a width known to give `target` lines
+/// The first-line probe of [`layout_inline`]: lays the content out with the first-line styles on
+/// everything to find where the first line ends. Returns the laid-out atomic inlines (reused for
+/// the real layout) and the styling that applies the first-line styles up to that point, or
+/// `None` when there is no content. Kept out of line so its context does not grow the frame of
+/// [`layout_inline`], which is on the recursive path through atomic inlines.
+#[inline(never)]
+fn probe_first_line<'a, T: TextSystem + 'a>(
+    make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
+    items: &[InlineItem],
+    engine: &BlockLayout<'_, T>,
+    atomics: impl FnOnce() -> Vec<Option<Box<PlacedAtomic>>>,
+) -> Option<(Vec<Option<Box<PlacedAtomic>>>, Styling)> {
+    let probe = process_with(items, engine.doc, Styling::probe());
+    if probe.is_empty() {
+        return None;
+    }
+    let mut cx = make(atomics(), true);
+    let mut end = (items.len(), 0);
+    for p in &probe {
+        cx.layout_paragraph(p);
+        if let Some(cut) = cx.cut {
+            end = p.source_after(cut).unwrap_or(end);
+            break;
+        }
+    }
+    Some((std::mem::take(&mut cx.atomics), Styling::until(end)))
+}
+
+/// `text-wrap: balance` (when it applies, else `lines` unchanged): binary search for the narrowest
+/// line width that keeps the line count of `lines`, laid out at the full `width`. `hi` always holds a width known to give `target` lines
 /// (the full width does), `lo` one that does not (or 0). A trial gives up as soon as it has more
 /// lines than the target, so each costs at most `target + 1` lines of text and the whole search
 /// `BALANCE_STEPS + 1` layouts. Kept out of line: the trial context would otherwise grow the frame
@@ -239,8 +251,19 @@ fn balance_lines<'a, T: TextSystem + 'a>(
     make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
     paragraphs: &[Paragraph],
     lines: Vec<LineBox>,
-    width: f32,
+    (items, block_style, width): (&[InlineItem], &ComputedStyle, f32),
 ) -> Vec<LineBox> {
+    // Only with no atomic inline in the way (they are laid out once and consumed) and a block of
+    // 2 to `MAX_BALANCE_LINES` lines.
+    let balance = block_style.text_wrap_style == lode_css::TextWrapStyle::Balance
+        && block_style.wraps()
+        && block_style.text_align != TextAlign::Justify
+        && block_style.text_align_last != TextAlignLast::Justify
+        && !items.iter().any(|i| matches!(i, InlineItem::Atomic(_)))
+        && (2..=lode_css::MAX_BALANCE_LINES).contains(&lines.len());
+    if !balance {
+        return lines;
+    }
     let target = lines.len();
     let (mut lo, mut hi) = (0.0f32, width);
     let mut best = lines;
