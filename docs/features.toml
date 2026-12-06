@@ -77,8 +77,8 @@ demo = "selectors"
 
 [[category.feature]]
 name = "`:nth-child(An+B of S)`"
-status = "partial"
-note = "`:nth-child()` and `:nth-last-child()` with a list of compound selectors as S (complex selectors in S make the rule invalid); not on `*-of-type`; the sibling walk shares the 512 sibling steps per match, beyond that the selector does not match"
+status = "supported"
+note = "`:nth-child()` and `:nth-last-child()` with a complex selector list as S (descendant, >, +, ~, nested up to 8; unforgiving; specificity of the pseudo-class plus the most specific selector of S); not on `*-of-type`; the sibling walk and S's combinators share the 512 sibling steps and 8192 complex-argument steps per match, beyond that the selector does not match"
 demo = "selectors"
 
 [[category.feature]]
@@ -322,7 +322,7 @@ demo = "tables"
 [[category.feature]]
 name = "`text-align`"
 status = "partial"
-note = "left, right, center, justify (word spaces only) and text-align-last; no justify-all or match-parent"
+note = "left, right, center, start, end, justify (word spaces only), justify-all, match-parent (ltr only) and text-align-last; no <string> alignment, no inter-character justification"
 demo = "paint"
 
 [[category.feature]]

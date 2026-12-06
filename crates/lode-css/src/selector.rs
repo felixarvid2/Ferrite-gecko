@@ -9,12 +9,13 @@
 //!   `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`,
 //!   `:nth-of-type()`, `:nth-last-of-type()` with the CSS Syntax `an+b` microsyntax
 //!   (`odd`, `even`, `-n+3`, `+5`, `2n - 1`, ...). `:nth-child()` and `:nth-last-child()`
-//!   also take `of S`, where S is a comma-separated list of *compound* selectors, exactly
-//!   like the arguments of `:is()` (a complex selector in S, e.g. `of .a > .b`, makes the
-//!   whole selector invalid, and so drops the rule); `of S` on the `-of-type` forms is
-//!   invalid. The element must match S itself, and its position counts only the siblings
-//!   matching S. Specificity is the pseudo-class `(0,1,0)` plus the most specific compound
-//!   of S. S counts against [`MAX_NESTING`] and [`MAX_SELECTOR_NODES`] like `:is()`.
+//!   also take `of S`, where S is a comma-separated list of *complex* selectors, matched
+//!   exactly like the arguments of `:not()` (descendant, `>`, `+`, `~`, nested up to
+//!   [`MAX_NESTING`]); the list is unforgiving (one invalid selector invalidates the whole
+//!   selector) and `of S` on the `-of-type` forms is invalid. The element must match S itself,
+//!   and its position counts only the siblings matching S. Specificity is the pseudo-class
+//!   `(0,1,0)` plus the most specific selector of S. S counts against [`MAX_NESTING`] and
+//!   [`MAX_SELECTOR_NODES`] like `:is()`.
 //!   Coefficients are saturated to `i64` and evaluated in `i128`, so no
 //!   input overflows. A positive integer after whitespace needs an explicit `+` sign
 //!   (`2n + 3` or `2n+3`, not `2n 3`); the tokenizer does not keep the sign of a number, so
@@ -88,7 +89,9 @@
 //! previous element siblings (text and comment nodes are skipped by the DOM walk).
 //!
 //! `:nth-child(An+B of S)` cannot use the precomputed positions: it walks the element's
-//! siblings (previous ones, or following ones for `:nth-last-child`), testing each against S.
+//! siblings (previous ones, or following ones for `:nth-last-child`), testing each against S
+//! (a complex S also walks ancestors/siblings of each tested sibling, which spends the complex
+//! argument budget below, so S with combinators cannot go quadratic or exponential either).
 //! Each sibling visited is a sibling step in the same per-match budget as `+`/`~` (and the
 //! global [`MatchBudget`]), shared across all `of S` pseudo-classes, nested ones and the
 //! combinators of that match call. When the budget runs out the whole match call fails, even
@@ -206,10 +209,11 @@ pub(crate) enum Logical {
 pub(crate) enum Pseudo {
     Nth(Nth),
     /// `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)`: `nth.of_type` is false. `of` is
-    /// the non-empty list of compound selectors S.
+    /// the non-empty list of complex selectors S (not forgiving: one invalid selector makes the
+    /// whole pseudo-class invalid).
     NthOf {
         nth: Nth,
-        of: Vec<Compound>,
+        of: Vec<Complex>,
     },
     /// `:only-child` / `:only-of-type`.
     Only {
@@ -522,7 +526,7 @@ fn compound_contains_has(c: &Compound) -> bool {
     c.pseudos.iter().any(|p| match p {
         Pseudo::Has(_) => true,
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
-        Pseudo::NthOf { of, .. } => of.iter().any(compound_contains_has),
+        Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_contains_has(a)),
         Pseudo::Nth(_) | Pseudo::Only { .. } => false,
     })
 }
@@ -584,33 +588,6 @@ fn parse_has_list(
     Ok(out)
 }
 
-/// Parses the comma-separated compound selectors of `:nth-child(.. of S)` / `:is()` / `:where()`;
-/// `pos` is just after the `(`. Consumes the closing `)`. Complex selectors are invalid here.
-fn parse_logical_args(
-    toks: &[Token],
-    pos: &mut usize,
-    depth: usize,
-    nodes: &mut usize,
-) -> Result<Vec<Compound>, String> {
-    let mut args = Vec::new();
-    loop {
-        skip_ws(toks, pos);
-        args.push(parse_compound(toks, pos, depth, nodes)?);
-        skip_ws(toks, pos);
-        match toks.get(*pos) {
-            Some(Token::Comma) => *pos += 1,
-            Some(Token::RParen) => {
-                *pos += 1;
-                return Ok(args);
-            }
-            Some(_) => {
-                return Err("only compound selectors are supported in `of S`".into());
-            }
-            None => return Err("unclosed `(`".into()),
-        }
-    }
-}
-
 /// Parses the argument of an `:nth-*()` pseudo-class; `pos` is just after the `(`.
 /// Consumes the closing `)`.
 fn parse_nth_arg(
@@ -654,10 +631,10 @@ fn parse_nth_arg(
             return Err("expected whitespace after `of`".into());
         }
         let mut p = of_at + 1;
-        // Only compound selectors are supported in S, like `:is()`; a complex selector
-        // (combinators) makes the whole selector invalid. `parse_logical_args` stops at the
-        // closing `)` of the function, which must be the one at `end`.
-        let of = parse_logical_args(toks, &mut p, depth + 1, nodes)?;
+        // S is a list of complex selectors, parsed like the unforgiving `:not()` list (one
+        // invalid selector, or an empty one, invalidates the whole selector). The list stops
+        // at the closing `)` of the function, which must be the one at `end`.
+        let of = parse_logical_list(toks, &mut p, depth + 1, nodes, false)?;
         if p != end + 1 {
             return Err("unbalanced parentheses in `of S`".into());
         }
@@ -883,10 +860,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
             Pseudo::NthOf { of, .. } => add_spec(
                 (0, 1, 0),
-                of.iter()
-                    .map(compound_specificity)
-                    .max()
-                    .unwrap_or((0, 0, 0)),
+                of.iter().map(|c| specificity(c)).max().unwrap_or((0, 0, 0)),
             ),
             Pseudo::Logical(Logical::Where, _) => (0, 0, 0),
             Pseudo::Logical(_, args) => args
@@ -1437,8 +1411,8 @@ fn has_step(
 /// budget, exactly like a `+`/`~` step; when either is spent the whole match call fails
 /// (see [`Meter::exhausted`]), so a long sibling list cannot cost more than
 /// [`MAX_SIBLING_STEPS`] steps per match call, shared with all combinators and nested `of S`.
-fn matches_nth_of(nth: &Nth, of: &[Compound], el: &ElementInfo<'_>, m: &Meter) -> bool {
-    if !of.iter().any(|c| matches_compound(c, el, m)) {
+fn matches_nth_of(nth: &Nth, of: &[Complex], el: &ElementInfo<'_>, m: &Meter) -> bool {
+    if !of.iter().any(|c| matches_complex(c, el, m)) {
         return false;
     }
     let mut pos: u32 = 1;
@@ -1452,8 +1426,11 @@ fn matches_nth_of(nth: &Nth, of: &[Compound], el: &ElementInfo<'_>, m: &Meter) -
             return false;
         }
         let sib = el.light(n, data);
-        if of.iter().any(|c| matches_compound(c, &sib, m)) {
+        if of.iter().any(|c| matches_complex(c, &sib, m)) {
             pos += 1;
+        }
+        if m.exhausted.get() {
+            return false;
         }
         at = if nth.from_end {
             sib.next_sibling()
@@ -2768,17 +2745,24 @@ mod tests {
         );
         assert_eq!(ok(":NTH-CHILD(-n+3 OF *)"), (-1, 3, false, 1));
         assert_eq!(ok(":nth-child(n of :not(.a))"), (1, 0, false, 1));
+        assert_eq!(ok(":nth-child(2n+1 of .x > p)"), (2, 1, false, 1));
+        assert_eq!(ok(":nth-child(1 of .x p, a + b ~ c)"), (0, 1, false, 2));
+        assert_eq!(
+            ok(":nth-last-child(1 of ul > li:not(.a b))"),
+            (0, 1, true, 1)
+        );
         for bad in [
             ":nth-child(of .x)",
             ":nth-child(2n+1 of)",
             ":nth-child(2n+1 of )",
             ":nth-child(2n+1 of .x >)",
-            ":nth-child(2n+1 of .x > p)",
-            ":nth-child(2n+1 of .x p)",
-            ":nth-child(2n+1 of .x + p)",
+            ":nth-child(2n+1 of .x p,)",
+            ":nth-child(2n+1 of > p)",
+            ":nth-child(2n+1 of .a, .b:unknown)",
+            ":nth-child(2n+1 of .a p::before)",
+            ":has(:nth-child(2n+1 of :has(a)))",
             ":nth-child(2n+1 of .x,)",
             ":nth-child(2n+1 of ,.x)",
-            ":nth-child(2n+1 of .x of .y)",
             ":nth-child(2n+1of .x)",
             ":nth-child(foo of .x)",
             ":nth-child(2n+1 of .x",
@@ -2816,10 +2800,67 @@ mod tests {
         assert_eq!(spec(":nth-child(2n of #a, .b)"), (1, 1, 0));
         assert_eq!(spec(":nth-last-child(1 of p, .a.b)"), (0, 3, 0));
         assert_eq!(spec(":nth-child(1 of *)"), (0, 1, 0));
+        // Complex selectors in S: their full specificity counts, the most specific one wins.
+        assert_eq!(spec(":nth-child(1 of #a > .b)"), (1, 2, 0));
+        assert_eq!(spec(":nth-child(1 of ul li, .a .b .c)"), (0, 4, 0));
+        assert_eq!(spec("p:nth-last-child(2 of a > b + c, #x)"), (1, 1, 1));
         assert_eq!(spec("li:nth-child(1 of :where(#a))"), (0, 1, 1));
         assert_eq!(spec(":nth-child(1 of :is(#a, .b))"), (1, 1, 0));
         // Plain :nth-child() is unchanged.
         assert_eq!(spec(":nth-child(2n+1)"), (0, 1, 0));
+    }
+
+    #[test]
+    fn nth_child_of_complex_selectors() {
+        // ul > li(1) li.x(2) p(3) li.x(4) li.x(5) li(6)
+        let (d, ids) = kids(&[
+            ("li", ""),
+            ("li", "x"),
+            ("p", ""),
+            ("li", "x"),
+            ("li", "x"),
+            ("li", ""),
+        ]);
+        // Child and descendant combinators inside S against the ancestors.
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of ul > .x)"), vec![2]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of ul .x)"), vec![4]);
+        assert_eq!(
+            hits(&d, &ids, ":nth-child(1 of div > .x)"),
+            Vec::<usize>::new()
+        );
+        // Sibling combinators: `li + .x` matches 2 (after li) and 5 (after .x li), not 4 (after p).
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of li + .x)"), vec![2]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of li + .x)"), vec![5]);
+        assert_eq!(hits(&d, &ids, ":nth-last-child(1 of p ~ li)"), vec![6]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of p ~ li)"), vec![5]);
+        // A list mixing compound and complex selectors.
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of p, ul > .x)"), vec![2]);
+        assert_eq!(hits(&d, &ids, ":nth-child(2 of p, ul > .x)"), vec![3]);
+        // Nested inside :is() and :not().
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of :is(ul > .x))"), vec![2]);
+        assert_eq!(hits(&d, &ids, ":nth-child(1 of :not(ul > li))"), vec![3]);
+    }
+
+    #[test]
+    fn nth_child_of_complex_s_is_bounded_on_many_siblings() {
+        // 2000 siblings; every one is tested against a complex S that walks siblings. The work
+        // per match call is capped (sibling and complex-argument budgets), so this is linear.
+        let spec: Vec<(&str, &str)> = (0..2000).map(|_| ("li", "x")).collect();
+        let (d, ids) = kids(&spec);
+        let t = std::time::Instant::now();
+        for s in [
+            ":nth-child(2n of ul > li ~ li.x)",
+            ":nth-last-child(odd of ul li li.x, .x + .x ~ .x)",
+            ":nth-child(1000 of ul > .x:not(.y ~ .z))",
+        ] {
+            let n = hits(&d, &ids, s).len();
+            assert!(n <= 2000, "{s}");
+        }
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

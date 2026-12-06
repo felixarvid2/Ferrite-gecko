@@ -130,6 +130,8 @@ In place or being built:
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
+    `:nth-child(An+B of S)` with a complex S: no new cap; the sibling walk and S's combinators spend
+    the 512 sibling steps and the 8192 complex-argument steps of the match call and the global budget.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
   - `:has()`: every node visited while matching a relative selector (descendants, children,

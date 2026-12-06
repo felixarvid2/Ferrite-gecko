@@ -994,6 +994,8 @@ fn compute_element(
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
         Act::Value(Value::TextAlign(v)) => *v,
+        // `start`/`end` are already left/right (ltr only), so this is the parent's value.
+        Act::Value(Value::TextAlignMatchParent) => parent.text_align,
         Act::Value(_) => parent.text_align,
     };
     s.text_align_last = match act(cascaded, Prop::TextAlignLast) {
