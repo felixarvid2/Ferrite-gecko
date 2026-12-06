@@ -58,6 +58,11 @@
 //! generated box of the element its other parts select; see [`Selector::pseudo_element`].
 //! Specificity: the pseudo-element counts like a type selector `(0,0,1)`.
 //!
+//! `:scope` (Selectors 4 §3.3) matches the scoping root of the `@scope` rule the style rule sits
+//! in (see the `scope` module), and the document element outside `@scope`. It counts as a
+//! pseudo-class `(0,1,0)`; the implicit `:scope` of a relative selector inside `@scope` counts
+//! nothing.
+//!
 //! Everything else (other pseudo-classes, other pseudo-elements, namespaces, other attribute
 //! operators, unknown attribute flags) makes the selector invalid, and an invalid selector
 //! drops the whole rule (the parser records a diagnostic).
@@ -269,6 +274,10 @@ pub(crate) struct Compound {
     pub classes: Vec<String>,
     pub attrs: Vec<AttrSelector>,
     pub root: bool,
+    /// `:scope`: 1 when written, 2 for the implicit one that a rule inside `@scope` gets
+    /// (specificity zero, like `:where(:scope)`); 0 for none. Matches the scoping root, or the
+    /// document element when matching has no scoping root.
+    pub scope: u8,
     /// Structural and logical pseudo-classes, in source order.
     pub pseudos: Vec<Pseudo>,
 }
@@ -368,6 +377,10 @@ fn parse_compound(
                     let pseudo = match name.to_ascii_lowercase().as_str() {
                         "root" => {
                             c.root = true;
+                            None
+                        }
+                        "scope" => {
+                            c.scope = 1;
                             None
                         }
                         "first-child" => Some(Pseudo::Nth(Nth::single(false, false))),
@@ -851,7 +864,7 @@ fn add_spec(a: Specificity, b: Specificity) -> Specificity {
 fn compound_specificity(c: &Compound) -> Specificity {
     let mut s = (
         c.ids.len() as u32,
-        (c.classes.len() + c.attrs.len()) as u32 + u32::from(c.root),
+        (c.classes.len() + c.attrs.len()) as u32 + u32::from(c.root) + u32::from(c.scope == 1),
         u32::from(c.tag.is_some()),
     );
     for p in &c.pseudos {
@@ -999,6 +1012,73 @@ fn ancestor_hashes(parts: &[Part]) -> Vec<u32> {
         }
     }
     out
+}
+
+/// Whether `:scope` occurs anywhere in `c`, also inside logical and `of S` arguments.
+fn compound_contains_scope(c: &Compound) -> bool {
+    c.scope != 0
+        || c.pseudos.iter().any(|p| match p {
+            Pseudo::Logical(_, args) | Pseudo::NthOf { of: args, .. } => {
+                args.iter().any(|a| complex_contains_scope(a))
+            }
+            Pseudo::Has(rels) => rels.iter().any(|r| complex_contains_scope(&r.parts)),
+            Pseudo::Nth(_) | Pseudo::Only { .. } => false,
+        })
+}
+
+fn complex_contains_scope(parts: &[Part]) -> bool {
+    parts.iter().any(|p| compound_contains_scope(&p.compound))
+}
+
+/// Parses a selector list that is relative to a scoping root (`@scope` preludes and the style
+/// rules inside `@scope`, CSS Cascade 6 §2.5): a selector that contains no `:scope` gets an
+/// implicit `:scope` (specificity zero) and a descendant combinator, or the leading `>`, `+` or
+/// `~` it was written with, in front. `&` is not supported by the engine. Any invalid selector
+/// invalidates the whole list.
+pub(crate) fn parse_relative_selector_list(prelude: &[Token]) -> Result<Vec<Selector>, String> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut pieces: Vec<&[Token]> = Vec::new();
+    for (i, t) in prelude.iter().enumerate() {
+        match t {
+            Token::LParen | Token::Function(_) | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                pieces.push(&prelude[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&prelude[start..]);
+    for piece in pieces {
+        let piece = trim_ws_slice(piece);
+        let lead = match piece.first() {
+            Some(Token::Delim('>')) => Some(Combinator::Child),
+            Some(Token::Delim('+')) => Some(Combinator::NextSibling),
+            Some(Token::Delim('~')) => Some(Combinator::SubsequentSibling),
+            _ => None,
+        };
+        let body = if lead.is_some() { &piece[1..] } else { piece };
+        let mut sel = parse_complex(body)?;
+        if lead.is_some() || !complex_contains_scope(&sel.parts) {
+            sel.parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
+            sel.parts.insert(
+                0,
+                Part {
+                    combinator: Combinator::Descendant,
+                    compound: Compound {
+                        scope: 2,
+                        ..Compound::default()
+                    },
+                },
+            );
+            sel.ancestor_hashes = ancestor_hashes(&sel.parts);
+        }
+        out.push(sel);
+    }
+    Ok(out)
 }
 
 /// Parses a selector list. Any invalid selector invalidates the whole list.
@@ -1614,6 +1694,14 @@ fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
     if c.root && !el.is_root {
         return false;
     }
+    if c.scope != 0
+        && match m.scope {
+            Some(n) => el.node != n,
+            None => !el.is_root,
+        }
+    {
+        return false;
+    }
     c.pseudos.iter().all(|p| matches_pseudo(p, el, m))
 }
 
@@ -1642,6 +1730,8 @@ struct Meter {
     has_global: Cell<u64>,
     /// `:has()` visits still allowed for this match call ([`MAX_HAS_VISITS`] at the start).
     has_call: Cell<u32>,
+    /// The scoping root that `:scope` matches; `None` makes it match the document element.
+    scope: Option<NodeId>,
 }
 
 impl Meter {
@@ -1786,6 +1876,17 @@ pub(crate) fn matches(
     filter: &AncestorFilter,
     budget: &mut MatchBudget,
 ) -> bool {
+    matches_scoped(sel, path, filter, budget, None)
+}
+
+/// [`matches`] with `:scope` matching `scope` (the document element when `None`).
+pub(crate) fn matches_scoped(
+    sel: &Selector,
+    path: &[ElementInfo<'_>],
+    filter: &AncestorFilter,
+    budget: &mut MatchBudget,
+    scope: Option<NodeId>,
+) -> bool {
     let Some(pos) = path.len().checked_sub(1) else {
         return false;
     };
@@ -1797,6 +1898,7 @@ pub(crate) fn matches(
         complex_steps: Cell::new(MAX_COMPLEX_ARG_STEPS),
         has_global: Cell::new(budget.has_remaining),
         has_call: Cell::new(MAX_HAS_VISITS),
+        scope,
     };
     let result = matches_with(sel, path, filter, &meter, pos, last);
     budget.remaining = meter.global.get();
