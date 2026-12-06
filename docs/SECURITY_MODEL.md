@@ -56,15 +56,31 @@ In place or being built:
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
-  - Intrinsic sizing memoizes each box's min-/max-content measure (`BoxNode::intrinsic`), so
-    nested flex containers and inline-blocks measure every subtree once per layout instead of
-    once per nesting level.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per
     item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
     lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
-    same 1024, and `gap` values are clamped like every length (1e9 px).
+    same 1024, and `gap` values are clamped like every length (1e9 px). The re-layouts of one pass
+    may also spend at most 200 000 units of layout work together (`MAX_FLEX_RELAYOUT_WORK`: one per
+    box laid out plus about one per four glyphs), because each re-layout costs the item's whole
+    subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
+    `inline-flex` boxes and inline-blocks measure each subtree once.
+  - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
+    cells taken from one row, and the cap of `colspan`) and 65 534 rows per table
+    (`MAX_TABLE_ROWS`, also the cap of `rowspan`); further cells and rows generate no layout box.
+    The grid is at most 262 144 slots (`MAX_TABLE_SLOTS`, columns x rows): rows beyond
+    `MAX_TABLE_SLOTS / columns` generate no box, and a cell whose `colspan` x `rowspan` would take
+    the summed area of the table's cells over that total generates no box, so spanning and
+    overlapping cells cost at most 262 144 slot visits (width and height distribution, the
+    collapsed border resolution and its line segments are all bounded by it). `rowspan` never
+    leaves its row group. Collapsed borders add one line box per run of equal border segments
+    along a grid line (at most two per slot). A table's
+    column metrics are measured once (cached by box address), so nested tables cannot make
+    intrinsic sizing exponential; each cell is laid out once (cells are stretched to the rows they span and moved
+    afterwards, never laid out again). Table, row group, row and cell elements count
+    towards `MAX_DEPTH` like any element, and anonymous wrappers add no depth. Spacing, widths
+    and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
@@ -101,6 +117,16 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `filter`: at most 32 functions per value (more makes the declaration invalid); amounts are
+    clamped finite (at most 1e6, and at most 1 for `grayscale`, `sepia`, `invert`, `opacity`);
+    blur and drop-shadow deviations are capped at 100 px and drop-shadow offsets at 10 000 px; only
+    the first 8 `blur()` / `drop-shadow()` functions of a chain run; a filter group's offscreen surface
+    is limited to 2^24 pixels (larger groups paint nothing), covers only the part that can reach the
+    visible region, and counts against the layer depth and pixel budget. All filter groups of one
+    frame together may make at most 2^27 pixel passes (`lode_paint::MAX_FILTER_WORK`: a group costs
+    its surface's pixels times six per blur or drop-shadow plus one per other function and one for
+    compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
+    bounded.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.
@@ -135,19 +161,52 @@ In place or being built:
   one-byte masks, and a shadow whose masks would exceed 2^26 pixels (`MAX_SHADOW_PIXELS`) is not
   painted. Blur cost is linear in the mask size (three box passes in each direction, no
   per-radius cost). Non-finite offsets, spreads and blurs are treated as 0.
+- `text-shadow`: at most 16 layers per text (the `box-shadow` cap, `lode_css::MAX_BOX_SHADOWS`,
+  the first ones are kept) and the blur radius is capped at 100 CSS px like `box-shadow`
+  (`lode_paint::MAX_SHADOW_BLUR`; the display-list extent, `lode_paint::text_shadow_bounds`, uses
+  the capped value and the offset, so culling and offscreen layer bounds include the shadow). Each
+  layer is one display item per text fragment (holding a copy of the fragment's glyphs and decoration
+  lines, so memory is bounded by 16 times the fragment). It is rasterized only inside the visible
+  surface (frame or layer, and the open clip), padded by the blur reach, into a one-byte mask
+  bounded by `MAX_SHADOW_PIXELS` (2^26 pixels; a larger shadow is not painted), so the offscreen
+  surface per text run is bounded whatever the text size. Non-finite offsets and blurs are treated
+  as 0.
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
   generate no box), so text layout stays linear in the input however many elements a page
   styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
   match per element and pseudo-element, charged to the same match budget.
-- Gradients: at most 256 colour stops per `linear-gradient()` (a two-position stop counts as two;
+- Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
+  tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
+  `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,
+  `MAX_CONTENT_ITEMS`), at most 16 pairs of at most 256 bytes in `quotes` and 256 bytes per
+  `counters()` separator (over a cap the declaration is invalid); at most 65 536 counters in scope
+  at once (`MAX_LIVE_COUNTERS`; further instantiations are ignored and read as 0), and one counter
+  per name and nesting level, so `counters()` joins at most 256 values (the box generation depth
+  limit); a generated string is cut at 64 KiB, and the computed text of a document (counter,
+  `counters()`, `attr()` and quote output, `MAX_DYNAMIC_BYTES`) at 4 MiB, after which those items
+  generate nothing; the cascade also charges 32 bytes per computed item to the 4 MiB static-text
+  budget. Counter values saturate at the `i32` range, the quote depth saturates, counters are
+  looked up in a hash map by name (O(1) per operation) and removed in creation order when their
+  frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
+  the depth limit are not visited and generate no counters.
+- Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
   each segment with differing alpha into 16 pieces and each transition hint into 32, so a display
   item holds at most about 8 200 colour stops. A gradient image repeats into the border area at
-  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the padding-box tile
-  paints). Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  most `lode_paint::MAX_GRADIENT_TILES` (64) times per item (then only the first tile, at the
+  `background-position`, paints). `background-size`, `-position`, `-repeat`, `-origin` and
+  `-clip` take at most 16 comma-separated layers like the image list (more is invalid); a
+  computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
+  size paints no image, and `round` / `space` only compute a tile count with floating-point
+  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
+  gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
+  a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
+  target surface (clipped to it), so its work and memory are bounded by the surface size per
+  layer (at most 16 layers); the other kinds are shader-based.
 
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear

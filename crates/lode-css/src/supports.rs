@@ -194,7 +194,11 @@ mod tests {
         assert!(t("(column-gap: normal)"));
         assert!(f("(gap: -1px)"));
         assert!(f("(justify-content: left)"));
-        assert!(f("(display: table-cell)"));
+        assert!(t("(display: table-cell)"));
+        assert!(t("(display: inline-table)"));
+        assert!(t("(border-spacing: 2px 3px)"));
+        assert!(f("(border-spacing: -1px)"));
+        assert!(f("(border-spacing: 5%)"));
         assert!(t("(position: absolute)"));
         assert!(t("(position: fixed)"));
         assert!(t("(position: sticky)"));

@@ -14,6 +14,8 @@
 //! - Block content: the widest outer contribution of the child boxes. A flex container in a row
 //!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
 //!   not considered); a wrapping one is only as narrow as its widest item.
+//! - A table's content measure is its columns' min / max widths plus `border-spacing`, or its
+//!   widest caption (see [`crate::table`]); its definite `width` never goes below the minimum.
 //! - Outer contributions add padding, border and margins; a definite `width`
 //!   replaces the content measure; `min-width` / `max-width` clamp it;
 //!   `box-sizing` is honoured. The containing block is unknown here (CSS
@@ -49,7 +51,7 @@ pub(crate) struct Intrinsic {
 }
 
 impl Intrinsic {
-    fn new(min: f32, max: f32) -> Self {
+    pub(crate) fn new(min: f32, max: f32) -> Self {
         let min = non_negative(min);
         Intrinsic {
             min,
@@ -73,12 +75,17 @@ fn gap_px(g: Gap) -> f32 {
 
 /// Outer (margin-box) contributions of a box whose content measures `content`
 /// (only evaluated when the box has no definite width).
-fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
+pub(crate) fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
     let edges = horizontal_edges(style, 0.0);
     let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
         + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
     let limits = size_limits(style, style.min_width, style.max_width, None, edges);
     let inner = match content_size(style.width, None, edges, style.box_sizing) {
+        // A table is never narrower than its min-content width (CSS 2.1 §17.5.2.2).
+        Some(w) if style.display.is_table() => {
+            let w = w.max(content().min);
+            Intrinsic::new(w, w)
+        }
         Some(w) => Intrinsic::new(w, w),
         None => content(),
     };
@@ -92,7 +99,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if let Some(i) = a.intrinsic.get() {
             return i;
         }
-        let i = self.box_intrinsic(&a.node);
+        let i = self.content_intrinsic(&a.node);
         a.intrinsic.set(Some(i));
         i
     }
@@ -102,22 +109,31 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         outer(&a.node.style, || self.atomic_content(a))
     }
 
-    /// Min-/max-content widths of the content box of `b` (CSS 2.1 §10.3.7 for out-of-flow
-    /// boxes). Memoized in the box: nesting resizes its descendants once per level, so every box
-    /// must be measured only once per layout.
+    /// Min-/max-content widths of the content box of an out-of-flow box (shrink-to-fit, CSS 2.1
+    /// §10.3.7). Measured once per box, as it is laid out once.
     pub fn box_intrinsic(&self, b: &BoxNode) -> Intrinsic {
-        if let Some(i) = b.intrinsic.get() {
-            return i;
+        self.content_intrinsic(b)
+    }
+
+    /// Min-/max-content widths of the content box of `b`. Memoized by the box's address: flex
+    /// items and atomic inlines ask for theirs while their ancestors are measured and again while
+    /// they are laid out, so without it a chain of nested `inline-flex` boxes measures its
+    /// subtree once per ancestor (quadratic or worse in the nesting depth).
+    #[inline(never)]
+    pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        let key = std::ptr::from_ref(b) as usize;
+        if let Some(i) = self.intrinsics.borrow().get(&key) {
+            return *i;
         }
-        let i = self.content_intrinsic(b);
-        b.intrinsic.set(Some(i));
+        let i = self.content_intrinsic_uncached(b);
+        self.intrinsics.borrow_mut().insert(key, i);
         i
     }
 
-    /// Min-/max-content widths of the content box of `b`.
     #[inline(never)]
-    pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+    fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
+            BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the
             // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
             // `flex-basis` are ignored); in a column it is as wide as its widest item.
@@ -132,7 +148,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let wrap = b.style.flex_wrap != FlexWrap::NoWrap;
                 let mut acc = Intrinsic::default();
                 for (i, c) in children.iter().enumerate() {
-                    let o = outer(&c.style, || self.box_intrinsic(c));
+                    let o = outer(&c.style, || self.content_intrinsic(c));
                     let g = if i == 0 { 0.0 } else { gap };
                     // A wrapping container is as narrow as its widest item.
                     let min = if wrap {
@@ -145,7 +161,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.box_intrinsic(c)))
+                acc.union(outer(&c.style, || self.content_intrinsic(c)))
             }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }

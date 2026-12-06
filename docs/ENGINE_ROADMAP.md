@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1145 passed,
-  0 failed, 0 ignored. Per crate: lode-css 293, lode-dom 9, lode-fuzz 19, lode-html 67,
-  lode-layout 350, lode-paint 190, lode-text 12, lodestone 192, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1448 passed,
+  0 failed, 0 ignored. Per crate: lode-css 340, lode-dom 9, lode-fuzz 19, lode-html 67,
+  lode-layout 442, lode-paint 267, lode-text 13, lodestone 278, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -107,18 +107,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
-    `content: normal | none | <string>+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
+    `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
+    no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
     **Implemented** (partial). They parse only at the end of a complex selector (not inside
     `:not()`/`:is()`/`:where()`, not followed by a pseudo-class); other pseudo-elements make the
     rule invalid. Specificity: the pseudo-element counts like a type selector. A box is generated
-    when `content` is a string (an empty one counts) and `display` is not `none`; it inherits from
+    when `content` is not `normal` / `none` (an empty string counts) and `display` is not `none`; it inherits from
     its originating element and is the first (`::before`) or last (`::after`) child, inline,
     `inline-block` or block by its `display`. The DOM is untouched (box generation reads the
-    pseudo styles from `StyledDocument::pseudo`). `counter()`, `attr()`, `url()`, quotes,
+    pseudo styles from `StyledDocument::pseudo`). `url()`, `attr()` with a type or fallback,
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
-    strings are cut) and 4 MiB of generated text per document (later pseudo-elements generate no
-    box). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -127,8 +128,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
-    inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
+  - `display: grid` computes as `block`; `display: flow-root` is a block that establishes a block formatting context; `inline-block`, `inline-flex` and `inline-table` are atomic
+    inlines (see Layout); `inline-grid` computes as `inline`. `table`, `inline-table` and the
+    `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
+    their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
+    inherited), `border-collapse: collapse | separate`, `caption-side: top | bottom` and
+    `empty-cells: show | hide` (all inherited) are computed. `border-style: hidden` is its own
+    value (no border, width 0; it wins conflicts in collapsed tables).
   - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
@@ -186,7 +192,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: grid`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -216,7 +222,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see `linear-gradient()` under Paint), `@import`, `@font-face`, and
+- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 
@@ -227,8 +233,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
-- No italics, no synthesized bold or italic for the serif and mono families, no bidi (LTR only),
-  and no fallback across faces for missing glyphs.
+- `font-style: italic | oblique [<angle>]`: **Implemented** as a synthetic oblique: the glyph outlines
+  are sheared about the baseline at paint time (14deg for `italic` and bare `oblique`, the given angle
+  for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
+  shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
+  face (no italic glyph shapes).
+- No synthesized bold for the serif and mono families, no bidi (LTR only), and no fallback across
+  faces for missing glyphs.
 - System font discovery: **Planned** (not in M1)
 
 ### Layout
@@ -236,6 +247,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Box generation with anonymous blocks: **Implemented** (minimal scope). Block-in-inline hoists
   the block. Boxes deeper than 256 levels are dropped.
 - CSS 2.1 block layout with margin collapsing: **Implemented** (minimal scope)
+- Block formatting contexts (CSS 2.1 §8.3.1, CSS Display 3 §2.7): **Implemented** for margin
+  collapsing. `display: flow-root`, `overflow` other than `visible`/`clip` on either axis,
+  `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
+  the root) do not collapse margins with their in-flow children and are never collapsed
+  through. Limits: there are no floats, so a BFC neither contains nor avoids them (the floats
+  work adds `float` to `establishes_bfc` in `lode-layout`'s `block.rs`); `contain` does not
+  exist yet. `transform` and `filter` do not establish one (they make a stacking context and a
+  containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
 - Inline element boxes (CSS 2.1 §8, §10.8; `box-decoration-break: slice`): **Implemented**. An
@@ -259,10 +278,36 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
   decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
   `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
-  laid out as outside). `list-style-image` is not supported.
+  laid out as outside). `list-style-image` is not supported. The markers are the value of the
+  implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
+  list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
+  interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
+  by `::before` / `::after` increments the counter but has no marker.
+- CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
+  `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
+  64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
+  `counters()` in `content` with the supported `list-style-type`s as counter styles (`disc`,
+  `circle` and `square` give •, ◦, ▪; `none` gives nothing; negative values and values outside
+  the alphabetic and roman ranges fall back to decimal), `attr(<name>)` (string form: the
+  originating element's attribute, empty when missing), `open-quote`, `close-quote`,
+  `no-open-quote`, `no-close-quote` and `quotes: auto | none | [<string> <string>]+` (inherited;
+  `auto` is the English “ ” ‘ ’, the language is not consulted; deeper levels reuse the last
+  pair; `close-quote` at depth 0 generates nothing). `<q>` generates quotes through the
+  user-agent sheet. Counters are computed in box generation, not in the cascade: they depend on
+  the tree order of elements that generate boxes (`display: none` subtrees, and the
+  pseudo-elements of `display: none` elements, neither reset nor increment), which the cascade
+  does not know, and generation is already the single document-order walk. A counter lives in
+  its parent's child list (the element, later siblings, their descendants, and the parent's
+  `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
+  supported: `reversed()`, `attr()` with a type or fallback, custom `@counter-style`, other
+  counter styles (e.g. `lower-greek`), and counters on elements deeper than the 256-level box
+  generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
+  items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
+  most 256 nested counters (one per frame), 4 MiB of computed generated text per document
+  (later computed items generate nothing).
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
-  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
-  fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+  min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
+  shares the counters in scope (CSS counters scope like any other box). `inline-grid` still computes as inline.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
@@ -291,9 +336,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
   create a stacking context (only positioned boxes take part in z-ordering).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
-- Intrinsic sizing memoizes each box's content measure (`BoxNode::intrinsic`), so nested flex
-  containers and inline-blocks are measured once per layout instead of once per nesting level.
-  **Implemented** (a release fuzz run of 5 000 inputs stays under 412 ms per input).
+- Intrinsic sizing memoizes each box's content measure for the layout pass (`content_intrinsic`,
+  by box address), so nested flex containers and inline-blocks are measured once per layout
+  instead of once per nesting level; flex re-layouts are also bounded by the work they cost
+  (`MAX_FLEX_RELAYOUT_WORK`). **Implemented** (`lode-fuzz all --iterations 20000` stays under
+  0.7 s per pipeline input on seeds 2, 4 and 51).
 - `vertical-align` (CSS 2.1 §10.8.1): **Implemented** for inline elements and `inline-block`:
   `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative
@@ -301,8 +348,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
   parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
-  extra height from a `top` / `bottom` box is added below the baseline, and table cells are not
-  supported (no tables).
+  extra height from a `top` / `bottom` box is added below the baseline. In table cells
+  `vertical-align` aligns the cell's content (see Tables, part 2).
 - Not supported: floats.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
@@ -342,14 +389,77 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
+  grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
-- Tables: **Planned**
+- Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+  table-header-group | table-footer-group | table-row | table-column-group | table-column |
+  table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
+  `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`, and gives rows and row groups
+  `vertical-align: middle` that cells inherit (as in the HTML rendering section). Anonymous table
+  objects follow §17.2.1 (all three stages: orphan cells and rows get anonymous rows, row groups
+  and tables; table-internal boxes under a non-table get an anonymous table; whitespace between
+  table parts generates nothing). Widths use the automatic table layout algorithm of §17.5.2.2:
+  column minimum / maximum from the cells, table width from `width` (never below the minimum) or
+  shrink-to-fit, extra width shared among the auto columns (the fixed ones when there are none)
+  in proportion to their maximum widths, in-between widths in proportion to `max - min`. Cells
+  are block formatting context roots, rows are as tall as their tallest cell (a cell, row or
+  table `height` is a minimum; extra table height is shared among the rows), `border-spacing`
+  separates the cells and surrounds the grid, and the first `thead` / `tfoot` come first / last.
+  Integration: stacking and `z-index`, `overflow` clips, `position: relative | absolute` on
+  tables, rows and cells, `::before` / `::after` (a generated cell or caption is a table part,
+  other generated tables / rows / groups are blocks), hit testing, and intrinsic sizing (tables
+  in `inline-block`, `inline-table`, flex items and shrink-to-fit abspos boxes).
+  - Part 2 (**Implemented**, with the limits below). `colspan` (1..=1000) and `rowspan`
+    (0..=65 534; 0 spans to the end of the row group, a `rowspan` never leaves its group; invalid
+    values are 1) on `td` / `th` place the cells in the slot grid of the HTML table processing
+    model (cells skip slots held by `rowspan` cells; overlapping cells are all laid out). A
+    spanning cell's minimum and maximum width are spread over the columns it spans (after the
+    single-column cells, narrow spans first): the missing width goes to the spanned columns in
+    proportion to their maximum widths (equally when those are 0), to the auto columns only unless
+    all are fixed; the `border-spacing` between spanned columns counts as part of the cell. A
+    cell taller than the rows it spans (and the spacing between them) adds the difference to
+    those rows in proportion to their heights (equally when 0), fewest rows first. A cell that
+    spans rows is a child of the last row it spans, so that it paints over the rows above.
+  - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
+    no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
+    removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
+    `ridge`, `outset`, `groove`, `inset`), then the origin (cell, row, row group, table), then
+    the cell to the left / above. Borders of rows, row groups and the table take part (at the
+    table's edges / their own edges). A cell gets the half of each line inside it (the later cell
+    `ceil(w / 2)`, the earlier one `floor(w / 2)`, so whole-pixel widths stay whole pixels; at the
+    table's outer edges the part outside spills into the margin without taking space) and its own
+    border is not painted: the table paints each run of equal segments along a grid line as one
+    box (so dashed, dotted and double lines are drawn by the normal border code), horizontal
+    lines over vertical ones, line ends reaching over the crossing line's half width. Limits:
+    `<col>` / `<colgroup>` borders (column elements generate no box); the table's `width` with
+    `box-sizing: content-box` does not add the outer halves of the border; corners take the
+    horizontal line's colour; the border box of the table is the grid (the half-borders are
+    inside the cells), so a table `border` does not add space around it.
+  - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
+    the table box (the table wrapper box is not modelled), after the extra table `height`.
+  - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as
+    `baseline`. Baseline cells of a row share a baseline (§17.5.3: the row is as tall as the
+    largest height above plus the largest below the shared baseline; a cell without a line box
+    uses the bottom of its content); a baseline-aligned cell that spans rows is aligned to the
+    top, and a cell's content moves within the cell box (which is stretched over its rows).
+  - `empty-cells: hide` (inherited): in the separated model an empty cell (no boxes, text,
+    atomic inlines or marker; collapsed white space is empty, `&nbsp;` is not) paints no
+    background, background image, border or shadow; it has no effect with `border-collapse:
+    collapse`.
+  - Caps: see SECURITY_MODEL.md (1000 columns, 65 534 rows, 262 144 slots; a table counts
+    towards `MAX_DEPTH`).
+  - Not supported (part 3): `table-layout: fixed`, percentage column widths (percentage cell
+    widths act as `auto`), `<col>` / `<colgroup>` widths, backgrounds and borders (column
+    elements generate no box), `min-width` / `max-width` on cells, borders and padding on rows
+    and row groups in the separated model (ignored), a row group without rows generates no box,
+    and the table wrapper box (one box carries the table's border and padding and also contains
+    the captions; anonymous tables inherit `border-spacing` and `border-collapse` from their
+    parent).
 - Replaced elements (images): **Planned**
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only `linear-gradient()` backgrounds). Text is rendered without
+- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only gradient backgrounds). Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -376,6 +486,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
   box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
   inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
+- `text-shadow` (`none | [<color>? && <length>{2,3}]#`, inherited, colour defaulting to
+  `currentcolor`, `calc()` and all supported units): **Implemented**. Each layer paints the glyphs
+  and the decoration lines (underline, overline, line-through) of the fragment, moved by the offset
+  and blurred like `box-shadow` (three box blurs approximating a Gaussian of standard deviation
+  `blur / 2`), below the text and its underlines and overlines, the first layer on top; the
+  ellipsis of `text-overflow` has its own shadow from the block's `text-shadow`. Culling, layer and
+  transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
+  at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
+  painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
+  **Deviations:** the box blur is an approximation; `::first-line` / `::first-letter` do not exist
+  here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. Decoration styles other than solid are painted
@@ -397,6 +518,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   inside one transform group. It is also the containing block of `absolute` and `fixed` descendants. A non-invertible, non-finite or absurd matrix (also `skewX(90deg)`) paints nothing for the
   box. **Deviations:** upscaling resamples the 1x surface (blurry rather than re-rasterized); a surface
   over 2^25 pixels paints nothing; groups nest at most 32 deep together with opacity layers.
+- `filter` (Filter Effects 1): **Implemented** (not inherited). `none | <filter-function>+` with
+  `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`,
+  `saturate()`, `sepia()` and `drop-shadow()`; at most 32 functions per value (more is invalid). Numbers
+  and percentages must not be negative (`grayscale`, `sepia`, `invert`, `opacity` clamp to 1), a missing
+  argument takes the spec default, `blur()` takes a non-negative length (the standard deviation),
+  `drop-shadow()` is `<color>? <length>{2,3}` (no spread; `currentcolor` by default). The `url()` form
+  (SVG filters) is invalid. The colour functions use the Filter Effects §12 matrices in sRGB on
+  unpremultiplied colour; blur is three box passes (as for `box-shadow`). A filtered box is a
+  stacking context and the containing block of `absolute` and `fixed` descendants, and the whole context
+  paints into one offscreen group (opacity outside, then the transform, then the filter innermost, so the
+  filter runs in the box's own coordinates). The group's bounds grow by the blur and drop-shadow reach, so
+  culling, the display index and clips see the blur; clips outside the group apply to the filtered result
+  (content outside a clip can still blur into it). Hit testing is unaffected. **Limits:** blur and
+  drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
+  `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
+  at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
@@ -407,7 +544,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   colour, which clears the whole frame at any scroll position (white when neither has one); the
   element that supplied it does not paint it again. Only the colour propagates: a gradient on the
   root or `<body>` paints inside that element's own box.
-- `linear-gradient()` backgrounds (`background-image` and the `background` shorthand): **Partial**.
+- Gradient backgrounds (`background-image` and the `background` shorthand): `linear-gradient()`, `radial-gradient()`,
+  `conic-gradient()` and the three `repeating-` forms: **Partial**.
   CSS Images 3 §3.1: `<angle>` (deg, grad, rad, turn, unitless 0) or `to <side-or-corner>` (default
   `to bottom`; "magic corners" for corners; line length `abs(W sin A) + abs(H cos A)`), colour stops
   with one or two `<length-percentage>` positions, the §3.4.3 stop fixup, transition hints (the
@@ -416,12 +554,30 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the shader). Several comma-separated layers stack, the first on top, over `background-color`. The
   image is sized to the padding box and repeats (the initial `background-origin: padding-box`,
   `background-repeat: repeat`) into the border box (initial `background-clip: border-box`), with
-  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box.
-  Not supported (invalid in `background-image`): `repeating-linear-gradient()`, radial and conic
-  gradients, `url()` and `calc()` in stop positions. `background-origin`, `-clip`, `-size`,
-  `-repeat`, `-position`, `-attachment` and the `background-blend-mode` are not properties; in the
-  `background` shorthand those components, `url()` and the unsupported gradient kinds still parse
-  and are ignored (the layer paints no image). Painted for block-level boxes and `inline-block`s,
+  `border-radius` clipping. Caps: 256 stops per gradient, 16 layers, 64 repeated tiles per box (conic: also at most the surface's pixels per layer).
+  `radial-gradient()` (CSS Images 3 §3.2): `circle | ellipse` with `closest-side | farthest-side |
+  closest-corner | farthest-corner` (the corner ellipses keep the side ellipse's aspect ratio) or
+  explicit non-negative sizes (one length for a circle, two lengths or percentages of the box for an
+  ellipse), `at <position>` with the one to four value forms; stops are fractions of the horizontal
+  radius; a zero radius becomes 0.001 px. `conic-gradient()` (CSS Images 4 §3.3): `from <angle>`,
+  `at <position>`, stops as angles or percentages of a turn; tiny-skia has no sweep shader, so each
+  pixel's colour is computed from its angle into a scratch pixmap (bounded by the surface) that fills
+  the box as a pattern, so conic edges between hard stops are not anti-aliased. `repeating-*`: the
+  stop pattern (first to last stop) repeats outward (conic: around); a period shorter than 0.01 px
+  (1e-4 turn), such as equal first and last stops, paints the average colour. Colours interpolate in
+  sRGB for all kinds. Not supported (invalid): `url()` and `calc()` in stop positions, `in <colorspace>`
+  interpolation. `background-size` (`auto | cover | contain |
+  <length-percentage>{1,2}`; a gradient has no intrinsic size, so `auto`, `cover` and `contain` are
+  the positioning area), `background-position` (the one to four value syntax, plus `-x` / `-y`),
+  `background-repeat` (`repeat-x | repeat-y` and the two-value form of `repeat | no-repeat | space |
+  round`), `background-origin` and `background-clip` (`border-box | padding-box | content-box`;
+  the clip also clips `background-color`, with the matching inner `border-radius` radii) are
+  per layer, and the `background` shorthand takes `<position> / <size>` and one or two box keywords
+  (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
+  lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
+  and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
+  ignored); `url()` in the shorthand parses and the layer paints no image. A size that would need more
+  than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
@@ -434,8 +590,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` does not establish a block formatting context (layout ignores overflow; there are no floats
-  to contain), so `hidden` and `clip` differ only through the computed-value rule;
+  `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
+  no floats to contain), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not

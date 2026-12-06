@@ -7,8 +7,9 @@
 //! padding separates them; and boxes that collapse through (no height, no
 //! border/padding, no line boxes, no non-empty children). Positive margins
 //! combine by maximum, negative ones by minimum, and the result is their sum.
-//! The root box's margins never collapse (it establishes a block formatting
-//! context). Simplifications: a box that collapses through is placed at the
+//! The margins of a box that establishes a block formatting context never collapse with its
+//! children's and it is never collapsed through (see [`establishes_bfc`]); the root does too.
+//! Simplifications: a box that collapses through is placed at the
 //! position its top margin resolves to without its own bottom margin (as if it
 //! had a bottom border), and clearance does not exist yet. `min-height` above zero prevents collapsing through, and
 //! a `min-height`/`max-height` that changes an auto height keeps the last child's bottom
@@ -17,30 +18,36 @@
 //! Out-of-flow boxes (`position: absolute | fixed`, CSS 2.1 §9.6) are not laid out with their
 //! parent's flow. While the in-flow tree is laid out each one is recorded with its static
 //! position ([`PendingAbs`]); the nearest ancestor that is positioned (any `position` other than
-//! `static`) or has a `transform` (for `fixed` boxes too, CSS Transforms 1 §3), or an
+//! `static`) or has a `transform` or `filter` (for `fixed` boxes too, CSS Transforms 1 §3), or an
 //! `inline-block`, then lays them out against its padding box once its own size
 //! is known (§10.1, §10.3.7, §10.6.4) and appends them to its `children` (so they paint after the
 //! in-flow content and are clipped by that box's `overflow`, as §11.1.1 requires). Boxes nothing
 //! claims (and every `fixed` box) are laid out by the caller against the initial containing
 //! block. The count of such boxes is capped at [`MAX_ABS_BOXES`].
 //!
-//! Boxes that establish a block formatting context (the root, `inline-block` boxes and flex
-//! items, see [`Flow`]) and flex containers (see [`crate::flex`]) never collapse margins with
+//! Boxes that establish a block formatting context (the root, `inline-block` boxes, flex
+//! items, table cells, out-of-flow boxes, `overflow` other than `visible`/`clip`, `flow-root`
+//! and transformed boxes, see [`Flow`] and [`establishes_bfc`]) and flex containers (see [`crate::flex`]) never collapse margins with
 //! their children. An `inline-block` gets its used width from the inline layout
 //! (shrink-to-fit, CSS 2.1 §10.3.9) and its auto margins are 0.
+//!
+//! Tables (see [`crate::table`]) are formatting-context roots too: a block-level `table` gets its
+//! width from [`BlockLayout::child_flow`] ([`Flow::Table`], auto margins centre it) and its
+//! cells are laid out as [`Flow::Cell`] boxes by the table algorithm.
 
 use lode_css::{
-    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+    BoxSizing, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Overflow, Position,
 };
 use lode_dom::Document;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
-use crate::box_gen::{BoxContent, BoxNode};
+use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
 use crate::list::place_marker;
+use crate::table::{TableArea, TableMetrics};
 use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::{Dimensions, EdgeSizes, LayoutBox, LineBox, ListMarker, Rect, translate};
 
@@ -97,6 +104,13 @@ pub(crate) struct PendingAbs<'b> {
     y: f32,
 }
 
+impl<'b> PendingAbs<'b> {
+    /// An out-of-flow box whose static position is (`x`, `y`).
+    pub(crate) fn new(node: &'b BoxNode, x: f32, y: f32) -> Self {
+        PendingAbs { node, x, y }
+    }
+}
+
 impl PendingAbs<'_> {
     /// Moves the static position (the box it belongs to was moved).
     pub(crate) fn shift(&mut self, dx: f32, dy: f32) {
@@ -134,6 +148,11 @@ pub(crate) enum Flow {
     Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
+    /// A block-level table with its used content width decided by [`crate::table`]; auto margins
+    /// centre it (§10.3.3 with that width).
+    Table { width: f32 },
+    /// A table cell: `width` is the used border-box width (the column width); margins are 0.
+    Cell { width: f32 },
 }
 
 /// The box model of one block, resolved before its content is laid out.
@@ -150,11 +169,15 @@ struct Geometry {
     /// The used content height when it is definite.
     specified_height: Option<f32>,
     is_flex: bool,
+    /// A table box: its `height` is a minimum applied by the table module (CSS 2.1 §17.5.3).
+    is_table: bool,
+    table_height: Option<f32>,
     separated_top: bool,
     separated_bottom: bool,
     /// Whether this box is the containing block of the out-of-flow boxes inside it.
     claims: bool,
-    /// A transformed box is also the containing block of `fixed` descendants (CSS Transforms 1 §3).
+    /// A transformed or filtered box is also the containing block of `fixed` descendants
+    /// (CSS Transforms 1 §3, Filter Effects 1 §2).
     takes_fixed: bool,
 }
 
@@ -164,6 +187,18 @@ impl Geometry {
         let h = self.max_h.map_or(h, |m| h.min(m));
         finite(h.max(self.min_h))
     }
+}
+
+/// Whether the style alone makes a block box establish a new block formatting context (CSS 2.1
+/// §9.4.1, CSS Display 3 §2.7): `display: flow-root`, `overflow` other than `visible` and `clip`
+/// on either axis. The other roots follow from how the box takes part in layout (see [`Flow`]: the
+/// root, `inline-block`, flex items, out-of-flow boxes, table cells) or its `display` (flex and
+/// table containers). `transform` and `filter` make a stacking context and a containing block but
+/// not a BFC, so margins still collapse through them. `contain` does not exist yet and floats (the
+/// other cause, CSS 2.1 §9.5) neither: the float work must add `float != none` here.
+fn establishes_bfc(style: &ComputedStyle) -> bool {
+    let scrolls = |o| !matches!(o, Overflow::Visible | Overflow::Clip);
+    style.display == Display::FlowRoot || scrolls(style.overflow_x) || scrolls(style.overflow_y)
 }
 
 #[inline(never)]
@@ -177,6 +212,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     let bb = non_negative(style.border_width.bottom);
     let (mt, mb) = match flow {
         Flow::Abs(a) => a.margin_v,
+        Flow::Cell { .. } => (0.0, 0.0),
         _ => (
             resolve_margin(style.margin.top, cbw).unwrap_or(0.0),
             resolve_margin(style.margin.bottom, cbw).unwrap_or(0.0),
@@ -199,26 +235,37 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         max_h,
         specified_height: None,
         is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
+        is_table: style.display.is_table(),
+        table_height: None,
         separated_top: false,
         separated_bottom: false,
         claims: false,
         takes_fixed: false,
     };
+    g.table_height = match flow {
+        Flow::Flex { height, .. } => height,
+        Flow::Abs(a) => a.height,
+        _ => hsize(style.height),
+    };
     g.specified_height = match flow {
+        _ if g.is_table || matches!(flow, Flow::Cell { .. }) => None,
         Flow::Flex {
             height: Some(h), ..
         } => Some(non_negative(h)),
         Flow::Abs(a) => a.height,
         _ => hsize(style.height).map(|h| g.clamp_h(h)),
     };
-    // A flex container establishes an independent formatting context: its margins do not
-    // collapse with its children's.
-    g.separated_top = is_root || g.is_flex || pt > 0.0 || bt > 0.0;
-    g.separated_bottom = is_root || g.is_flex || pb > 0.0 || bb > 0.0;
-    let transformed = !style.transform.is_empty();
+    // A box that establishes a block formatting context does not collapse its margins with its
+    // children's (CSS 2.1 §8.3.1), nor is it collapsed through.
+    let bfc = is_root || g.is_flex || g.is_table || establishes_bfc(style);
+    g.separated_top = bfc || pt > 0.0 || bt > 0.0;
+    g.separated_bottom = bfc || pb > 0.0 || bb > 0.0;
+    // A `filter` also makes the box the containing block of absolute and fixed descendants
+    // (Filter Effects 1 §2).
+    let transformed = !style.transform.is_empty() || !style.filter.is_empty();
     g.claims = match flow {
         Flow::Root => false,
-        Flow::Normal | Flow::Flex { .. } => {
+        Flow::Normal | Flow::Flex { .. } | Flow::Table { .. } | Flow::Cell { .. } => {
             matches!(style.position, Position::Relative | Position::Sticky) || transformed
         }
         Flow::Atomic { .. } | Flow::Abs(_) => true,
@@ -329,8 +376,21 @@ pub(crate) struct BlockLayout<'a, T> {
     /// Flex item re-layouts still allowed in this layout pass (see
     /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
     pub flex_budget: std::cell::Cell<usize>,
+    /// Work done so far in this pass (boxes laid out, plus the text of their lines); the flex
+    /// re-layouts are charged by it.
+    pub block_layouts: Cell<usize>,
+    /// Work the flex item re-layouts may still spend
+    /// ([`crate::flex::MAX_FLEX_RELAYOUT_WORK`]).
+    pub flex_relayout_work: Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
+    /// Content intrinsic widths by box address ([`Self::content_intrinsic`]), so that every box
+    /// is measured once per layout, not once per ancestor that measures it.
+    pub intrinsics:
+        std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
+    /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
+    pub table_cache:
+        std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
 }
 
 pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
@@ -483,6 +543,19 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
             margin: (ml, resolve_margin(style.margin.right, cbw).unwrap_or(0.0)),
         };
     }
+    if let Flow::Cell { width } = flow {
+        let pl = resolve_lp(style.padding.left, cbw);
+        let pr = resolve_lp(style.padding.right, cbw);
+        let bl = non_negative(style.border_width.left);
+        let br = non_negative(style.border_width.right);
+        return Horizontal {
+            content_x: finite(cb.x + bl + pl),
+            width: non_negative(width - pl - pr - bl - br),
+            padding: (pl, pr),
+            border: (bl, br),
+            margin: (0.0, 0.0),
+        };
+    }
     if let Flow::Abs(a) = flow {
         let pl = resolve_lp(style.padding.left, cbw);
         let bl = non_negative(style.border_width.left);
@@ -503,15 +576,22 @@ fn horizontal(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Horizon
     let edges = pl + pr + bl + br;
     let size = |v| content_size(v, Some(cbw), edges, style.box_sizing);
 
-    let mut solved = solve_width(cbw, edges, size(style.width), ml, mr);
-    if let Some(max) = size(style.max_width)
-        && solved.0 > max
-    {
-        solved = solve_width(cbw, edges, Some(max), ml, mr);
-    }
-    let min = size(style.min_width).unwrap_or(0.0);
-    if solved.0 < min {
-        solved = solve_width(cbw, edges, Some(min), ml, mr);
+    let mut solved = if let Flow::Table { width } = flow {
+        // The table algorithm already applied `width`, `min-width` and `max-width`.
+        solve_width(cbw, edges, Some(width), ml, mr)
+    } else {
+        solve_width(cbw, edges, size(style.width), ml, mr)
+    };
+    if !matches!(flow, Flow::Table { .. }) {
+        if let Some(max) = size(style.max_width)
+            && solved.0 > max
+        {
+            solved = solve_width(cbw, edges, Some(max), ml, mr);
+        }
+        let min = size(style.min_width).unwrap_or(0.0);
+        if solved.0 < min {
+            solved = solve_width(cbw, edges, Some(min), ml, mr);
+        }
     }
     let (width, ml, mr) = solved;
     Horizontal {
@@ -539,14 +619,53 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> BlockResult<'b> {
+        self.block_layouts.set(self.block_layouts.get() + 1);
         let g = geometry(&b.style, cb, flow);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
-        self.flow_content(b, &g, y, top_set, &mut st);
+        match &b.content {
+            BoxContent::Blocks(boxes) if g.is_table => self.flow_table(b, boxes, &g, y, &mut st),
+            _ => self.flow_content(b, &g, y, top_set, &mut st),
+        }
         self.close_block(b, &g, y, top_set, st)
     }
 
-    /// Lays out the content of `b` (flex items, block children or lines) into `st`.
+    /// Lays out the grid of the table `b` into `st` (a separate step so that nested tables do not
+    /// pay for the frame of [`Self::flow_content`]).
+    #[inline(never)]
+    fn flow_table<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        y: f32,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st.content_y.unwrap_or(y);
+        st.record_abs(b, g, usize::MAX, start);
+        let out = self.layout_table(
+            b,
+            boxes,
+            TableArea {
+                x: g.h.content_x,
+                y: start,
+                width: g.h.width,
+                height: g.table_height,
+            },
+        );
+        st.abs.extend(out.abs);
+        st.children = out.children;
+        st.first_baseline = out.first_baseline;
+        st.baseline = out.first_baseline;
+        st.content_y = Some(start);
+        st.cursor = finite(start + out.height);
+        st.pending = CollapsedMargin::default();
+        // A table is never collapsed through: its height is final.
+        st.has_content = true;
+    }
+
+    /// Lays out the content of `b` (flex items, block children or lines) into `st`. Only picks
+    /// the step: each one is out of line so that its locals stay off the recursive frame.
     #[inline(never)]
     fn flow_content<'b>(
         &self,
@@ -556,75 +675,117 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         top_set: CollapsedMargin,
         st: &mut Flowed<'b>,
     ) {
+        match &b.content {
+            BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
+            BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
+            BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
+        }
+    }
+
+    /// The flex items of `b`.
+    #[inline(never)]
+    fn flow_flex<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        y: f32,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st.content_y.unwrap_or(y);
+        st.record_abs(b, g, usize::MAX, start);
+        let out = self.layout_flex(
+            b,
+            boxes,
+            FlexArea {
+                x: g.h.content_x,
+                y: start,
+                width: g.h.width,
+                height: g.specified_height,
+                min_height: g.min_h,
+                max_height: g.max_h,
+            },
+        );
+        st.abs.extend(out.abs);
+        st.children = out.children;
+        st.first_baseline = out.first_baseline;
+        st.baseline = out.first_baseline;
+        st.content_y = Some(start);
+        st.cursor = finite(start + out.height);
+        st.pending = CollapsedMargin::default();
+        // The container is never collapsed through: its height is final.
+        st.has_content = true;
+    }
+
+    /// The block-level children of `b`.
+    #[inline(never)]
+    fn flow_blocks<'b>(
+        &self,
+        b: &'b BoxNode,
+        boxes: &'b [BoxNode],
+        g: &Geometry,
+        st: &mut Flowed<'b>,
+    ) {
         let child_cb = ContainingBlock {
             x: g.h.content_x,
             width: g.h.width,
             height: g.specified_height,
         };
-        match &b.content {
-            BoxContent::Blocks(boxes) if g.is_flex => {
-                let start = st.content_y.unwrap_or(y);
-                st.record_abs(b, g, usize::MAX, start);
-                let out = self.layout_flex(
-                    b,
-                    boxes,
-                    FlexArea {
-                        x: g.h.content_x,
-                        y: start,
-                        width: g.h.width,
-                        height: g.specified_height,
-                        min_height: g.min_h,
-                        max_height: g.max_h,
-                    },
-                );
-                st.abs.extend(out.abs);
-                st.children = out.children;
-                st.first_baseline = out.first_baseline;
-                st.baseline = out.first_baseline;
-                st.content_y = Some(start);
-                st.cursor = finite(start + out.height);
-                st.pending = CollapsedMargin::default();
-                // The container is never collapsed through: its height is final.
-                st.has_content = true;
-            }
-            BoxContent::Blocks(boxes) => {
-                for (i, child) in boxes.iter().enumerate() {
-                    st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
-                    let r = self.layout_block(child, child_cb, st.cursor, st.pending, Flow::Normal);
-                    st.absorb(r, child_cb);
-                }
-                st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
-            }
-            BoxContent::Inline(items) => {
-                let start = st
-                    .content_y
-                    .unwrap_or_else(|| finite(y + top_set.resolve()));
-                st.record_abs(b, g, 0, start);
-                // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
-                // clipping block carry its value (see `box_gen`).
-                let style = &b.style;
-                let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
-                    && (style.overflow_x != lode_css::Overflow::Visible
-                        || b.kind == crate::BoxKind::AnonymousBlock);
-                st.lines = layout_inline(
-                    items,
-                    style,
-                    ellipsis,
-                    self,
-                    (g.h.content_x, start, g.h.width),
-                    g.specified_height,
-                );
-                st.first_baseline = st.lines.first().map(|l| l.baseline);
-                if let Some(last) = st.lines.last() {
-                    st.baseline = Some(last.baseline);
-                    st.content_y = Some(start);
-                    st.cursor = finite(last.rect.y + last.rect.height);
-                    st.pending = CollapsedMargin::default();
-                    st.has_content = true;
-                }
-                st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
-            }
+        for (i, child) in boxes.iter().enumerate() {
+            st.record_abs(b, g, i, finite(st.cursor + st.pending.resolve()));
+            let flow = self.child_flow(child, child_cb);
+            let r = self.layout_block(child, child_cb, st.cursor, st.pending, flow);
+            st.absorb(r, child_cb);
         }
+        st.record_abs(b, g, usize::MAX, finite(st.cursor + st.pending.resolve()));
+    }
+
+    /// The lines of `b`.
+    #[inline(never)]
+    fn flow_inline<'b>(
+        &self,
+        b: &'b BoxNode,
+        items: &'b [crate::box_gen::InlineItem],
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
+        let start = st
+            .content_y
+            .unwrap_or_else(|| finite(y + top_set.resolve()));
+        st.record_abs(b, g, 0, start);
+        // `text-overflow: ellipsis` needs a clipping block; the anonymous blocks of a
+        // clipping block carry its value (see `box_gen`).
+        let style = &b.style;
+        let ellipsis = style.text_overflow == lode_css::TextOverflow::Ellipsis
+            && (style.overflow_x != lode_css::Overflow::Visible
+                || b.kind == crate::BoxKind::AnonymousBlock);
+        st.lines = layout_inline(
+            items,
+            style,
+            ellipsis,
+            self,
+            (g.h.content_x, start, g.h.width),
+            g.specified_height,
+        );
+        let text_work: usize = st
+            .lines
+            .iter()
+            .flat_map(|l| &l.fragments)
+            .map(|f| 1 + f.glyphs.len() / 4)
+            .sum();
+        self.block_layouts
+            .set(self.block_layouts.get().saturating_add(text_work));
+        st.first_baseline = st.lines.first().map(|l| l.baseline);
+        if let Some(last) = st.lines.last() {
+            st.baseline = Some(last.baseline);
+            st.content_y = Some(start);
+            st.cursor = finite(last.rect.y + last.rect.height);
+            st.pending = CollapsedMargin::default();
+            st.has_content = true;
+        }
+        st.record_abs(b, g, usize::MAX, finite(st.cursor.max(start)));
     }
 
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
@@ -907,7 +1068,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         dims: &Dimensions,
         first_baseline: Option<f32>,
     ) -> Option<ListMarker> {
-        let spec = b.marker.as_ref()?;
+        let Some(BoxExtra::Marker(spec)) = b.extra.as_deref() else {
+            return None;
+        };
         let baseline = first_baseline.unwrap_or_else(|| {
             finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
         });

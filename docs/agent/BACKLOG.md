@@ -210,7 +210,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `visible | hidden | clip | scroll | auto` per axis (`ComputedStyle::overflow_x/_y`), `overflow` is a
   one/two-value shorthand (x first), `Overflow::computed_pair` applies visible->auto / clip->hidden next
   to a scrollable axis. Paint emits the padding box clipped on clipping axes and effectively unbounded
-  (+-1e7 px) on the other. Layout is unaffected (no BFC modelling, nothing to scroll); rounded corners
+  (+-1e7 px) on the other. Nothing to scroll (the BFC effect on margins came later); rounded corners
   are still not clipped to (also per axis); `overflow-clip-margin` not supported.
 - [x] `text-align: justify` (distribute space between words on all lines but the last, and before
   forced breaks). Done: `TextAlign::Justify` and an inherited `text-align-last` (`auto | start |
@@ -244,7 +244,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   tiny-skia shaders. Done: `background-image` and the `background` shorthand (layers, first on top);
   angles, sides, magic corners, stop fixup, transition hints, premultiplied interpolation; image sized
   to the padding box, repeated into the border box, clipped to the rounded border box. At most 256
-  stops, 16 layers, 64 tiles. `repeating-*`, radial, conic and `url()` stay invalid; the other
+  stops, 16 layers, 64 tiles. `url()` stays invalid; the other
   `background-*` longhands do not exist; inline elements paint colour only.
 
 ## Quality, part 2
@@ -317,11 +317,28 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   content box, a row gap against an indefinite height counts 0). Intrinsic widths include
   column gaps, and a wrapping row is only as narrow as its widest item. `@supports (display: grid)`
   stays false. Same `MAX_FLEX_RELAYOUTS` cap bounds the extra layouts of wrapping columns.
-- [ ] (claimed: claude) Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
+- [x] Tables, part 1: `display: table`, `table-row`, `table-cell` and friends (anonymous table
   objects per CSS 2.1 §17.2.1) and the automatic table layout algorithm for widths (CSS 2.1
-  §17.5.2.2), with `border-spacing`.
-- [ ] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
-  resolution), `caption-side`, `vertical-align` in cells.
+  §17.5.2.2), with `border-spacing`. Done: ten new `Display` values (`inline-table` is atomic) and
+  inherited `border-spacing`; UA style sheet for `table`, `caption`, `thead`/`tbody`/`tfoot`,
+  `tr`, `td`, `th` (bold, centred), `col`, `colgroup`; all three anonymous-object stages in
+  `box_gen`, header / footer / caption ordering; new `table` module in lode-layout (column
+  min/max, width distribution, row heights, captions on top, `Flow::Table` / `Flow::Cell`),
+  intrinsic sizing with a per-table cache; `colspan` / `rowspan` attributes are ignored (every
+  span is 1), percentage cell widths act as `auto`, column elements generate no box. Caps:
+  1000 cells per row, 65 534 rows per table (SECURITY_MODEL.md).
+- [x] Tables, part 2: `colspan`/`rowspan`, `border-collapse: collapse` (CSS 2.1 §17.6.2 conflict
+  resolution), `caption-side`, `vertical-align` in cells. Done: new `table_grid` module (the HTML
+  slot grid with overlapping cells and the row-group boundary, `colspan` 1..=1000, `rowspan`
+  0..=65 534, caps of 1000 columns, 65 534 rows and 262 144 slots); spanning cells spread their
+  widths and heights over the columns / rows they span; `border-collapse` (inherited), resolved
+  at box generation by §17.6.2.1 (`hidden`, width, style, cell > row > group > table, left / top
+  first), each cell holds half of every line and the table paints the lines as merged boxes at
+  the grid lines (outer half spills into the margin); `border-style: hidden` is a real value now;
+  `caption-side`; `vertical-align` `top | middle | bottom | baseline` in cells (other values act
+  as baseline; the UA style sheet makes rows `middle`, cells inherit); `empty-cells`. Cells are
+  still laid out once and moved to their final row afterwards. Not done: `table-layout: fixed`
+  and `<col>` styling (part 3).
 - [x] `position: sticky` (offset within the scrollport and the containing block, painted at the
   sticky position for the current scroll offset). Done: layout places the box in flow like
   `relative` and makes it a containing block and a stacking context; `lode_layout::apply_sticky`
@@ -373,20 +390,97 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.
-- [ ] (claimed: claude) `radial-gradient()`, `repeating-linear-gradient()`,
+- [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
-  colour-stop rules as `linear-gradient()`.
-- [ ] (claimed: claude) CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
+  colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |
+  ellipse`, `closest-side | farthest-side | closest-corner | farthest-corner` or explicit lengths /
+  percentages (a circle takes one length), `at <position>` (1 to 4 values, edge offsets), tiny-skia
+  radial shader with a squash transform for ellipses. Conic: `from <angle>`, `at <position>`, angle and
+  percentage stops, painted per pixel into a scratch pixmap bounded by the surface (tiny-skia has no
+  sweep shader). Repeating: the stop pattern is rotated to one period and the shader repeats it (conic
+  repeats the angle); a period under 0.01 px (1e-4 turn) paints the average colour. Fixed on the way:
+  a hard stop exactly at 100% now pads with the colour after it. `calc()` in stop
+  positions, `url()` and colour-space interpolation stay unsupported; interpolation is sRGB as for linear.
+- [x] CSS counters: `counter-reset`, `counter-increment`, `counter-set`,
   `counter()` and `counters()` (with the list-style types already supported) and `attr()` in
   `content`, plus `open-quote` / `close-quote` with `quotes` (CSS Lists 3 §4, CSS Content 3).
-- [ ] (claimed: claude) `font-style: italic | oblique` rendered as a synthetic oblique of the
+  Done: `lode-css` `content.rs` (item list, counter properties, `quotes`; caps 64 items / 64
+  entries / 16 quote pairs), `lode-layout` `counters.rs` (scoped counter stack evaluated in box
+  generation in document order, quote depth, caps 65 536 live counters / 64 KiB per string / 4 MiB
+  per document); list markers now use the implicit `list-item` counter (`ol`/`ul`/`menu` reset
+  it, `ol start`/`reversed`, `li value`); `q` gets quotes from the UA sheet. Not done:
+  `reversed()`, typed `attr()`, `@counter-style`.
+- [x] `font-style: italic | oblique` rendered as a synthetic oblique of the
   bundled faces (a skew of the glyph outlines at paint time, advances unchanged), consistent in
   layout, paint and hit testing.
-- [ ] (claimed: claude) `text-shadow` (one or more shadows with offset, blur and colour, painted
+  Done: `FontStyle` gained `Oblique(angle)`; `font-style: oblique <angle>` (and `font: oblique <angle> ...`)
+  parse the angle (deg/grad/rad/turn, angles outside +-90deg, unitless or extra values are invalid), bare `oblique`
+  and `italic` mean 14deg. `FontStyle::skew()` gives tan of the angle clamped to +-30deg (synthesis limit,
+  like browsers' smaller range). `TextFragment` and `DisplayItem::Text` carry `skew`; layout is untouched
+  (advances, widths, boxes, ellipsis, `::before`/`::after`, inline boxes all identical to upright text).
+  `lode_text::GlyphOutline::skewed` shears outlines about the baseline (`x' = x - skew * y`); the painter's
+  glyph cache key includes the skew bits, the culling extents widen by the lean, and text decorations are
+  separate unskewed items; text in transforms is sheared before the transform. No italic font file.
+- [x] `text-shadow` (one or more shadows with offset, blur and colour, painted
   below the text and its decorations; blur capped like `box-shadow`).
+  Done: `text-shadow: none | [<color>? && <length>{2,3}]#` in `lode-css` (inherited, `currentcolor` kept
+  symbolic, negative blur / spread / `inset` / percentages invalid, at most `MAX_BOX_SHADOWS` layers,
+  `@supports` reports it). Layout copies the style's shadows into each `TextFragment` (also the ellipsis
+  and list marker text); `lode-paint` emits one `DisplayItem::TextShadow` per layer below the fragment's
+  underlines and text, last layer first, holding the glyphs and all decoration lines, and rasterizes it
+  into a blurred alpha mask bounded by `MAX_SHADOW_PIXELS`. `text_shadow_bounds` (offset and blur reach)
+  feeds the layer bounds and `DisplayIndex` culling. Not supported: shadows on `::first-letter`, shadow
+  on synthetic italic (added by the italic task, if it lands first the shadow follows the upright glyphs).
 - [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
   `auto && <ratio>`), with min/max clamping.
 - [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
 - [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
+- [x] `background-size`, `background-position`, `background-repeat`,
+  `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
+  gradient layers (CSS Backgrounds 3 §3).
+  Done: all five longhands plus `background-position-x` / `-y`, per layer, in `lode-css`
+  (`background.rs`; sizes and positions are lengths and percentages, no `calc()`; the position reuses
+  the gradient `at <position>` parser). `ComputedStyle::background_layers` has one entry per image layer
+  (`none` and `url()` layers included) with the other lists repeated or truncated to the image count;
+  `background_color_clip` is the last layer's clip. The `background` shorthand takes `<position> / <size>`,
+  repeat styles and one or two box keywords (origin, then clip) and resets what it omits. Paint:
+  `lode_paint::background::place` sizes the image (gradients: `auto`, `cover` and `contain` are the
+  positioning area), positions it per origin box and applies `repeat | no-repeat | space | round`;
+  `DisplayItem::Gradient` gained a `Tiling` (step and per-axis repeat), is clipped to the clip box and
+  the conic gradient is now drawn per tile. `background-color` and the layers use the matching inner
+  `border-radius` radii (outer minus border, minus padding for the content box). Caps: still 64 tiles
+  per item (then only the first tile paints), image size at most 10^7 px, zero size paints nothing,
+  at most 16 layers per list. `background-attachment` and `background-clip: text` stay unsupported.
+- [x] `filter`: `blur()`, `brightness()`, `contrast()`, `grayscale()`,
+  `sepia()`, `saturate()`, `hue-rotate()`, `invert()`, `opacity()` and `drop-shadow()` (Filter
+  Effects 1); a filtered box is a stacking context painted through an offscreen group.
+  Done: `filter: none | <filter-function>+` in `lode-css` (not inherited, at most `MAX_FILTER_FUNCTIONS`
+  = 32, negative amounts / percentages for `blur()` / `url()` invalid, `grayscale`, `sepia`, `invert`,
+  `opacity` clamp to 1, missing arguments take the spec defaults, `drop-shadow` reuses the shadow parser
+  without spread). `lode-paint` gained `DisplayItem::PushFilter { bounds, filters }` / `PopFilter`: the
+  group order is opacity layer, transform, then filter innermost; the bounds grow by the blur and
+  drop-shadow reach (`filter_bounds`), clips outside the group are swapped out while building (as for
+  transforms) and applied to the result, and `DisplayIndex` visits all items of a group whose bounds reach
+  the view. The rasterizer paints the group into a surface covering the bounds plus reach, runs the chain
+  (`filter.rs`: Filter Effects section 12 matrices, box-blur passes reused from `box-shadow`, tinted
+  shifted alpha for `drop-shadow`) and composites it. Layout makes a filtered box the containing block of
+  absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
+  per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
+  not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
+- [ ] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+- [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+  reference box, applied at paint time and in hit testing.
+- [x] Block formatting contexts for margin collapsing: boxes with `overflow`
+  other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
+  cells and absolutely positioned boxes establish a BFC, so their margins
+  do not collapse with their children's (CSS 2.1 §8.3.1, CSS Display 3).
+  Done: new `Display::FlowRoot` (`display: flow-root`, `@supports` true); `establishes_bfc` in
+  `lode-layout/src/block.rs` (`flow-root`, `overflow` other than `visible`/`clip` on either axis,
+  not `transform`/`filter`, which only make a stacking context) feeds the existing `separated_top/bottom` flags, which already covered the root,
+  inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
+  also never collapsed through. `contain` does not exist yet; floats must add `float` to
+  `establishes_bfc` (Floats, part 2).
+- [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+  widths and backgrounds, borders and padding on rows and row groups.

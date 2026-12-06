@@ -17,6 +17,14 @@
 //! - A flex container (`flex`, `inline-flex`; see [`crate::flex`]) generates a box whose content
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
 //!   contiguous run of text. `inline-flex` is atomic like `inline-block`.
+//! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
+//!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
+//!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
+//!   in anonymous cell / row / row-group boxes (stage 2), and table-internal boxes whose parent
+//!   is not a table are wrapped in an anonymous table (stage 3, in [`group`]); whitespace-only
+//!   runs between proper children generate nothing. A table's content is its captions first, then
+//!   the first `table-header-group`, the other groups in tree order, and the first
+//!   `table-footer-group` last. `table-column(-group)` elements generate no box.
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
@@ -35,18 +43,19 @@
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use lode_css::{
-    ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position, PseudoElement,
-    StyledDocument, VerticalAlign, WhiteSpace,
+    BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
+    PseudoElement, StyledDocument, VerticalAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
-use crate::intrinsic::Intrinsic;
-use crate::list::{ListCounter, MarkerSpec, marker_spec, parse_html_int};
+use crate::counters::Counters;
+use crate::list::{MarkerSpec, list_info, marker_spec};
+use crate::table_grid::collapse_table;
 use crate::whitespace::is_collapsible_ws;
 
 /// Maximum element nesting depth that generates boxes; deeper content is dropped.
@@ -61,14 +70,22 @@ pub(crate) struct BoxNode {
     /// up to [`MAX_DEPTH`] levels, so values moved through those frames must stay small.
     pub style: Box<ComputedStyle>,
     pub content: BoxContent,
-    /// The outside list marker of a `list-item`, if any.
-    pub marker: Option<MarkerSpec>,
+    /// The outside list marker of a `list-item` or the resolved borders of a collapsed table.
+    /// One boxed field for both: `BoxNode` is moved through the recursive frames of box
+    /// generation, so it stays small.
+    pub extra: Option<Box<BoxExtra>>,
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
-    /// The memoized min-/max-content widths of this box's content, so intrinsic sizing measures
-    /// every box once per layout instead of once per nesting level.
-    pub intrinsic: Cell<Option<Intrinsic>>,
+}
+
+/// What only some boxes have (see [`BoxNode::extra`]).
+#[derive(Debug)]
+pub(crate) enum BoxExtra {
+    /// The marker of a `list-item`.
+    Marker(MarkerSpec),
+    /// The resolved borders of a `border-collapse: collapse` table (see [`crate::table_grid`]).
+    Collapsed(crate::table_grid::CollapsedBorders),
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -136,6 +153,9 @@ pub(crate) struct AtomicItem {
 enum Child {
     Inline(InlineItem),
     Block(BoxNode),
+    /// A table-internal box (caption, row group, row or cell) that is not yet known to have a
+    /// proper parent.
+    Table(BoxNode),
     /// An out-of-flow box (`position: absolute | fixed`).
     Abs(BoxNode),
 }
@@ -151,37 +171,97 @@ pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxN
     if style.display == Display::None {
         return None;
     }
-    let builder = Builder { doc, styles };
+    let builder = Builder {
+        doc,
+        styles,
+        counters: RefCell::new(Counters::new()),
+    };
+    builder.enter(root, style);
     Some(builder.block(root, style, 1))
 }
 
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a StyledDocument,
+    /// Counter and quote state. Boxes are generated in tree order exactly once, which is the
+    /// order counters are defined in (see [`crate::counters`]).
+    counters: RefCell<Counters>,
 }
 
 impl Builder<'_> {
+    /// Applies the counter properties of an element that generates a box (before its
+    /// `::before` and its children) and returns its `list-item` counter, the number of its
+    /// marker.
+    #[inline(never)]
+    fn enter(&self, el: NodeId, style: &ComputedStyle) -> i32 {
+        let info = list_info(self.doc, self.styles, el, style.display);
+        self.counters.borrow_mut().apply(
+            &style.counter_reset,
+            &style.counter_increment,
+            &style.counter_set,
+            &info,
+        )
+    }
+
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         self.container(BoxKind::Block, el, style, depth)
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
-        if matches!(style.display, Display::Flex | Display::InlineFlex) {
-            return self.flex_container(kind, el, style, depth);
+        match style.display {
+            Display::Flex | Display::InlineFlex => {
+                return self.flex_container(kind, el, style, depth);
+            }
+            Display::Table | Display::InlineTable => {
+                return self.table_box(kind, el, style, depth, Level::Table);
+            }
+            Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                return self.table_box(kind, el, style, depth, Level::Group);
+            }
+            Display::TableRow => return self.table_box(kind, el, style, depth, Level::Row),
+            _ => {}
         }
         let mut children = Vec::new();
-        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
-        self.collect(el, style, 1.0, depth, &mut children, &mut counter);
+        self.collect(el, style, 1.0, depth, &mut children);
         let (content, abs) = group(children, style, self.doc);
         BoxNode {
             kind,
             node: Some(el),
             style: boxed_clone(style),
             content,
-            marker: None,
-            intrinsic: Cell::new(None),
+            extra: None,
             abs,
         }
+    }
+
+    /// A table, row group or row: its children fixed up for `level` (see [`fix_children`]).
+    #[inline(never)]
+    fn table_box(
+        &self,
+        kind: BoxKind,
+        el: NodeId,
+        style: &ComputedStyle,
+        depth: usize,
+        level: Level,
+    ) -> BoxNode {
+        let mut children = Vec::new();
+        self.collect(el, style, 1.0, depth, &mut children);
+        let (mut boxes, abs) = fix_children(level, children, style, self.doc);
+        if level == Level::Table {
+            order_table_children(&mut boxes);
+        }
+        let mut node = BoxNode {
+            kind,
+            node: Some(el),
+            style: boxed_clone(style),
+            content: BoxContent::Blocks(boxes),
+            extra: None,
+            abs,
+        };
+        if level == Level::Table && style.border_collapse == BorderCollapse::Collapse {
+            collapse_table(&mut node, self.doc);
+        }
+        node
     }
 
     /// A flex container (CSS Flexbox 1 §4): its in-flow children are the flex items, each
@@ -197,8 +277,8 @@ impl Builder<'_> {
     ) -> BoxNode {
         let mut items = Vec::new();
         let mut abs: Vec<AbsChild> = Vec::new();
-        let mut counter = ListCounter::for_element(self.doc, self.styles, el);
         if depth < MAX_DEPTH {
+            self.counters.borrow_mut().enter_frame();
             let mut run: Vec<InlineItem> = Vec::new();
             self.flex_generated(el, PseudoElement::Before, style, &mut run, &mut items);
             for c in self.doc.children(el) {
@@ -217,7 +297,8 @@ impl Builder<'_> {
                         {
                             continue;
                         }
-                        let b = self.flex_item(c, cs, &mut counter, depth + 1);
+                        let n = self.enter(c, cs);
+                        let b = self.flex_item(c, cs, n, depth + 1);
                         if is_out_of_flow(cs) {
                             // CSS Flexbox §4.1: not a flex item. Its static position is the
                             // start of the container's content box (anchor 0).
@@ -232,14 +313,14 @@ impl Builder<'_> {
             }
             flush_anonymous(&mut run, &mut items, style, self.doc);
             self.flex_generated(el, PseudoElement::After, style, &mut run, &mut items);
+            self.counters.borrow_mut().exit_frame();
         }
         BoxNode {
             kind,
             node: Some(el),
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
-            marker: None,
-            intrinsic: Cell::new(None),
+            extra: None,
             abs,
         }
     }
@@ -276,6 +357,10 @@ impl Builder<'_> {
                     items.push(node);
                 }
                 Child::Block(b) | Child::Abs(b) => items.push(b),
+                Child::Table(mut b) => {
+                    b.style.display = Display::Block;
+                    items.push(b);
+                }
                 Child::Inline(_) => {}
             }
         }
@@ -290,26 +375,26 @@ impl Builder<'_> {
 
     /// One element flex item: its `display` blockified (CSS Display 3 §2.7).
     #[inline(never)]
-    fn flex_item(
-        &self,
-        c: NodeId,
-        cs: &ComputedStyle,
-        counter: &mut ListCounter,
-        depth: usize,
-    ) -> BoxNode {
+    fn flex_item(&self, c: NodeId, cs: &ComputedStyle, ordinal: i32, depth: usize) -> BoxNode {
         let mut item_style = boxed_clone(cs);
         item_style.display = match cs.display {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineTable => Display::Table,
+            Display::TableRowGroup
+            | Display::TableHeaderGroup
+            | Display::TableFooterGroup
+            | Display::TableRow
+            | Display::TableColumnGroup
+            | Display::TableColumn
+            | Display::TableCell
+            | Display::TableCaption => Display::Block,
             d => d,
         };
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
         if cs.display == Display::ListItem {
-            let value = match self.doc.data(c) {
-                NodeData::Element(e) if e.name == "li" => e.attr("value").and_then(parse_html_int),
-                _ => None,
-            };
-            b.marker = marker_spec(cs.list_style_type, counter.next_value(value));
+            b.extra =
+                marker_spec(cs.list_style_type, ordinal).map(|m| Box::new(BoxExtra::Marker(m)));
         }
         b
     }
@@ -343,11 +428,11 @@ impl Builder<'_> {
         alpha: f32,
         depth: usize,
         out: &mut Vec<Child>,
-        counter: &mut ListCounter,
     ) {
         if depth >= MAX_DEPTH {
             return;
         }
+        self.counters.borrow_mut().enter_frame();
         self.generated(parent, PseudoElement::Before, style, alpha, out);
         for c in self.doc.children(parent) {
             match self.doc.data(c) {
@@ -360,9 +445,13 @@ impl Builder<'_> {
                     let Some(cs) = self.styles.get(c) else {
                         continue;
                     };
+                    if cs.display == Display::None {
+                        continue;
+                    }
+                    let ordinal = self.enter(c, cs);
                     match cs.display {
                         Display::None => {}
-                        Display::Block => {
+                        Display::Block | Display::FlowRoot => {
                             let b = self.block(c, cs, depth + 1);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
@@ -371,12 +460,9 @@ impl Builder<'_> {
                             });
                         }
                         Display::ListItem => {
-                            let value = (e.name == "li")
-                                .then(|| e.attr("value").and_then(parse_html_int))
-                                .flatten();
-                            let n = counter.next_value(value);
                             let mut b = self.block(c, cs, depth + 1);
-                            b.marker = marker_spec(cs.list_style_type, n);
+                            b.extra = marker_spec(cs.list_style_type, ordinal)
+                                .map(|m| Box::new(BoxExtra::Marker(m)));
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
@@ -392,12 +478,12 @@ impl Builder<'_> {
                             if boxed {
                                 out.push(Child::Inline(open_item(c, cs, a)));
                             }
-                            self.collect(c, cs, a, depth + 1, out, counter);
+                            self.collect(c, cs, a, depth + 1, out);
                             if boxed {
                                 out.push(Child::Inline(InlineItem::Close));
                             }
                         }
-                        Display::Flex => {
+                        Display::Flex | Display::Table => {
                             let b = self.block(c, cs, depth + 1);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
@@ -405,7 +491,17 @@ impl Builder<'_> {
                                 Child::Block(b)
                             });
                         }
-                        Display::InlineBlock | Display::InlineFlex => {
+                        Display::TableRowGroup
+                        | Display::TableHeaderGroup
+                        | Display::TableFooterGroup
+                        | Display::TableRow
+                        | Display::TableCell
+                        | Display::TableCaption => {
+                            out.push(Child::Table(self.block(c, cs, depth + 1)));
+                        }
+                        // Columns have no box (their `width` and background are ignored).
+                        Display::TableColumn | Display::TableColumnGroup => {}
+                        Display::InlineBlock | Display::InlineFlex | Display::InlineTable => {
                             let wrap = style.white_space.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
@@ -415,6 +511,7 @@ impl Builder<'_> {
             }
         }
         self.generated(parent, PseudoElement::After, style, alpha, out);
+        self.counters.borrow_mut().exit_frame();
     }
 
     /// Appends the box generated by `el`'s `::before` / `::after`, if it has one.
@@ -430,13 +527,30 @@ impl Builder<'_> {
         let Some(ps) = self.styles.pseudo(el, which) else {
             return;
         };
-        let Some(text) = ps.content.as_ref() else {
+        let Some(items) = ps.content.as_ref() else {
             return;
         };
         // `<br>` has no content to put the box in.
-        if self.doc.element(el).is_some_and(|e| e.name == "br") {
+        let element = self.doc.element(el);
+        if ps.display == Display::None || element.is_some_and(|e| e.name == "br") {
             return;
         }
+        // The pseudo-element is a box in tree order: its counter properties apply, then its
+        // content is evaluated against the counters and quote depth at this point.
+        let text: Arc<str> = {
+            let mut state = self.counters.borrow_mut();
+            let info = crate::counters::ListInfo {
+                item: ps.display == Display::ListItem,
+                ..Default::default()
+            };
+            state.apply(
+                &ps.counter_reset,
+                &ps.counter_increment,
+                &ps.counter_set,
+                &info,
+            );
+            Arc::from(state.render(items, &ps.quotes, |n| element.and_then(|e| e.attr(n))))
+        };
         let run = |opacity: f32| -> Vec<Child> {
             if text.is_empty() {
                 return Vec::new();
@@ -449,20 +563,41 @@ impl Builder<'_> {
         };
         match ps.display {
             Display::None => {}
-            Display::Block | Display::ListItem => {
-                // Generated text has no out-of-flow children, so `abs` is always empty.
+            Display::Block
+            | Display::FlowRoot
+            | Display::ListItem
+            | Display::Table
+            | Display::TableRowGroup
+            | Display::TableHeaderGroup
+            | Display::TableFooterGroup
+            | Display::TableRow
+            | Display::TableCell
+            | Display::TableCaption => {
+                // Generated text has no out-of-flow children, so `abs` is always empty. A
+                // generated table, row group or row is a block (it holds only text); a generated
+                // cell or caption is a table-internal box.
                 let (content, abs) = group(run(1.0), ps, self.doc);
-                out.push(Child::Block(BoxNode {
+                let mut style = boxed_clone(ps);
+                let internal = matches!(ps.display, Display::TableCell | Display::TableCaption);
+                if !internal && !matches!(ps.display, Display::ListItem | Display::FlowRoot) {
+                    style.display = Display::Block;
+                }
+                let b = BoxNode {
                     kind: BoxKind::Block,
                     node: None,
-                    style: boxed_clone(ps),
+                    style,
                     content,
                     abs,
-                    marker: None,
-                    intrinsic: Cell::new(None),
-                }));
+                    extra: None,
+                };
+                out.push(if internal {
+                    Child::Table(b)
+                } else {
+                    Child::Block(b)
+                });
             }
-            Display::InlineBlock => {
+            Display::TableColumn | Display::TableColumnGroup => {}
+            Display::InlineBlock | Display::InlineTable => {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut node = BoxNode {
                     kind: BoxKind::InlineBlock,
@@ -470,9 +605,10 @@ impl Builder<'_> {
                     style: boxed_clone(ps),
                     content,
                     abs,
-                    marker: None,
-                    intrinsic: Cell::new(None),
+                    extra: None,
                 };
+                // A generated `inline-table` holds only text: it is an `inline-block`.
+                node.style.display = Display::InlineBlock;
                 // The opacity of the inline elements around the box applies to it as a whole.
                 node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
                 out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
@@ -498,8 +634,7 @@ impl Builder<'_> {
                     style: boxed_clone(ps),
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
-                    marker: None,
-                    intrinsic: Cell::new(None),
+                    extra: None,
                 };
                 if ps.display == Display::Flex {
                     out.push(Child::Block(node));
@@ -603,6 +738,11 @@ fn group(
     doc: &Document,
 ) -> (BoxContent, Vec<AbsChild>) {
     let mut abs: Vec<AbsChild> = Vec::new();
+    let children = if children.iter().any(|c| matches!(c, Child::Table(_))) {
+        wrap_in_tables(children, style, doc)
+    } else {
+        children
+    };
     if !children.iter().any(|c| matches!(c, Child::Block(_))) {
         let mut items = Vec::new();
         for c in children {
@@ -612,7 +752,7 @@ fn group(
                     anchor: usize::from(!items.is_empty()),
                     node,
                 }),
-                Child::Block(_) => {}
+                Child::Block(_) | Child::Table(_) => {}
             }
         }
         return (BoxContent::Inline(items), abs);
@@ -639,8 +779,7 @@ fn group(
             node: None,
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
-            marker: None,
-            intrinsic: Cell::new(None),
+            extra: None,
             abs: Vec::new(),
         });
         for i in pending {
@@ -666,6 +805,8 @@ fn group(
                     after_run.push(abs.len() - 1);
                 }
             }
+            // Wrapped before (see `wrap_in_tables`).
+            Child::Table(_) => {}
         }
     }
     flush(&mut run, &mut blocks, &mut abs, &mut after_run);
@@ -691,8 +832,7 @@ fn flush_anonymous(
         node: None,
         style: boxed_inherit(style),
         content: BoxContent::Inline(taken),
-        marker: None,
-        intrinsic: Cell::new(None),
+        extra: None,
         abs: Vec::new(),
     });
 }
@@ -714,4 +854,199 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
         InlineItem::Open(_) | InlineItem::Close => true,
         InlineItem::LineBreak | InlineItem::Atomic(_) => false,
     }
+}
+
+/// Which table-internal box's children [`fix_children`] is fixing up.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Level {
+    /// Children of a table: captions and row groups.
+    Table,
+    /// Children of a row group: rows.
+    Group,
+    /// Children of a row: cells.
+    Row,
+}
+
+/// Whether a box with `display` is a proper child at `level`.
+fn is_proper(level: Level, display: Display) -> bool {
+    match level {
+        Level::Table => matches!(
+            display,
+            Display::TableCaption
+                | Display::TableRowGroup
+                | Display::TableHeaderGroup
+                | Display::TableFooterGroup
+        ),
+        Level::Group => display == Display::TableRow,
+        Level::Row => display == Display::TableCell,
+    }
+}
+
+/// An anonymous table-internal box with `display`, inheriting from `style`.
+fn anonymous_table_box(
+    display: Display,
+    style: &ComputedStyle,
+    content: BoxContent,
+    abs: Vec<AbsChild>,
+) -> BoxNode {
+    let mut s = boxed_inherit(style);
+    s.display = display;
+    BoxNode {
+        kind: BoxKind::AnonymousBlock,
+        node: None,
+        style: s,
+        content,
+        extra: None,
+        abs,
+    }
+}
+
+/// CSS 2.1 §17.2.1 stage 2 ("missing child wrappers") for the children of a table, row group or
+/// row (`level`): proper children stay, every maximal run of the others is wrapped in one
+/// anonymous box of the proper kind (a row group around rows around cells; a cell holds the run
+/// as ordinary block content). A run of only collapsible white space generates nothing, and
+/// out-of-flow boxes do not split a run.
+#[inline(never)]
+fn fix_children(
+    level: Level,
+    children: Vec<Child>,
+    style: &ComputedStyle,
+    doc: &Document,
+) -> (Vec<BoxNode>, Vec<AbsChild>) {
+    let mut out: Vec<BoxNode> = Vec::new();
+    let mut abs: Vec<AbsChild> = Vec::new();
+    let mut run: Vec<Child> = Vec::new();
+    for c in children {
+        match c {
+            Child::Table(b) if is_proper(level, b.style.display) => {
+                wrap_run(level, &mut run, &mut out, style, doc);
+                out.push(b);
+            }
+            Child::Abs(node) => abs.push(AbsChild {
+                anchor: out.len(),
+                node,
+            }),
+            Child::Inline(i) if run.is_empty() && is_collapsible_whitespace_item(&i, doc) => {}
+            other => run.push(other),
+        }
+    }
+    wrap_run(level, &mut run, &mut out, style, doc);
+    (out, abs)
+}
+
+/// Wraps the pending run of improper children in the anonymous box `level` calls for.
+#[inline(never)]
+fn wrap_run(
+    level: Level,
+    run: &mut Vec<Child>,
+    out: &mut Vec<BoxNode>,
+    style: &ComputedStyle,
+    doc: &Document,
+) {
+    let all_blank = run
+        .iter()
+        .all(|c| matches!(c, Child::Inline(i) if is_collapsible_whitespace_item(i, doc)));
+    if run.is_empty() || all_blank {
+        run.clear();
+        return;
+    }
+    let taken = std::mem::take(run);
+    out.push(match level {
+        Level::Table => {
+            let (rows, abs) = fix_children(Level::Group, taken, style, doc);
+            anonymous_table_box(Display::TableRowGroup, style, BoxContent::Blocks(rows), abs)
+        }
+        Level::Group => {
+            let (cells, abs) = fix_children(Level::Row, taken, style, doc);
+            anonymous_table_box(Display::TableRow, style, BoxContent::Blocks(cells), abs)
+        }
+        Level::Row => {
+            let mut cell_style = ComputedStyle::inherit_from(style);
+            cell_style.display = Display::TableCell;
+            let (content, abs) = group(taken, &cell_style, doc);
+            anonymous_table_box(Display::TableCell, style, content, abs)
+        }
+    });
+}
+
+/// CSS 2.1 §17.2.1 stage 3 ("missing parents"): every maximal run of table-internal boxes among
+/// the children of a non-table box becomes the content of one anonymous table. White-space-only
+/// text between them is dropped with the run; out-of-flow boxes do not split it (they are
+/// emitted after the table).
+#[inline(never)]
+fn wrap_in_tables(children: Vec<Child>, style: &ComputedStyle, doc: &Document) -> Vec<Child> {
+    let mut out: Vec<Child> = Vec::with_capacity(children.len());
+    let mut run: Vec<Child> = Vec::new();
+    let mut seen_internal = false;
+    let flush = |run: &mut Vec<Child>, seen: &mut bool, out: &mut Vec<Child>| {
+        if !*seen {
+            // Only white space (and out-of-flow boxes) so far: nothing to wrap, keep it.
+            out.append(run);
+            return;
+        }
+        *seen = false;
+        let mut kept: Vec<Child> = Vec::new();
+        let mut content: Vec<Child> = Vec::new();
+        let mut trailing = 0;
+        for c in std::mem::take(run) {
+            match c {
+                Child::Abs(_) => kept.push(c),
+                Child::Table(_) => {
+                    content.push(c);
+                    trailing = content.len();
+                }
+                c => content.push(c),
+            }
+        }
+        // White space after the last internal box stays outside the table.
+        let after = content.split_off(trailing);
+        let (mut boxes, abs) = fix_children(Level::Table, content, style, doc);
+        order_table_children(&mut boxes);
+        let mut table = anonymous_table_box(Display::Table, style, BoxContent::Blocks(boxes), abs);
+        if style.border_collapse == BorderCollapse::Collapse {
+            collapse_table(&mut table, doc);
+        }
+        out.push(Child::Block(table));
+        out.extend(kept);
+        out.extend(after);
+    };
+    for c in children {
+        match c {
+            Child::Table(_) => {
+                seen_internal = true;
+                run.push(c);
+            }
+            Child::Abs(_) => run.push(c),
+            Child::Inline(ref i) if is_collapsible_whitespace_item(i, doc) => run.push(c),
+            c => {
+                flush(&mut run, &mut seen_internal, &mut out);
+                out.push(c);
+            }
+        }
+    }
+    flush(&mut run, &mut seen_internal, &mut out);
+    out
+}
+
+/// Puts a table's captions first (they render above the grid), then its first
+/// `table-header-group`, the other row groups in tree order and the first `table-footer-group`
+/// last (CSS 2.1 §17.2).
+fn order_table_children(boxes: &mut Vec<BoxNode>) {
+    let taken = std::mem::take(boxes);
+    let mut captions = Vec::new();
+    let mut header = None;
+    let mut footer = None;
+    let mut groups = Vec::new();
+    for b in taken {
+        match b.style.display {
+            Display::TableCaption => captions.push(b),
+            Display::TableHeaderGroup if header.is_none() => header = Some(b),
+            Display::TableFooterGroup if footer.is_none() => footer = Some(b),
+            _ => groups.push(b),
+        }
+    }
+    boxes.extend(captions);
+    boxes.extend(header);
+    boxes.extend(groups);
+    boxes.extend(footer);
 }

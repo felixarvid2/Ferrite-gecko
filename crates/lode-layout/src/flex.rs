@@ -63,7 +63,8 @@
 //!   may report a larger min-content width than a browser.
 //! - A column item that needs its height decided (grow, shrink, `stretch`ed row item) is laid
 //!   out a second time at the final size. Re-layouts are bounded per layout pass by
-//!   [`MAX_FLEX_RELAYOUTS`]; once spent, the first layout is kept and only the box's content
+//!   [`MAX_FLEX_RELAYOUTS`] and by the work they cost ([`MAX_FLEX_RELAYOUT_WORK`]); once either
+//!   is spent, the first layout is kept and only the box's content
 //!   height is set to the final size (descendants with percentage heights or flex factors do not
 //!   see it).
 //! - Baseline alignment applies in rows only (a column falls back to `flex-start`); an item
@@ -88,9 +89,15 @@ use crate::text_system::{MAX_COORD, TextSystem, finite, non_negative};
 use crate::translate;
 
 /// How many flex items may be laid out a second time in one layout pass (see the module
-/// documentation). Each re-layout costs at most the item's subtree, so the total extra work is
-/// bounded by this many subtree layouts however deeply flex containers nest.
+/// documentation).
 pub(crate) const MAX_FLEX_RELAYOUTS: usize = 1024;
+
+/// The work (boxes laid out, plus about one unit per four glyphs of their lines) that the flex
+/// item re-layouts of one layout pass may spend together. [`MAX_FLEX_RELAYOUTS`] alone does not
+/// bound the time: each re-layout costs the item's whole subtree, which can hold thousands of
+/// boxes, and a re-layout of an item that holds nested flex containers re-measures them all.
+/// Once spent, items keep their first layout as when the count runs out.
+pub(crate) const MAX_FLEX_RELAYOUT_WORK: usize = 200_000;
 
 /// The content box of a flex container.
 #[derive(Copy, Clone, Debug)]
@@ -613,7 +620,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// The item's final layout: the measured one when it already has the used size, else a
-    /// new one (see [`MAX_FLEX_RELAYOUTS`]).
+    /// new one (see [`MAX_FLEX_RELAYOUTS`] and [`MAX_FLEX_RELAYOUT_WORK`]).
     #[inline(never)]
     fn final_item<'b>(
         &self,
@@ -633,9 +640,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             .is_some_and(|h| m.height != p.forced && (natural - h).abs() > 0.01);
         if width_differs || height_differs {
             let budget = self.flex_budget.get();
-            if budget > 0 {
+            let work = self.flex_relayout_work.get();
+            if budget > 0 && work > 0 {
                 self.flex_budget.set(budget - 1);
+                let before = self.block_layouts.get();
                 m = self.measure_item(it.node, p.width, p.forced, cbw, cb_height);
+                let spent = self.block_layouts.get().saturating_sub(before);
+                self.flex_relayout_work
+                    .set(self.flex_relayout_work.get().saturating_sub(spent));
             } else if let (true, Some(h)) = (height_differs, p.forced) {
                 m.layout.dimensions.content.height = non_negative(h);
             }
@@ -851,7 +863,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
                 None if stretch => avail,
                 None => {
-                    let i = self.box_intrinsic(node);
+                    let i = self.content_intrinsic(node);
                     intrinsic = Some(i);
                     i.min.max(avail).min(i.max)
                 }
@@ -905,7 +917,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 && !st.overflow_x.clips()
                 && !st.overflow_y.clips());
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
-            it.intrinsic = Some(self.box_intrinsic(it.node));
+            it.intrinsic = Some(self.content_intrinsic(it.node));
         }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);

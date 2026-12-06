@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::calc::{Lin, SCalc};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
+use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
@@ -22,12 +23,14 @@ use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    AlignContent, AlignItems, BorderStyle, BoxShadow, BoxSizing, Calc, Color, ComputedStyle,
-    CornerRadius, Display, Edges, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration,
-    TextDecorationLine, TextOverflow, TextTransform, TransformFunction, TransformOrigin,
-    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderCollapse, BorderStyle,
+    BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges,
+    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap, Gradient,
+    GradientPoint, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear,
+    Origin, Overflow, OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet,
+    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TransformFunction,
+    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -649,6 +652,37 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.letter_spacing,
     };
+    s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
+        Act::Inherit => parent.border_spacing,
+        Act::Initial => (0.0, 0.0),
+        Act::Value(Value::Spacing(h, v)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => clamp_non_negative(l.resolve(&ctx)),
+                Lp::Calc(c) => clamp_non_negative(calc_px(c, &ctx, 0.0)),
+                Lp::Percent(_) => 0.0,
+            };
+            (px(h), px(v))
+        }
+        Act::Value(_) => parent.border_spacing,
+    };
+    s.border_collapse = match act(cascaded, Prop::BorderCollapse) {
+        Act::Inherit => parent.border_collapse,
+        Act::Initial => BorderCollapse::Separate,
+        Act::Value(Value::BorderCollapse(v)) => *v,
+        Act::Value(_) => parent.border_collapse,
+    };
+    s.caption_side = match act(cascaded, Prop::CaptionSide) {
+        Act::Inherit => parent.caption_side,
+        Act::Initial => CaptionSide::Top,
+        Act::Value(Value::CaptionSide(v)) => *v,
+        Act::Value(_) => parent.caption_side,
+    };
+    s.empty_cells = match act(cascaded, Prop::EmptyCells) {
+        Act::Inherit => parent.empty_cells,
+        Act::Initial => EmptyCells::Show,
+        Act::Value(Value::EmptyCells(v)) => *v,
+        Act::Value(_) => parent.empty_cells,
+    };
     s.text_indent = match act(cascaded, Prop::TextIndent) {
         Act::Inherit => parent.text_indent,
         Act::Initial => LengthPercentage::Px(0.0),
@@ -712,6 +746,8 @@ fn compute_element(
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,
+            Display::InlineTable => s.display = Display::Table,
+            d if d.is_table_internal() => s.display = Display::Block,
             _ => {}
         }
     }
@@ -854,14 +890,101 @@ fn compute_element(
         Act::Value(_) => Color::TRANSPARENT,
     };
 
-    s.background_image = match act(cascaded, Prop::BackgroundImage) {
-        Act::Inherit => parent.background_image.clone(),
-        Act::Initial => Vec::new(),
-        Act::Value(Value::BackgroundImage(layers)) => {
-            layers.iter().map(|g| g.compute(&ctx, s.color)).collect()
+    // Background layers (CSS Backgrounds 3 §3): the image list sets the layer count, the other
+    // lists repeat or are truncated to it.
+    let images: Vec<Option<Gradient>> = match act(cascaded, Prop::BackgroundImage) {
+        Act::Inherit => {
+            let mut gradients = parent.background_image.iter();
+            parent
+                .background_layers
+                .iter()
+                .map(|l| {
+                    if l.has_image {
+                        gradients.next().cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         }
-        Act::Value(_) => Vec::new(),
+        Act::Value(Value::BackgroundImage(layers)) => layers
+            .iter()
+            .map(|g| g.as_ref().map(|g| g.compute(&ctx, s.color)))
+            .collect(),
+        _ => Vec::new(),
     };
+    let count = images.len().max(1);
+    let sizes: Vec<BackgroundSize> = match act(cascaded, Prop::BackgroundSize) {
+        Act::Inherit => parent.background_layers.iter().map(|l| l.size).collect(),
+        Act::Value(Value::BgSize(v)) => v.iter().map(|z| z.compute(&ctx)).collect(),
+        _ => Vec::new(),
+    };
+    let repeats: Vec<BackgroundRepeat> = match act(cascaded, Prop::BackgroundRepeat) {
+        Act::Inherit => parent.background_layers.iter().map(|l| l.repeat).collect(),
+        Act::Value(Value::BgRepeat(v)) => v.clone(),
+        _ => Vec::new(),
+    };
+    let boxes = |p: Prop, of: fn(&BackgroundLayerStyle) -> BackgroundBox| -> Vec<BackgroundBox> {
+        match act(cascaded, p) {
+            Act::Inherit => parent.background_layers.iter().map(of).collect(),
+            Act::Value(Value::BgBox(v)) => v.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let origins = boxes(Prop::BackgroundOrigin, |l| l.origin);
+    let clips = boxes(Prop::BackgroundClip, |l| l.clip);
+    let axis = |p: Prop, of: fn(&BackgroundLayerStyle) -> (f32, f32)| -> Vec<(f32, f32)> {
+        match act(cascaded, p) {
+            Act::Inherit => parent.background_layers.iter().map(of).collect(),
+            Act::Value(Value::BgPosAxis(v)) => v.iter().map(|a| a.compute(&ctx)).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let xs = axis(Prop::BackgroundPositionX, |l| {
+        (l.position.x_percent, l.position.x_px)
+    });
+    let ys = axis(Prop::BackgroundPositionY, |l| {
+        (l.position.y_percent, l.position.y_px)
+    });
+    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+        if list.is_empty() {
+            initial
+        } else {
+            list[i % list.len()]
+        }
+    }
+    s.background_layers = (0..count)
+        .map(|i| {
+            let (x_percent, x_px) = at(&xs, i, (0.0, 0.0));
+            let (y_percent, y_px) = at(&ys, i, (0.0, 0.0));
+            BackgroundLayerStyle {
+                has_image: images.get(i).is_some_and(Option::is_some),
+                size: at(
+                    &sizes,
+                    i,
+                    BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto),
+                ),
+                position: GradientPoint {
+                    x_percent,
+                    x_px,
+                    y_percent,
+                    y_px,
+                },
+                repeat: at(
+                    &repeats,
+                    i,
+                    BackgroundRepeat {
+                        x: BackgroundRepeatStyle::Repeat,
+                        y: BackgroundRepeatStyle::Repeat,
+                    },
+                ),
+                origin: at(&origins, i, BackgroundBox::PaddingBox),
+                clip: at(&clips, i, BackgroundBox::BorderBox),
+            }
+        })
+        .collect();
+    s.background_color_clip = at(&clips, count - 1, BackgroundBox::BorderBox);
+    s.background_image = images.into_iter().flatten().collect();
 
     s.width = match act(cascaded, Prop::Width) {
         Act::Inherit => parent.width,
@@ -936,7 +1059,7 @@ fn compute_element(
         };
         let raw = clamp_non_negative(raw);
         x.raw_border_width[i] = raw;
-        *pick(&mut s.border_width, side) = if style == BorderStyle::None { 0.0 } else { raw };
+        *pick(&mut s.border_width, side) = if style.paints() { raw } else { 0.0 };
         let bit = 1u8 << (i + 1);
         *pick(&mut s.border_color, side) = match act(cascaded, Prop::border_color(side)) {
             Act::Inherit => {
@@ -1002,6 +1125,28 @@ fn compute_element(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    s.text_shadow = match act(cascaded, Prop::TextShadow) {
+        Act::Inherit => parent.text_shadow.clone(),
+        Act::Value(Value::TextShadow(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|sh| TextShadow {
+                    offset_x: clamp_length(px(&sh.x)),
+                    offset_y: clamp_length(px(&sh.y)),
+                    blur: clamp_non_negative(px(&sh.blur)),
+                    color: match sh.color {
+                        ColorValue::Color(c) => Some(c),
+                        ColorValue::CurrentColor => None,
+                    },
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
     s.transform = match act(cascaded, Prop::Transform) {
         Act::Inherit => parent.transform.clone(),
         Act::Value(Value::Transform(list)) => list
@@ -1025,6 +1170,32 @@ fn compute_element(
             y: resolve_lp(y, &ctx),
         },
         Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
+    };
+    s.filter = match act(cascaded, Prop::Filter) {
+        Act::Inherit => parent.filter.clone(),
+        Act::Value(Value::Filter(list)) => {
+            let px = |l: &Lp| match l {
+                Lp::Len(l) => l.resolve(&ctx),
+                Lp::Percent(_) => 0.0,
+                Lp::Calc(c) => calc_px(c, &ctx, 0.0),
+            };
+            list.iter()
+                .map(|f| match f {
+                    SpecFilter::Plain(f) => *f,
+                    SpecFilter::Blur(b) => FilterFunction::Blur(clamp_non_negative(px(b))),
+                    SpecFilter::DropShadow { color, x, y, blur } => FilterFunction::DropShadow {
+                        offset_x: clamp_length(px(x)),
+                        offset_y: clamp_length(px(y)),
+                        blur: clamp_non_negative(px(blur)),
+                        color: match color {
+                            ColorValue::Color(c) => Some(*c),
+                            ColorValue::CurrentColor => None,
+                        },
+                    },
+                })
+                .collect()
+        }
+        Act::Initial | Act::Value(_) => Vec::new(),
     };
     let corners = [
         &mut s.border_radius.top_left,
@@ -1058,6 +1229,19 @@ fn compute_element(
         Act::Value(Value::Content(c)) => c.clone(),
         Act::Initial | Act::Value(_) => None,
     };
+    let counter_ops = |p: Prop, from: &Vec<crate::CounterOp>| match act(cascaded, p) {
+        Act::Inherit => from.clone(),
+        Act::Value(Value::CounterOps(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
+    s.counter_reset = counter_ops(Prop::CounterReset, &parent.counter_reset);
+    s.counter_increment = counter_ops(Prop::CounterIncrement, &parent.counter_increment);
+    s.counter_set = counter_ops(Prop::CounterSet, &parent.counter_set);
+    s.quotes = match act(cascaded, Prop::Quotes) {
+        Act::Inherit => parent.quotes.clone(),
+        Act::Value(Value::Quotes(q)) => q.clone(),
+        Act::Initial | Act::Value(_) => crate::Quotes::Auto,
+    };
     (s, x)
 }
 
@@ -1078,6 +1262,10 @@ fn importance_level(origin: Origin, important: bool) -> u8 {
 /// [`MAX_CONTENT_BYTES`](crate::MAX_CONTENT_BYTES)): pseudo-elements beyond it generate no box.
 /// Bounds the text layout has to process however many elements a page styles.
 pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
+
+/// What a computed `content` item (`counter()`, `attr()`, a quote) is charged against
+/// [`MAX_GENERATED_BYTES`].
+const DYNAMIC_ITEM_COST: usize = 32;
 
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
@@ -1251,6 +1439,8 @@ fn run_with_budget(
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
                 Display::InlineFlex => style.display = Display::Flex,
+                Display::InlineTable => style.display = Display::Table,
+                d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}
             }
             rem = style.font_size;
@@ -1271,13 +1461,22 @@ fn run_with_budget(
                 &mut var_budget,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
-            let Some(text) = &ps.content else { continue };
+            let Some(items) = &ps.content else { continue };
+            // Static text counts by its length; every computed item (counter, attribute,
+            // quote) is charged a flat amount, as its text is only known at box generation.
+            let cost: usize = items
+                .iter()
+                .map(|i| match i {
+                    crate::ContentItem::Text(t) => t.len(),
+                    _ => DYNAMIC_ITEM_COST,
+                })
+                .sum();
             if ps.display == Display::None
-                || generated_bytes.saturating_add(text.len()) > MAX_GENERATED_BYTES
+                || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
                 continue;
             }
-            generated_bytes += text.len();
+            generated_bytes += cost;
             out.set_pseudo(el, which, ps);
         }
         extras[el.index()] = extra;

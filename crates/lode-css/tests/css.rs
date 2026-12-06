@@ -904,7 +904,7 @@ fn background_shorthand() {
     );
 }
 
-fn gradients(decl: &str) -> Vec<LinearGradient> {
+fn gradients(decl: &str) -> Vec<Gradient> {
     one(decl).background_image
 }
 
@@ -920,8 +920,9 @@ fn linear_gradient_default_direction_and_stops() {
     let g = gradients("background-image: linear-gradient(red, blue)");
     assert_eq!(
         g,
-        vec![LinearGradient {
-            direction: GradientDirection::Angle(180.0),
+        vec![Gradient {
+            kind: GradientKind::Linear(GradientDirection::Angle(180.0)),
+            repeating: false,
             items: vec![stop(RED, None), stop(BLUE, None)],
         }]
     );
@@ -959,7 +960,10 @@ fn linear_gradient_directions() {
             "background-image: linear-gradient({css}, red, blue)"
         ))
         .first()
-        .map(|g| g.direction)
+        .map(|g| match g.kind {
+            GradientKind::Linear(d) => d,
+            k => panic!("{k:?}"),
+        })
     };
     let a = |v: f32| Some(GradientDirection::Angle(v));
     assert_eq!(dir("45deg"), a(45.0));
@@ -1048,9 +1052,6 @@ fn linear_gradient_invalid() {
         "linear-gradient(red, blue) red",
         "linear-gradient(red, blue), none, url(a.png)",
         "url(a.png)",
-        "repeating-linear-gradient(red, blue)",
-        "radial-gradient(red, blue)",
-        "conic-gradient(red, blue)",
         "linear-gradient(red, blue) linear-gradient(red, blue)",
         "red",
         "none none",
@@ -1067,14 +1068,391 @@ fn linear_gradient_invalid() {
     }
 }
 
+fn kind_of(value: &str) -> Option<GradientKind> {
+    gradients(&format!("background-image: {value}"))
+        .first()
+        .map(|g| g.kind)
+}
+
+fn radial(value: &str) -> Option<(RadialSize, GradientPoint)> {
+    match kind_of(value)? {
+        GradientKind::Radial { size, center } => Some((size, center)),
+        k => panic!("{k:?}"),
+    }
+}
+
+fn point(x_percent: f32, x_px: f32, y_percent: f32, y_px: f32) -> GradientPoint {
+    GradientPoint {
+        x_percent,
+        x_px,
+        y_percent,
+        y_px,
+    }
+}
+
+#[test]
+fn radial_gradient_shape_size_and_position() {
+    use RadialExtent::*;
+    let ext = |circle, extent| RadialSize::Extent { circle, extent };
+    let c = GradientPoint::CENTER;
+    // Defaults: an ellipse reaching the farthest corner, centred.
+    assert_eq!(
+        radial("radial-gradient(red, blue)"),
+        Some((ext(false, FarthestCorner), c))
+    );
+    assert_eq!(
+        radial("radial-gradient(circle, red, blue)"),
+        Some((ext(true, FarthestCorner), c))
+    );
+    assert_eq!(
+        radial("radial-gradient(ellipse, red, blue)"),
+        Some((ext(false, FarthestCorner), c))
+    );
+    for (kw, e) in [
+        ("closest-side", ClosestSide),
+        ("farthest-side", FarthestSide),
+        ("closest-corner", ClosestCorner),
+        ("farthest-corner", FarthestCorner),
+    ] {
+        assert_eq!(
+            radial(&format!("radial-gradient({kw}, red, blue)")),
+            Some((ext(false, e), c))
+        );
+        // Shape and size in either order, any case.
+        for css in [
+            format!("radial-gradient(circle {kw}, red, blue)"),
+            format!("radial-gradient({kw} CIRCLE, red, blue)"),
+        ] {
+            assert_eq!(radial(&css), Some((ext(true, e), c)), "{css}");
+        }
+        assert_eq!(
+            radial(&format!("radial-gradient(ellipse {kw}, red, blue)")),
+            Some((ext(false, e), c))
+        );
+    }
+    // Explicit sizes: a circle takes one length, an ellipse two lengths or percentages.
+    assert_eq!(
+        radial("radial-gradient(30px, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(30.0))
+    );
+    assert_eq!(
+        radial("radial-gradient(circle 2em, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(32.0))
+    );
+    assert_eq!(
+        radial("radial-gradient(0, red, blue)").map(|r| r.0),
+        Some(RadialSize::Circle(0.0))
+    );
+    use GradientPosition::{Percent, Px};
+    assert_eq!(
+        radial("radial-gradient(20px 50%, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Px(20.0), Percent(50.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(ellipse 10% 20%, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Percent(10.0), Percent(20.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(10px 5px ellipse, red, blue)").map(|r| r.0),
+        Some(RadialSize::Ellipse(Px(10.0), Px(5.0)))
+    );
+    // Positions: all the forms.
+    let at = |p: &str| radial(&format!("radial-gradient(at {p}, red, blue)")).map(|r| r.1);
+    assert_eq!(at("center"), Some(c));
+    assert_eq!(at("left"), Some(point(0.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("right"), Some(point(100.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("top"), Some(point(50.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("bottom"), Some(point(50.0, 0.0, 100.0, 0.0)));
+    assert_eq!(at("20px"), Some(point(0.0, 20.0, 50.0, 0.0)));
+    assert_eq!(at("25%"), Some(point(25.0, 0.0, 50.0, 0.0)));
+    assert_eq!(at("10px 30%"), Some(point(0.0, 10.0, 30.0, 0.0)));
+    assert_eq!(at("left top"), Some(point(0.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("top left"), Some(point(0.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("bottom right"), Some(point(100.0, 0.0, 100.0, 0.0)));
+    assert_eq!(at("left 10px"), Some(point(0.0, 0.0, 0.0, 10.0)));
+    assert_eq!(at("center 25%"), Some(point(50.0, 0.0, 25.0, 0.0)));
+    assert_eq!(
+        at("right 10px bottom 20px"),
+        Some(point(100.0, -10.0, 100.0, -20.0))
+    );
+    assert_eq!(
+        at("bottom 20px right 10px"),
+        Some(point(100.0, -10.0, 100.0, -20.0))
+    );
+    assert_eq!(at("left 5px top 7px"), Some(point(0.0, 5.0, 0.0, 7.0)));
+    assert_eq!(at("right 10% top"), Some(point(90.0, 0.0, 0.0, 0.0)));
+    assert_eq!(at("center top 4px"), Some(point(50.0, 0.0, 0.0, 4.0)));
+    // Shape, size and position together.
+    assert_eq!(
+        radial("radial-gradient(circle closest-side at 10px 20px, red, blue)"),
+        Some((ext(true, ClosestSide), point(0.0, 10.0, 0.0, 20.0)))
+    );
+    assert_eq!(
+        radial("radial-gradient(40px at left bottom, red, blue)"),
+        Some((RadialSize::Circle(40.0), point(0.0, 0.0, 100.0, 0.0)))
+    );
+    // Stops work as in linear gradients, and `repeating-` marks the gradient.
+    let g = gradients(
+        "background-image: repeating-radial-gradient(circle at 10px 10px, red 10px, 20px, blue 30%)",
+    );
+    assert!(g[0].repeating);
+    assert_eq!(g[0].items.len(), 3);
+    assert!(!gradients("background-image: radial-gradient(red, blue)")[0].repeating);
+}
+
+#[test]
+fn radial_gradient_invalid() {
+    for bad in [
+        "radial-gradient()",
+        "radial-gradient(red)",
+        "radial-gradient(circle)",
+        "radial-gradient(circle, red)",
+        "radial-gradient(at center, red)",
+        "radial-gradient(circle circle, red, blue)",
+        "radial-gradient(circle ellipse, red, blue)",
+        "radial-gradient(closest-side farthest-side, red, blue)",
+        "radial-gradient(closest-side 10px, red, blue)",
+        "radial-gradient(10px closest-side, red, blue)",
+        "radial-gradient(circle 10px 20px, red, blue)",
+        "radial-gradient(circle 10%, red, blue)",
+        "radial-gradient(ellipse 10px, red, blue)",
+        "radial-gradient(10% 20% 30%, red, blue)",
+        "radial-gradient(-10px, red, blue)",
+        "radial-gradient(10px -5px, red, blue)",
+        "radial-gradient(-5% 10%, red, blue)",
+        "radial-gradient(ellipse 10px circle, red, blue)",
+        "radial-gradient(ellipse 10px closest-side, red, blue)",
+        "radial-gradient(bogus, red, blue)",
+        "radial-gradient(at, red, blue)",
+        "radial-gradient(at left left, red, blue)",
+        "radial-gradient(at top bottom, red, blue)",
+        "radial-gradient(at 10px 10px 10px, red, blue)",
+        "radial-gradient(at left 10px right, red, blue)",
+        "radial-gradient(at center 10px top, red, blue)",
+        "radial-gradient(at left 10px 20px, red, blue)",
+        "radial-gradient(at 10px left, red, blue)",
+        "radial-gradient(at right 10px bottom 20px extra, red, blue)",
+        "radial-gradient(circle at 10px, 20px, red, blue)",
+        "radial-gradient(circle red, blue)",
+        "radial-gradient(circle, red 10px 20px 30px, blue)",
+        "radial-gradient(circle, 10px, red, blue)",
+        "radial-gradient(circle, red, 50%)",
+        "radial-gradient(circle, red calc(1px + 2%), blue)",
+        "radial-gradient(circle, 45deg, red, blue)",
+        "repeating-radial-gradient(red)",
+        "repeating-radial-gradient(circle farthest, red, blue)",
+        "radial-gradient(red, blue) radial-gradient(red, blue)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+}
+
+#[test]
+fn repeating_linear_gradient_parses() {
+    let g = gradients("background-image: repeating-linear-gradient(45deg, red 0, blue 10px)");
+    assert_eq!(g.len(), 1);
+    assert!(g[0].repeating);
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Linear(GradientDirection::Angle(45.0))
+    );
+    assert_eq!(
+        gradients("background: REPEATING-LINEAR-GRADIENT(red, blue 20px)").len(),
+        1
+    );
+    for bad in [
+        "repeating-linear-gradient(red)",
+        "repeating-linear-gradient(red 10%)",
+        "repeating-linear-gradient(to nowhere, red, blue)",
+        "repeating-linear-gradient(circle, red, blue)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+}
+
+fn conic(value: &str) -> Option<(f32, GradientPoint)> {
+    match kind_of(value)? {
+        GradientKind::Conic { from, center } => Some((from, center)),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn conic_gradient_parses() {
+    use GradientPosition::Percent;
+    assert_eq!(
+        conic("conic-gradient(red, blue)"),
+        Some((0.0, GradientPoint::CENTER))
+    );
+    assert_eq!(
+        conic("conic-gradient(from 90deg, red, blue)").map(|c| c.0),
+        Some(90.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from 0.25turn, red, blue)").map(|c| c.0),
+        Some(90.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from 0, red, blue)").map(|c| c.0),
+        Some(0.0)
+    );
+    assert_eq!(
+        conic("conic-gradient(from -45deg at 10px 20%, red, blue)"),
+        Some((-45.0, point(0.0, 10.0, 20.0, 0.0)))
+    );
+    assert_eq!(
+        conic("conic-gradient(at right bottom, red, blue)"),
+        Some((0.0, point(100.0, 0.0, 100.0, 0.0)))
+    );
+    // Angles and percentages are both fractions of a turn; hints too.
+    let g = gradients(
+        "background-image: conic-gradient(red 0deg, yellow 90deg 25%, 30%, lime 0.5turn, blue 100%)",
+    );
+    let pos = |i: usize| match g[0].items[i] {
+        GradientItem::Stop {
+            position: Some(GradientPosition::Percent(p)),
+            ..
+        } => p,
+        GradientItem::Hint(Percent(p)) => p,
+        ref i => panic!("{i:?}"),
+    };
+    assert_eq!(
+        (0..6).map(pos).collect::<Vec<_>>(),
+        vec![0.0, 25.0, 25.0, 30.0, 50.0, 100.0]
+    );
+    assert!(!gradients("background-image: conic-gradient(red, blue)")[0].repeating);
+    assert!(
+        gradients("background-image: repeating-conic-gradient(red 0 10%, blue 10% 20%)")[0]
+            .repeating
+    );
+    for bad in [
+        "conic-gradient()",
+        "conic-gradient(red)",
+        "conic-gradient(from, red, blue)",
+        "conic-gradient(from 10px, red, blue)",
+        "conic-gradient(from 10, red, blue)",
+        "conic-gradient(from 10deg 20deg, red, blue)",
+        "conic-gradient(at, red, blue)",
+        "conic-gradient(at 10px 10px 10px, red, blue)",
+        "conic-gradient(circle, red, blue)",
+        "conic-gradient(closest-side, red, blue)",
+        "conic-gradient(red 10px, blue)",
+        "conic-gradient(red, blue 5)",
+        "conic-gradient(red, 10px, blue)",
+        "conic-gradient(red, 90deg)",
+        "conic-gradient(90deg, red, blue)",
+        "conic-gradient(red 1deg 2deg 3deg, blue)",
+        "conic-gradient(at left, from 90deg, red, blue)",
+        "conic-gradient(at left from 90deg, red, blue)",
+        "repeating-conic-gradient(red)",
+    ] {
+        assert!(
+            gradients(&format!("background-image: {bad}")).is_empty(),
+            "{bad} must be invalid"
+        );
+    }
+    // Lengths are not allowed in linear/radial stops as angles, and vice versa.
+    assert!(gradients("background-image: linear-gradient(red 90deg, blue)").is_empty());
+    assert!(gradients("background-image: radial-gradient(red 90deg, blue)").is_empty());
+}
+
+#[test]
+fn gradient_kinds_mix_in_layers_and_the_shorthand() {
+    let g = gradients(
+        "background-image: radial-gradient(red, blue), conic-gradient(red, blue), repeating-linear-gradient(red, blue 10px), linear-gradient(red, blue)",
+    );
+    assert_eq!(g.len(), 4);
+    assert!(matches!(g[0].kind, GradientKind::Radial { .. }));
+    assert!(matches!(g[1].kind, GradientKind::Conic { .. }));
+    assert!(g[2].repeating);
+    assert!(matches!(g[3].kind, GradientKind::Linear(_)));
+    let s = one(
+        "background: radial-gradient(circle at 10px 10px, red, blue) 0 0 / 50px no-repeat, conic-gradient(red, lime), url(x.png), #00f",
+    );
+    assert_eq!(s.background_image.len(), 2);
+    assert_eq!(s.background_color, BLUE);
+    // One image per layer in the shorthand.
+    assert!(
+        one("background: red; background: radial-gradient(red, blue) conic-gradient(red, blue)")
+            .background_image
+            .is_empty()
+    );
+    // currentcolor and custom properties work in the new kinds.
+    let g = gradients("color: lime; background-image: radial-gradient(currentcolor, blue)");
+    assert_eq!(g[0].items[0], stop(Color::rgb(0, 255, 0), None));
+    let g = gradients("--a: 20px; background-image: radial-gradient(circle var(--a), red, blue)");
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Radial {
+            size: RadialSize::Circle(20.0),
+            center: GradientPoint::CENTER
+        }
+    );
+    // Stop caps apply to every kind.
+    let stops = |n: usize| vec!["red"; n].join(",");
+    for f in [
+        "radial-gradient",
+        "conic-gradient",
+        "repeating-linear-gradient",
+    ] {
+        assert_eq!(
+            gradients(&format!("background-image: {f}({})", stops(256))).len(),
+            1,
+            "{f}"
+        );
+        assert!(
+            gradients(&format!("background-image: {f}({})", stops(257))).is_empty(),
+            "{f}"
+        );
+    }
+}
+
+#[test]
+fn gradient_functions_are_reported_by_supports() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    for f in [
+        "linear-gradient(red, blue)",
+        "radial-gradient(circle at top, red, blue)",
+        "conic-gradient(from 10deg, red, blue)",
+        "repeating-linear-gradient(red, blue 10px)",
+        "repeating-radial-gradient(red, blue 10px)",
+        "repeating-conic-gradient(red, blue 10%)",
+    ] {
+        assert!(red(&format!("(background-image: {f})")), "{f}");
+        assert!(red(&format!("(background: {f})")), "{f}");
+    }
+    assert!(!red("(background-image: radial-gradient(red))"));
+    assert!(!red(
+        "(background-image: conic-gradient(circle, red, blue))"
+    ));
+}
+
 #[test]
 fn background_image_layers_and_caps() {
     let g = gradients(
         "background-image: linear-gradient(red, blue), none, linear-gradient(to right, blue, red)",
     );
     assert_eq!(g.len(), 2);
-    assert_eq!(g[0].direction, GradientDirection::Angle(180.0));
-    assert_eq!(g[1].direction, GradientDirection::Angle(90.0));
+    assert_eq!(
+        g[0].kind,
+        GradientKind::Linear(GradientDirection::Angle(180.0))
+    );
+    assert_eq!(
+        g[1].kind,
+        GradientKind::Linear(GradientDirection::Angle(90.0))
+    );
     // Shorthand with a colour in the last layer and other components.
     let s = one("background: linear-gradient(to right, red, blue) 0 0 / cover no-repeat, #00ff00");
     assert_eq!(s.background_color, Color::rgb(0, 255, 0));
@@ -1222,11 +1600,36 @@ fn display_values() {
     assert_eq!(one("display: none").display, Display::None);
     assert_eq!(one("display: list-item").display, Display::ListItem);
     assert_eq!(one("display: flex").display, Display::Flex);
-    assert_eq!(one("display: table-cell").display, Display::Block);
+    for (css, d) in [
+        ("table", Display::Table),
+        ("inline-table", Display::InlineTable),
+        ("table-row-group", Display::TableRowGroup),
+        ("table-header-group", Display::TableHeaderGroup),
+        ("table-footer-group", Display::TableFooterGroup),
+        ("table-row", Display::TableRow),
+        ("table-column-group", Display::TableColumnGroup),
+        ("table-column", Display::TableColumn),
+        ("table-cell", Display::TableCell),
+        ("table-caption", Display::TableCaption),
+    ] {
+        assert_eq!(one(&format!("display: {css}")).display, d, "{css}");
+    }
+    // Out-of-flow boxes are blockified (CSS 2.1 §9.7).
+    assert_eq!(
+        one("display: table-cell; position: absolute").display,
+        Display::Block
+    );
+    assert_eq!(
+        one("display: inline-table; position: absolute").display,
+        Display::Table
+    );
+    assert_eq!(
+        one("display: table-cell; display: bogus").display,
+        Display::TableCell
+    );
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
-    // Not supported yet: these keep computing as `inline`.
-    assert_eq!(one("display: inline-table").display, Display::Inline);
+    // Not supported yet: this keeps computing as `inline`.
     assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
         one("display: block; display: contents").display,
@@ -2522,7 +2925,7 @@ fn border_styles_keep_their_keyword() {
         ("inset", BorderStyle::Inset),
         ("outset", BorderStyle::Outset),
         ("none", BorderStyle::None),
-        ("hidden", BorderStyle::None),
+        ("hidden", BorderStyle::Hidden),
     ] {
         assert_eq!(
             one(&format!("border-style: {kw}")).border_style,
@@ -2794,6 +3197,111 @@ fn box_shadow_list_is_capped() {
     assert_eq!(MAX_BOX_SHADOWS, 16);
 }
 
+fn tsh(x: f32, y: f32, blur: f32, color: Option<Color>) -> TextShadow {
+    TextShadow {
+        offset_x: x,
+        offset_y: y,
+        blur,
+        color,
+    }
+}
+
+#[test]
+fn text_shadow_initial_none_and_inherited() {
+    assert!(one("color: red").text_shadow.is_empty());
+    assert!(one("text-shadow: none").text_shadow.is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-shadow: 1px 1px red")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let reset = el(&mut d, outer, "div", &[("style", "text-shadow: none")]);
+    let initial = el(&mut d, outer, "div", &[("style", "text-shadow: initial")]);
+    let deep = el(&mut d, reset, "span", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().text_shadow.len(), 1);
+    // Inherited, also by a child of the element and by `none` descendants' children.
+    assert_eq!(
+        st.get(inner).unwrap().text_shadow,
+        st.get(outer).unwrap().text_shadow
+    );
+    assert!(st.get(reset).unwrap().text_shadow.is_empty());
+    assert!(st.get(deep).unwrap().text_shadow.is_empty());
+    assert!(st.get(initial).unwrap().text_shadow.is_empty());
+}
+
+#[test]
+fn text_shadow_forms() {
+    let red = Some(Color::rgb(255, 0, 0));
+    assert_eq!(
+        one("text-shadow: 2px 3px").text_shadow,
+        vec![tsh(2.0, 3.0, 0.0, None)]
+    );
+    assert_eq!(
+        one("text-shadow: 2px 3px 4px red").text_shadow,
+        vec![tsh(2.0, 3.0, 4.0, red)]
+    );
+    // Colour first or last, negative offsets, unitless 0, calc and font-relative units.
+    assert_eq!(
+        one("text-shadow: -2px 0 3px red").text_shadow,
+        vec![tsh(-2.0, 0.0, 3.0, red)]
+    );
+    assert_eq!(
+        one("text-shadow: red 1em calc(1px + 2px); font-size: 10px").text_shadow,
+        vec![tsh(10.0, 3.0, 0.0, red)]
+    );
+    assert_eq!(
+        one("text-shadow: rgb(255, 0, 0) 1px 2px").text_shadow,
+        vec![tsh(1.0, 2.0, 0.0, red)]
+    );
+    // Several layers keep their order (first paints on top).
+    let s = one("text-shadow: 1px 1px red, 2px 2px blue , 0 0 1px");
+    assert_eq!(s.text_shadow.len(), 3);
+    assert_eq!(s.text_shadow[0].offset_x, 1.0);
+    assert_eq!(s.text_shadow[1].color, Some(Color::rgb(0, 0, 255)));
+    assert_eq!(s.text_shadow[2].blur, 1.0);
+    assert_eq!(
+        one("text-shadow: 1px 1px currentcolor").text_shadow[0].color,
+        None
+    );
+}
+
+#[test]
+fn text_shadow_invalid_values_are_dropped() {
+    let keep = "text-shadow: 1px 1px red; ";
+    for bad in [
+        "1px",                    // too few lengths
+        "red",                    // no lengths
+        "1px 2px -3px red",       // negative blur
+        "1px 2px 3px 4px",        // spread is not allowed
+        "1px red 2px",            // lengths not contiguous
+        "1px 2px red blue",       // two colours
+        "inset 1px 2px",          // inset is not allowed
+        "1px 2px inset",          // inset is not allowed
+        "1px 2px 5%",             // percentage
+        "1 2",                    // unitless
+        "1px 2px,",               // trailing comma
+        ", 1px 2px",              // leading comma
+        "none, 1px 2px",          // none inside a list
+        "1px 2px notacolor",      // unknown keyword
+        "1px 2px calc(1px + 5%)", // percentage in calc
+        "",
+    ] {
+        let s = one(&format!("{keep}text-shadow: {bad}"));
+        assert_eq!(s.text_shadow.len(), 1, "{bad:?} must be invalid");
+    }
+}
+
+#[test]
+fn text_shadow_list_is_capped_like_box_shadow() {
+    let layers = vec!["1px 1px red"; 40].join(", ");
+    let s = one(&format!("text-shadow: {layers}"));
+    assert_eq!(s.text_shadow.len(), MAX_BOX_SHADOWS);
+}
+
 // ---------- @supports ----------
 
 #[test]
@@ -2809,6 +3317,8 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     assert!(red("(display: block)"));
     assert!(red("not (display: grid)"));
     assert!(red("(display: flex)"));
+    assert!(red("(text-shadow: 1px 1px 2px red)"));
+    assert!(!red("(text-shadow: inset 1px 1px red)"));
     assert!(!red("(display: grid)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
@@ -3780,4 +4290,390 @@ fn text_overflow_supports_query() {
     assert!(red("(text-overflow: clip)"));
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
+}
+
+#[test]
+fn font_style_oblique_angle_and_skew() {
+    let style = |decls: &str| font_of(decls).font_style;
+    assert_eq!(style("font-style: oblique 10deg"), FontStyle::Oblique(10.0));
+    assert_eq!(
+        style("font-style: oblique -20deg"),
+        FontStyle::Oblique(-20.0)
+    );
+    assert_eq!(
+        style("font-style: oblique 0.25turn"),
+        FontStyle::Oblique(90.0)
+    );
+    assert_eq!(
+        style("font-style: oblique -90deg"),
+        FontStyle::Oblique(-90.0)
+    );
+    // Angles outside -90..=90 are invalid, also in the shorthand.
+    for bad in ["oblique 200deg", "oblique -1turn", "oblique 90.5deg"] {
+        assert_eq!(style(&format!("font-style: {bad}")), FontStyle::Normal);
+        let s = font_of(&format!("font: italic 20px serif; font: {bad} 12px serif"));
+        assert_eq!(s.font_style, FontStyle::Italic, "{bad}");
+        assert_eq!(s.font_size, 20.0, "{bad}");
+    }
+    // Invalid forms leave the initial value.
+    for bad in [
+        "font-style: oblique 10",
+        "font-style: oblique 10px",
+        "font-style: oblique 10deg 20deg",
+        "font-style: italic 10deg",
+        "font-style: normal 10deg",
+    ] {
+        assert_eq!(style(bad), FontStyle::Normal, "{bad}");
+    }
+    // In the shorthand the angle follows `oblique`.
+    let s = font_of("font: oblique 8deg bold 12px serif");
+    assert_eq!(s.font_style, FontStyle::Oblique(8.0));
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(
+        font_of("font: oblique bold 12px serif").font_style,
+        FontStyle::Italic
+    );
+
+    // Skew: 0 for normal, tan(14deg) for italic / bare oblique, clamped for synthesis.
+    assert_eq!(FontStyle::Normal.skew(), 0.0);
+    let t14 = 14.0f32.to_radians().tan();
+    assert!((FontStyle::Italic.skew() - t14).abs() < 1e-6);
+    assert!((FontStyle::Oblique(10.0).skew() - 10.0f32.to_radians().tan()).abs() < 1e-6);
+    assert!(FontStyle::Oblique(-10.0).skew() < 0.0);
+    let t30 = 30.0f32.to_radians().tan();
+    assert!((FontStyle::Oblique(90.0).skew() - t30).abs() < 1e-6);
+    assert!((FontStyle::Oblique(-90.0).skew() + t30).abs() < 1e-6);
+    assert_eq!(FontStyle::Oblique(f32::NAN).skew(), 0.0);
+    assert!(FontStyle::Oblique(f32::INFINITY).skew().is_finite());
+}
+
+// ---------- tables ----------
+
+#[test]
+fn border_spacing_takes_one_or_two_non_negative_lengths_and_inherits() {
+    let sp = |v: &str| one(&format!("border-spacing: {v}")).border_spacing;
+    assert_eq!(sp("3px"), (3.0, 3.0));
+    assert_eq!(sp("3px 5px"), (3.0, 5.0));
+    assert_eq!(sp("1em 2em"), (16.0, 32.0));
+    assert_eq!(sp("calc(1px + 2px)"), (3.0, 3.0));
+    assert_eq!(sp("0"), (0.0, 0.0));
+    // Invalid values are dropped, leaving the initial 0.
+    for bad in [
+        "-1px",
+        "5%",
+        "1px 2px 3px",
+        "auto",
+        "1px -2px",
+        "calc(5% + 1px)",
+    ] {
+        assert_eq!(sp(bad), (0.0, 0.0), "{bad}");
+    }
+    let (mut d, _, _, body) =
+        skeleton("div { border-spacing: 7px 9px } p { border-spacing: inherit }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let st = styled(&d);
+    assert_eq!(
+        st.get(span).unwrap().border_spacing,
+        (7.0, 9.0),
+        "inherited"
+    );
+    assert_eq!(st.get(p).unwrap().border_spacing, (7.0, 9.0));
+}
+
+#[test]
+fn table_properties_parse_inherit_and_reject_other_values() {
+    let collapse = |v: &str| one(&format!("border-collapse: {v}")).border_collapse;
+    assert_eq!(collapse("collapse"), BorderCollapse::Collapse);
+    assert_eq!(collapse("SEPARATE"), BorderCollapse::Separate);
+    // Invalid values are dropped (the initial value stays).
+    for bad in [
+        "inherit-ish",
+        "none",
+        "collapse separate",
+        "1px",
+        "initial2",
+    ] {
+        assert_eq!(collapse(bad), BorderCollapse::Separate, "{bad}");
+    }
+    let side = |v: &str| one(&format!("caption-side: {v}")).caption_side;
+    assert_eq!(side("bottom"), CaptionSide::Bottom);
+    assert_eq!(side("top"), CaptionSide::Top);
+    for bad in ["left", "right", "top-outside", "bottom top"] {
+        assert_eq!(side(bad), CaptionSide::Top, "{bad}");
+    }
+    let empty = |v: &str| one(&format!("empty-cells: {v}")).empty_cells;
+    assert_eq!(empty("hide"), EmptyCells::Hide);
+    assert_eq!(empty("show"), EmptyCells::Show);
+    for bad in ["none", "collapse", "hide show", "0"] {
+        assert_eq!(empty(bad), EmptyCells::Show, "{bad}");
+    }
+    // All three are inherited.
+    let (mut d, _, _, body) = skeleton(
+        "div { border-collapse: collapse; caption-side: bottom; empty-cells: hide } \
+         p { border-collapse: inherit } i { border-collapse: separate; caption-side: initial }",
+    );
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let i = el(&mut d, div, "i", &[]);
+    let st = styled(&d);
+    let s = st.get(span).unwrap();
+    assert_eq!(s.border_collapse, BorderCollapse::Collapse);
+    assert_eq!(s.caption_side, CaptionSide::Bottom);
+    assert_eq!(s.empty_cells, EmptyCells::Hide);
+    assert_eq!(st.get(p).unwrap().border_collapse, BorderCollapse::Collapse);
+    let i = st.get(i).unwrap();
+    assert_eq!(i.border_collapse, BorderCollapse::Separate);
+    assert_eq!(i.caption_side, CaptionSide::Top);
+    assert_eq!(i.empty_cells, EmptyCells::Hide);
+}
+
+#[test]
+fn hidden_borders_have_no_width_but_keep_their_style() {
+    let s = one("border: 5px hidden red; border-left: 3px solid blue");
+    assert_eq!(s.border_style.top, BorderStyle::Hidden);
+    assert_eq!(s.border_width.top, 0.0);
+    assert_eq!(s.border_style.left, BorderStyle::Solid);
+    assert_eq!(s.border_width.left, 3.0);
+    assert!(!BorderStyle::Hidden.paints() && !BorderStyle::None.paints());
+    assert!(BorderStyle::Double.paints());
+    // `outline-style: hidden` stays invalid.
+    assert_eq!(
+        one("outline: 3px solid red; outline-style: hidden").outline_style,
+        BorderStyle::Solid
+    );
+}
+
+#[test]
+fn ua_stylesheet_aligns_table_cells_in_the_middle_by_default() {
+    let (mut d, _, _, body) = skeleton("");
+    let table = el(&mut d, body, "table", &[]);
+    let tbody = el(&mut d, table, "tbody", &[]);
+    let tr = el(&mut d, tbody, "tr", &[]);
+    let td = el(&mut d, tr, "td", &[]);
+    let th = el(&mut d, tr, "th", &[("style", "vertical-align: top")]);
+    let st = styled(&d);
+    assert_eq!(st.get(tr).unwrap().vertical_align, VerticalAlign::Middle);
+    assert_eq!(st.get(td).unwrap().vertical_align, VerticalAlign::Middle);
+    assert_eq!(st.get(th).unwrap().vertical_align, VerticalAlign::Top);
+}
+
+#[test]
+fn ua_stylesheet_styles_table_elements() {
+    let (mut d, _, _, body) = skeleton("");
+    let table = el(&mut d, body, "table", &[]);
+    let caption = el(&mut d, table, "caption", &[]);
+    let colgroup = el(&mut d, table, "colgroup", &[]);
+    let col = el(&mut d, colgroup, "col", &[]);
+    let thead = el(&mut d, table, "thead", &[]);
+    let tbody = el(&mut d, table, "tbody", &[]);
+    let tfoot = el(&mut d, table, "tfoot", &[]);
+    let tr = el(&mut d, tbody, "tr", &[]);
+    let td = el(&mut d, tr, "td", &[]);
+    let th = el(&mut d, tr, "th", &[]);
+    let st = styled(&d);
+    let display = |n| st.get(n).unwrap().display;
+    assert_eq!(display(table), Display::Table);
+    assert_eq!(display(caption), Display::TableCaption);
+    assert_eq!(display(colgroup), Display::TableColumnGroup);
+    assert_eq!(display(col), Display::TableColumn);
+    assert_eq!(display(thead), Display::TableHeaderGroup);
+    assert_eq!(display(tbody), Display::TableRowGroup);
+    assert_eq!(display(tfoot), Display::TableFooterGroup);
+    assert_eq!(display(tr), Display::TableRow);
+    assert_eq!(display(td), Display::TableCell);
+    assert_eq!(display(th), Display::TableCell);
+    assert_eq!(st.get(table).unwrap().border_spacing, (2.0, 2.0));
+    assert_eq!(st.get(td).unwrap().border_spacing, (2.0, 2.0), "inherited");
+    assert_eq!(st.get(th).unwrap().font_weight, 700);
+    assert_eq!(st.get(th).unwrap().text_align, TextAlign::Center);
+    assert_eq!(st.get(td).unwrap().font_weight, 400);
+    assert_eq!(st.get(td).unwrap().padding.left, LengthPercentage::Px(1.0));
+}
+
+// ---------- filter ----------
+
+fn filt(decl: &str) -> Vec<FilterFunction> {
+    one(&format!("filter: {decl}")).filter
+}
+
+#[test]
+fn filter_initial_none_and_not_inherited() {
+    assert!(one("color: red").filter.is_empty());
+    assert!(filt("none").is_empty());
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "filter: blur(2px)")]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "filter: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(outer).unwrap().filter,
+        vec![FilterFunction::Blur(2.0)]
+    );
+    assert!(st.get(inner).unwrap().filter.is_empty());
+    assert_eq!(st.get(inh).unwrap().filter, vec![FilterFunction::Blur(2.0)]);
+}
+
+#[test]
+fn filter_functions_and_defaults() {
+    use FilterFunction as F;
+    assert_eq!(filt("blur(3px)"), vec![F::Blur(3.0)]);
+    assert_eq!(filt("blur(0)"), vec![F::Blur(0.0)]);
+    assert_eq!(filt("blur()"), vec![F::Blur(0.0)]);
+    assert_eq!(filt("blur(2em)"), vec![F::Blur(32.0)]);
+    assert_eq!(filt("BLUR(1px)"), vec![F::Blur(1.0)]);
+    assert_eq!(filt("brightness(1.5)"), vec![F::Brightness(1.5)]);
+    assert_eq!(filt("brightness(150%)"), vec![F::Brightness(1.5)]);
+    assert_eq!(filt("brightness()"), vec![F::Brightness(1.0)]);
+    assert_eq!(filt("contrast(200%)"), vec![F::Contrast(2.0)]);
+    assert_eq!(filt("contrast()"), vec![F::Contrast(1.0)]);
+    assert_eq!(filt("grayscale()"), vec![F::Grayscale(1.0)]);
+    assert_eq!(filt("grayscale(0.25)"), vec![F::Grayscale(0.25)]);
+    assert_eq!(filt("sepia(50%)"), vec![F::Sepia(0.5)]);
+    assert_eq!(filt("saturate(3)"), vec![F::Saturate(3.0)]);
+    assert_eq!(filt("saturate()"), vec![F::Saturate(1.0)]);
+    assert_eq!(filt("invert()"), vec![F::Invert(1.0)]);
+    assert_eq!(filt("opacity(40%)"), vec![F::Opacity(0.4)]);
+    assert_eq!(filt("opacity()"), vec![F::Opacity(1.0)]);
+    assert_eq!(filt("hue-rotate(90deg)"), vec![F::HueRotate(90.0)]);
+    assert_eq!(filt("hue-rotate(0.25turn)"), vec![F::HueRotate(90.0)]);
+    assert_eq!(filt("hue-rotate(0)"), vec![F::HueRotate(0.0)]);
+    assert_eq!(filt("hue-rotate()"), vec![F::HueRotate(0.0)]);
+    assert_eq!(filt("brightness(calc(1 + 1))"), vec![F::Brightness(2.0)]);
+    assert_eq!(
+        filt("blur(1px) grayscale(1)"),
+        vec![F::Blur(1.0), F::Grayscale(1.0)]
+    );
+}
+
+#[test]
+fn filter_amounts_clamp_to_one_where_the_spec_says() {
+    use FilterFunction as F;
+    assert_eq!(filt("grayscale(5)"), vec![F::Grayscale(1.0)]);
+    assert_eq!(filt("sepia(250%)"), vec![F::Sepia(1.0)]);
+    assert_eq!(filt("invert(2)"), vec![F::Invert(1.0)]);
+    assert_eq!(filt("opacity(3)"), vec![F::Opacity(1.0)]);
+    assert_eq!(filt("brightness(5)"), vec![F::Brightness(5.0)]);
+}
+
+#[test]
+fn filter_drop_shadow_forms() {
+    use FilterFunction as F;
+    let red = Some(Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    });
+    assert_eq!(
+        filt("drop-shadow(2px 3px)"),
+        vec![F::DropShadow {
+            offset_x: 2.0,
+            offset_y: 3.0,
+            blur: 0.0,
+            color: None
+        }]
+    );
+    let with_blur = vec![F::DropShadow {
+        offset_x: 2.0,
+        offset_y: -3.0,
+        blur: 4.0,
+        color: red,
+    }];
+    assert_eq!(filt("drop-shadow(red 2px -3px 4px)"), with_blur);
+    assert_eq!(filt("drop-shadow(2px -3px 4px red)"), with_blur);
+    for bad in [
+        "drop-shadow()",
+        "drop-shadow(red)",
+        "drop-shadow(2px)",
+        "drop-shadow(2px 3px 4px 5px)",
+        "drop-shadow(2px 3px -4px)",
+        "drop-shadow(inset 2px 3px)",
+        "drop-shadow(2px 3px, 4px 5px)",
+        "drop-shadow(red blue 2px 3px)",
+    ] {
+        assert!(filt(bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn filter_invalid_values_keep_the_previous_declaration() {
+    for bad in [
+        "blur(-1px)",
+        "blur(10%)",
+        "blur(1)",
+        "blur(1px 2px)",
+        "blur(1deg)",
+        "brightness(-1)",
+        "brightness(-10%)",
+        "contrast(1px)",
+        "grayscale(-0.1)",
+        "grayscale(1 2)",
+        "grayscale(a)",
+        "hue-rotate(10px)",
+        "hue-rotate(1)",
+        "hue-rotate(1deg 2deg)",
+        "url(#a)",
+        "url(a.svg) blur(1px)",
+        "blur(1px) url(#a)",
+        "blur(1px),blur(1px)",
+        "none blur(1px)",
+        "blur(1px) none",
+        "sharpen(1)",
+        "blur",
+        "blur(1px",
+        "",
+        "1px",
+    ] {
+        let decl = format!("filter: blur(7px); filter: {bad}");
+        assert_eq!(one(&decl).filter, vec![FilterFunction::Blur(7.0)], "{bad}");
+    }
+}
+
+#[test]
+fn filter_function_count_is_capped() {
+    let ok = "blur(1px) ".repeat(MAX_FILTER_FUNCTIONS);
+    assert_eq!(
+        one(&format!("filter: {ok}")).filter.len(),
+        MAX_FILTER_FUNCTIONS
+    );
+    let too_many = "blur(1px) ".repeat(MAX_FILTER_FUNCTIONS + 1);
+    assert!(one(&format!("filter: {too_many}")).filter.is_empty());
+}
+
+#[test]
+fn filter_hostile_numbers_stay_finite() {
+    for decl in [
+        "brightness(1e999)",
+        "contrast(9999999999999999999999999999999999999999999%)",
+        "saturate(1e308)",
+        "blur(1e999px)",
+        "drop-shadow(1e999px -1e999px 1e999px)",
+        "hue-rotate(1e999deg)",
+        "hue-rotate(1e999turn)",
+        "brightness(calc(1e999 * 1e999))",
+    ] {
+        for f in filt(decl) {
+            let vals: Vec<f32> = match f {
+                FilterFunction::DropShadow {
+                    offset_x,
+                    offset_y,
+                    blur,
+                    ..
+                } => vec![offset_x, offset_y, blur],
+                FilterFunction::Blur(v)
+                | FilterFunction::Brightness(v)
+                | FilterFunction::Contrast(v)
+                | FilterFunction::Grayscale(v)
+                | FilterFunction::HueRotate(v)
+                | FilterFunction::Invert(v)
+                | FilterFunction::Opacity(v)
+                | FilterFunction::Saturate(v)
+                | FilterFunction::Sepia(v) => vec![v],
+            };
+            assert!(vals.iter().all(|v| v.is_finite()), "{decl}: {vals:?}");
+        }
+    }
 }

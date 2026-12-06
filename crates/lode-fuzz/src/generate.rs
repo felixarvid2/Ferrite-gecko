@@ -201,6 +201,7 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "position:relative;top:1e30px;left:-1e30px",
         "opacity:0.99;border-radius:50%;border:2px solid red;padding:1px",
         "box-shadow:1e30px 5px 1e9px 1e30px red,inset 0 0 99px -9px blue;border-radius:30px",
+        "text-shadow:1e30px 5px 1e9px red,-1e30px 0 99px blue,0 0 3px;text-decoration:underline",
         "display:inline-block;width:50%;vertical-align:middle",
         "display:list-item;list-style-type:upper-alpha",
         "--x:var(--x);margin:var(--x)",
@@ -209,12 +210,20 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
         "display:flex;flex-direction:column;flex-grow:1e9;min-height:1e7px",
         "display:inline-flex;flex-direction:row-reverse;justify-content:space-around",
+        "display:table;border-spacing:1e30px 5px;width:1e30px;border:3px solid red",
+        "display:table-cell;width:50%;padding:1e9px;height:1e30px",
+        "display:inline-table;border-spacing:3px;position:relative;top:1e30px",
+        "display:table-row;height:1e30px;opacity:.5",
+        "display:table-row-group;overflow:hidden;position:absolute",
+        "display:table-caption;width:1e30px",
         "display:flex;flex-wrap:wrap;gap:1e30px 5%;align-content:space-evenly;height:1e7px",
         "display:inline-flex;flex-flow:column wrap-reverse;row-gap:3px;column-gap:1e9px;max-height:50px",
         "display:flex;flex-wrap:wrap;order:-2147483648;flex:1 0 1e9px;align-content:center",
         "transform:rotate(1deg) scale(1.01);overflow:hidden",
         "transform:matrix(1e30,0,0,1e-30,1e30,0);transform-origin:1e30px -1e30px",
         "transform:skew(89.9deg) translate(50%,-1e9px);opacity:.5",
+        "filter:blur(1e9px) drop-shadow(red 1e9px -1e9px 1e9px) brightness(1e30)",
+        "filter:blur(3px) grayscale(1) hue-rotate(1e30deg);overflow:hidden;opacity:.5",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -236,6 +245,86 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
             out.push_str(tag);
             out.push('>');
         }
+    }
+}
+
+/// A table with hostile geometry: row and column counts around the layout caps (cells are
+/// empty, so the document stays small), spacing, widths and heights at the extremes, stray
+/// cells and rows outside groups, captions and header / footer groups in any order.
+fn gen_table(rng: &mut Rng, out: &mut String) {
+    let style = *rng.pick(&[
+        "border-spacing:1e30px",
+        "border-spacing:3px 0",
+        "width:1px;border-spacing:2px",
+        "width:1e30px;height:1e30px",
+        "display:inline-table;width:50%",
+        "border:5px solid red;padding:1e9px",
+        "position:absolute;width:calc(100% - 1px)",
+        "height:100px;table-layout:fixed;border-collapse:collapse",
+        "border-collapse:collapse;border:1e30px solid red;width:1e30px",
+        "border-collapse:collapse;border:5px double red;caption-side:bottom;height:1e30px",
+        "border-collapse:collapse;border-spacing:1e30px;border-style:hidden dotted dashed",
+        "caption-side:bottom;empty-cells:hide;height:300px",
+    ]);
+    let cell = *rng.pick(&[
+        "",
+        " style=\"width:1e30px\"",
+        " style=\"width:50%;padding:1e9px\"",
+        " style=\"height:1e30px;border:1px solid\"",
+        " style=\"display:block\"",
+        " colspan=1000 rowspan=70000",
+        " colspan=99999999999999999999 rowspan=0",
+        " colspan=-1 rowspan=abc",
+        " colspan=+3 rowspan=2x",
+        " rowspan=0 style=\"vertical-align:bottom;border:3px hidden\"",
+        " colspan=2 style=\"vertical-align:baseline;border:1e9px solid blue;padding:1e9px\"",
+        " style=\"vertical-align:middle;border-left:2px dashed red;empty-cells:hide\"",
+        " style=\"position:absolute;left:1px\"",
+    ]);
+    let cols = *rng.pick(&[1u32, 4, 30, 1100]);
+    // Keep the document small: many columns only with one row per group.
+    let rows = if cols > 30 {
+        1
+    } else {
+        *rng.pick(&[1u32, 3, 20])
+    };
+    out.push_str("<table style=\"");
+    out.push_str(style);
+    out.push_str("\">");
+    if rng.chance(40) {
+        out.push_str("<caption>c</caption>");
+    }
+    for part in ["tfoot", "thead", "tbody", ""] {
+        if !part.is_empty() && rng.chance(40) {
+            continue;
+        }
+        if !part.is_empty() {
+            out.push('<');
+            out.push_str(part);
+            out.push('>');
+        }
+        for _ in 0..rows {
+            out.push_str("<tr>");
+            for c in 0..cols {
+                out.push_str("<td");
+                out.push_str(cell);
+                out.push('>');
+                if c % 7 == 0 {
+                    gen_text(rng, out);
+                }
+            }
+            if rng.chance(50) {
+                out.push_str("</tr>");
+            }
+        }
+        if !part.is_empty() && rng.chance(60) {
+            out.push_str("</");
+            out.push_str(part);
+            out.push('>');
+        }
+    }
+    if rng.chance(70) {
+        out.push_str("</table>");
     }
 }
 
@@ -320,6 +409,7 @@ pub fn html(rng: &mut Rng, max_len: usize) -> Vec<u8> {
                 }
             }
             94..=95 => gen_nested(rng, &mut s),
+            96..=97 => gen_table(rng, &mut s),
             _ => s.push(*rng.pick(&['\0', '\r', '\u{FFFD}', '<', '>', '&', '"', '\u{0B}'])),
         }
     }
@@ -398,6 +488,10 @@ const PROPS: &[&str] = &[
     "border-top-width",
     "color",
     "display",
+    "border-spacing",
+    "border-collapse",
+    "caption-side",
+    "empty-cells",
     "font-family",
     "font-size",
     "font-style",
@@ -422,6 +516,7 @@ const PROPS: &[&str] = &[
     "unknown-prop",
     "border-radius",
     "box-shadow",
+    "text-shadow",
     "border-top-left-radius",
     "border-bottom-right-radius",
     "opacity",
@@ -460,6 +555,7 @@ const PROPS: &[&str] = &[
     "align-self",
     "transform",
     "transform-origin",
+    "filter",
 ];
 const VALUES: &[&str] = &[
     "red",
@@ -487,6 +583,20 @@ const VALUES: &[&str] = &[
     "inline-block",
     "list-item",
     "table",
+    "inline-table",
+    "table-cell",
+    "table-row",
+    "table-row-group",
+    "table-header-group",
+    "table-caption",
+    "collapse",
+    "separate",
+    "bottom",
+    "show",
+    "hide",
+    "middle",
+    "3px double hidden",
+    "2px 3px",
     "flex",
     "inline-flex",
     "grid",

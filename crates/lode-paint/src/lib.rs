@@ -18,20 +18,33 @@
 //! to the composited result. The group counts as a stacking context: it paints as one unit at
 //! the box's place in tree order. See [`transform`] for the matrix maths and its limits.
 //!
+//! Filters: a box with a `filter` is wrapped in `PushFilter`/`PopFilter` (innermost of its opacity
+//! layer and transform group, so the filter runs in the box's own coordinates). The rasterizer
+//! paints the group into an offscreen surface, runs the chain (see [`filter_bounds`] for how far
+//! it spreads the content) and composites the result; clips of ancestors apply to the result.
+//! The group is a stacking context, like a transform group.
+//!
 //! Painting order: positioned (`position: relative`) boxes paint in normal tree order; there is
 //! no z-index stacking (a deviation from CSS 2.1 Appendix E). Out-of-flow boxes (`absolute`,
 //! `fixed`) are children of their containing block in the layout tree, so they paint after that
 //! block's own content and in-flow children.
 
+mod background;
+mod filter;
 mod gradient;
 pub mod transform;
 
-pub use gradient::ColorStop;
+pub use background::MAX_TILE_SIZE;
+pub use filter::{
+    MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
+    filter_bounds, filter_growth,
+};
+pub use gradient::{ColorStop, GradientShape};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
 
-use lode_css::{BorderRadius, BorderStyle, Color, Edges, LengthPercentage};
+use lode_css::{BorderRadius, BorderStyle, Color, Edges, FilterFunction, LengthPercentage};
 use lode_layout::{BulletShape, DecorationKind, EdgeSizes, ListMarker, Point, Rect};
 use lode_text::{FontId, PathCmd, ShapedGlyph};
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
@@ -69,6 +82,41 @@ pub const MAX_SHADOW_PIXELS: u64 = 1 << 26;
 /// Distance, in CSS px, past the shadow shape that a blur of radius `blur` can reach.
 fn shadow_reach(blur: f32) -> f32 {
     1.5 * blur.clamp(0.0, MAX_SHADOW_BLUR) + 4.0
+}
+
+/// The area a [`DisplayItem::TextShadow`] can paint, in document px: the generous extent of
+/// the text (as culled by the rasterizer) and of its decoration `lines`, moved by `offset` and
+/// grown by the blur reach (which uses the capped blur).
+pub fn text_shadow_bounds(
+    origin: Point,
+    font_size: f32,
+    glyphs: &[ShapedGlyph],
+    lines: &[Rect],
+    offset: Point,
+    blur: f32,
+    skew: f32,
+) -> Rect {
+    let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
+    // A synthetic oblique leans the ink sideways by up to `skew_reach` (see `glyph_path`).
+    let lean = skew_reach(skew, font_size);
+    let mut e = Extent {
+        x0: origin.x - 0.5 * font_size - lean,
+        y0: origin.y - 2.0 * font_size,
+        x1: origin.x + advance + 0.5 * font_size + lean,
+        y1: origin.y + font_size,
+    };
+    for l in lines {
+        if let Some(r) = Extent::of_rect(*l) {
+            e = e.union(r);
+        }
+    }
+    let reach = shadow_reach(blur);
+    Rect {
+        x: e.x0 + offset.x - reach,
+        y: e.y0 + offset.y - reach,
+        width: e.x1 - e.x0 + 2.0 * reach,
+        height: e.y1 - e.y0 + 2.0 * reach,
+    }
 }
 
 /// The area a [`DisplayItem::BoxShadow`] can paint, in document px: for an outer shadow the
@@ -245,19 +293,22 @@ pub enum DisplayItem {
         spread: f32,
         inset: bool,
     },
-    /// A `linear-gradient()` background layer: `tile` is the gradient image (the background
-    /// positioning area, the padding box), repeated in both directions and painted only inside
-    /// `rect` (the border box, the painting area), with the rounded corners `radii` (zero
-    /// for square corners). `start` and `end` are the gradient line of the tile at its place
-    /// in `tile`; `stops` run `0.0..=1.0` along it (non-decreasing, at least one) and are
+    /// A gradient background layer (linear, radial or conic, repeating or not): `tile` is the
+    /// gradient image (the background positioning area, the padding box), repeated in both
+    /// directions and painted only inside `rect` (the border box, the painting area), with the
+    /// rounded corners `radii` (zero for square corners). `shape` is the geometry of the tile at
+    /// its place in `tile`; `stops` run `0.0..=1.0` (non-decreasing, at least one) and are
     /// interpolated linearly in straight sRGB (premultiplied interpolation is already baked
-    /// in by subdividing the stops). At most [`MAX_GRADIENT_TILES`] tiles paint.
+    /// in by subdividing the stops). With `repeat` the linear or radial shape repeats the
+    /// stops outward instead of padding with the end colours (the stops are one period; a
+    /// conic shape carries its period itself). At most [`MAX_GRADIENT_TILES`] tiles paint.
     Gradient {
         rect: Rect,
         tile: Rect,
+        tiling: Tiling,
         radii: CornerRadii,
-        start: Point,
-        end: Point,
+        shape: GradientShape,
+        repeat: bool,
         stops: Vec<ColorStop>,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
@@ -267,13 +318,35 @@ pub enum DisplayItem {
         rect: Rect,
         color: Color,
     },
-    /// A shaped run; glyph positions accumulate from `origin` (baseline).
+    /// A shaped run; glyph positions accumulate from `origin` (baseline). `skew` is the
+    /// horizontal shear of a synthetic oblique (0 = upright): outlines are sheared about the
+    /// baseline while positions and advances stay those of the upright glyphs.
     Text {
         origin: Point,
         font: FontId,
         font_size: f32,
         color: Color,
         glyphs: Vec<ShapedGlyph>,
+        skew: f32,
+    },
+    /// One `text-shadow` layer of a text fragment (CSS Text Decoration 3 §4.1): the glyphs of
+    /// the run at `origin` plus its decoration lines `lines` (all of them, line-throughs
+    /// too), moved by `offset`, blurred like a box shadow (`blur` is the CSS blur radius,
+    /// capped at [`MAX_SHADOW_BLUR`]) and tinted with `color`. Emitted below the fragment's
+    /// underlines, overlines and text, the last layer of the list first; see
+    /// [`text_shadow_bounds`] for the area an item can touch.
+    TextShadow {
+        origin: Point,
+        font: FontId,
+        font_size: f32,
+        glyphs: Vec<ShapedGlyph>,
+        lines: Vec<Rect>,
+        color: Color,
+        offset: Point,
+        blur: f32,
+        /// The synthetic oblique of the text (see [`DisplayItem::Text`]), so the shadow leans
+        /// with its glyphs.
+        skew: f32,
     },
     /// One text decoration line (a solid rectangle spanning a text fragment). Underlines and
     /// overlines are emitted before the fragment's text, line-throughs after it.
@@ -310,6 +383,23 @@ pub enum DisplayItem {
     /// Ends the innermost open [`DisplayItem::PushTransform`] (or layer: groups share one
     /// stack, and lists built by [`build_display_list`] nest them properly).
     PopTransform,
+    /// Starts a filter group: everything painted until the matching
+    /// [`DisplayItem::PopFilter`] (in the same coordinates as the items around it) is painted
+    /// into an offscreen surface, run through `filters` in order (Filter Effects 1) and
+    /// composited. `bounds` covers everything the group paints after filtering, that is the
+    /// content grown by the blur and drop-shadow reach (see [`filter_bounds`]); the surface
+    /// covers `bounds` limited to what can reach the visible region. Clips opened before the
+    /// group apply to the filtered result, not to the group's own items. A group that would
+    /// need more than [`MAX_FILTER_PIXELS`] pixels, nests deeper than [`MAX_LAYER_DEPTH`]
+    /// with other offscreen groups, or would take the frame's filter work past
+    /// [`MAX_FILTER_WORK`], paints nothing. A `drop-shadow()` without a colour is black.
+    PushFilter {
+        bounds: Rect,
+        filters: Vec<FilterFunction>,
+    },
+    /// Ends the innermost open [`DisplayItem::PushFilter`] (groups share one stack, like
+    /// [`DisplayItem::PopTransform`]).
+    PopFilter,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -549,6 +639,18 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a filter group. Like a transform group it hides the outer clips from the items
+    /// inside (they may blur into the clip from outside it); the clip applies to the result.
+    /// Hit testing is unaffected (filters do not move content), so nothing is recorded.
+    fn push_filter(&mut self, filters: Vec<FilterFunction>) {
+        self.saved_clips.push(std::mem::take(&mut self.clips));
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushFilter {
+            bounds: Rect::default(),
+            filters,
+        });
+    }
+
     /// Removes a transform group from the hit list.
     fn drop_hit_group(&mut self, group: Option<(usize, Option<Extent>)>) {
         if let Some((start, _)) = group {
@@ -591,19 +693,45 @@ impl ListBuilder {
             return;
         };
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
+        let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
         // The hit group, if any: where it starts and the extent of its targets.
         let mut hit_group = None;
-        if transform {
+        if transform || filter {
             self.clips = self.saved_clips.pop().unwrap_or_default();
-            if self.record_hits {
-                hit_group = self.hit_open.pop();
-            }
+        }
+        if transform && self.record_hits {
+            hit_group = self.hit_open.pop();
         }
         let Some(e) = extent else {
             self.items.truncate(idx);
             self.drop_hit_group(hit_group);
             return;
         };
+        if filter {
+            // The content grown by the blur reach, limited to the clips outside the group.
+            let grown = match self.items.get(idx) {
+                Some(DisplayItem::PushFilter { filters, .. }) => {
+                    Extent::of_rect(filter_bounds(e.rect(), filters))
+                }
+                _ => None,
+            };
+            let visible = match (grown, self.clips.last()) {
+                (Some(g), Some(&(_, clip))) => g.intersect(clip),
+                (g, _) => g,
+            };
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushFilter { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = grown.map_or(e.rect(), Extent::rect);
+            }
+            self.items.push(DisplayItem::PopFilter);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
         // The extent the group adds to the parent scope.
         let matrix = match self.items.get_mut(idx) {
             Some(DisplayItem::PushLayer { bounds, .. }) => {
@@ -673,20 +801,45 @@ enum Work<'a> {
     Outline(DisplayItem),
     PopLayer,
     PopTransform,
+    PopFilter,
     PopClip,
 }
 
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
-/// `transform` other than `none` (CSS Transforms 1 §3).
+/// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
+/// (Filter Effects 1 §2).
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
+        || !b.style.filter.is_empty()
         || matches!(
             b.style.position,
             lode_css::Position::Sticky | lode_css::Position::Fixed
         )
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+}
+
+/// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
+fn resolved_filters(b: &lode_layout::LayoutBox) -> Vec<FilterFunction> {
+    b.style
+        .filter
+        .iter()
+        .map(|f| match *f {
+            FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color,
+            } => FilterFunction::DropShadow {
+                offset_x,
+                offset_y,
+                blur,
+                color: Some(color.unwrap_or(b.style.color)),
+            },
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether `b` paints in the z-order steps of its stacking context instead of in the flow:
@@ -793,6 +946,10 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
 /// own coordinates and are tested only against clips opened inside the group; the group's
 /// transformed bounds are tested against the outer clips. Inline (non-replaced) elements are
 /// not transformable and ignore `transform`; `inline-block` boxes are.
+/// A box whose `filter` is not `none` is wrapped in `PushFilter`/`PopFilter` around everything
+/// its stacking context paints, inside the transform group and the opacity layer; its bounds are
+/// the content's grown by the blur reach, and the group is dropped when that is wholly outside the
+/// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
     build_lists(tree, false).0
@@ -846,6 +1003,12 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if let Some(m) = matrix {
                     out.push_transform(m.to_f32());
                     stack.push(Work::PopTransform);
+                }
+                // The filter is innermost: it runs in the box's own coordinates, before the
+                // transform moves the result and the opacity fades it (Filter Effects 1 §2).
+                if !b.style.filter.is_empty() {
+                    out.push_filter(resolved_filters(b));
+                    stack.push(Work::PopFilter);
                 }
                 paint_head(&mut out, &mut stack, b);
                 let mut entries = collect_entries(b);
@@ -914,7 +1077,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 };
                 out.push(item, extent);
             }
-            Work::PopLayer | Work::PopTransform => out.pop_group(),
+            Work::PopLayer | Work::PopTransform | Work::PopFilter => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
     }
@@ -955,23 +1118,39 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
         // Outer shadows paint below the background, the last one first.
         push_shadows(out, b, rect, radii, false);
     }
-    if has_area && !b.style.background_color.is_transparent() {
-        let color = b.style.background_color;
-        out.push(
-            if radii.is_zero() {
-                DisplayItem::SolidRect { rect, color }
-            } else {
-                DisplayItem::RoundedRect { rect, color, radii }
-            },
-            Extent::of_rect(rect),
-        );
-    }
-    // Gradient layers paint over the colour, the last layer lowest.
     if has_area {
-        let tile = b.dimensions.padding_box();
-        for g in b.style.background_image.iter().rev() {
-            if let Some(item) = gradient_item(g, rect, tile, radii) {
-                out.push(item, Extent::of_rect(rect));
+        let boxes = BackgroundBoxes::of(b, rect, radii);
+        // The colour is clipped to the last layer's `background-clip`.
+        let (crect, cradii) = boxes.get(b.style.background_color_clip);
+        if !b.style.background_color.is_transparent() && crect.width > 0.0 && crect.height > 0.0 {
+            let color = b.style.background_color;
+            out.push(
+                if cradii.is_zero() {
+                    DisplayItem::SolidRect { rect: crect, color }
+                } else {
+                    DisplayItem::RoundedRect {
+                        rect: crect,
+                        color,
+                        radii: cradii,
+                    }
+                },
+                Extent::of_rect(crect),
+            );
+        }
+        // Gradient layers paint over the colour, the last layer lowest.
+        let mut images = b.style.background_image.iter();
+        let layers: Vec<_> = b
+            .style
+            .background_layers
+            .iter()
+            .filter(|l| l.has_image)
+            .zip(&mut images)
+            .collect();
+        for (layer, g) in layers.into_iter().rev() {
+            let (clip, clip_radii) = boxes.get(layer.clip);
+            let (origin, _) = boxes.get(layer.origin);
+            if let Some(item) = gradient_layer_item(g, layer, origin, clip, clip_radii) {
+                out.push(item, Extent::of_rect(clip));
             }
         }
     }
@@ -981,7 +1160,7 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     }
     let w = b.style.border_width;
     let styles = b.style.border_style;
-    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
     if has_area
         && (solid(w.top, styles.top)
             || solid(w.right, styles.right)
@@ -1120,29 +1299,104 @@ fn push_shadows(
     }
 }
 
-/// A gradient layer of a box with border box `rect` and padding box `tile`. `None` when the
-/// padding box has no area (there is no image then).
+/// The border, padding and content boxes of a box with the rounded corners each has
+/// (CSS Backgrounds 3 §5.2: the inner radii are the outer ones minus the border and padding).
+struct BackgroundBoxes {
+    border: (Rect, CornerRadii),
+    padding: (Rect, CornerRadii),
+    content: (Rect, CornerRadii),
+}
+
+impl BackgroundBoxes {
+    fn of(b: &lode_layout::LayoutBox, rect: Rect, radii: CornerRadii) -> BackgroundBoxes {
+        let d = &b.dimensions;
+        let (padding, content) = (d.padding_box(), d.content);
+        let inner = |r: Rect, widths: EdgeSizes| {
+            if radii.is_zero() {
+                CornerRadii::ZERO
+            } else {
+                radii.inset(widths).scaled_to_fit(r.width, r.height)
+            }
+        };
+        let both = EdgeSizes {
+            top: d.border.top + d.padding.top,
+            right: d.border.right + d.padding.right,
+            bottom: d.border.bottom + d.padding.bottom,
+            left: d.border.left + d.padding.left,
+        };
+        BackgroundBoxes {
+            border: (rect, radii),
+            padding: (padding, inner(padding, d.border)),
+            content: (content, inner(content, both)),
+        }
+    }
+
+    fn get(&self, which: lode_css::BackgroundBox) -> (Rect, CornerRadii) {
+        match which {
+            lode_css::BackgroundBox::BorderBox => self.border,
+            lode_css::BackgroundBox::PaddingBox => self.padding,
+            lode_css::BackgroundBox::ContentBox => self.content,
+        }
+    }
+}
+
+/// A gradient layer painted in `clip` (rounded by `radii`), placed in the positioning area
+/// `origin` per the layer's size, position and repeat. `None` when the image or an area has
+/// no size.
+fn gradient_layer_item(
+    g: &lode_css::Gradient,
+    layer: &lode_css::BackgroundLayerStyle,
+    origin: Rect,
+    clip: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    if !(clip.width > 0.0 && clip.height > 0.0) {
+        return None;
+    }
+    let p = background::place(layer.size, layer.position, layer.repeat, origin)?;
+    let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
+    Some(DisplayItem::Gradient {
+        rect: clip,
+        tile: p.tile,
+        tiling: p.tiling,
+        radii,
+        shape: r.shape.translated(p.tile.x, p.tile.y),
+        repeat: r.repeat,
+        stops: r.stops,
+    })
+}
+
+/// A default (`repeat`, `auto`, `0% 0%`) layer of `g`: `rect` is the painting area and `tile`
+/// the positioning area.
+#[cfg(test)]
 fn gradient_item(
-    g: &lode_css::LinearGradient,
+    g: &lode_css::Gradient,
     rect: Rect,
     tile: Rect,
     radii: CornerRadii,
 ) -> Option<DisplayItem> {
-    let (line, stops) = gradient::resolve(g, tile.width, tile.height)?;
-    Some(DisplayItem::Gradient {
-        rect,
-        tile,
-        radii,
-        start: Point {
-            x: tile.x + line.start.0,
-            y: tile.y + line.start.1,
+    gradient_layer_item(g, &default_layer(), tile, rect, radii)
+}
+
+#[cfg(test)]
+fn default_layer() -> lode_css::BackgroundLayerStyle {
+    use lode_css::{BackgroundRepeatStyle::Repeat, BackgroundSizeDim::Auto};
+    lode_css::BackgroundLayerStyle {
+        has_image: true,
+        size: lode_css::BackgroundSize::Dims(Auto, Auto),
+        position: lode_css::GradientPoint {
+            x_percent: 0.0,
+            x_px: 0.0,
+            y_percent: 0.0,
+            y_px: 0.0,
         },
-        end: Point {
-            x: tile.x + line.end.0,
-            y: tile.y + line.end.1,
+        repeat: lode_css::BackgroundRepeat {
+            x: Repeat,
+            y: Repeat,
         },
-        stops,
-    })
+        origin: lode_css::BackgroundBox::PaddingBox,
+        clip: lode_css::BackgroundBox::BorderBox,
+    }
 }
 
 /// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
@@ -1202,7 +1456,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     }
     let w = f.border;
     let styles = f.border_style;
-    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
     if solid(w.top, styles.top)
         || solid(w.right, styles.right)
         || solid(w.bottom, styles.bottom)
@@ -1245,6 +1499,55 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
             );
         }
     };
+    if !f.shadows.is_empty() {
+        let lines: Vec<Rect> = f
+            .decorations
+            .iter()
+            .map(|d| Rect {
+                x: f.origin.x,
+                y: d.y,
+                width: f.width,
+                height: d.thickness,
+            })
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+            .collect();
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        // The first shadow is on top, so the last one is painted first.
+        for sh in f.shadows.iter().rev() {
+            let color = fade(sh.color.unwrap_or(f.color), opacity);
+            if color.is_transparent() {
+                continue;
+            }
+            let offset = Point {
+                x: finite(sh.offset_x),
+                y: finite(sh.offset_y),
+            };
+            let blur = finite(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+            let b = text_shadow_bounds(
+                f.origin,
+                f.font_size,
+                &f.glyphs,
+                &lines,
+                offset,
+                blur,
+                f.skew,
+            );
+            out.push(
+                DisplayItem::TextShadow {
+                    origin: f.origin,
+                    font: f.font,
+                    font_size: f.font_size,
+                    glyphs: f.glyphs.clone(),
+                    lines: lines.clone(),
+                    color,
+                    offset,
+                    blur,
+                    skew: f.skew,
+                },
+                Extent::of_rect(b),
+            );
+        }
+    }
     for d in f
         .decorations
         .iter()
@@ -1255,10 +1558,11 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     let advance: f32 = f.glyphs.iter().map(|g| g.x_advance).sum();
     let size = f.font_size;
     // Generous: glyphs overshoot their advance box a little and rise up to about an em.
+    let lean = skew_reach(f.skew, size);
     let extent = Extent::of(
-        f.origin.x - 0.5 * size,
+        f.origin.x - 0.5 * size - lean,
         f.origin.y - 1.5 * size,
-        f.origin.x + advance + 0.5 * size,
+        f.origin.x + advance + 0.5 * size + lean,
         f.origin.y + 0.75 * size,
     );
     out.push(
@@ -1268,6 +1572,7 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
             font_size: f.font_size,
             color: fade(f.color, opacity),
             glyphs: f.glyphs.clone(),
+            skew: f.skew,
         },
         extent,
     );
@@ -1362,8 +1667,27 @@ fn rounded_rect_path(rect: Rect, r: &CornerRadii) -> Option<Path> {
     pb.finish()
 }
 
-fn glyph_path(fonts: &lode_text::FontContext, font: FontId, glyph: u16, size: f32) -> Option<Path> {
-    let outline = fonts.glyph_outline(font, glyph, size)?;
+/// How far (px) a sheared glyph's ink can move sideways: glyphs rise up to the 1.5 em the
+/// extents allow above the baseline. 0 for upright text and for a non-finite `skew`.
+fn skew_reach(skew: f32, size: f32) -> f32 {
+    if skew.is_finite() {
+        (skew.abs() * 1.5 * size).min(1e9)
+    } else {
+        0.0
+    }
+}
+
+fn glyph_path(
+    fonts: &lode_text::FontContext,
+    font: FontId,
+    glyph: u16,
+    size: f32,
+    skew: f32,
+) -> Option<Path> {
+    let mut outline = fonts.glyph_outline(font, glyph, size)?;
+    if skew != 0.0 {
+        outline = outline.skewed(skew);
+    }
     let mut pb = PathBuilder::new();
     for cmd in &outline.commands {
         match *cmd {
@@ -1462,7 +1786,7 @@ fn draw_border(
         ),
     ];
     let drawn = |width: f32, color: Color, style: BorderStyle| {
-        width > 0.0 && style != BorderStyle::None && !color.is_transparent()
+        width > 0.0 && style.paints() && !color.is_transparent()
     };
     // The ring between the outer rounded edge and the inner one (outer radii minus the border
     // widths), filled even-odd.
@@ -1879,8 +2203,11 @@ struct Surface {
     ox: i32,
     oy: i32,
     opacity: f32,
-    /// Set for the surface of a transform group.
+    /// Set for the surface of a transform or filter group.
     composite: Option<Composite>,
+    /// Set for the surface of a filter group: the chain to run before compositing, and the
+    /// device px per CSS px it runs at.
+    filter: Option<(Vec<FilterFunction>, f32)>,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -1910,6 +2237,8 @@ struct LayerStack {
     flat: f32,
     skipping: usize,
     live_pixels: u64,
+    /// Filter work (pixel passes) spent in this frame, against [`MAX_FILTER_WORK`].
+    filter_work: u64,
 }
 
 impl Default for LayerStack {
@@ -1920,6 +2249,7 @@ impl Default for LayerStack {
             flat: 1.0,
             skipping: 0,
             live_pixels: 0,
+            filter_work: 0,
         }
     }
 }
@@ -1999,6 +2329,7 @@ impl LayerStack {
                 oy: y0,
                 opacity,
                 composite: None,
+                filter: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2109,6 +2440,93 @@ impl LayerStack {
                 clip,
                 view,
             }),
+            filter: None,
+        });
+        self.groups.push(Group::Layer);
+        Some(rect)
+    }
+
+    /// Opens a filter group: allocates its surface (the group's bounds limited to the part that
+    /// can reach the visible region once the chain has spread it) and returns the surface's
+    /// device rectangle, or `None` when the group paints nothing (and opens a skipping group).
+    /// `view` is the visible region to restore on close.
+    #[allow(clippy::too_many_arguments)]
+    fn push_filter(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        filters: &[FilterFunction],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+        view: [f32; 4],
+    ) -> Option<IRect> {
+        if self.skipping > 0 {
+            return self.skip();
+        }
+        if ![bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return self.skip();
+        }
+        // What the group can paint onto: the surface below, inside the clip.
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        // To produce those pixels the chain reads the source this much beyond them (the
+        // reverse of how far it spreads the source), plus a pixel for rounding.
+        let [gl, gt, gr, gb] = filter_growth(filters).map(|g| (g * scale).ceil() as i32 + 1);
+        let (need_x0, need_y0) = (px0.saturating_sub(gr), py0.saturating_sub(gb));
+        let (need_x1, need_y1) = (px1.saturating_add(gl), py1.saturating_add(gt));
+        let (sx, sy) = (f64::from(scroll.0), f64::from(scroll.1));
+        let k = f64::from(scale);
+        let snap = |v: f64| v.clamp(-1e9, 1e9) as i32;
+        let dx = |v: f32| (f64::from(v) - sx) * k;
+        let dy = |v: f32| (f64::from(v) - sy) * k;
+        let rect = IRect {
+            x0: snap(dx(bounds.x).floor()).max(need_x0),
+            y0: snap(dy(bounds.y).floor()).max(need_y0),
+            x1: snap(dx(bounds.x + bounds.width).ceil()).min(need_x1),
+            y1: snap(dy(bounds.y + bounds.height).ceil()).min(need_y1),
+        };
+        if px1 <= px0 || py1 <= py0 || rect.is_empty() {
+            return self.skip();
+        }
+        let (w, h) = ((rect.x1 - rect.x0) as u32, (rect.y1 - rect.y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let work = pixels.saturating_mul(filter::passes(filters));
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_FILTER_PIXELS
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS
+            && self.filter_work.saturating_add(work) <= MAX_FILTER_WORK;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            return self.skip();
+        };
+        self.live_pixels += pixels;
+        self.filter_work += work;
+        self.surfaces.push(Surface {
+            pm,
+            ox: rect.x0,
+            oy: rect.y0,
+            opacity: 1.0,
+            composite: Some(Composite {
+                matrix: transform::Matrix::scale(1.0, 1.0),
+                aligned: true,
+                clip,
+                view,
+            }),
+            filter: Some((filters.to_vec(), scale)),
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2140,7 +2558,10 @@ impl LayerStack {
                 true
             }
             Some(Group::Layer) => {
-                if let Some(layer) = self.surfaces.pop() {
+                if let Some(mut layer) = self.surfaces.pop() {
+                    if let Some((filters, scale)) = layer.filter.take() {
+                        filter::apply(&mut layer.pm, &filters, scale);
+                    }
                     self.live_pixels = self
                         .live_pixels
                         .saturating_sub(u64::from(layer.pm.width()) * u64::from(layer.pm.height()));
@@ -2525,27 +2946,156 @@ fn draw_box_shadow(
     );
 }
 
+/// A [`DisplayItem::TextShadow`] to draw.
+struct TextShadowDraw<'a> {
+    run: &'a GlyphRun<'a>,
+    lines: &'a [Rect],
+    offset: Point,
+    blur: f32,
+}
+
+/// Paints one text shadow onto `target` (whose origin is `origin` in main-frame device px)
+/// within `region` (main-frame device px, already inside the clip and the surface).
+///
+/// The glyphs and decoration lines, moved by the offset, are rendered into an alpha mask
+/// padded by the blur reach, blurred like a box shadow and tinted with `color`. The mask
+/// covers only `region`, the visible part of the shadow's bounds; a shadow whose mask would
+/// exceed [`MAX_SHADOW_PIXELS`] is skipped.
+#[allow(clippy::too_many_arguments)]
+fn draw_text_shadow(
+    target: &mut Pixmap,
+    origin: (i32, i32),
+    region: IRect,
+    base_ts: Transform,
+    scale: f32,
+    sh: &TextShadowDraw<'_>,
+    color: Color,
+    cache: &mut GlyphCache,
+    fonts: &lode_text::FontContext,
+) {
+    let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let blur = clean(sh.blur).clamp(0.0, MAX_SHADOW_BLUR);
+    let (dx, dy) = (clean(sh.offset.x), clean(sh.offset.y));
+    let blur_radii = box_blur_radii(blur / 2.0 * scale);
+    let pad = blur_radii.iter().sum::<usize>() as i64;
+    let (rw, rh) = (
+        i64::from(region.x1 - region.x0),
+        i64::from(region.y1 - region.y0),
+    );
+    let (pw, ph) = (rw + 2 * pad, rh + 2 * pad);
+    if rw <= 0 || rh <= 0 || (pw as u64).saturating_mul(ph as u64) > MAX_SHADOW_PIXELS {
+        return;
+    }
+    let (rw, rh, pw, ph, pad) = (
+        rw as usize,
+        rh as usize,
+        pw as usize,
+        ph as usize,
+        pad as usize,
+    );
+    let Some(mut mask) = Mask::new(pw as u32, ph as u32) else {
+        return;
+    };
+    let ts = base_ts
+        .post_translate(
+            -(region.x0 as f32) + pad as f32,
+            -(region.y0 as f32) + pad as f32,
+        )
+        .pre_translate(dx, dy);
+    let run = sh.run;
+    let mut pen = 0.0f32;
+    for g in run.glyphs {
+        let key = (run.font, g.glyph_id, run.size.to_bits(), run.skew.to_bits());
+        let path = cache
+            .entry(key)
+            .or_insert_with(|| glyph_path(fonts, run.font, g.glyph_id, run.size, run.skew));
+        if let Some(path) = path {
+            let x = run.origin.x + pen + g.x_offset;
+            let y = run.origin.y - g.y_offset;
+            mask.fill_path(path, FillRule::Winding, true, ts.pre_translate(x, y));
+        }
+        pen += g.x_advance;
+    }
+    for l in sh.lines {
+        if let Some(r) = tiny_skia::Rect::from_xywh(l.x, l.y, l.width, l.height) {
+            mask.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, true, ts);
+        }
+    }
+    if blur_radii.iter().any(|&r| r > 0) {
+        let mut tmp = vec![0u8; pw * ph];
+        for r in blur_radii.into_iter().filter(|&r| r > 0) {
+            box_blur_h(mask.data(), &mut tmp, pw, ph, r);
+            box_blur_v(&tmp, mask.data_mut(), pw, ph, r);
+        }
+    }
+    let Some(mut out) = Pixmap::new(rw as u32, rh as u32) else {
+        return;
+    };
+    let m = mask.data();
+    let ca = u32::from(color.a);
+    for (y, row) in out.data_mut().chunks_exact_mut(rw * 4).enumerate() {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let a = u32::from(m[(y + pad) * pw + x + pad]) * ca / 255;
+            let ch = |v: u8| (u32::from(v) * a / 255) as u8;
+            px.copy_from_slice(&[ch(color.r), ch(color.g), ch(color.b), a as u8]);
+        }
+    }
+    target.draw_pixmap(
+        region.x0 - origin.0,
+        region.y0 - origin.1,
+        out.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
 /// At most this many repeats of a gradient image are painted for one
-/// [`DisplayItem::Gradient`] (more are only needed when the border is far wider than the padding
-/// box); beyond it only the tile at the padding box paints.
+/// [`DisplayItem::Gradient`] (more are only needed for small `background-size`s or a border
+/// far wider than the padding box); beyond it only the first tile (the one at the
+/// `background-position`) paints.
 pub const MAX_GRADIENT_TILES: usize = 64;
+
+/// How a [`DisplayItem::Gradient`]'s tile repeats: tile `(c, r)` is the first tile moved by
+/// `(c * step_x, r * step_y)`; without `repeat_x` / `repeat_y` only column / row 0 exists.
+/// `step` equals the tile size for `repeat` and `round`, and exceeds it for `space`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Tiling {
+    pub step_x: f32,
+    pub step_y: f32,
+    pub repeat_x: bool,
+    pub repeat_y: bool,
+}
+
+impl Tiling {
+    /// Edge to edge in both directions.
+    pub fn both(tile: Rect) -> Tiling {
+        Tiling {
+            step_x: tile.width,
+            step_y: tile.height,
+            repeat_x: true,
+            repeat_y: true,
+        }
+    }
+}
 
 /// A [`DisplayItem::Gradient`] to draw; `flat` is the opacity of the flat layer it is in.
 struct GradientDraw<'a> {
     rect: Rect,
     tile: Rect,
+    tiling: Tiling,
     radii: &'a CornerRadii,
-    start: Point,
-    end: Point,
+    shape: GradientShape,
+    repeat: bool,
     stops: &'a [ColorStop],
     flat: f32,
 }
 
 impl GradientDraw<'_> {
-    /// Fills the border box `rect` with the repeated gradient image. Skips anything that is
+    /// Fills the painting area `rect` with the tiled gradient image. Skips anything that is
     /// not finite (tiny-skia's rasterizer can panic on it).
     fn draw(&self, pm: &mut Pixmap, ts: Transform) {
-        let (rect, tile) = (self.rect, self.tile);
+        let (rect, tile, tg) = (self.rect, self.tile, self.tiling);
         let finite = [
             rect.x,
             rect.y,
@@ -2555,37 +3105,43 @@ impl GradientDraw<'_> {
             tile.y,
             tile.width,
             tile.height,
-            self.start.x,
-            self.start.y,
-            self.end.x,
-            self.end.y,
+            tg.step_x,
+            tg.step_y,
         ]
         .iter()
-        .all(|v| v.is_finite());
+        .all(|v| v.is_finite())
+            && self.shape.is_finite();
         if !finite
             || !(tile.width > 0.0 && tile.height > 0.0 && rect.width > 0.0 && rect.height > 0.0)
+            || !(tg.step_x > 0.0 && tg.step_y > 0.0)
         {
             return;
         }
-        let stops: Vec<tiny_skia::GradientStop> = self
-            .stops
-            .iter()
-            .map(|s| {
-                let c = fade(s.color, self.flat);
-                tiny_skia::GradientStop::new(
-                    s.offset,
-                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
-                )
-            })
-            .collect();
         // Tile indices (column, row) that overlap the painting area.
-        let span = |origin: f32, size: f32, lo: f32, len: f32| {
-            let a = ((lo - origin) / size).floor();
-            let b = ((lo + len - origin) / size).ceil();
+        let span = |origin: f32, size: f32, step: f32, repeat: bool, lo: f32, len: f32| {
+            if !repeat {
+                return (0.0, 1.0);
+            }
+            let a = ((lo - origin - size) / step).floor() + 1.0;
+            let b = ((lo + len - origin) / step).ceil();
             (a, b.max(a + 1.0))
         };
-        let (c0, c1) = span(tile.x, tile.width, rect.x, rect.width);
-        let (r0, r1) = span(tile.y, tile.height, rect.y, rect.height);
+        let (c0, c1) = span(
+            tile.x,
+            tile.width,
+            tg.step_x,
+            tg.repeat_x,
+            rect.x,
+            rect.width,
+        );
+        let (r0, r1) = span(
+            tile.y,
+            tile.height,
+            tg.step_y,
+            tg.repeat_y,
+            rect.y,
+            rect.height,
+        );
         let count = (c1 - c0) * (r1 - r0);
         let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
             ((c0, c1), (r0, r1))
@@ -2604,11 +3160,28 @@ impl GradientDraw<'_> {
             m.fill_path(&path, FillRule::Winding, true, ts);
             Some(m)
         };
+        let stops: Vec<tiny_skia::GradientStop> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                tiny_skia::GradientStop::new(
+                    s.offset,
+                    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a),
+                )
+            })
+            .collect();
+        let mode = if self.repeat {
+            tiny_skia::SpreadMode::Repeat
+        } else {
+            tiny_skia::SpreadMode::Pad
+        };
+        let pt = |p: Point| tiny_skia::Point::from_xy(p.x, p.y);
         let mut c = cols.0;
         while c < cols.1 {
             let mut r = rows.0;
             while r < rows.1 {
-                let (dx, dy) = (c * tile.width, r * tile.height);
+                let (dx, dy) = (c * tg.step_x, r * tg.step_y);
                 let (x0, y0) = ((tile.x + dx).max(rect.x), (tile.y + dy).max(rect.y));
                 let x1 = (tile.x + dx + tile.width).min(rect.x + rect.width);
                 let y1 = (tile.y + dy + tile.height).min(rect.y + rect.height);
@@ -2616,13 +3189,43 @@ impl GradientDraw<'_> {
                 let Some(area) = tiny_skia::Rect::from_ltrb(x0, y0, x1, y1) else {
                     continue;
                 };
-                let Some(shader) = tiny_skia::LinearGradient::new(
-                    tiny_skia::Point::from_xy(self.start.x + dx, self.start.y + dy),
-                    tiny_skia::Point::from_xy(self.end.x + dx, self.end.y + dy),
-                    stops.clone(),
-                    tiny_skia::SpreadMode::Pad,
-                    Transform::identity(),
-                ) else {
+                if let GradientShape::Conic {
+                    center,
+                    from,
+                    period,
+                } = self.shape.translated(dx, dy)
+                {
+                    let origin = Point {
+                        x: tile.x + dx,
+                        y: tile.y + dy,
+                    };
+                    self.draw_conic(pm, ts, mask.as_ref(), area, (center, from, period), origin);
+                    continue;
+                }
+                let shader = match self.shape.translated(dx, dy) {
+                    GradientShape::Linear { start, end } => tiny_skia::LinearGradient::new(
+                        pt(start),
+                        pt(end),
+                        stops.clone(),
+                        mode,
+                        Transform::identity(),
+                    ),
+                    GradientShape::Radial { center, rx, ry } => {
+                        // A circle of radius `rx`, squashed vertically about the centre.
+                        let k = ry / rx;
+                        tiny_skia::RadialGradient::new(
+                            pt(center),
+                            0.0,
+                            pt(center),
+                            rx,
+                            stops.clone(),
+                            mode,
+                            Transform::from_row(1.0, 0.0, 0.0, k, 0.0, center.y * (1.0 - k)),
+                        )
+                    }
+                    GradientShape::Conic { .. } => None,
+                };
+                let Some(shader) = shader else {
                     continue;
                 };
                 let paint = Paint {
@@ -2635,7 +3238,103 @@ impl GradientDraw<'_> {
             c += 1.0;
         }
     }
+
+    /// Paints a conic gradient over `area` (user space): tiny-skia has no sweep shader, so the
+    /// colour of each device pixel in the area's bounding box (clipped to the surface, so the
+    /// work is bounded by the surface size) is computed from its angle around the centre into
+    /// a scratch pixmap, which then fills `area` as a pattern (anti-aliased edges, rounded
+    /// corner `mask`). `origin` is the top-left corner of the tile being painted.
+    fn draw_conic(
+        &self,
+        pm: &mut Pixmap,
+        ts: Transform,
+        mask: Option<&Mask>,
+        area: tiny_skia::Rect,
+        (center, from, period): (Point, f32, f32),
+        origin: Point,
+    ) {
+        let Some(inv) = ts.invert() else { return };
+        let mut corners = [
+            tiny_skia::Point::from_xy(area.left(), area.top()),
+            tiny_skia::Point::from_xy(area.right(), area.top()),
+            tiny_skia::Point::from_xy(area.left(), area.bottom()),
+            tiny_skia::Point::from_xy(area.right(), area.bottom()),
+        ];
+        ts.map_points(&mut corners);
+        let lo = |f: fn(&tiny_skia::Point) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min);
+        let hi = |f: fn(&tiny_skia::Point) -> f32| corners.iter().map(f).fold(f32::MIN, f32::max);
+        let x0 = lo(|p| p.x).floor().max(0.0);
+        let y0 = lo(|p| p.y).floor().max(0.0);
+        let x1 = hi(|p| p.x).ceil().min(pm.width() as f32);
+        let y1 = hi(|p| p.y).ceil().min(pm.height() as f32);
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let Some(mut img) = Pixmap::new(w, h) else {
+            return;
+        };
+        // Stops as straight RGBA floats, with the layer's opacity applied.
+        let stops: Vec<(f32, [f32; 4])> = self
+            .stops
+            .iter()
+            .map(|s| {
+                let c = fade(s.color, self.flat);
+                (
+                    s.offset,
+                    [
+                        f32::from(c.r),
+                        f32::from(c.g),
+                        f32::from(c.b),
+                        f32::from(c.a),
+                    ],
+                )
+            })
+            .collect();
+        let (cx, cy) = (center.x - origin.x, center.y - origin.y);
+        let from_turns = from / 360.0;
+        let period = if period > 0.0 { period } else { 1.0 };
+        let width = w as usize;
+        for (row, line) in img.pixels_mut().chunks_mut(width).enumerate() {
+            let dy = y0 + row as f32 + 0.5;
+            for (col, px) in line.iter_mut().enumerate() {
+                let dx = x0 + col as f32 + 0.5;
+                let ux = inv.sx * dx + inv.kx * dy + inv.tx - origin.x;
+                let uy = inv.ky * dx + inv.sy * dy + inv.ty - origin.y;
+                let turns = (ux - cx).atan2(cy - uy) / std::f32::consts::TAU - from_turns;
+                let u = (turns.rem_euclid(1.0) / period).rem_euclid(1.0);
+                let k = stops.partition_point(|s| s.0 <= u);
+                let rgba = match (k.checked_sub(1).map(|i| &stops[i]), stops.get(k)) {
+                    (None, Some(s)) | (Some(s), None) => s.1,
+                    (Some(a), Some(b)) => {
+                        let t = (u - a.0) / (b.0 - a.0);
+                        std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
+                    }
+                    (None, None) => [0.0; 4],
+                };
+                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+                *px = tiny_skia::ColorU8::from_rgba(q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3]))
+                    .premultiply();
+            }
+        }
+        let shader = tiny_skia::Pattern::new(
+            img.as_ref(),
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::FilterQuality::Nearest,
+            1.0,
+            Transform::from_translate(x0, y0).post_concat(inv),
+        );
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pm.fill_rect(area, &paint, ts, mask);
+    }
 }
+
+/// Glyph paths by (font, glyph, size bits, skew bits): a sheared glyph is a different path.
+type GlyphCache = HashMap<(FontId, u16, u32, u32), Option<Path>>;
 
 /// A shaped run to draw.
 struct GlyphRun<'a> {
@@ -2643,6 +3342,7 @@ struct GlyphRun<'a> {
     font: FontId,
     size: f32,
     glyphs: &'a [ShapedGlyph],
+    skew: f32,
 }
 
 impl GlyphRun<'_> {
@@ -2651,15 +3351,20 @@ impl GlyphRun<'_> {
         target: &mut Pixmap,
         ts: Transform,
         paint: &Paint<'_>,
-        cache: &mut HashMap<(FontId, u16, u32), Option<Path>>,
+        cache: &mut GlyphCache,
         fonts: &lode_text::FontContext,
     ) {
         let mut pen = 0.0f32;
         for g in self.glyphs {
-            let key = (self.font, g.glyph_id, self.size.to_bits());
+            let key = (
+                self.font,
+                g.glyph_id,
+                self.size.to_bits(),
+                self.skew.to_bits(),
+            );
             let path = cache
                 .entry(key)
-                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size));
+                .or_insert_with(|| glyph_path(fonts, self.font, g.glyph_id, self.size, self.skew));
             if let Some(path) = path {
                 let x = self.origin.x + pen + g.x_offset;
                 let y = self.origin.y - g.y_offset;
@@ -2952,6 +3657,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopLayer
         | DisplayItem::PushTransform { .. }
         | DisplayItem::PopTransform
+        | DisplayItem::PushFilter { .. }
+        | DisplayItem::PopFilter
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -2975,6 +3682,19 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         DisplayItem::Text {
             origin, font_size, ..
         } => Some((origin.y - 2.0 * font_size, origin.y + font_size)),
+        DisplayItem::TextShadow {
+            origin,
+            font_size,
+            glyphs,
+            lines,
+            offset,
+            blur,
+            skew,
+            ..
+        } => {
+            let b = text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+            Some((b.y, b.y + b.height))
+        }
     }
 }
 
@@ -3003,7 +3723,14 @@ fn transform_groups(items: &[DisplayItem]) -> Vec<TransformGroup> {
                 }
                 depth += 1;
             }
-            DisplayItem::PopTransform if depth > 0 => {
+            DisplayItem::PushFilter { bounds, .. } => {
+                if depth == 0 {
+                    start = i;
+                    extent = (bounds.y, bounds.y + bounds.height);
+                }
+                depth += 1;
+            }
+            DisplayItem::PopTransform | DisplayItem::PopFilter if depth > 0 => {
                 depth -= 1;
                 if depth == 0 {
                     out.push(TransformGroup {
@@ -3224,7 +3951,7 @@ fn rasterize_inner(
     // Visible region of the main frame, used to query the index (inside a transform group the
     // region is that of the group's own surface).
     let (qy0, qy1) = (vy0, vy1);
-    let mut cache: HashMap<(FontId, u16, u32), Option<Path>> = HashMap::new();
+    let mut cache = GlyphCache::new();
     let base_ts = ts;
     let mut layers = LayerStack::default();
     let mut clips = ClipStack::default();
@@ -3241,7 +3968,7 @@ fn rasterize_inner(
                 layers.push(&pm, *bounds, *opacity, scale, (sx, sy), clip);
                 continue;
             }
-            DisplayItem::PopLayer | DisplayItem::PopTransform => {
+            DisplayItem::PopLayer | DisplayItem::PopTransform | DisplayItem::PopFilter => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
                 clips.close_to(layers.surfaces.len());
@@ -3258,6 +3985,21 @@ fn rasterize_inner(
                 {
                     // Inside the group, document px map to the surface unchanged: only what
                     // lands on the surface can be seen.
+                    vx0 = r.x0 as f32 / scale + sx;
+                    vy0 = r.y0 as f32 / scale + sy;
+                    vx1 = r.x1 as f32 / scale + sx;
+                    vy1 = r.y1 as f32 / scale + sy;
+                }
+                continue;
+            }
+            DisplayItem::PushFilter { bounds, filters } => {
+                let clip = clips.current(layers.surfaces.len());
+                let view = [vx0, vy0, vx1, vy1];
+                if let Some(r) =
+                    layers.push_filter(&pm, *bounds, filters, scale, (sx, sy), clip, view)
+                {
+                    // Inside the group the visible region is the surface: content outside the
+                    // viewport can still blur into it.
                     vx0 = r.x0 as f32 / scale + sx;
                     vy0 = r.y0 as f32 / scale + sy;
                     vx1 = r.x1 as f32 / scale + sx;
@@ -3305,6 +4047,8 @@ fn rasterize_inner(
             | DisplayItem::PopLayer
             | DisplayItem::PushTransform { .. }
             | DisplayItem::PopTransform
+            | DisplayItem::PushFilter { .. }
+            | DisplayItem::PopFilter
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -3382,6 +4126,65 @@ fn rasterize_inner(
                     inset: *inset,
                 };
                 draw_box_shadow(target, (ox, oy), region, base_ts, scale, &shadow, color);
+            }
+            DisplayItem::TextShadow {
+                origin,
+                font,
+                font_size,
+                glyphs,
+                lines,
+                color,
+                offset,
+                blur,
+                skew,
+            } => {
+                let color = fade(*color, flat);
+                let b =
+                    text_shadow_bounds(*origin, *font_size, glyphs, lines, *offset, *blur, *skew);
+                if color.is_transparent()
+                    || !overlaps(b.x, b.x + b.width, vx0, vx1)
+                    || !overlaps(b.y, b.y + b.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(b.x, b.y, b.x + b.width, b.y + b.height);
+                let mut region = IRect {
+                    x0: d.x0.floor() as i32,
+                    y0: d.y0.floor() as i32,
+                    x1: d.x1.ceil() as i32,
+                    y1: d.y1.ceil() as i32,
+                }
+                .intersect(surface);
+                if let Some(c) = clip {
+                    region = region.intersect(c);
+                }
+                if region.is_empty() {
+                    continue;
+                }
+                let run = GlyphRun {
+                    origin: *origin,
+                    font: *font,
+                    size: *font_size,
+                    glyphs,
+                    skew: *skew,
+                };
+                let shadow = TextShadowDraw {
+                    run: &run,
+                    lines,
+                    offset: *offset,
+                    blur: *blur,
+                };
+                draw_text_shadow(
+                    target,
+                    (ox, oy),
+                    region,
+                    base_ts,
+                    scale,
+                    &shadow,
+                    color,
+                    &mut cache,
+                    fonts,
+                );
             }
             DisplayItem::Bullet { shape, rect, color } => {
                 let color = fade(*color, flat);
@@ -3464,9 +4267,10 @@ fn rasterize_inner(
             DisplayItem::Gradient {
                 rect,
                 tile,
+                tiling,
                 radii,
-                start,
-                end,
+                shape,
+                repeat,
                 stops,
             } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
@@ -3477,9 +4281,10 @@ fn rasterize_inner(
                 let g = GradientDraw {
                     rect: *rect,
                     tile: *tile,
+                    tiling: *tiling,
                     radii,
-                    start: *start,
-                    end: *end,
+                    shape: *shape,
+                    repeat: *repeat,
                     stops,
                     flat,
                 };
@@ -3522,13 +4327,15 @@ fn rasterize_inner(
                 font_size,
                 color,
                 glyphs,
+                skew,
             } => {
                 let color = fade(*color, flat);
                 if color.is_transparent() {
                     continue;
                 }
                 let advance: f32 = glyphs.iter().map(|g| g.x_advance).sum();
-                if !overlaps(origin.x, origin.x + advance, vx0, vx1)
+                let lean = skew_reach(*skew, *font_size);
+                if !overlaps(origin.x - lean, origin.x + advance + lean, vx0, vx1)
                     || !overlaps(origin.y - 2.0 * font_size, origin.y + font_size, vy0, vy1)
                 {
                     continue;
@@ -3539,12 +4346,13 @@ fn rasterize_inner(
                     font: *font,
                     size: *font_size,
                     glyphs,
+                    skew: *skew,
                 };
                 // The same generous extent the display list uses.
                 let d = to_dev(
-                    origin.x - 0.5 * font_size,
+                    origin.x - 0.5 * font_size - lean,
                     origin.y - 1.5 * font_size,
-                    origin.x + advance + 0.5 * font_size,
+                    origin.x + advance + 0.5 * font_size + lean,
                     origin.y + 0.75 * font_size,
                 );
                 match place(clip, d, surface) {
@@ -3739,9 +4547,11 @@ mod tests {
                 y_offset: 0.0,
             }],
             width: 8.0,
+            shadows: vec![],
             decorations: vec![],
             opacity: 1.0,
             visible: true,
+            skew: 0.0,
         }
     }
 
@@ -3781,12 +4591,15 @@ mod tests {
                 DisplayItem::PushLayer { .. } => "push".into(),
                 DisplayItem::PopLayer => "pop".into(),
                 DisplayItem::PushClip { .. } => "pushclip".into(),
+                DisplayItem::TextShadow { .. } => "textshadow".into(),
                 DisplayItem::PopClip => "popclip".into(),
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
+                DisplayItem::PushFilter { .. } => "pushfilter".into(),
+                DisplayItem::PopFilter => "popfilter".into(),
             })
             .collect();
         assert_eq!(
@@ -4156,6 +4969,7 @@ mod tests {
             font_size: 32.0,
             color: Color::BLACK,
             glyphs: run.glyphs,
+            skew: 0.0,
         }]);
         let img = rasterize(&l, &f, 200, 100, 1.0);
         let mut inside = 0;
@@ -4377,15 +5191,19 @@ mod tests {
         DisplayItem::Gradient {
             rect: rect_,
             tile,
+            tiling: Tiling::both(tile),
             radii,
-            start: Point {
-                x: tile.x,
-                y: tile.y,
+            shape: GradientShape::Linear {
+                start: Point {
+                    x: tile.x,
+                    y: tile.y,
+                },
+                end: Point {
+                    x: tile.x + tile.width,
+                    y: tile.y,
+                },
             },
-            end: Point {
-                x: tile.x + tile.width,
-                y: tile.y,
-            },
+            repeat: false,
             stops: vec![
                 stop(0.0, Color::rgb(255, 0, 0)),
                 stop(1.0, Color::rgb(0, 0, 255)),
@@ -4498,6 +5316,590 @@ mod tests {
         assert!(img.pixel(21, 30)[0] > 220, "tile start is red");
         assert!(img.pixel(19, 30)[2] > 220, "previous tile's end is blue");
         assert!(img.pixel(41, 30)[0] > 220, "next tile starts red again");
+    }
+
+    // ---- radial, repeating and conic gradients ----
+
+    use lode_css::{
+        Gradient, GradientItem, GradientKind, GradientPoint, GradientPosition, RadialExtent,
+        RadialSize,
+    };
+
+    const LIME: Color = Color::rgb(0, 255, 0);
+    const YELLOW: Color = Color::rgb(255, 255, 0);
+    const BLUE_C: Color = Color::rgb(0, 0, 255);
+    const RED_C: Color = Color::rgb(255, 0, 0);
+
+    fn st(color: Color, pos: Option<GradientPosition>) -> GradientItem {
+        GradientItem::Stop {
+            color,
+            position: pos,
+        }
+    }
+
+    fn pct(v: f32) -> Option<GradientPosition> {
+        Some(GradientPosition::Percent(v))
+    }
+
+    fn pxp(v: f32) -> Option<GradientPosition> {
+        Some(GradientPosition::Px(v))
+    }
+
+    fn at(x_percent: f32, x_px: f32, y_percent: f32, y_px: f32) -> GradientPoint {
+        GradientPoint {
+            x_percent,
+            x_px,
+            y_percent,
+            y_px,
+        }
+    }
+
+    fn radial_g(
+        size: RadialSize,
+        center: GradientPoint,
+        repeating: bool,
+        items: Vec<GradientItem>,
+    ) -> Gradient {
+        Gradient {
+            kind: GradientKind::Radial { size, center },
+            repeating,
+            items,
+        }
+    }
+
+    fn conic_g(
+        from: f32,
+        center: GradientPoint,
+        repeating: bool,
+        items: Vec<GradientItem>,
+    ) -> Gradient {
+        Gradient {
+            kind: GradientKind::Conic { from, center },
+            repeating,
+            items,
+        }
+    }
+
+    fn linear_g(deg: f32, repeating: bool, items: Vec<GradientItem>) -> Gradient {
+        Gradient {
+            kind: GradientKind::Linear(lode_css::GradientDirection::Angle(deg)),
+            repeating,
+            items,
+        }
+    }
+
+    /// Paints `g` filling a `w` x `h` canvas (box = tile = canvas).
+    fn paint_g(g: &Gradient, w: u32, h: u32, radii: CornerRadii, scale: f32) -> Image {
+        let r = rect(0.0, 0.0, w as f32, h as f32);
+        let item = super::gradient_item(g, r, r, radii).expect("a gradient");
+        rasterize(
+            &list(vec![item]),
+            &fonts(),
+            (w as f32 * scale) as u32,
+            (h as f32 * scale) as u32,
+            scale,
+        )
+    }
+
+    fn near_px(img: &Image, x: u32, y: u32, want: [u8; 4], tol: i32) {
+        let got = img.pixel(x, y);
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(a, b)| (i32::from(*a) - i32::from(b)).abs() <= tol),
+            "({x}, {y}) is {got:?}, want {want:?}"
+        );
+    }
+
+    fn rb(t: f32) -> [u8; 4] {
+        [
+            (255.0 * (1.0 - t)).round() as u8,
+            0,
+            (255.0 * t).round() as u8,
+            255,
+        ]
+    }
+
+    const CIRCLE_CLOSEST: RadialSize = RadialSize::Extent {
+        circle: true,
+        extent: RadialExtent::ClosestSide,
+    };
+    const CENTER: GradientPoint = GradientPoint::CENTER;
+
+    #[test]
+    fn radial_circle_centre_and_edge_colours() {
+        // red at the centre to blue at the closest side (50 px), then padded blue.
+        let g = radial_g(
+            CIRCLE_CLOSEST,
+            CENTER,
+            false,
+            vec![st(RED_C, None), st(BLUE_C, None)],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 50, 50, [250, 0, 5, 255], 8);
+        near_px(&img, 75, 50, rb(0.5), 8);
+        near_px(&img, 50, 75, rb(0.5), 8);
+        near_px(&img, 98, 50, [8, 0, 247, 255], 12);
+        // Beyond the closest side the last colour is padded, also in the corners.
+        near_px(&img, 1, 1, BLUE_C_PX, 2);
+        near_px(&img, 98, 98, BLUE_C_PX, 2);
+    }
+
+    const BLUE_C_PX: [u8; 4] = [0, 0, 255, 255];
+
+    #[test]
+    fn radial_circle_versus_ellipse() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        // A 100x50 box: the ellipse reaches the sides at 50 and 25, the circle only 25.
+        let ellipse = radial_g(
+            RadialSize::Extent {
+                circle: false,
+                extent: RadialExtent::ClosestSide,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let circle = radial_g(CIRCLE_CLOSEST, CENTER, false, items());
+        let e = paint_g(&ellipse, 100, 50, CornerRadii::ZERO, 1.0);
+        let c = paint_g(&circle, 100, 50, CornerRadii::ZERO, 1.0);
+        // 30 px right of the centre: ellipse t = 0.6, circle past its edge (blue).
+        near_px(&e, 80, 25, rb(0.6), 8);
+        near_px(&c, 80, 25, BLUE_C_PX, 4);
+        // 20 px above the centre... both reach 0.8 vertically: the same colour.
+        near_px(&e, 50, 5, rb(0.8), 8);
+        near_px(&c, 50, 5, rb(0.8), 8);
+        // The ellipse is symmetric in its own axes: 25 px right is as far as 12.5 px down.
+        near_px(&e, 75, 25, rb(0.5), 8);
+        near_px(&e, 50, 37, rb(0.5), 14);
+    }
+
+    #[test]
+    fn radial_closest_and_farthest_side_with_an_offset_centre() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        let centre = at(0.0, 20.0, 50.0, 0.0);
+        let closest = radial_g(CIRCLE_CLOSEST, centre, false, items());
+        let farthest = radial_g(
+            RadialSize::Extent {
+                circle: true,
+                extent: RadialExtent::FarthestSide,
+            },
+            centre,
+            false,
+            items(),
+        );
+        let a = paint_g(&closest, 100, 100, CornerRadii::ZERO, 1.0);
+        let b = paint_g(&farthest, 100, 100, CornerRadii::ZERO, 1.0);
+        // Closest side is the left edge, 20 px away.
+        near_px(&a, 30, 50, rb(0.5), 14);
+        near_px(&a, 45, 50, BLUE_C_PX, 4);
+        near_px(&a, 20, 50, [252, 0, 3, 255], 20);
+        // Farthest side is the right edge, 80 px away.
+        near_px(&b, 60, 50, rb(0.5), 8);
+        near_px(&b, 40, 50, rb(0.25), 8);
+        near_px(&b, 98, 50, [0, 0, 255, 255], 8);
+    }
+
+    #[test]
+    fn radial_corner_sizes() {
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        // Centred in a 100x100 box: farthest-corner circle radius 70.7, closest-corner too.
+        let g = radial_g(
+            RadialSize::Extent {
+                circle: true,
+                extent: RadialExtent::FarthestCorner,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 50, 50, [252, 0, 3, 255], 6);
+        near_px(&img, 1, 1, [3, 0, 252, 255], 8);
+        // The ellipse form reaches the corner too, so the corner is nearly the last colour.
+        let e = radial_g(
+            RadialSize::Extent {
+                circle: false,
+                extent: RadialExtent::FarthestCorner,
+            },
+            CENTER,
+            false,
+            items(),
+        );
+        let img = paint_g(&e, 100, 60, CornerRadii::ZERO, 1.0);
+        near_px(&img, 1, 1, [4, 0, 251, 255], 12);
+        near_px(&img, 98, 58, [4, 0, 251, 255], 12);
+    }
+
+    #[test]
+    fn radial_explicit_sizes_and_stop_lengths() {
+        // A circle of radius 40 with stops in px: red until 10px, blue from 30px.
+        let g = radial_g(
+            RadialSize::Circle(40.0),
+            CENTER,
+            false,
+            vec![st(RED_C, pxp(10.0)), st(BLUE_C, pxp(30.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 55, 50, RED_PX_C, 3);
+        near_px(&img, 70, 50, rb(0.5), 8);
+        near_px(&img, 85, 50, BLUE_C_PX, 3);
+        // A percentage ellipse: 20% x 40% of a 100x100 box is 20 by 40.
+        let g = radial_g(
+            RadialSize::Ellipse(
+                GradientPosition::Percent(20.0),
+                GradientPosition::Percent(40.0),
+            ),
+            CENTER,
+            false,
+            vec![st(RED_C, None), st(BLUE_C, None)],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 60, 50, rb(0.5), 8);
+        near_px(&img, 50, 70, rb(0.5), 8);
+        near_px(&img, 50, 95, BLUE_C_PX, 3);
+    }
+
+    const RED_PX_C: [u8; 4] = [255, 0, 0, 255];
+
+    #[test]
+    fn repeating_linear_gradient_repeats_its_pattern() {
+        // Period 10 px along x: red at 0, blue at 10.
+        let g = linear_g(90.0, true, vec![st(RED_C, pxp(0.0)), st(BLUE_C, pxp(10.0))]);
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        for k in 0..9 {
+            let x = k * 10;
+            near_px(&img, x, 10, rb(0.05), 8);
+            near_px(&img, x + 4, 10, rb(0.45), 8);
+            near_px(&img, x + 9, 10, rb(0.95), 8);
+        }
+        // A pattern that does not start at 0 (5px red, 15px blue) repeats backwards too.
+        let g = linear_g(90.0, true, vec![st(RED_C, pxp(5.0)), st(BLUE_C, pxp(15.0))]);
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        near_px(&img, 5, 10, rb(0.05), 8);
+        near_px(&img, 10, 10, rb(0.55), 8);
+        near_px(&img, 14, 10, rb(0.95), 8);
+        near_px(&img, 15, 10, rb(0.05), 8);
+        // Before the first stop: 2.5 px is 7.5 px into the previous period.
+        near_px(&img, 2, 10, rb(0.75), 12);
+        near_px(&img, 44, 10, rb(0.95), 8);
+        near_px(&img, 45, 10, rb(0.05), 8);
+    }
+
+    #[test]
+    fn repeating_pattern_with_hard_stops_and_percentages() {
+        // `repeating-linear-gradient(to right, red 0 10%, blue 10% 20%)` on 100 px: 20 px period.
+        let g = linear_g(
+            90.0,
+            true,
+            vec![
+                st(RED_C, pct(0.0)),
+                st(RED_C, pct(10.0)),
+                st(BLUE_C, pct(10.0)),
+                st(BLUE_C, pct(20.0)),
+            ],
+        );
+        let img = paint_g(&g, 100, 20, CornerRadii::ZERO, 1.0);
+        for k in 0..5 {
+            near_px(&img, k * 20 + 5, 10, RED_PX_C, 2);
+            near_px(&img, k * 20 + 15, 10, BLUE_C_PX, 2);
+        }
+    }
+
+    #[test]
+    fn repeating_radial_gradient_repeats_rings() {
+        let g = radial_g(
+            RadialSize::Circle(10.0),
+            CENTER,
+            true,
+            vec![st(RED_C, pxp(0.0)), st(BLUE_C, pxp(10.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        for k in 0..4 {
+            near_px(&img, 50 + k * 10 + 5, 50, rb(0.5), 14);
+            near_px(&img, 50, 50 + k * 10 + 5, rb(0.5), 14);
+            near_px(&img, 50 - k * 10 - 5, 50, rb(0.5), 14);
+        }
+        // Not padded: far from the centre there are still rings.
+        near_px(&img, 50 + 44, 50, rb(0.4), 25);
+    }
+
+    #[test]
+    fn repeating_with_a_zero_period_is_the_average_colour() {
+        for g in [
+            linear_g(
+                90.0,
+                true,
+                vec![st(RED_C, pxp(10.0)), st(BLUE_C, pxp(10.0))],
+            ),
+            radial_g(
+                CIRCLE_CLOSEST,
+                CENTER,
+                true,
+                vec![st(RED_C, pxp(5.0)), st(BLUE_C, pxp(5.0))],
+            ),
+            conic_g(
+                0.0,
+                CENTER,
+                true,
+                vec![st(RED_C, pct(30.0)), st(BLUE_C, pct(30.0))],
+            ),
+        ] {
+            let img = paint_g(&g, 60, 60, CornerRadii::ZERO, 1.0);
+            for (x, y) in [(2, 2), (30, 30), (57, 40)] {
+                near_px(&img, x, y, [128, 0, 128, 255], 2);
+            }
+        }
+        // A non-repeating gradient with equal positions is a hard edge, not an average.
+        let g = linear_g(
+            90.0,
+            false,
+            vec![st(RED_C, pxp(30.0)), st(BLUE_C, pxp(30.0))],
+        );
+        let img = paint_g(&g, 60, 20, CornerRadii::ZERO, 1.0);
+        near_px(&img, 10, 10, RED_PX_C, 2);
+        near_px(&img, 50, 10, BLUE_C_PX, 2);
+    }
+
+    #[test]
+    fn conic_colours_at_the_cardinal_angles() {
+        // red at 0 degrees to blue at 180 degrees (50%), blue after.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(50.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 0 degrees: straight up, just right of the vertical axis.
+        near_px(&img, 51, 5, rb(0.0), 12);
+        // 90 degrees: straight right, halfway.
+        near_px(&img, 95, 51, rb(0.5), 8);
+        // 180 degrees: straight down, the end colour.
+        near_px(&img, 51, 95, rb(1.0), 12);
+        // 270 degrees: padded with the last colour.
+        near_px(&img, 5, 51, rb(1.0), 2);
+        // Just left of the top axis (359 degrees) is blue: the gradient does not wrap.
+        near_px(&img, 49, 5, rb(1.0), 2);
+        // The same angle at another radius has the same colour.
+        near_px(&img, 70, 51, img.pixel(95, 51), 6);
+    }
+
+    #[test]
+    fn conic_from_angle_and_position() {
+        // `from 90deg`: the colour at 0% starts pointing right.
+        let g = conic_g(
+            90.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 95, 52, rb(0.0), 12);
+        near_px(&img, 51, 95, rb(0.25), 8);
+        near_px(&img, 5, 51, rb(0.5), 8);
+        near_px(&img, 49, 5, rb(0.75), 8);
+        // `at 25% 25%`: straight right of that point is 90 degrees.
+        let g = conic_g(
+            0.0,
+            at(25.0, 0.0, 25.0, 0.0),
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 90, 26, rb(0.25), 8);
+        near_px(&img, 25, 90, rb(0.5), 8);
+        near_px(&img, 5, 26, rb(0.75), 8);
+        // A centre outside the box still works.
+        let g = conic_g(
+            0.0,
+            at(0.0, -50.0, 0.0, -50.0),
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // Down-right of the centre (135 degrees): 0.375.
+        near_px(&img, 50, 50, rb(0.375), 10);
+    }
+
+    #[test]
+    fn conic_hard_stops_make_quadrants() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![
+                st(RED_C, pct(0.0)),
+                st(RED_C, pct(25.0)),
+                st(LIME, pct(25.0)),
+                st(LIME, pct(50.0)),
+                st(BLUE_C, pct(50.0)),
+                st(BLUE_C, pct(75.0)),
+                st(YELLOW, pct(75.0)),
+            ],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        near_px(&img, 80, 20, RED_PX_C, 0);
+        near_px(&img, 80, 80, [0, 255, 0, 255], 0);
+        near_px(&img, 20, 80, BLUE_C_PX, 0);
+        near_px(&img, 20, 20, [255, 255, 0, 255], 0);
+    }
+
+    #[test]
+    fn repeating_conic_repeats_every_period() {
+        // red at 0 to blue at 25% (90 degrees), repeated four times.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            true,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(25.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 45 degrees into each quadrant: halfway.
+        for (x, y) in [(80, 20), (80, 80), (20, 80), (20, 20)] {
+            near_px(&img, x, y, rb(0.5), 8);
+        }
+        // Just after each quadrant boundary: red.
+        near_px(&img, 51, 5, rb(0.0), 14);
+        near_px(&img, 95, 51, rb(0.0), 14);
+        near_px(&img, 49, 95, rb(0.0), 14);
+        near_px(&img, 5, 49, rb(0.0), 14);
+        // Phase: a pattern starting at 10% repeats backwards.
+        let g = conic_g(
+            0.0,
+            CENTER,
+            true,
+            vec![st(RED_C, pct(10.0)), st(BLUE_C, pct(35.0))],
+        );
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 1.0);
+        // 5% (18 degrees) is 20% into the previous period.. i.e. 80% through: 0.8.
+        let (x, y) = (
+            50.0 + 40.0 * 18.0f32.to_radians().sin(),
+            50.0 - 40.0 * 18.0f32.to_radians().cos(),
+        );
+        near_px(&img, x as u32, y as u32, rb(0.8), 16);
+    }
+
+    #[test]
+    fn conic_is_clipped_by_rounded_corners_and_fades_with_opacity() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        let img = paint_g(&g, 80, 80, radii(30.0), 1.0);
+        assert_eq!(img.pixel(0, 0), WHITE_PX);
+        assert_eq!(img.pixel(79, 79), WHITE_PX);
+        assert_ne!(img.pixel(40, 40), WHITE_PX);
+        assert_ne!(img.pixel(40, 2), WHITE_PX);
+        // In a half-transparent layer the colours fade towards white.
+        let r = rect(0.0, 0.0, 80.0, 80.0);
+        let item = super::gradient_item(&g, r, r, CornerRadii::ZERO).unwrap();
+        let faded = rasterize(
+            &list(vec![
+                DisplayItem::PushLayer {
+                    bounds: r,
+                    opacity: 0.5,
+                },
+                item,
+                DisplayItem::PopLayer,
+            ]),
+            &fonts(),
+            80,
+            80,
+            1.0,
+        );
+        // Just right of the top axis the colour is red at 50%: pink.
+        near_px(&faded, 41, 5, [255, 128, 128, 255], 14);
+    }
+
+    #[test]
+    fn conic_tiles_repeat_and_scaled_output_keeps_the_angles() {
+        let g = conic_g(
+            0.0,
+            CENTER,
+            false,
+            vec![st(RED_C, pct(0.0)), st(BLUE_C, pct(100.0))],
+        );
+        // A 20x20 tile at (20, 20) repeating into a 40x40 painting area at (10, 10).
+        let outer = rect(10.0, 10.0, 40.0, 40.0);
+        let tile = rect(20.0, 20.0, 20.0, 20.0);
+        let item = super::gradient_item(&g, outer, tile, CornerRadii::ZERO).unwrap();
+        let img = rasterize(&list(vec![item]), &fonts(), 80, 60, 1.0);
+        // The pixel left of the tile is the same place of the previous tile as its mirror.
+        assert_eq!(img.pixel(15, 25), img.pixel(35, 25));
+        assert_eq!(img.pixel(25, 15), img.pixel(25, 35));
+        assert_eq!(img.pixel(45, 45), img.pixel(25, 25));
+        assert_eq!(img.pixel(9, 25), WHITE_PX);
+        // Scale 2: the colour at 90 degrees is unchanged and the canvas is twice as big.
+        let img = paint_g(&g, 100, 100, CornerRadii::ZERO, 2.0);
+        near_px(&img, 190, 102, rb(0.25), 8);
+        near_px(&img, 102, 190, rb(0.5), 8);
+    }
+
+    #[test]
+    fn new_gradient_kinds_survive_hostile_input() {
+        let weird = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            0.0,
+            -5.0,
+            1e-30,
+            1e30,
+            f32::MAX,
+        ];
+        let items = || vec![st(RED_C, None), st(BLUE_C, None)];
+        let r = rect(0.0, 0.0, 40.0, 40.0);
+        for v in weird {
+            let kinds = [
+                radial_g(RadialSize::Circle(v), at(v, v, v, v), false, items()),
+                radial_g(
+                    RadialSize::Ellipse(GradientPosition::Px(v), GradientPosition::Percent(v)),
+                    CENTER,
+                    true,
+                    items(),
+                ),
+                radial_g(
+                    CIRCLE_CLOSEST,
+                    at(50.0, 0.0, 0.0, v),
+                    true,
+                    vec![st(RED_C, pxp(v)), st(BLUE_C, pxp(-v))],
+                ),
+                conic_g(v, at(v, 0.0, 50.0, v), false, items()),
+                conic_g(
+                    v,
+                    CENTER,
+                    true,
+                    vec![st(RED_C, pct(v)), st(BLUE_C, pct(0.5))],
+                ),
+                conic_g(
+                    10.0,
+                    CENTER,
+                    true,
+                    vec![st(RED_C, pct(-v)), st(BLUE_C, pct(v))],
+                ),
+                linear_g(v, true, vec![st(RED_C, pxp(v)), st(BLUE_C, pxp(1.0))]),
+                linear_g(45.0, true, vec![st(RED_C, pct(v)), st(BLUE_C, pct(v))]),
+            ];
+            for g in &kinds {
+                for (w, h) in [(40.0, 40.0), (v, 40.0), (40.0, v), (0.0, 0.0)] {
+                    if let Some(item) = super::gradient_item(g, r, rect(0.0, 0.0, w, h), radii(5.0))
+                    {
+                        let _ = rasterize(&list(vec![item]), &fonts(), 40, 40, 1.0);
+                    }
+                }
+                if let Some(item) = super::gradient_item(g, r, r, CornerRadii::ZERO) {
+                    let _ = rasterize(&list(vec![item]), &fonts(), 40, 40, 1.0);
+                }
+            }
+        }
+        // A zero-size box has no gradient at all.
+        let g = conic_g(0.0, CENTER, false, items());
+        assert!(
+            super::gradient_item(&g, r, rect(0.0, 0.0, 0.0, 10.0), CornerRadii::ZERO).is_none()
+        );
     }
 
     #[test]
@@ -5711,6 +7113,7 @@ mod tests {
             font_size: 40.0,
             color: Color::BLACK,
             glyphs: run.glyphs,
+            skew: 0.0,
         };
         let plain = rasterize(&list(vec![text.clone()]), &f, 120, 80, 1.0);
         let clipped = rasterize(
@@ -6338,6 +7741,7 @@ mod index_tests {
             font_size: size,
             color: Color::BLACK,
             glyphs: f.shape(font, size, s).glyphs,
+            skew: 0.0,
         }
     }
 
@@ -6499,6 +7903,9 @@ mod border_tests;
 
 #[cfg(test)]
 mod stacking_tests;
+
+#[cfg(test)]
+mod filter_tests;
 
 #[cfg(test)]
 mod shadow_tests;
@@ -6771,3 +8178,9 @@ mod hit_map_tests {
 
 #[cfg(test)]
 mod transform_tests;
+
+#[cfg(test)]
+mod oblique_tests;
+
+#[cfg(test)]
+mod background_tests;

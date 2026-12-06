@@ -12,7 +12,8 @@
 //!   selected face render as that face's `.notdef` glyph. DejaVu covers
 //!   Latin, Greek and Cyrillic.
 //! - There is no bundled italic, and no bold for serif/monospace; those
-//!   queries fall back to the regular face (no synthetic bold or oblique).
+//!   queries fall back to the regular face (no synthetic bold). A synthetic
+//!   oblique is applied by the painter with [`GlyphOutline::skewed`].
 
 /// Generic font family. (Mirrors `lode_css::GenericFamily`; this crate does not depend on CSS.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +100,31 @@ pub struct GlyphOutline {
     pub commands: Vec<PathCmd>,
 }
 
+impl GlyphOutline {
+    /// The outline sheared for a synthetic oblique: every point moves right by `skew` times its
+    /// height above the baseline (`x' = x - skew * y` in the y-down outline space), so points
+    /// on the baseline stay put. Advances are not part of an outline and stay unchanged. A
+    /// non-finite `skew` is treated as 0.
+    pub fn skewed(&self, skew: f32) -> GlyphOutline {
+        let k = if skew.is_finite() { skew } else { 0.0 };
+        let sx = |x: f32, y: f32| x - k * y;
+        let commands = self
+            .commands
+            .iter()
+            .map(|c| match *c {
+                PathCmd::MoveTo(x, y) => PathCmd::MoveTo(sx(x, y), y),
+                PathCmd::LineTo(x, y) => PathCmd::LineTo(sx(x, y), y),
+                PathCmd::QuadTo(a, b, x, y) => PathCmd::QuadTo(sx(a, b), b, sx(x, y), y),
+                PathCmd::CurveTo(a, b, c, d, x, y) => {
+                    PathCmd::CurveTo(sx(a, b), b, sx(c, d), d, sx(x, y), y)
+                }
+                PathCmd::Close => PathCmd::Close,
+            })
+            .collect();
+        GlyphOutline { commands }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct BreakOpportunity {
     /// Byte offset: a line may break before this offset.
@@ -175,7 +201,8 @@ impl FontContext {
     /// Best face for the query; never fails (falls back to the regular sans face).
     ///
     /// Only DejaVu Sans has a bold face; serif and monospace bold, and every
-    /// italic request, use the regular face (no synthetic bold/oblique).
+    /// italic request, use the regular face (no synthetic bold; an oblique is the
+    /// painter's job, see [`GlyphOutline::skewed`]).
     pub fn select(&self, query: &FontQuery) -> FontId {
         let bold = query.weight >= 600;
         let id = match query.family {
@@ -593,6 +620,35 @@ mod tests {
 
         let space = ctx.shape(FontId(0), 16.0, " ").glyphs[0].glyph_id;
         assert!(ctx.glyph_outline(FontId(0), space, 16.0).is_none());
+    }
+
+    #[test]
+    fn skew_moves_points_by_height_and_keeps_the_baseline() {
+        let o = GlyphOutline {
+            commands: vec![
+                PathCmd::MoveTo(10.0, 0.0),
+                PathCmd::LineTo(10.0, -20.0),
+                PathCmd::QuadTo(5.0, -10.0, 0.0, 0.0),
+                PathCmd::CurveTo(1.0, -4.0, 2.0, -8.0, 3.0, 4.0),
+                PathCmd::Close,
+            ],
+        };
+        let s = o.skewed(0.25);
+        assert_eq!(
+            s.commands,
+            vec![
+                PathCmd::MoveTo(10.0, 0.0),
+                PathCmd::LineTo(15.0, -20.0),
+                PathCmd::QuadTo(7.5, -10.0, 0.0, 0.0),
+                PathCmd::CurveTo(2.0, -4.0, 4.0, -8.0, 2.0, 4.0),
+                PathCmd::Close,
+            ]
+        );
+        assert_eq!(o.skewed(0.0), o);
+        // Left lean and non-finite values.
+        assert_eq!(o.skewed(-0.25).commands[1], PathCmd::LineTo(5.0, -20.0));
+        assert_eq!(o.skewed(f32::NAN), o);
+        assert_eq!(o.skewed(f32::INFINITY), o);
     }
 
     #[test]
