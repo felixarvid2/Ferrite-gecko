@@ -99,6 +99,16 @@ In place or being built:
     every item, but every occupancy check is charged to the same 4 000 000 step work budget
     (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
     is linear in the items and tracks.
+  - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
+    is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
+    a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed
+    height included (`column-fill: auto`, or a `balance` that does not fit): content past the
+    last column stays in it and is clipped by its column box. The balancing search is 40
+    bisection steps over the break opportunities (each step linear in the columns it tries, at
+    most `column-count + 1`); the single-column layout, the break collection and the cutting are
+    each linear in the boxes and lines of the container. Boxes nested more than 64 deep inside a
+    container are not cut (they move whole), so a deep chain cannot make a cut cost more than
+    64 fragments per column per chain. A multicol container is laid out once (not per column).
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many

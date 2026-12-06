@@ -23,6 +23,7 @@ mod generated;
 mod grid_baseline;
 mod grid_part2;
 mod grid_tests;
+mod multicol;
 mod size_keywords;
 mod small_caps;
 mod table;

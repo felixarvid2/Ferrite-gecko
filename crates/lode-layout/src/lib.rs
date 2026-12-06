@@ -65,6 +65,7 @@ mod grid;
 mod inline;
 mod intrinsic;
 mod list;
+mod multicol;
 mod sticky;
 mod table;
 mod table_grid;

@@ -252,6 +252,13 @@ fn gen_nested(rng: &mut Rng, out: &mut String) {
         "clip-path:circle(1e30px at -1e30px 1e30%);opacity:.5;transform:rotate(3deg)",
         "clip-path:polygon(evenodd,0 0,1e30px 5px,-1e30% 1e9px,50% 50%) padding-box;filter:blur(2px)",
         "clip-path:inset(-1e9px 1e9% round 1e30px / 5px) content-box;overflow:hidden",
+        "column-count:99999999999;column-width:1e-9px;column-gap:1e30px;column-rule:1e9px dashed red",
+        "columns:3 10px;column-fill:auto;height:20px;column-rule:5px double blue;column-gap:0",
+        "columns:1e30px;column-gap:50%;column-rule-style:dotted;width:1e30px;padding:1e9px",
+        "column-count:1000;column-width:0.001px;height:1px;column-fill:auto;overflow:hidden",
+        "display:inline-block;columns:5;column-gap:normal;max-height:30px;border:3px solid red",
+        "columns:2;column-rule:3px solid;float:left;transform:rotate(1deg);display:list-item",
+        "display:flex;columns:auto 4;column-gap:1e9px;column-rule:thick groove #0f0",
     ]);
     let tag = *rng.pick(&["div", "span", "li", "ol", "ul", "p", "b", "blockquote", "a"]);
     let depth = *rng.pick(&[3u32, 40, 150, 300, 600]);
@@ -651,6 +658,15 @@ const PROPS: &[&str] = &[
     "gap",
     "row-gap",
     "column-gap",
+    "column-count",
+    "column-width",
+    "columns",
+    "column-rule",
+    "column-rule-width",
+    "column-rule-style",
+    "column-rule-color",
+    "column-fill",
+    "column-span",
     "justify-content",
     "align-items",
     "align-self",
@@ -672,6 +688,10 @@ const PROPS: &[&str] = &[
     "filter",
 ];
 const VALUES: &[&str] = &[
+    "balance",
+    "99999999999",
+    "3 100px",
+    "2px dashed red",
     "red",
     "#fff",
     "#12345678",

@@ -476,6 +476,19 @@ pub const MAX_GRID_AUTO_TRACKS: usize = 1000;
 pub const MAX_GRID_LINE: i32 = 10_000;
 /// `span <n>` is clamped to this.
 pub const MAX_GRID_SPAN: u32 = 1000;
+/// `column-count` (and `columns`) is clamped to this, and so is the number of columns a
+/// multicol container lays out (see `docs/SECURITY_MODEL.md`).
+pub const MAX_COLUMN_COUNT: u32 = 1000;
+
+/// `column-fill` (CSS Multicol 1 §7.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ColumnFill {
+    /// Balance the content over the columns (initial).
+    #[default]
+    Balance,
+    /// Fill columns sequentially; with an auto height the columns are balanced anyway.
+    Auto,
+}
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
 /// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
@@ -1483,6 +1496,16 @@ pub struct ComputedStyle {
     /// `row-gap` and `column-gap` (flex and grid containers; `normal` is 0).
     pub row_gap: Gap,
     pub column_gap: Gap,
+    /// `column-count`: `None` is `auto`; otherwise 1..=[`MAX_COLUMN_COUNT`] (not inherited).
+    pub column_count: Option<u32>,
+    /// `column-width` in px: `None` is `auto`; otherwise > 0 (not inherited).
+    pub column_width: Option<f32>,
+    /// `column-rule-width` in px (0 when the style is `none` / `hidden`, like a border).
+    pub column_rule_width: f32,
+    pub column_rule_style: BorderStyle,
+    /// `column-rule-color` with `currentcolor` resolved.
+    pub column_rule_color: Color,
+    pub column_fill: ColumnFill,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -1653,6 +1676,12 @@ impl Default for ComputedStyle {
             align_content: AlignContent::Stretch,
             row_gap: Gap::Normal,
             column_gap: Gap::Normal,
+            column_count: None,
+            column_width: None,
+            column_rule_width: 3.0,
+            column_rule_style: BorderStyle::None,
+            column_rule_color: Color::BLACK,
+            column_fill: ColumnFill::Balance,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,
@@ -1689,6 +1718,12 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
+    /// `column-width` is not `auto`.
+    pub fn is_multicol(&self) -> bool {
+        self.column_count.is_some() || self.column_width.is_some()
+    }
+
     /// The style of an anonymous box / text run inside `parent`: inherited
     /// properties copied, the rest initial.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
