@@ -266,7 +266,7 @@ demo = "layout"
 name = "Grid"
 status = "partial"
 note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`), `grid-column` / `grid-row` (lines, negative lines, `span`), sparse row-major auto-placement, `grid-auto-rows/columns`, `gap`, `justify-items/self`, `align-items/self`, `order`; no named lines or areas, `auto-fill/fit`, `dense`, `justify-content`/`align-content`, subgrid, baseline alignment"
-demo = "layout"
+demo = "grid"
 
 [[category.feature]]
 name = "Tables (CSS table layout)"
@@ -370,11 +370,13 @@ note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, satu
 name = "`mix-blend-mode` and `isolation`"
 status = "supported"
 note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated box is a stacking context (not a containing block) painted through an offscreen group that also isolates its descendants; a group past the layer limits is painted with normal blending"
+demo = "grid"
 
 [[category.feature]]
 name = "`aspect-ratio`"
 status = "partial"
 note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+demo = "grid"
 
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
