@@ -35,9 +35,12 @@
 //! the in-flow content and is not a containing block. The floats of a block formatting context
 //! live in [`BlockLayout::floats`] (absolute coordinates) and are shared by the in-flow blocks
 //! nested in it that do not establish one themselves; [`BlockLayout::layout_block`] swaps in an
-//! empty set for a box that does. Inline layout shortens its lines by them (see
-//! [`crate::inline`]) and a block that establishes a formatting context is narrowed beside them
-//! ([`BlockLayout::avoid_floats`]).
+//! empty set for a box that does. A box that establishes a block formatting context is as tall as
+//! its own floats (CSS 2.1 §10.6.7): an auto height grows to the bottom margin edge of the lowest
+//! one, unless it has a definite height or size containment (the floats then overflow it), and
+//! `min-height` / `max-height` clamp the grown height (§10.7). Inline layout shortens its lines by
+//! the floats (see [`crate::inline`]) and a block that establishes a formatting context is
+//! narrowed beside them ([`BlockLayout::avoid_floats`]).
 //!
 //! `clear` (CSS 2.1 §9.5.2) moves a block-level box down so that its top border edge is
 //! below the bottom margin edge of the floats it clears; its own top margin still collapses
@@ -191,6 +194,12 @@ impl Floats {
             .filter(|f| f.intersects(y, h))
             .map(|f| f.bottom)
             .reduce(f32::min)
+    }
+
+    /// The bottom margin edge of the lowest float: the height a block formatting context grows
+    /// to include (CSS 2.1 §10.6.7). `None` without floats.
+    pub(crate) fn lowest_bottom(&self) -> Option<f32> {
+        self.rects.iter().map(|f| f.bottom).reduce(f32::max)
     }
 
     /// Places a `side` float with a `w` x `h` margin box at the flow position `y` (the top of
@@ -1085,10 +1094,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
             _ => self.flow_content(b, &g, y, top_set, &mut st),
         }
+        let mut floats_bottom = None;
         if let Some(outer) = outer {
+            // The floats of this formatting context: captured before the surrounding ones return.
+            floats_bottom = self.floats.borrow().lowest_bottom();
             self.floats.replace(outer);
         }
-        self.close_block(b, &g, y, top_set, st)
+        self.close_block(b, &g, y, top_set, st, floats_bottom)
     }
 
     /// The content height of a replaced box (CSS 2.2 §10.6.2). A height decided by the flex or
@@ -1591,7 +1603,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     }
 
     /// Resolves the height and margins of `b` once its content is laid out in `st` and builds the
-    /// result.
+    /// result. `floats_bottom` is the bottom margin edge of the lowest float of the block
+    /// formatting context that `b` establishes, if it establishes one and has floats.
     #[inline(never)]
     fn close_block<'b>(
         &self,
@@ -1600,6 +1613,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         y: f32,
         top_set: CollapsedMargin,
         mut st: Flowed<'b>,
+        floats_bottom: Option<f32>,
     ) -> BlockResult<'b> {
         // `line-clamp`: the content ends after line N.
         if let Some(n) = b.style.effective_line_clamp()
@@ -1657,6 +1671,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 g.clamp_h(finite(cursor + pending.resolve() - content_y)),
                 CollapsedMargin::new(g.mb),
             ),
+        };
+        // A block formatting context is as tall as its floats (CSS 2.1 §10.6.7): an auto
+        // content height grows to the bottom margin edge of the lowest one. A definite height
+        // and size containment ignore the floats (they overflow the box), and `min-height` /
+        // `max-height` clamp the grown height (CSS 2.1 §10.7).
+        let height = match floats_bottom {
+            Some(bottom) if g.specified_height.is_none() && !contained => {
+                g.clamp_h(finite(height.max(finite(bottom - content_y))))
+            }
+            _ => height,
         };
         let border_y = finite(content_y - g.bt - g.pt);
         let dims = dimensions(g, border_y, non_negative(height));
