@@ -714,3 +714,70 @@ fn fragment_stray_end_tags_do_not_panic() {
         );
     }
 }
+
+#[test]
+fn foreign_content_is_bounded_and_does_not_panic() {
+    let start = std::time::Instant::now();
+
+    // Deep SVG nesting stays within the open-element cap.
+    let deep = format!("<svg>{}", "<g>".repeat(MAX_OPEN_ELEMENTS * 4));
+    let d = parse(&deep);
+    let depth = d
+        .elements_by_tag_name(d.root(), "g")
+        .map(|id| d.ancestors(id).count())
+        .max()
+        .unwrap_or(0);
+    assert!(depth <= MAX_OPEN_ELEMENTS + 2, "depth {depth}");
+
+    // Every breakout `p` pops back out of foreign content and is inserted.
+    let breakout = format!("<svg><g>{}", "<p>".repeat(10_000));
+    let d = parse(&breakout);
+    assert_eq!(d.elements_by_tag_name(d.root(), "p").count(), 10_000);
+    assert_eq!(d.elements_by_tag_name(d.root(), "g").count(), 1);
+
+    // Unclosed CDATA sections and MathML/SVG end tags are recoverable.
+    for input in [
+        "<svg><![CDATA[",
+        "<svg><![CDATA[a]]",
+        "<svg><![CDATA[a]]]]>",
+        "<math><mi></math>",
+        "<svg><foreignObject><p></svg></p>",
+        "<math><annotation-xml><svg><desc></math>",
+        "<svg><template><template>",
+        "<svg><lineargradient><foreignobject></svg>",
+    ] {
+        let out = parse_document(input);
+        assert!(out.errors.len() <= 1000);
+    }
+
+    // A huge foreign attribute set is capped by the tokenizer.
+    let attrs = " xlink:href=a".repeat(2_000);
+    let out = parse_document(&format!("<svg{attrs}>"));
+    assert!(out.errors.len() <= 2000, "{} errors", out.errors.len());
+
+    assert!(start.elapsed().as_secs() < 20);
+}
+
+#[test]
+fn foreign_content_adjustments() {
+    // SVG tag-name adjustments and namespace prefixes in the dump.
+    assert_eq!(
+        dump("<svg><lineargradient></lineargradient></svg>"),
+        "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       <svg linearGradient>"
+    );
+    // The MathML `definitionurl` adjustment, then the foreign attributes.
+    assert_eq!(
+        dump("<math definitionurl=a xlink:href=b>"),
+        "| <html>\n|   <head>\n|   <body>\n|     <math math>\n|       definitionURL=\"a\"\n|       xlink href=\"b\""
+    );
+    // HTML integration points: a start tag in an SVG `foreignObject` is HTML.
+    assert_eq!(
+        dump("<svg><foreignObject><div></div></foreignObject></svg>"),
+        "| <html>\n|   <head>\n|   <body>\n|     <svg svg>\n|       <svg foreignObject>\n|         <div>"
+    );
+    // A MathML text integration point lets `p` in as HTML.
+    assert_eq!(
+        dump("<math><mtext><p></p></mtext></math>"),
+        "| <html>\n|   <head>\n|   <body>\n|     <math math>\n|       <math mtext>\n|         <p>"
+    );
+}

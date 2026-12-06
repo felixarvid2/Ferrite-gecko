@@ -851,7 +851,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
                 None if stretch => avail,
                 None => {
-                    let i = self.content_intrinsic(node);
+                    let i = self.box_intrinsic(node);
                     intrinsic = Some(i);
                     i.min.max(avail).min(i.max)
                 }
@@ -905,7 +905,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 && !st.overflow_x.clips()
                 && !st.overflow_y.clips());
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
-            it.intrinsic = Some(self.content_intrinsic(it.node));
+            it.intrinsic = Some(self.box_intrinsic(it.node));
         }
         // The content size (max-content width in a row, height in a column) and its minimum.
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);

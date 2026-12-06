@@ -52,9 +52,13 @@ In place or being built:
 - Parsers do not panic on malformed input (random and malformed input tests). **Implemented** for
   the tested inputs. Fuzzing (`lode-fuzz` and cargo-fuzz targets) **Implemented**.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
-  (1000), a stack of template insertion modes bounded by the open-element stack, non-recursive CSS
-  block parsing, and iterative DOM traversal. **Implemented**
+  (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
+  that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
+  iterative DOM traversal. **Implemented**
 - Bounded style and layout:
+  - Intrinsic sizing memoizes each box's min-/max-content measure (`BoxNode::intrinsic`), so
+    nested flex containers and inline-blocks measure every subtree once per layout instead of
+    once per nesting level.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per

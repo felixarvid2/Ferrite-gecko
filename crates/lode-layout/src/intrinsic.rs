@@ -92,7 +92,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if let Some(i) = a.intrinsic.get() {
             return i;
         }
-        let i = self.content_intrinsic(&a.node);
+        let i = self.box_intrinsic(&a.node);
         a.intrinsic.set(Some(i));
         i
     }
@@ -102,10 +102,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         outer(&a.node.style, || self.atomic_content(a))
     }
 
-    /// Min-/max-content widths of the content box of an out-of-flow box (shrink-to-fit, CSS 2.1
-    /// §10.3.7). Measured once per box, as it is laid out once.
+    /// Min-/max-content widths of the content box of `b` (CSS 2.1 §10.3.7 for out-of-flow
+    /// boxes). Memoized in the box: nesting resizes its descendants once per level, so every box
+    /// must be measured only once per layout.
     pub fn box_intrinsic(&self, b: &BoxNode) -> Intrinsic {
-        self.content_intrinsic(b)
+        if let Some(i) = b.intrinsic.get() {
+            return i;
+        }
+        let i = self.content_intrinsic(b);
+        b.intrinsic.set(Some(i));
+        i
     }
 
     /// Min-/max-content widths of the content box of `b`.
@@ -126,7 +132,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 let wrap = b.style.flex_wrap != FlexWrap::NoWrap;
                 let mut acc = Intrinsic::default();
                 for (i, c) in children.iter().enumerate() {
-                    let o = outer(&c.style, || self.content_intrinsic(c));
+                    let o = outer(&c.style, || self.box_intrinsic(c));
                     let g = if i == 0 { 0.0 } else { gap };
                     // A wrapping container is as narrow as its widest item.
                     let min = if wrap {
@@ -139,7 +145,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
             }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
-                acc.union(outer(&c.style, || self.content_intrinsic(c)))
+                acc.union(outer(&c.style, || self.box_intrinsic(c)))
             }),
             BoxContent::Inline(items) => self.inline_intrinsic(items, b.style.text_indent),
         }
