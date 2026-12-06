@@ -4,7 +4,9 @@
 //! * The script data end tag open/name states are folded into one lookahead
 //!   ([`Tokenizer::raw_less_than`]); the observable tokens are the same.
 //! * The comment `<!--` nesting states only affect parse errors and are omitted.
-//! * `<![CDATA[` is always a bogus comment (there is no foreign content).
+//! * `<![CDATA[` is a CDATA section when the adjusted current node is not an
+//!   HTML element (the tree builder tells the tokenizer with
+//!   [`Tokenizer::set_foreign`]); otherwise it is a bogus comment.
 //! * Character tokens are coalesced into one [`Token::Character`] per run.
 //! * Processing instructions (`<?target data?>`, section 13.2.5.72) are tokenized
 //!   as the current spec does, except that the parser sanitizer configuration
@@ -42,6 +44,10 @@ pub enum Token {
     },
     /// A run of text (character references already decoded).
     Character(String),
+    /// A U+0000 NULL character token. In HTML content it is ignored; in
+    /// foreign content it is inserted as U+FFFD without setting the
+    /// frameset-ok flag (section 13.2.6.5).
+    Null,
     Eof,
 }
 
@@ -91,6 +97,9 @@ enum St {
     AfterPiTarget,
     PiData,
     PiQuestionable,
+    CdataSection,
+    CdataSectionBracket,
+    CdataSectionEnd,
     BogusComment,
     MarkupDeclOpen,
     CommentStart,
@@ -164,6 +173,9 @@ pub struct Tokenizer {
     pi_target: String,
     pi_data: String,
     doctype: DoctypeBuilder,
+    /// Whether the adjusted current node is not an HTML element, so that
+    /// `<![CDATA[` starts a CDATA section rather than a bogus comment.
+    foreign: bool,
     errors: Vec<ParseError>,
 }
 
@@ -219,8 +231,15 @@ impl Tokenizer {
             pi_target: String::new(),
             pi_data: String::new(),
             doctype: DoctypeBuilder::default(),
+            foreign: false,
             errors: Vec::new(),
         }
+    }
+
+    /// Sets whether the adjusted current node is outside the HTML namespace
+    /// (the tree builder calls this before reading each token).
+    pub fn set_foreign(&mut self, foreign: bool) {
+        self.foreign = foreign;
     }
 
     /// Switches the text state (what the tree builder does after `<title>`, `<style>`, ...).
@@ -682,6 +701,7 @@ impl Tokenizer {
                     self.text.push_str(&s);
                 }
                 Some('<') => self.state = St::TagOpen,
+                Some('\0') if self.foreign => self.emit_token(Token::Null),
                 Some(c) => self.emit_char(c),
                 None => self.eof(),
             },
@@ -1022,12 +1042,53 @@ impl Tokenizer {
                 } else if self.starts_with("DOCTYPE", true) {
                     self.pos += 7;
                     self.state = St::Doctype;
+                } else if self.starts_with("[CDATA[", false) && self.foreign {
+                    self.pos += 7;
+                    self.state = St::CdataSection;
                 } else {
-                    self.err("incorrectly-opened-comment");
+                    if self.starts_with("[CDATA[", false) {
+                        self.err("cdata-in-html-content");
+                    } else {
+                        self.err("incorrectly-opened-comment");
+                    }
                     self.comment.clear();
                     self.state = St::BogusComment;
                 }
             }
+            St::CdataSection => match self.next() {
+                Some(']') => self.state = St::CdataSectionBracket,
+                Some('\0') => {
+                    // A NULL is handled by the tree construction stage as
+                    // part of the foreign content rules (section 13.2.5.69),
+                    // and does not set the frameset-ok flag there.
+                    self.emit_token(Token::Null);
+                }
+                Some(c) => self.emit_char(c),
+                None => {
+                    self.err("eof-in-cdata");
+                    self.eof();
+                }
+            },
+            St::CdataSectionBracket => match self.next() {
+                Some(']') => self.state = St::CdataSectionEnd,
+                other => {
+                    // EOF is handled like any other character here: emit the
+                    // `]`, then the CDATA section state reports the error.
+                    self.emit_char(']');
+                    self.back(other);
+                    self.state = St::CdataSection;
+                }
+            },
+            St::CdataSectionEnd => match self.next() {
+                Some(']') => self.emit_char(']'),
+                Some('>') => self.state = St::Data,
+                other => {
+                    self.emit_char(']');
+                    self.emit_char(']');
+                    self.back(other);
+                    self.state = St::CdataSection;
+                }
+            },
             St::CommentStart => {
                 let c = self.next();
                 match c {
@@ -1703,6 +1764,46 @@ mod tests {
             target: target.to_string(),
             data: data.to_string(),
         }
+    }
+
+    #[test]
+    fn cdata_sections() {
+        // In foreign content `<![CDATA[` starts a CDATA section.
+        let mut t = Tokenizer::new("<![CDATA[x]]>y");
+        t.set_foreign(true);
+        assert_eq!(t.collect::<Vec<_>>(), vec![text("xy")]);
+        // A lone `]` or `]]` before the end of the input is text.
+        let mut t = Tokenizer::new("<![CDATA[a]]");
+        t.set_foreign(true);
+        assert_eq!(t.collect::<Vec<_>>(), vec![text("a]]")]);
+        // A NULL stays a separate token: the tree construction stage turns it
+        // into U+FFFD without setting the frameset-ok flag (section 13.2.6.5).
+        let mut t = Tokenizer::new("<![CDATA[a\0b]]>");
+        t.set_foreign(true);
+        assert_eq!(
+            t.collect::<Vec<_>>(),
+            vec![text("a"), Token::Null, text("b")]
+        );
+    }
+
+    #[test]
+    fn cdata_is_a_bogus_comment_in_html_content() {
+        assert_eq!(
+            toks("<![CDATA[x]]>"),
+            vec![Token::Comment("[CDATA[x]]".into())]
+        );
+    }
+
+    #[test]
+    fn null_is_a_character_token_only_in_foreign_content() {
+        // In HTML content a NULL stays a character token (dropped later).
+        assert_eq!(toks("a\0b"), vec![text("a\0b")]);
+        let mut t = Tokenizer::new("a\0b");
+        t.set_foreign(true);
+        assert_eq!(
+            t.collect::<Vec<_>>(),
+            vec![text("a"), Token::Null, text("b")]
+        );
     }
 
     #[test]

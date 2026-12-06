@@ -5,8 +5,8 @@
 Last updated: 2026-12-05
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-05, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1135 passed,
-  0 failed, 0 ignored. Per crate: lode-css 293, lode-dom 8, lode-fuzz 18, lode-html 59,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1142 passed,
+  0 failed, 0 ignored. Per crate: lode-css 293, lode-dom 9, lode-fuzz 19, lode-html 64,
   lode-layout 350, lode-paint 190, lode-text 12, lodestone 192, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -36,7 +36,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 | M1.1 | Skeleton, CI, docs | **Implemented** (`.github/workflows/ci.yml`: fmt, clippy, test, deny, independence check) |
 | M1.2 | DOM (`lode-dom`) | **Implemented** (8 unit tests) |
 | M1.3 | Tokenizer (`lode-html`) | **Implemented** (`lode-html`, minimal scope) |
-| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1577 passed, 0 failed, 298 skipped; see ENGINE_TESTING) |
+| M1.4 | Tree builder (`lode-html`) | **Implemented** (`lode-html`; html5lib tree-construction harness: 1875 passed, 0 failed, 0 skipped; see ENGINE_TESTING) |
 | M1.5 | CSS parser (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.6 | Cascade and computed style (`lode-css`) | **Implemented** (`lode-css`) |
 | M1.7 | Text (`lode-text`) | **Implemented** (`lode-text`, bundled fonts only) |
@@ -51,8 +51,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - Tokenizer: WHATWG state machine. **Implemented**, including the script-data escape states and
   processing instructions (`<?target data?>`, with the `xml`/`xml-stylesheet` targets turned into
-  bogus comments). `<![CDATA[` is always a bogus comment (no foreign content).
-- Tree builder: WHATWG tree construction. **Implemented** (no foreign content). Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
+  bogus comments) and `<![CDATA[` sections when the adjusted current node is not an HTML element
+  (a bogus comment otherwise).
+- Tree builder: WHATWG tree construction. **Implemented**. Caps: 512 open elements (deeper elements are appended but not pushed), 512 attributes per tag, 1000 recorded errors,
   64 entries in the active formatting list.
 - Quirks and limited-quirks mode: **Implemented** from the spec's doctype name, public and
   system identifier lists.
@@ -61,18 +62,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Select (current spec, `selectedcontent`), frameset, in-head-noscript and ruby: **Implemented**
 - Scripting flag (`ParserOptions::scripting`, off by default): **Implemented** (it switches
   `noscript` to raw text; `#script-on` html5lib cases run)
-- Fragment parsing (`parse_fragment`, section 13.4): **Implemented** for HTML context elements
-  (the context supplies the tokenizer state and the insertion mode; a template context pushes
-  "in template" and counts as template contents for form start tags; a `select` context ignores
-  `input` and `select` start tags). A foreign context element is not supported.
-- Scripting, SVG, MathML: not planned for M1
+- Fragment parsing (`parse_fragment`, section 13.4): **Implemented** for HTML and foreign context
+  elements (an optional `svg`/`math` prefix; the context supplies the tokenizer state and the
+  insertion mode; a template context pushes "in template" and counts as template contents for form
+  start tags; a `select` context ignores `input` and `select` start tags). A context element's
+  attributes are not available, so an `annotation-xml` context is never an HTML integration point.
+- Foreign content (SVG and MathML, section 13.2.6.5): **Implemented** for parsing. `svg` and
+  `math` create elements in their namespaces; the SVG tag-name and attribute adjustments, the
+  MathML `definitionurl` adjustment, the adjusted foreign attributes (`xlink:`, `xml:`), breakout
+  start tags (and `br`/`p` end tags), the foreign end-tag walk and the MathML text and HTML
+  integration points (an `annotation-xml` with an `encoding` attribute) are implemented.
+  `Namespace` in `lode-dom` keeps HTML names lower-cased and foreign names as adjusted; the
+  document element, `head`, `body` and `title` only consider HTML elements. The serializer dumps
+  foreign elements as `<svg name>` / `<math name>`. **Not implemented:** SVG scripting (the end
+  tag just pops), SVG/MathML layout and rendering (they are laid out as ordinary boxes), fragment
+  context attributes.
+- Scripting: not planned for M1
 - Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 46 hand-written
-  cases in `crates/lode-html/tests/conformance/`. Result: 1577 passed, 0 failed, 298 skipped. **Done**.
-- Not done: foreign content (SVG, MathML), including fragment cases whose context element is an SVG
-  or MathML element.
+  cases in `crates/lode-html/tests/conformance/`. Result: 1875 passed, 0 failed, 0 skipped. **Done**.
+- Foreign-content html5lib cases: **Done** (SVG and MathML insertion, adjustments, breakout,
+  integration points, CDATA and fragment contexts all run).
 
 ### CSS
 
@@ -279,6 +291,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
   create a stacking context (only positioned boxes take part in z-ordering).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
+- Intrinsic sizing memoizes each box's content measure (`BoxNode::intrinsic`), so nested flex
+  containers and inline-blocks are measured once per layout instead of once per nesting level.
+  **Implemented** (a release fuzz run of 5 000 inputs stays under 412 ms per input).
 - `vertical-align` (CSS 2.1 §10.8.1): **Implemented** for inline elements and `inline-block`:
   `baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, `<length>` and
   `<percentage>` (of the element's own `line-height`); not inherited; nested elements are relative

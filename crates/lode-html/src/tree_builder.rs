@@ -14,14 +14,28 @@
 //! entered.
 //!
 //! Fragment parsing (the "initialize an HTML fragment parser" algorithm of
-//! section 13.4) is supported: the context element only supplies its local
-//! name and attributes for the tokenizer state, the insertion mode and the
-//! form pointer. The root `html` element is created and pushed as for a
+//! section 13.4) is supported: the context element supplies its namespace and
+//! local name for the tokenizer state, the insertion mode and the form
+//! pointer. The root `html` element is created and pushed as for a
 //! document, so the fragment's nodes are its children.
 //!
+//! Foreign content (section 13.2.6.5) is parsed as the current spec specifies:
+//! the tree construction dispatcher routes tokens to the foreign rules while the
+//! adjusted current node is outside the HTML namespace (except at MathML text
+//! integration points and HTML integration points, for the tokens the spec
+//! sends to HTML rules), and `svg`/`math` start tags in HTML content create
+//! elements in the SVG and MathML namespaces. The SVG tag-name and attribute
+//! adjustments, the MathML `definitionurl` adjustment, the adjusted foreign
+//! attributes (`xlink:`, `xml:` and `xmlns`), breakout start tags (popping the
+//! foreign elements until an HTML element or integration point) and the foreign
+//! end-tag walk are implemented. Scope, implied end tags and the special
+//! category respect namespaces: a foreign element is never a scope target.
+//!
 //! Known simplifications (see the crate docs for the full list):
-//! * No foreign content: `svg` and `math` are ordinary HTML elements, and
-//!   the context element's namespace is ignored.
+//! * The context element of a fragment only supplies its local name and
+//!   namespace, not its attributes, so an `annotation-xml` context element is
+//!   never an HTML integration point (an `encoding` attribute would make it
+//!   one).
 //! * A template contents fragment is a [`lode_dom::NodeData::TemplateContents`]
 //!   node inserted as the template element's only child: the parser and the
 //!   html5lib dump treat it as the fragment. Nodes in it are still part of the
@@ -41,7 +55,7 @@
 
 use crate::tokenizer::{MAX_ATTRS, TextState, Token, Tokenizer};
 use crate::{ParseError, ParseOutput, ParserOptions};
-use lode_dom::{Attribute, Document, NodeData, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeData, NodeId};
 
 /// Cap on the stack of open elements.
 pub const MAX_OPEN_ELEMENTS: usize = 512;
@@ -104,7 +118,21 @@ enum Entry {
     Element(NodeId),
 }
 
-fn is_special(name: &str) -> bool {
+/// The "special" category (section 13.2.6.2), per namespace. An element in the
+/// SVG namespace is named with the case the parser adjusted it to.
+fn is_special(namespace: Namespace, name: &str) -> bool {
+    match namespace {
+        Namespace::Html => is_html_special(name),
+        Namespace::MathMl => matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext" | "annotation-xml"),
+        Namespace::Svg => {
+            name.eq_ignore_ascii_case("foreignObject")
+                || name.eq_ignore_ascii_case("desc")
+                || name.eq_ignore_ascii_case("title")
+        }
+    }
+}
+
+fn is_html_special(name: &str) -> bool {
     matches!(
         name,
         "address"
@@ -193,22 +221,46 @@ fn is_special(name: &str) -> bool {
     )
 }
 
-fn is_implied_end(name: &str) -> bool {
-    matches!(
-        name,
-        "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc"
-    )
-}
-
-fn is_implied_end_thorough(name: &str) -> bool {
-    is_implied_end(name)
-        || matches!(
+fn is_implied_end(namespace: Namespace, name: &str) -> bool {
+    namespace == Namespace::Html
+        && matches!(
             name,
-            "caption" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
+            "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc"
         )
 }
 
-fn is_scope_boundary(name: &str, kind: Scope) -> bool {
+fn is_implied_end_thorough(namespace: Namespace, name: &str) -> bool {
+    is_implied_end(namespace, name)
+        || (namespace == Namespace::Html
+            && matches!(
+                name,
+                "caption" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr"
+            ))
+}
+
+/// Whether `name` in `namespace` is a MathML text integration point.
+fn is_mathml_text_integration(namespace: Namespace, name: &str) -> bool {
+    namespace == Namespace::MathMl && matches!(name, "mi" | "mo" | "mn" | "ms" | "mtext")
+}
+
+/// Whether `name` in `namespace` is an HTML integration point. The caller
+/// checks the `encoding` attribute of an `annotation-xml` element.
+fn is_integration_name(namespace: Namespace, name: &str) -> bool {
+    (namespace == Namespace::Svg
+        && (name.eq_ignore_ascii_case("foreignObject")
+            || name.eq_ignore_ascii_case("desc")
+            || name.eq_ignore_ascii_case("title")))
+        || (namespace == Namespace::MathMl && name.eq_ignore_ascii_case("annotation-xml"))
+}
+
+fn is_scope_boundary(namespace: Namespace, name: &str, kind: Scope) -> bool {
+    if namespace != Namespace::Html {
+        // The default scope's boundary list includes the MathML text
+        // integration points and the SVG HTML integration points.
+        return kind != Scope::Table
+            && (is_mathml_text_integration(namespace, name)
+                || is_integration_name(namespace, name));
+    }
     match kind {
         Scope::Table => matches!(name, "html" | "table" | "template"),
         _ => {
@@ -228,6 +280,213 @@ fn is_scope_boundary(name: &str, kind: Scope) -> bool {
                 || (kind == Scope::Button && name == "button")
         }
     }
+}
+
+/// Start tags in foreign content that make the parser pop foreign elements
+/// until an HTML element or an integration point (section 13.2.6.5).
+fn is_breakout(name: &str, attrs: &Attrs) -> bool {
+    matches!(
+        name,
+        "b" | "big"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "center"
+            | "code"
+            | "dd"
+            | "div"
+            | "dl"
+            | "dt"
+            | "em"
+            | "embed"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "head"
+            | "hr"
+            | "i"
+            | "img"
+            | "li"
+            | "listing"
+            | "menu"
+            | "meta"
+            | "nobr"
+            | "ol"
+            | "p"
+            | "pre"
+            | "ruby"
+            | "s"
+            | "small"
+            | "span"
+            | "strong"
+            | "strike"
+            | "sub"
+            | "sup"
+            | "table"
+            | "tt"
+            | "u"
+            | "ul"
+            | "var"
+    ) || (name == "font"
+        && attrs
+            .iter()
+            .any(|(n, _)| matches!(n.as_str(), "color" | "face" | "size")))
+}
+
+/// The SVG tag-name adjustments (section 13.2.6.5, "adjust SVG tag names").
+fn adjusted_svg_tag(name: &str) -> String {
+    let adjusted = match name {
+        "altglyph" => "altGlyph",
+        "altglyphdef" => "altGlyphDef",
+        "altglyphitem" => "altGlyphItem",
+        "animatecolor" => "animateColor",
+        "animatemotion" => "animateMotion",
+        "animatetransform" => "animateTransform",
+        "clippath" => "clipPath",
+        "feblend" => "feBlend",
+        "fecolormatrix" => "feColorMatrix",
+        "fecomponenttransfer" => "feComponentTransfer",
+        "fecomposite" => "feComposite",
+        "feconvolvematrix" => "feConvolveMatrix",
+        "fediffuselighting" => "feDiffuseLighting",
+        "fedisplacementmap" => "feDisplacementMap",
+        "fedistantlight" => "feDistantLight",
+        "fedropshadow" => "feDropShadow",
+        "feflood" => "feFlood",
+        "fefunca" => "feFuncA",
+        "fefuncb" => "feFuncB",
+        "fefuncg" => "feFuncG",
+        "fefuncr" => "feFuncR",
+        "fegaussianblur" => "feGaussianBlur",
+        "feimage" => "feImage",
+        "femerge" => "feMerge",
+        "femergenode" => "feMergeNode",
+        "femorphology" => "feMorphology",
+        "feoffset" => "feOffset",
+        "fepointlight" => "fePointLight",
+        "fespecularlighting" => "feSpecularLighting",
+        "fespotlight" => "feSpotLight",
+        "fetile" => "feTile",
+        "feturbulence" => "feTurbulence",
+        "foreignobject" => "foreignObject",
+        "glyphref" => "glyphRef",
+        "lineargradient" => "linearGradient",
+        "radialgradient" => "radialGradient",
+        "textpath" => "textPath",
+        _ => return name.to_string(),
+    };
+    adjusted.to_string()
+}
+
+/// The SVG attribute adjustments (section 13.2.6.5, "adjust SVG attributes"),
+/// or `None` when the name is not in the table.
+fn adjusted_svg_attr(name: &str) -> Option<&str> {
+    Some(match name {
+        "attributename" => "attributeName",
+        "attributetype" => "attributeType",
+        "basefrequency" => "baseFrequency",
+        "baseprofile" => "baseProfile",
+        "calcmode" => "calcMode",
+        "clippathunits" => "clipPathUnits",
+        "diffuseconstant" => "diffuseConstant",
+        "edgemode" => "edgeMode",
+        "filterunits" => "filterUnits",
+        "glyphref" => "glyphRef",
+        "gradienttransform" => "gradientTransform",
+        "gradientunits" => "gradientUnits",
+        "kernelmatrix" => "kernelMatrix",
+        "kernelunitlength" => "kernelUnitLength",
+        "keypoints" => "keyPoints",
+        "keysplines" => "keySplines",
+        "keytimes" => "keyTimes",
+        "lengthadjust" => "lengthAdjust",
+        "limitingconeangle" => "limitingConeAngle",
+        "markerheight" => "markerHeight",
+        "markerunits" => "markerUnits",
+        "markerwidth" => "markerWidth",
+        "maskcontentunits" => "maskContentUnits",
+        "maskunits" => "maskUnits",
+        "numoctaves" => "numOctaves",
+        "pathlength" => "pathLength",
+        "patterncontentunits" => "patternContentUnits",
+        "patterntransform" => "patternTransform",
+        "patternunits" => "patternUnits",
+        "pointsatx" => "pointsAtX",
+        "pointsaty" => "pointsAtY",
+        "pointsatz" => "pointsAtZ",
+        "preservealpha" => "preserveAlpha",
+        "preserveaspectratio" => "preserveAspectRatio",
+        "primitiveunits" => "primitiveUnits",
+        "refx" => "refX",
+        "refy" => "refY",
+        "repeatcount" => "repeatCount",
+        "repeatdur" => "repeatDur",
+        "requiredextensions" => "requiredExtensions",
+        "requiredfeatures" => "requiredFeatures",
+        "specularconstant" => "specularConstant",
+        "specularexponent" => "specularExponent",
+        "spreadmethod" => "spreadMethod",
+        "startoffset" => "startOffset",
+        "stddeviation" => "stdDeviation",
+        "stitchtiles" => "stitchTiles",
+        "surfacescale" => "surfaceScale",
+        "systemlanguage" => "systemLanguage",
+        "tablevalues" => "tableValues",
+        "targetx" => "targetX",
+        "targety" => "targetY",
+        "textlength" => "textLength",
+        "viewbox" => "viewBox",
+        "viewtarget" => "viewTarget",
+        "xchannelselector" => "xChannelSelector",
+        "ychannelselector" => "yChannelSelector",
+        "zoomandpan" => "zoomAndPan",
+        _ => return None,
+    })
+}
+
+/// Adjusts the attributes of a foreign element: the SVG or MathML attribute
+/// adjustments for the adjusted current node's namespace, then the foreign
+/// attribute adjustments (`xlink:`, `xml:` and `xmlns`). The MathML adjustment
+/// is only `definitionurl` -> `definitionURL` (section 13.2.6.5).
+fn adjust_attrs(namespace: Namespace, attrs: Attrs) -> Vec<Attribute> {
+    let mut out = Vec::with_capacity(attrs.len());
+    for (name, value) in attrs {
+        let adjusted = match namespace {
+            Namespace::Svg => adjusted_svg_attr(&name),
+            Namespace::MathMl if name == "definitionurl" => Some("definitionURL"),
+            _ => None,
+        };
+        if let Some(adjusted) = adjusted {
+            out.push(Attribute::adjusted(None, adjusted, value));
+            continue;
+        }
+        let (prefix, local) = match name.as_str() {
+            "xlink:actuate" => (Some("xlink"), "actuate"),
+            "xlink:arcrole" => (Some("xlink"), "arcrole"),
+            "xlink:href" => (Some("xlink"), "href"),
+            "xlink:role" => (Some("xlink"), "role"),
+            "xlink:show" => (Some("xlink"), "show"),
+            "xlink:title" => (Some("xlink"), "title"),
+            "xlink:type" => (Some("xlink"), "type"),
+            "xml:lang" => (Some("xml"), "lang"),
+            "xml:space" => (Some("xml"), "space"),
+            "xmlns" => (None, "xmlns"),
+            "xmlns:xlink" => (Some("xmlns"), "xlink"),
+            _ => (None, name.as_str()),
+        };
+        out.push(Attribute::adjusted(prefix, local, value));
+    }
+    out
+}
+
+/// The fragment context element (section 13.4): its local name and namespace.
+#[derive(Clone, Debug)]
+struct Context {
+    name: String,
+    namespace: Namespace,
 }
 
 const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
@@ -387,9 +646,9 @@ pub(crate) struct TreeBuilder {
     text_element_pushed: bool,
     /// Whether a `selectedcontent` element was inserted (it is filled after parsing).
     saw_selectedcontent: bool,
-    /// The context element's local name when parsing a fragment (section 13.4);
-    /// `None` for a complete document.
-    context: Option<String>,
+    /// The context element when parsing a fragment (section 13.4); `None` for a
+    /// complete document.
+    context: Option<Context>,
     /// The scripting flag: when set, `noscript` contents are raw text.
     scripting: bool,
     errors: Vec<ParseError>,
@@ -425,13 +684,26 @@ impl TreeBuilder {
     }
 
     /// A tree builder for the fragment parsing algorithm (section 13.4) with
-    /// `context` the context element's local name.
+    /// `context` the context element: an optional namespace prefix (`svg` or
+    /// `math`) and the local name, such as `"svg foreignObject"` or `"td"`.
     pub(crate) fn new_fragment(input: &str, context: &str, options: ParserOptions) -> Self {
         let mut builder = TreeBuilder::new(input, options);
-        // The context element's namespace is ignored, so "svg desc" is the
-        // local name "desc" (a documented deviation).
-        let local = context.rsplit([' ', '\t']).next().unwrap_or(context);
-        builder.context = Some(local.to_ascii_lowercase());
+        // Only the local name and the namespace matter; a fragment context's
+        // attributes are not available (a documented deviation).
+        let (namespace, local) = match context.split_once([' ', '\t']) {
+            Some((ns, rest)) if ns.eq_ignore_ascii_case("svg") => {
+                (Namespace::Svg, rest.trim_start())
+            }
+            Some((ns, rest)) if ns.eq_ignore_ascii_case("math") => {
+                (Namespace::MathMl, rest.trim_start())
+            }
+            _ => (Namespace::Html, context),
+        };
+        let name = local.split([' ', '\t']).next().unwrap_or(local);
+        builder.context = Some(Context {
+            name: name.to_ascii_lowercase(),
+            namespace,
+        });
         builder
     }
 
@@ -439,7 +711,11 @@ impl TreeBuilder {
         if let Some(context) = self.context.clone() {
             self.start_fragment(&context);
         }
+
         loop {
+            // The tokenizer needs the adjusted current node for `<![CDATA[`.
+            self.tok
+                .set_foreign(self.adjusted_namespace() != Namespace::Html);
             let tok = self.tok.next_token();
             // Every mode eventually stops parsing on end-of-file (after reprocessing).
             let eof = tok == Token::Eof;
@@ -460,10 +736,14 @@ impl TreeBuilder {
         }
     }
 
-    /// The tokenizer state for a context element (section 13.4, step 11). The
-    /// namespace is ignored: only the local name matters.
-    fn fragment_state(context: &str, scripting: bool) -> TextState {
-        match context {
+    /// The tokenizer state for a context element (section 13.4). Only an HTML
+    /// context element switches away from the data state; a foreign one (such
+    /// as an SVG `title`) does not.
+    fn fragment_state(context: &Context, scripting: bool) -> TextState {
+        if context.namespace != Namespace::Html {
+            return TextState::Data;
+        }
+        match context.name.as_str() {
             "title" | "textarea" => TextState::Rcdata,
             "style" | "xmp" | "iframe" | "noembed" | "noframes" => TextState::Rawtext,
             "script" => TextState::Script,
@@ -476,17 +756,17 @@ impl TreeBuilder {
     /// "Initialize an HTML fragment parser" (section 13.4): set the tokenizer
     /// state, create and push the root `html` element, push "in template" for a
     /// template context and reset the insertion mode.
-    fn start_fragment(&mut self, context: &str) {
+    fn start_fragment(&mut self, context: &Context) {
         self.tok
             .set_state(Self::fragment_state(context, self.scripting));
         let root = self.doc.create_element("html", Vec::new());
         let doc_root = self.doc.root();
         let _ = self.doc.append_child(doc_root, root);
         self.push_open(root, MAX_OPEN_ELEMENTS);
-        if context == "template" {
+        if context.namespace == Namespace::Html && context.name == "template" {
             self.template_modes.push(Mode::InTemplate);
         }
-        if context == "form" {
+        if context.namespace == Namespace::Html && context.name == "form" {
             // The context element stands in for the form element pointer. It is
             // detached: the API only passes the element's name, not its
             // ancestors.
@@ -565,7 +845,7 @@ impl TreeBuilder {
 
     fn pop_until(&mut self, names: &[&str]) {
         while let Some(id) = self.pop() {
-            if names.contains(&self.name_of(id)) {
+            if self.namespace_of(id) == Namespace::Html && names.contains(&self.name_of(id)) {
                 break;
             }
         }
@@ -596,24 +876,115 @@ impl TreeBuilder {
         self.doc.element(id).map_or("", |e| e.name.as_str())
     }
 
+    fn namespace_of(&self, id: NodeId) -> Namespace {
+        self.doc.namespace(id)
+    }
+
+    /// The adjusted current node's namespace (section 13.2.6.5): the context
+    /// element's in a fragment whose stack holds only the root `html` element.
+    fn adjusted_namespace(&self) -> Namespace {
+        if self.stack.len() <= 1
+            && let Some(c) = &self.context
+        {
+            return c.namespace;
+        }
+        self.stack
+            .last()
+            .map_or(Namespace::Html, |&id| self.namespace_of(id))
+    }
+
+    /// The adjusted current node's local name.
+    fn adjusted_name(&self) -> &str {
+        if self.stack.len() <= 1
+            && let Some(c) = &self.context
+        {
+            return &c.name;
+        }
+        self.stack.last().map_or("", |&id| self.name_of(id))
+    }
+
+    /// Whether the current node (the top of the stack) is an HTML element, a
+    /// MathML text integration point or an HTML integration point: the places
+    /// where breakout start tags stop popping.
+    fn current_in_html_content(&self) -> bool {
+        match self.stack.last() {
+            Some(&id) => {
+                let ns = self.namespace_of(id);
+                ns == Namespace::Html
+                    || is_mathml_text_integration(ns, self.name_of(id))
+                    || self.is_html_integration_point(id)
+            }
+            None => true,
+        }
+    }
+
+    /// Whether the adjusted current node is an HTML integration point.
+    fn adjusted_is_html_integration_point(&self) -> bool {
+        if self.stack.len() <= 1 {
+            return self.context.as_ref().is_some_and(|c| {
+                c.namespace == Namespace::Svg
+                    && (c.name.eq_ignore_ascii_case("foreignobject")
+                        || c.name.eq_ignore_ascii_case("desc")
+                        || c.name.eq_ignore_ascii_case("title"))
+            });
+        }
+        self.stack
+            .last()
+            .is_some_and(|&id| self.is_html_integration_point(id))
+    }
+
+    /// Whether `id` is an HTML integration point: an SVG `foreignObject`,
+    /// `desc` or `title`, or a MathML `annotation-xml` whose `encoding`
+    /// attribute is `text/html` or `application/xhtml+xml`.
+    fn is_html_integration_point(&self, id: NodeId) -> bool {
+        let ns = self.namespace_of(id);
+        if ns == Namespace::Svg {
+            return is_integration_name(ns, self.name_of(id));
+        }
+        ns == Namespace::MathMl
+            && self.name_of(id).eq_ignore_ascii_case("annotation-xml")
+            && self.doc.element(id).is_some_and(|e| {
+                e.attr("encoding").is_some_and(|v| {
+                    v.eq_ignore_ascii_case("text/html")
+                        || v.eq_ignore_ascii_case("application/xhtml+xml")
+                })
+            })
+    }
+
+    /// Whether `id` is in the special category (section 13.2.6.2).
+    fn is_special_node(&self, id: NodeId) -> bool {
+        is_special(self.namespace_of(id), self.name_of(id))
+    }
+
     fn current_is(&self, names: &[&str]) -> bool {
         names.contains(&self.name_of(self.current()))
+    }
+
+    /// Whether the fragment context element is the HTML element `name`.
+    fn context_is(&self, name: &str) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|c| c.namespace == Namespace::Html && c.name == name)
     }
 
     /// Whether the parser is parsing template contents: a `template` element is
     /// on the stack, or the fragment context element is a template.
     fn has_template(&self) -> bool {
-        self.context.as_deref() == Some("template")
-            || self.stack.iter().any(|&id| self.name_of(id) == "template")
+        self.context
+            .as_ref()
+            .is_some_and(|c| c.namespace == Namespace::Html && c.name == "template")
+            || self.stack.iter().any(|&id| {
+                self.namespace_of(id) == Namespace::Html && self.name_of(id) == "template"
+            })
     }
 
     fn in_scope(&self, targets: &[&str], kind: Scope) -> bool {
         for &id in self.stack.iter().rev() {
-            let n = self.name_of(id);
-            if targets.contains(&n) {
+            let (ns, n) = (self.namespace_of(id), self.name_of(id));
+            if ns == Namespace::Html && targets.contains(&n) {
                 return true;
             }
-            if is_scope_boundary(n, kind) {
+            if is_scope_boundary(ns, n, kind) {
                 return false;
             }
         }
@@ -625,7 +996,7 @@ impl TreeBuilder {
             if id == target {
                 return true;
             }
-            if is_scope_boundary(self.name_of(id), Scope::Default) {
+            if is_scope_boundary(self.namespace_of(id), self.name_of(id), Scope::Default) {
                 return false;
             }
         }
@@ -634,8 +1005,11 @@ impl TreeBuilder {
 
     fn generate_implied_end_tags(&mut self, except: Option<&str>) {
         loop {
-            let n = self.name_of(self.current());
-            if !is_implied_end(n) || Some(n) == except {
+            let (ns, n) = (
+                self.namespace_of(self.current()),
+                self.name_of(self.current()),
+            );
+            if !is_implied_end(ns, n) || Some(n) == except {
                 break;
             }
             self.pop();
@@ -643,7 +1017,10 @@ impl TreeBuilder {
     }
 
     fn generate_implied_end_tags_thoroughly(&mut self) {
-        while is_implied_end_thorough(self.name_of(self.current())) {
+        while is_implied_end_thorough(
+            self.namespace_of(self.current()),
+            self.name_of(self.current()),
+        ) {
             self.pop();
         }
     }
@@ -662,7 +1039,7 @@ impl TreeBuilder {
     /// Pops until the current node is one of `names` (or the stack is empty).
     fn clear_stack_back_to(&mut self, names: &[&str]) {
         while let Some(&id) = self.stack.last() {
-            if names.contains(&self.name_of(id)) {
+            if self.namespace_of(id) == Namespace::Html && names.contains(&self.name_of(id)) {
                 break;
             }
             self.pop();
@@ -686,11 +1063,19 @@ impl TreeBuilder {
             let last = i == 0;
             // In the fragment case the bottom of the stack stands for the
             // context element (section 13.4, step 18).
-            let name = if last {
-                self.context.as_deref().unwrap_or_else(|| self.name_of(id))
+            let (name, namespace) = if last {
+                match &self.context {
+                    Some(c) => (c.name.as_str(), c.namespace),
+                    None => (self.name_of(id), Namespace::Html),
+                }
             } else {
-                self.name_of(id)
+                (self.name_of(id), self.namespace_of(id))
             };
+            // Only HTML elements select an insertion mode; a foreign element
+            // (or context element) is skipped (section 13.4, step 18).
+            if namespace != Namespace::Html {
+                continue;
+            }
             let mode = match name {
                 "td" | "th" if !last => Mode::InCell,
                 "tr" => Mode::InRow,
@@ -731,11 +1116,11 @@ impl TreeBuilder {
     /// A new element with the same name and attributes as `id` (attributes are
     /// copied directly: they are already de-duplicated).
     fn clone_element(&mut self, id: NodeId) -> NodeId {
-        let (name, attrs) = match self.doc.element(id) {
-            Some(e) => (e.name.clone(), e.attrs.clone()),
-            None => (String::new(), Vec::new()),
+        let (namespace, name, attrs) = match self.doc.element(id) {
+            Some(e) => (e.namespace, e.name.clone(), e.attrs.clone()),
+            None => (Namespace::Html, String::new(), Vec::new()),
         };
-        let new = self.doc.create_element(&name, Vec::new());
+        let new = self.doc.create_element_in(&name, namespace, Vec::new());
         if let Some(e) = self.doc.element_mut(new) {
             e.attrs = attrs;
         }
@@ -811,6 +1196,27 @@ impl TreeBuilder {
     /// For table structure elements, which the table modes rely on being pushed.
     fn insert_table_element(&mut self, name: &str, attrs: Attrs) {
         self.insert_element_limited(name, attrs, MAX_OPEN_ELEMENTS + TABLE_HEADROOM);
+    }
+
+    /// Inserts a foreign element in `namespace` with attributes the caller
+    /// already adjusted; the SVG tag name is adjusted here. Both the document
+    /// and the stack get the element (unless the stack is at its cap).
+    fn insert_foreign(
+        &mut self,
+        name: &str,
+        namespace: Namespace,
+        attrs: Vec<Attribute>,
+    ) -> (NodeId, bool) {
+        let name = if namespace == Namespace::Svg {
+            adjusted_svg_tag(name)
+        } else {
+            name.to_string()
+        };
+        let id = self.doc.create_element_in(&name, namespace, attrs);
+        let place = self.appropriate_place(None);
+        self.insert_at(place, id);
+        let pushed = self.push_open(id, MAX_OPEN_ELEMENTS);
+        (id, pushed)
     }
 
     /// Inserts an element and immediately pops it.
@@ -950,13 +1356,13 @@ impl TreeBuilder {
         let (Some(x), Some(y)) = (self.doc.element(a), self.doc.element(b)) else {
             return false;
         };
-        if x.name != y.name || x.attrs.len() != y.attrs.len() {
+        if x.name != y.name || x.namespace != y.namespace || x.attrs.len() != y.attrs.len() {
             return false;
         }
-        fn key(attrs: &[Attribute]) -> Vec<(&str, &str)> {
-            let mut v: Vec<(&str, &str)> = attrs
+        fn key(attrs: &[Attribute]) -> Vec<(Option<&str>, &str, &str)> {
+            let mut v: Vec<(Option<&str>, &str, &str)> = attrs
                 .iter()
-                .map(|a| (a.name.as_str(), a.value.as_str()))
+                .map(|a| (a.prefix.as_deref(), a.name.as_str(), a.value.as_str()))
                 .collect();
             v.sort_unstable();
             v
@@ -1066,7 +1472,7 @@ impl TreeBuilder {
                 self.err("misnested-formatting-element");
             }
             let Some(fb_stack) =
-                (fe_stack + 1..self.stack.len()).find(|&i| is_special(self.name_of(self.stack[i])))
+                (fe_stack + 1..self.stack.len()).find(|&i| self.is_special_node(self.stack[i]))
             else {
                 self.truncate_stack(fe_stack);
                 self.afe_remove_at(fe_afe);
@@ -1145,9 +1551,9 @@ impl TreeBuilder {
 
     // ---- dispatch ----
 
-    fn handle(&mut self, tok: Token) -> Option<Token> {
-        let tok = if std::mem::take(&mut self.skip_lf) {
-            match tok {
+    fn handle(&mut self, mut tok: Token) -> Option<Token> {
+        if std::mem::take(&mut self.skip_lf) {
+            tok = match tok {
                 Token::Character(s) => {
                     let rest = s.strip_prefix('\n').unwrap_or(&s);
                     if rest.is_empty() {
@@ -1156,10 +1562,57 @@ impl TreeBuilder {
                     Token::Character(rest.to_string())
                 }
                 t => t,
-            }
-        } else {
-            tok
-        };
+            };
+        }
+        // The tree construction dispatcher (section 13.2.6.5): HTML content is
+        // parsed by the current insertion mode, foreign content by the foreign
+        // rules, except for the tokens the spec sends to HTML.
+        if self.in_html_content(&tok) {
+            return self.handle_html(tok);
+        }
+        self.foreign(tok)
+    }
+
+    /// Whether the token is processed with HTML rules (section 13.2.6.5).
+    fn in_html_content(&self, tok: &Token) -> bool {
+        if self.stack.is_empty() {
+            return true;
+        }
+        let namespace = self.adjusted_namespace();
+        let name = self.adjusted_name();
+        if namespace == Namespace::Html {
+            return true;
+        }
+        if is_mathml_text_integration(namespace, name) {
+            return match tok {
+                Token::StartTag { name, .. } => !matches!(name.as_str(), "mglyph" | "malignmark"),
+                Token::Character(_) | Token::Null => true,
+                _ => false,
+            };
+        }
+        if namespace == Namespace::MathMl
+            && name.eq_ignore_ascii_case("annotation-xml")
+            && matches!(tok, Token::StartTag { name, .. } if name == "svg")
+        {
+            return true;
+        }
+        if self.adjusted_is_html_integration_point() {
+            return matches!(
+                tok,
+                Token::StartTag { .. } | Token::Character(_) | Token::Null
+            );
+        }
+        matches!(tok, Token::Eof)
+    }
+
+    /// Processes the token according to the current insertion mode.
+    fn handle_html(&mut self, tok: Token) -> Option<Token> {
+        // A NULL character token in HTML content is a parse error and is
+        // ignored by every insertion mode that can see one.
+        if matches!(tok, Token::Null) {
+            self.err("unexpected-null-character");
+            return None;
+        }
         match self.mode {
             Mode::Initial => self.initial(tok),
             Mode::BeforeHtml => self.before_html(tok),
@@ -1182,6 +1635,126 @@ impl TreeBuilder {
             Mode::AfterFrameset => self.after_frameset(tok),
             Mode::AfterAfterBody => self.after_after_body(tok),
             Mode::AfterAfterFrameset => self.after_after_frameset(tok),
+        }
+    }
+
+    // ---- foreign content ----
+
+    /// The rules for parsing tokens in foreign content (section 13.2.6.5).
+    fn foreign(&mut self, tok: Token) -> Option<Token> {
+        match tok {
+            Token::Null => {
+                self.err("null-character-in-foreign-content");
+                self.insert_text("\u{fffd}");
+                None
+            }
+            Token::Character(s) => {
+                self.insert_text(&s);
+                if s.chars().any(|c| !is_ws(c)) {
+                    self.frameset_ok = false;
+                }
+                None
+            }
+            Token::Comment(c) => {
+                self.insert_comment(c);
+                None
+            }
+            Token::ProcessingInstruction { target, data } => {
+                self.insert_processing_instruction(target, data);
+                None
+            }
+            Token::Doctype { .. } => {
+                self.err("unexpected-doctype");
+                None
+            }
+            Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            } => self.foreign_start(name, attrs, self_closing),
+            Token::EndTag { name } => {
+                // `br` and `p` end tags break out of foreign content like
+                // their start tags do.
+                if matches!(name.as_str(), "br" | "p") {
+                    self.err("unexpected-end-tag-in-foreign-content");
+                    while !self.current_in_html_content() && self.stack.len() > 1 {
+                        self.pop();
+                    }
+                    return self.handle_html(Token::EndTag { name });
+                }
+                self.foreign_end(name)
+            }
+            // The dispatcher never sends end-of-file here.
+            Token::Eof => self.handle_html(Token::Eof),
+        }
+    }
+
+    fn foreign_start(&mut self, name: String, attrs: Attrs, self_closing: bool) -> Option<Token> {
+        if is_breakout(&name, &attrs) {
+            self.err("unexpected-start-tag-in-foreign-content");
+            // Pop foreign elements until the current node is an HTML element
+            // or an integration point, then process the token with HTML rules.
+            // The root `html` element is always in the stack, so this ends.
+            while !self.current_in_html_content() && self.stack.len() > 1 {
+                self.pop();
+            }
+            return self.handle_html(Token::StartTag {
+                name,
+                attrs,
+                self_closing,
+            });
+        }
+        let namespace = self.adjusted_namespace();
+        let attrs = adjust_attrs(namespace, attrs);
+        let (_, pushed) = self.insert_foreign(&name, namespace, attrs);
+        // At the stack cap the element is inserted but not open, so only an
+        // open one is popped for the self-closing flag.
+        if self_closing && pushed {
+            self.pop();
+        }
+        None
+    }
+
+    /// "Any other end tag" in foreign content (section 13.2.6.5). The walk goes
+    /// down the stack once, by index, so an unmatched end tag costs at most one
+    /// step per open element (the stack is capped by [`MAX_OPEN_ELEMENTS`]).
+    fn foreign_end(&mut self, name: String) -> Option<Token> {
+        // An end tag `script` for an SVG `script` element pops it and then
+        // runs the script steps; without scripting these are just the pop.
+        if name == "script" {
+            let current = self.current();
+            if self.namespace_of(current) == Namespace::Svg
+                && self.name_of(current).eq_ignore_ascii_case("script")
+                && self.stack.len() > 1
+            {
+                self.pop();
+                return None;
+            }
+        }
+        let mut index = self.stack.len().checked_sub(1)?;
+        if !self.name_of(self.stack[index]).eq_ignore_ascii_case(&name) {
+            self.err("unexpected-end-tag-in-foreign-content");
+        }
+        loop {
+            let node = self.stack[index];
+            // The topmost entry is the fragment's root `html` element; the
+            // token is ignored there (fragment case).
+            if index == 0 {
+                return None;
+            }
+            if self.name_of(node).eq_ignore_ascii_case(&name) {
+                while let Some(id) = self.pop() {
+                    if id == node {
+                        break;
+                    }
+                }
+                return None;
+            }
+            index -= 1;
+            if self.namespace_of(self.stack[index]) != Namespace::Html {
+                continue;
+            }
+            return self.handle_html(Token::EndTag { name });
         }
     }
 
@@ -1348,6 +1921,9 @@ impl TreeBuilder {
 
     fn in_head(&mut self, tok: Token) -> Option<Token> {
         match tok {
+            // `handle_html` drops a NULL character token in HTML content
+            // before the insertion mode sees it (section 13.2.6.4.7).
+            Token::Null => None,
             Token::Character(s) => {
                 let (ws, rest) = split_ws(&s);
                 self.insert_text(ws);
@@ -1626,6 +2202,9 @@ impl TreeBuilder {
 
     fn in_body(&mut self, tok: Token) -> Option<Token> {
         match tok {
+            // `handle_html` drops a NULL character token in HTML content
+            // before the insertion mode sees it (section 13.2.6.4.7).
+            Token::Null => None,
             Token::Character(s) => {
                 let s = without_nul(s);
                 if s.is_empty() {
@@ -1828,7 +2407,7 @@ impl TreeBuilder {
             "input" => {
                 // In a select fragment context the token is ignored (13.2.6.4.7,
                 // "fragment case").
-                if self.context.as_deref() == Some("select") {
+                if self.context_is("select") {
                     self.err("input-in-select");
                     return None;
                 }
@@ -1878,9 +2457,7 @@ impl TreeBuilder {
                 self.start_text_element(&name, attrs, TextState::Rawtext);
             }
             "select" => {
-                if self.context.as_deref() == Some("select")
-                    && !self.in_scope(&["select"], Scope::Default)
-                {
+                if self.context_is("select") && !self.in_scope(&["select"], Scope::Default) {
                     self.err("nested-select");
                     return None;
                 }
@@ -1923,31 +2500,51 @@ impl TreeBuilder {
                 }
                 self.insert_element(&name, attrs);
             }
+            "svg" => {
+                self.in_body_foreign_start(&name, Namespace::Svg, attrs, self_closing);
+            }
+            "math" => {
+                self.in_body_foreign_start(&name, Namespace::MathMl, attrs, self_closing);
+            }
             "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th"
             | "thead" | "tr" => self.err("unexpected-start-tag"),
             _ => {
-                // Includes `noscript` when scripting is disabled, and `svg` and
-                // `math` (no foreign content).
+                // Includes `noscript` when scripting is disabled.
                 self.reconstruct_formatting();
-                let (_, pushed) = self.insert_element(&name, attrs);
-                if pushed && self_closing && matches!(name.as_str(), "svg" | "math") {
-                    self.pop();
-                }
+                self.insert_element(&name, attrs);
             }
         }
         None
+    }
+
+    /// A `svg` or `math` start tag in HTML content (section 13.2.6.4.7): a
+    /// foreign element in the given namespace, with the matching attributes
+    /// adjusted.
+    fn in_body_foreign_start(
+        &mut self,
+        name: &str,
+        namespace: Namespace,
+        attrs: Attrs,
+        self_closing: bool,
+    ) {
+        self.reconstruct_formatting();
+        let attrs = adjust_attrs(namespace, attrs);
+        let (_, pushed) = self.insert_foreign(name, namespace, attrs);
+        if self_closing && pushed {
+            self.pop();
+        }
     }
 
     /// The `li`/`dd`/`dt` loop: close an open item of the same family.
     fn close_list_item(&mut self, family: &[&str]) {
         let mut found = None;
         for &id in self.stack.iter().rev() {
-            let n = self.name_of(id);
-            if family.contains(&n) {
+            let (ns, n) = (self.namespace_of(id), self.name_of(id));
+            if ns == Namespace::Html && family.contains(&n) {
                 found = Some(n.to_string());
                 break;
             }
-            if is_special(n) && !matches!(n, "address" | "div" | "p") {
+            if is_special(ns, n) && !matches!(n, "address" | "div" | "p") {
                 break;
             }
         }
@@ -2062,12 +2659,12 @@ impl TreeBuilder {
     fn any_other_end_tag(&mut self, name: &str) {
         let mut hit = None;
         for (i, &id) in self.stack.iter().enumerate().rev() {
-            let n = self.name_of(id);
-            if n == name {
+            let (ns, n) = (self.namespace_of(id), self.name_of(id));
+            if ns == Namespace::Html && n == name {
                 hit = Some(i);
                 break;
             }
-            if is_special(n) {
+            if is_special(ns, n) {
                 break;
             }
         }
@@ -2547,6 +3144,7 @@ impl TreeBuilder {
     fn in_template(&mut self, tok: Token) -> Option<Token> {
         match tok {
             Token::Character(_)
+            | Token::Null
             | Token::Comment(_)
             | Token::ProcessingInstruction { .. }
             | Token::Doctype { .. } => self.in_body(tok),

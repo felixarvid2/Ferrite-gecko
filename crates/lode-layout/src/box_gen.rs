@@ -45,6 +45,7 @@ use lode_css::{
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
+use crate::intrinsic::Intrinsic;
 use crate::list::{ListCounter, MarkerSpec, marker_spec, parse_html_int};
 use crate::whitespace::is_collapsible_ws;
 
@@ -65,6 +66,9 @@ pub(crate) struct BoxNode {
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+    /// The memoized min-/max-content widths of this box's content, so intrinsic sizing measures
+    /// every box once per layout instead of once per nesting level.
+    pub intrinsic: Cell<Option<Intrinsic>>,
 }
 
 /// An out-of-flow box and where it would have been in flow (its static position).
@@ -175,6 +179,7 @@ impl Builder<'_> {
             style: boxed_clone(style),
             content,
             marker: None,
+            intrinsic: Cell::new(None),
             abs,
         }
     }
@@ -234,6 +239,7 @@ impl Builder<'_> {
             style: boxed_clone(style),
             content: BoxContent::Blocks(items),
             marker: None,
+            intrinsic: Cell::new(None),
             abs,
         }
     }
@@ -453,6 +459,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    intrinsic: Cell::new(None),
                 }));
             }
             Display::InlineBlock => {
@@ -464,6 +471,7 @@ impl Builder<'_> {
                     content,
                     abs,
                     marker: None,
+                    intrinsic: Cell::new(None),
                 };
                 // The opacity of the inline elements around the box applies to it as a whole.
                 node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
@@ -491,6 +499,7 @@ impl Builder<'_> {
                     content: BoxContent::Blocks(items),
                     abs: Vec::new(),
                     marker: None,
+                    intrinsic: Cell::new(None),
                 };
                 if ps.display == Display::Flex {
                     out.push(Child::Block(node));
@@ -631,6 +640,7 @@ fn group(
             style: boxed_anonymous(style),
             content: BoxContent::Inline(items),
             marker: None,
+            intrinsic: Cell::new(None),
             abs: Vec::new(),
         });
         for i in pending {
@@ -682,6 +692,7 @@ fn flush_anonymous(
         style: boxed_inherit(style),
         content: BoxContent::Inline(taken),
         marker: None,
+        intrinsic: Cell::new(None),
         abs: Vec::new(),
     });
 }
