@@ -1733,7 +1733,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 visible: style.visibility == lode_css::Visibility::Visible,
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,
                 skew: style.synthetic_skew(),
-                emphasis,
+                emphasis: emphasis.map(Box::new),
             });
             pen = finite(pen + width);
         }

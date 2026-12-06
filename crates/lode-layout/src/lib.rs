@@ -221,7 +221,7 @@ pub struct TextFragment {
     /// glyphs; painting skews the outlines about the baseline.
     pub skew: f32,
     /// `text-emphasis` marks over or under this fragment's characters, if it has any.
-    pub emphasis: Option<EmphasisMarks>,
+    pub emphasis: Option<Box<EmphasisMarks>>,
 }
 
 /// One line box of an inline formatting context.

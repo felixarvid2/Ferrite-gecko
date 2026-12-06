@@ -41,6 +41,7 @@ pub struct EmphasisMarks {
 /// The room the marks of `style` need above and below the text's ascent and descent:
 /// `(over, under)`, one of them the mark's height (ascent + descent at half the font size) and
 /// the other 0; `(0, 0)` without marks.
+#[inline(never)]
 pub(crate) fn mark_extent<T: TextSystem>(text: &T, style: &ComputedStyle) -> (f32, f32) {
     if style.text_emphasis_style.mark().is_none() {
         return (0.0, 0.0);
@@ -92,6 +93,7 @@ pub(crate) fn is_unmarked(c: char) -> bool {
 /// The marks of the fragment of `text` shaped to `glyphs`, with its pen start `origin`
 /// (baseline) and `(font size, ascent, descent)`. `None` without a mark style or when no
 /// character takes a mark.
+#[inline(never)]
 pub(crate) fn marks<T: TextSystem>(
     sys: &T,
     style: &ComputedStyle,
