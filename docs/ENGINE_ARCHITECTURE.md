@@ -128,7 +128,9 @@ These are open problems. They are not decisions.
   reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).
 - No dirty tracking: every change means a full restyle and relayout. A resize of a 5.4 MB page
   measured 6.9 s.
-- Node data is publicly mutable with no invalidation hook.
+- Node data is no longer publicly mutable: `Node.data` is private and all mutation goes through
+  `Document` methods (`set_attribute`, `remove_attribute`, `set_text`, ...). There is still no
+  invalidation hook or mutation log (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`).
 
 ## Future integration with Ferrite
 

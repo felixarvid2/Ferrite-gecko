@@ -53,7 +53,7 @@
 
 use crate::tokenizer::{MAX_ATTRS, TextState, Token, Tokenizer};
 use crate::{ParseError, ParseOutput, ParserOptions};
-use lode_dom::{Attribute, Document, Namespace, NodeData, NodeId};
+use lode_dom::{Attribute, Document, Namespace, NodeId};
 
 /// Cap on the stack of open elements.
 pub const MAX_OPEN_ELEMENTS: usize = 512;
@@ -1176,11 +1176,7 @@ impl TreeBuilder {
             Some(e) => (e.namespace, e.name.clone(), e.attrs.clone()),
             None => (Namespace::Html, String::new(), Vec::new()),
         };
-        let new = self.doc.create_element_in(&name, namespace, Vec::new());
-        if let Some(e) = self.doc.element_mut(new) {
-            e.attrs = attrs;
-        }
-        new
+        self.doc.create_element_in(&name, namespace, attrs)
     }
 
     /// The template contents node of `template`, or `template` itself if it has
@@ -1300,9 +1296,8 @@ impl TreeBuilder {
             None => self.doc.node(parent).last_child(),
         };
         if let Some(p) = prev
-            && let NodeData::Text(t) = self.doc.data_mut(p)
+            && self.doc.append_text_data(p, s)
         {
-            t.push_str(s);
             return;
         }
         let t = self.doc.create_text(s);
@@ -1342,13 +1337,7 @@ impl TreeBuilder {
     }
 
     fn merge_attrs(&mut self, target: NodeId, attrs: Attrs) {
-        if let Some(e) = self.doc.element_mut(target) {
-            for (n, v) in attrs {
-                if e.attr(&n).is_none() && e.attrs.len() < MAX_ATTRS {
-                    e.attrs.push(Attribute::new(n, v));
-                }
-            }
-        }
+        self.doc.merge_attrs_if_absent(target, attrs, MAX_ATTRS);
     }
 
     // ---- the list of active formatting elements ----

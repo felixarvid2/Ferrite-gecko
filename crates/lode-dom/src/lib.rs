@@ -206,7 +206,7 @@ pub enum NodeData {
 /// A node and its tree links.
 #[derive(Clone, Debug)]
 pub struct Node {
-    pub data: NodeData,
+    data: NodeData,
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
     last_child: Option<NodeId>,
@@ -215,6 +215,11 @@ pub struct Node {
 }
 
 impl Node {
+    /// What this node is.
+    pub fn data(&self) -> &NodeData {
+        &self.data
+    }
+
     pub fn parent(&self) -> Option<NodeId> {
         self.parent
     }
@@ -310,7 +315,7 @@ impl Document {
         &self.node(id).data
     }
 
-    pub fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
+    pub(crate) fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
         &mut self.nodes[id.index()].data
     }
 
@@ -321,10 +326,84 @@ impl Document {
         }
     }
 
-    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+    pub(crate) fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match self.data_mut(id) {
             NodeData::Element(e) => Some(e),
             _ => None,
+        }
+    }
+
+    /// Sets or replaces the unqualified attribute `name` on the element `id`
+    /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
+    /// changes nothing if `id` is not an element.
+    pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
+        match self.element_mut(id) {
+            Some(e) => {
+                e.set_attr(name, value);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes the attribute `name` (ASCII case-insensitive; may be a qualified
+    /// name such as `xlink:href`) from the element `id`. Returns true if an
+    /// attribute was removed; false if there was none or `id` is not an element.
+    pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> bool {
+        let Some(e) = self.element_mut(id) else {
+            return false;
+        };
+        match e.attrs.iter().position(|a| a.matches(name)) {
+            Some(i) => {
+                e.attrs.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Adds each `(name, value)` pair that the element `id` does not have yet
+    /// (the HTML parser's "add attributes to an existing element" step), while
+    /// the element holds fewer than `max_attrs` attributes. Returns false if
+    /// `id` is not an element.
+    pub fn merge_attrs_if_absent(
+        &mut self,
+        id: NodeId,
+        attrs: impl IntoIterator<Item = (String, String)>,
+        max_attrs: usize,
+    ) -> bool {
+        let Some(e) = self.element_mut(id) else {
+            return false;
+        };
+        for (n, v) in attrs {
+            if e.attr(&n).is_none() && e.attrs.len() < max_attrs {
+                e.attrs.push(Attribute::new(n, v));
+            }
+        }
+        true
+    }
+
+    /// Replaces the character data of a text or comment node. Returns false
+    /// and changes nothing for any other node kind.
+    pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
+        match &mut self.nodes[id.index()].data {
+            NodeData::Text(t) | NodeData::Comment(t) => {
+                *t = text.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Appends to the character data of a text node. Returns false and changes
+    /// nothing if `id` is not a text node.
+    pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
+        match &mut self.nodes[id.index()].data {
+            NodeData::Text(t) => {
+                t.push_str(text);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -893,5 +972,108 @@ mod tests {
         }
         assert_eq!(d.descendants(d.root()).count(), 100_001);
         assert_eq!(d.ancestors(parent).count(), 100_000);
+    }
+
+    #[test]
+    fn set_attribute_adds_replaces_and_lowercases() {
+        let mut d = Document::new();
+        let e = el(&mut d, "div");
+        assert!(d.set_attribute(e, "ID", "a"));
+        assert_eq!(d.element(e).unwrap().attr("id"), Some("a"));
+        assert_eq!(d.element(e).unwrap().attrs[0].name, "id");
+        assert!(d.set_attribute(e, "id", "b"));
+        assert!(d.set_attribute(e, "Class", "x  y"));
+        let el_ref = d.element(e).unwrap();
+        assert_eq!(el_ref.attrs.len(), 2);
+        assert_eq!(el_ref.id(), Some("b"));
+        assert!(el_ref.has_class("y"));
+        assert!(d.set_attribute(e, "class", "z"));
+        assert!(!d.element(e).unwrap().has_class("y"));
+        assert!(d.element(e).unwrap().has_class("z"));
+    }
+
+    #[test]
+    fn remove_attribute_cases() {
+        let mut d = Document::new();
+        let e = d.create_element(
+            "svg",
+            vec![
+                Attribute::new("id", "a"),
+                Attribute::adjusted(Some("xlink"), "href", "#x"),
+            ],
+        );
+        assert!(!d.remove_attribute(e, "missing"));
+        assert!(d.remove_attribute(e, "ID"));
+        assert_eq!(d.element(e).unwrap().id(), None);
+        assert!(!d.remove_attribute(e, "id"));
+        assert!(d.remove_attribute(e, "XLINK:href"));
+        assert!(d.element(e).unwrap().attrs.is_empty());
+    }
+
+    #[test]
+    fn attribute_methods_reject_non_elements() {
+        let mut d = Document::new();
+        let t = d.create_text("x");
+        let root = d.root();
+        for n in [t, root] {
+            assert!(!d.set_attribute(n, "id", "a"));
+            assert!(!d.remove_attribute(n, "id"));
+            assert!(!d.merge_attrs_if_absent(n, vec![("a".into(), "b".into())], 8));
+        }
+        assert_eq!(d.data(t), &NodeData::Text("x".into()));
+    }
+
+    #[test]
+    fn merge_attrs_keeps_existing_and_honours_cap() {
+        let mut d = Document::new();
+        let e = d.create_element("div", vec![Attribute::new("a", "1")]);
+        let add = vec![
+            ("A".to_string(), "2".to_string()),
+            ("b".to_string(), "3".to_string()),
+            ("c".to_string(), "4".to_string()),
+        ];
+        assert!(d.merge_attrs_if_absent(e, add, 2));
+        let el_ref = d.element(e).unwrap();
+        assert_eq!(el_ref.attr("a"), Some("1"));
+        assert_eq!(el_ref.attr("b"), Some("3"));
+        assert_eq!(el_ref.attr("c"), None);
+    }
+
+    #[test]
+    fn set_text_on_text_and_comment() {
+        let mut d = Document::new();
+        let t = d.create_text("old");
+        let c = d.create_comment("old");
+        assert!(d.set_text(t, "new"));
+        assert!(d.set_text(c, String::from("c2")));
+        assert_eq!(d.data(t), &NodeData::Text("new".into()));
+        assert_eq!(d.data(c), &NodeData::Comment("c2".into()));
+        assert_eq!(d.node(t).data(), d.data(t));
+    }
+
+    #[test]
+    fn set_text_rejects_other_kinds() {
+        let mut d = Document::new();
+        let e = el(&mut d, "p");
+        let pi = d.create_processing_instruction("t", "d");
+        let dt = d.create_doctype("html", "", "");
+        let root = d.root();
+        for n in [e, pi, dt, root] {
+            let before = d.data(n).clone();
+            assert!(!d.set_text(n, "x"));
+            assert!(!d.append_text_data(n, "x"));
+            assert_eq!(d.data(n), &before);
+        }
+    }
+
+    #[test]
+    fn append_text_data_extends_text_only() {
+        let mut d = Document::new();
+        let t = d.create_text("a");
+        let c = d.create_comment("a");
+        assert!(d.append_text_data(t, "b"));
+        assert_eq!(d.data(t), &NodeData::Text("ab".into()));
+        assert!(!d.append_text_data(c, "b"));
+        assert_eq!(d.data(c), &NodeData::Comment("a".into()));
     }
 }

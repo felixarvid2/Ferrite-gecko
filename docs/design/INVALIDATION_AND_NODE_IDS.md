@@ -1,6 +1,7 @@
 # Design: invalidation and node ids (preparing for JavaScript, phase 7)
 
-Status: **Proposal** (2026-12-05), nothing implemented. It addresses four known design risks in
+Status: **Proposal** (2026-12-05); migration step 1 (encapsulated node data) is done, steps 2 to 8 are
+not. It addresses four known design risks in
 [../ENGINE_ARCHITECTURE.md](../ENGINE_ARCHITECTURE.md): no `NodeId` generation, no dirty tracking,
 publicly mutable node data, and (indirectly) absolute layout coordinates. Changes to CONTRACT types
 in `lode-dom`, `lode-css` and `lode-layout` need the architect's agreement.
@@ -228,7 +229,7 @@ untrusted content.
 | Step | Change | Tests / evidence |
 |---|---|---|
 | 0 | Timing breakdown of the resize path (`lode-shell --timings`, or a bench) on the 540 KB and 5.4 MB pages | Numbers recorded in ENGINE_TESTING; decides step 3's priority |
-| 1 (**smallest first step**) | Make `Node.data` private; `data_mut`/`element_mut` crate-private; add `set_attribute`, `remove_attribute`, `set_text`; move `merge_attrs` to a crate-private parser hook. No behaviour change. | Existing 226 tests pass; unit tests for the new methods |
+| 1 (**smallest first step**, **done**) | Make `Node.data` private; `data_mut`/`element_mut` crate-private; add `set_attribute`, `remove_attribute`, `set_text`; `merge_attrs` became the public `merge_attrs_if_absent` (and `append_text_data` serves the parser). No behaviour change. | Existing 226 tests pass; unit tests for the new methods |
 | 2 | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters) |
 | 3 | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run |
 | 4 | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components |
