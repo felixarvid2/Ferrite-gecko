@@ -758,9 +758,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   Invalid: `color()`, relative colour syntax, legacy commas, `calc()` inside, `currentcolor` inside
   `color-mix()`. Colours are stored as 8-bit sRGB. Cap: `color-mix()` nesting 8. Tests:
   `color4.rs` unit tests, `tests/css.rs`, `crates/lodestone/tests/color_functions.rs`; fuzz values.
-- [ ] (claimed: claude) `::first-line` on block containers with the allowed property subset, the
+- [x] `::first-line` on block containers with the allowed property subset, the
   first line of a nested first block, and `::first-letter` inside it. Tests that only the first
   line changes and that a larger first-line font moves the break.
+  Done: `::first-line` and legacy `:first-line` (last compound only) on block, list-item,
+  flow-root, inline-block, table-cell and table-caption; a second cascade
+  (`StyledDocument::first_line`) for the elements on the first line, incl. a nested first block,
+  `::before` / `::after` and a `::first-letter` that inherits from it; the allowed properties only.
+  Layout probes the first line with first-line styles, cuts at that source position and lays out
+  the rest normally, so a larger font moves the break; first-line strut, justification, soft-hyphen
+  end and `background-color`. Caps: 1024 first-line styles per block, 16 384 per document, 100 000
+  boxes visited to find the first line. Not done: other background properties, `vertical-align`,
+  inherited custom properties, intrinsic sizing. Tests: `lode-css/tests/first_line.rs`,
+  `crates/lodestone/tests/first_line.rs` (41), unit and fuzz regression tests.
 - [x] Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
   `column-gap`, `column-rule` and `column-fill`, with breaks between lines and blocks only
   (monolithic boxes move whole) and capped overflow columns. Not `column-span` or `break-*`.
