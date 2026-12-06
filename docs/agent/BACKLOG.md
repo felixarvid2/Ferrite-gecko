@@ -1061,3 +1061,45 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   and `resolution` (`dpi`/`dpcm`/`dppx`/`x`/`infinite`) from the new
   `Viewport::device_pixel_ratio` (the view's scale factor). Unknown values make the query false.
   Still unknown (false): `scripting`, `update`, `display-mode`, `prefers-reduced-transparency`.
+
+## Interaction and resources, part 12 (Claude sessions)
+
+Engine work for milestone M3 (phase 6 and phase C of `docs/LONG_TERM_PLAN.md`). It needs public API
+changes, so these items are for Claude sessions; DeepSeek agents skip them.
+
+- [ ] (claimed: claude) Form controls, part 1 (rendering): `<input>` (text, password, search, email,
+  url, tel, number, checkbox, radio, submit, reset, button, hidden), `<textarea>`, `<button>` and
+  `<select>` as replaced or inline-block boxes with UA styles and intrinsic sizes, `value`,
+  `placeholder`, `checked`, `disabled`; `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`,
+  `:default`, `:indeterminate` selectors. No editing yet (part 2).
+- [ ] (claimed: claude) Scroll containers: `overflow: auto | scroll` elements scroll from wheel and
+  keyboard input (the innermost scrollable box under the pointer or containing the focus), per-box
+  scroll offsets kept across relayout, painted content offset and hit testing through it, and
+  `scrollIntoView`-style scrolling for fragment navigation and focus.
+- [ ] (claimed: claude) `@font-face`, part 1: `src: url()` (with `format()`) and `local()`,
+  `font-family`, `font-weight`, `font-style`, `unicode-range` and `font-display` descriptors; TTF/OTF
+  and WOFF2 from `data:`, `file:` and the view's `Fetcher` (asynchronous, relayout on arrival, size
+  and count caps); matching before the bundled and system fonts.
+- [ ] (claimed: claude) Asynchronous `<link rel=stylesheet>`: render without waiting for sheets that
+  arrive after a deadline, restyle on arrival, keep cascade order by document position, and
+  `LoadFinished` after pending sheets (no flash of unstyled content inside the first budget).
+
+## CSS, layout and paint, part 13
+
+- [ ] `scroll-margin-*` and `scroll-padding-*` (with the logical and shorthand forms), used when
+  fragment navigation and focus scroll a target into view (`lodestone` fragment and keyboard code).
+  Tests through the `lodestone` API for the final scroll offset.
+- [ ] `font-kerning: auto | normal | none` (the `kern` OpenType feature through the existing
+  feature list in lode-text) and `font-size-adjust: none | <number> | ex-height <number>` (scale the
+  used font size so the x-height ratio matches). Tests: glyph advances with and without kerning
+  for a pair the bundled face kerns ("AV"), and used font sizes with `font-size-adjust`.
+- [ ] `outline-offset` for all outline styles (also negative values, which shrink the ring), with
+  `border-radius` growing or shrinking with the offset. Pixel tests.
+- [ ] `box-decoration-break: slice | clone` for inline boxes split across lines (each fragment gets
+  its own borders, padding and background with `clone`) and for multicol column fragments if those
+  are painted per column. Pixel tests.
+- [ ] `accent-color` and `caret-color` (parsed, inherited, `auto` or a colour; used later by form
+  controls) and `appearance: none | auto | <compat keywords>` (parsed; `none` turns off UA control
+  styling once form controls exist). Parse and computed-value tests only; document what uses them.
+- [ ] `image-orientation: from-image | none` for JPEG EXIF orientation in `lode-image` and `<img>`
+  layout (rotated intrinsic size). Tests with small EXIF-rotated JPEGs built in the test.
