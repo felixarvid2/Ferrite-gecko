@@ -216,13 +216,13 @@ note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "disc, circle, square, decimal, roman, alpha; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
+note = "`list-style-type` with every predefined counter style of CSS Counter Styles 3 §6 (decimal, roman, alpha, greek, armenian, georgian, hebrew, Indic and CJK digits, hiragana, katakana, bullets), `@counter-style` rules and strings; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
 demo = "lists"
 
 [[category.feature]]
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "partial"
-note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; no `reversed()`, typed `attr()` or `@counter-style`; documented caps"
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7); no `reversed()` or typed `attr()`; documented caps"
 demo = "tables"
 
 [[category.feature]]

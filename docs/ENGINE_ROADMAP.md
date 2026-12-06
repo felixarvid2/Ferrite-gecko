@@ -370,9 +370,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
-- List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
-  decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
-  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+- List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
+  style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
+  rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
@@ -396,9 +396,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
   `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
   64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
-  `counters()` in `content` with the supported `list-style-type`s as counter styles (`disc`,
-  `circle` and `square` give •, ◦, ▪; `none` gives nothing; negative values and values outside
-  the alphabetic and roman ranges fall back to decimal), `attr(<name>)` (string form: the
+  `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
+  gives nothing, an unknown name is decimal), `attr(<name>)` (string form: the
   originating element's attribute, empty when missing), `open-quote`, `close-quote`,
   `no-open-quote`, `no-close-quote` and `quotes: auto | none | [<string> <string>]+` (inherited;
   `auto` is the English “ ” ‘ ’, the language is not consulted; deeper levels reuse the last
@@ -409,12 +408,41 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
   `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, `attr()` with a type or fallback, custom `@counter-style`, other
-  counter styles (e.g. `lower-greek`), and counters on elements deeper than the 256-level box
+  supported: `reversed()`, `attr()` with a type or fallback, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
   generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
   (later computed items generate nothing).
+- CSS Counter Styles 3 (`@counter-style`, predefined styles): **Implemented** (partial).
+  `lode-css` `counter_style.rs`. The algorithms of §3.1 (`cyclic`, `fixed [<integer>]`,
+  `symbolic`, `alphabetic`, `numeric`, `additive`, `extends <name>`) with `negative`, `prefix`,
+  `suffix` (default `". "`), `range` (`auto` per system, lists, `infinite`), `pad`, `fallback`
+  (default `decimal`; a value outside the range or one the algorithm cannot represent uses it,
+  and fallback loops end in decimal) and `speak-as` (parsed, ignored). Symbols are strings and
+  identifiers; a `url()` symbol makes the descriptor invalid, so do invalid rules (a system
+  without the symbols it needs, `extends` with `symbols`, additive weights not strictly
+  descending). Cascade: later rules with the same name win (UA sheet first, then author sheets in
+  order; `@media` is evaluated, `@layer` order is ignored); `decimal`, `disc`, `square`,
+  `circle`, `disclosure-open`, `disclosure-closed`, `none` and CSS-wide keywords cannot be
+  defined; `extends` cycles, an unknown target and chains deeper than 16 extend `decimal`.
+  Predefined styles of §6 are a Rust table of the same rules (`builtin_rules`): decimal,
+  decimal-leading-zero, the positional digit sets (arabic-indic, persian, bengali, devanagari,
+  gujarati, gurmukhi, kannada, malayalam, oriya, tamil, telugu, thai, lao, tibetan, myanmar,
+  khmer / cambodian, mongolian, cjk-decimal), lower- / upper-alpha and -latin, lower-greek,
+  lower- / upper-roman, armenian / upper-armenian / lower-armenian, georgian, hebrew, hiragana,
+  hiragana-iroha, katakana, katakana-iroha, cjk-earthly-branch, cjk-heavenly-stem, and the
+  bullets disc, circle, square, disclosure-open, disclosure-closed. Used by `list-style-type`
+  (and the shorthand, with strings), `counter()` / `counters()` and `::marker`; a marker is
+  `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `、` for
+  the Japanese and CJK branch/stem styles). An unknown name is `decimal`. Not supported: the
+  complex styles of §7 (`japanese-informal`, `japanese-formal`, `simp-chinese-*`,
+  `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
+  `lower-hexadecimal` (all unknown names, so decimal), `symbols()`, image symbols, speech.
+  Deviations: pad counts `char`s and not the negative sign (`-03`); `lower-latin` /
+  `upper-latin` are the same value as `lower-alpha` / `upper-alpha`, so an author rule named
+  `lower-latin` is not used. Caps: 256 rules per stylesheet and 1024 per document, 256 symbols
+  per rule, 64 bytes per symbol, 16 ranges, pad at most 64, `extends` / `fallback` chains of 16,
+  512 symbols in an additive or symbolic representation (a larger value uses the fallback).
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
   shares the counters in scope (CSS counters scope like any other box). An `inline-grid` is atomic like it.

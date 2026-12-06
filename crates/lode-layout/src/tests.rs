@@ -1587,7 +1587,7 @@ mod list_markers {
         );
         let items = (0..n)
             .map(|i| {
-                let li = d.el(ul, "li", item(ty));
+                let li = d.el(ul, "li", item(ty.clone()));
                 d.text(li, &format!("item {i}"));
                 li
             })

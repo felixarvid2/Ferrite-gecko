@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use crate::ListStyleType;
+use crate::counter_style::parse_list_style_type_token;
 use crate::parser::skip_block;
-use crate::properties::{MAX_CONTENT_BYTES, list_style_type_kw};
+use crate::properties::MAX_CONTENT_BYTES;
 use crate::tokenizer::Token;
 
 /// Most items of one `content` value.
@@ -166,12 +167,12 @@ fn push_text(items: &mut Vec<ContentItem>, used: &mut usize, s: &str) {
     }
 }
 
-/// The optional `, <counter-style>` of `counter()` / `counters()`: a supported
-/// `list-style-type` (`decimal` when absent).
+/// The optional `, <counter-style>` of `counter()` / `counters()`: `none` or a counter style name
+/// (`decimal` when absent; an unknown name renders as `decimal`).
 fn style_arg(arg: &[Token]) -> Option<ListStyleType> {
     match arg {
         [] => Some(ListStyleType::Decimal),
-        [Token::Comma, Token::Ident(k)] => list_style_type_kw(&k.to_ascii_lowercase()),
+        [Token::Comma, t @ Token::Ident(_)] => parse_list_style_type_token(t, false),
         _ => None,
     }
 }

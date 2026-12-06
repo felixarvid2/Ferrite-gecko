@@ -30,9 +30,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use lode_css::{ContentItem, CounterOp, MAX_CONTENT_BYTES, Quotes};
-
-use crate::list::format_counter;
+use lode_css::{ContentItem, CounterOp, CounterStyles, MAX_CONTENT_BYTES, Quotes};
 
 /// Most counters in scope at the same time, over the whole document.
 pub(crate) const MAX_LIVE_COUNTERS: usize = 1 << 16;
@@ -70,13 +68,24 @@ pub(crate) struct Counters {
     frames: Vec<usize>,
     quote_depth: usize,
     dynamic_bytes: usize,
+    /// The counter styles `counter()` and `counters()` format with.
+    styles: Arc<CounterStyles>,
 }
 
 const LIST_ITEM: &str = "list-item";
 
 impl Counters {
+    #[cfg(test)]
     pub fn new() -> Self {
         Counters::default()
+    }
+
+    /// A fresh state formatting with `styles` (the document's `@counter-style` rules).
+    pub fn with_styles(styles: Arc<CounterStyles>) -> Self {
+        Counters {
+            styles,
+            ..Counters::default()
+        }
     }
 
     /// Opens the frame of an element's children (and its pseudo-elements).
@@ -197,7 +206,7 @@ impl Counters {
                 }
                 ContentItem::Counter { name, style } => {
                     let v = self.innermost(name).map_or(0, |c| c.value);
-                    let s = format_counter(*style, v);
+                    let s = self.styles.counter_text(style, v);
                     self.push_dynamic(&mut out, &s);
                 }
                 ContentItem::Counters {
@@ -215,7 +224,7 @@ impl Counters {
                             if i > 0 {
                                 s.push_str(separator);
                             }
-                            s.push_str(&format_counter(*style, c.value));
+                            s.push_str(&self.styles.counter_text(style, c.value));
                         }
                     }
                     self.push_dynamic(&mut out, &s);

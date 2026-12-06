@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, parse_clip_path};
+use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
@@ -1074,22 +1075,6 @@ fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
     ))
 }
 
-pub(crate) fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
-    Some(match k {
-        "none" => ListStyleType::None,
-        "disc" => ListStyleType::Disc,
-        "circle" => ListStyleType::Circle,
-        "square" => ListStyleType::Square,
-        "decimal" => ListStyleType::Decimal,
-        "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
-        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
-        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
-        "lower-roman" => ListStyleType::LowerRoman,
-        "upper-roman" => ListStyleType::UpperRoman,
-        _ => return None,
-    })
-}
-
 fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
     match k {
         "outside" => Some(ListStylePosition::Outside),
@@ -1106,14 +1091,19 @@ fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)
     let mut pos = None;
     let mut nones = 0u8;
     for t in toks {
-        let k = kw(t)?;
-        if k == "none" {
-            nones += 1;
-        } else if let Some(p) = list_style_position_kw(&k) {
-            if pos.replace(p).is_some() {
-                return None;
+        if let Some(k) = kw(t) {
+            if k == "none" {
+                nones += 1;
+                continue;
             }
-        } else if ty.replace(list_style_type_kw(&k)?).is_some() {
+            if let Some(p) = list_style_position_kw(&k) {
+                if pos.replace(p).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        }
+        if ty.replace(parse_list_style_type_token(t, true)?).is_some() {
             return None;
         }
     }
@@ -2941,7 +2931,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::VerticalAlign, v);
         }
         "list-style-type" => {
-            let t = list_style_type_kw(&kw(one()?)?)?;
+            let t = parse_list_style_type_token(one()?, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-position" => {
