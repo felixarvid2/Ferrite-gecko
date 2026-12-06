@@ -694,7 +694,7 @@ impl Builder<'_> {
                         | Display::InlineFlex
                         | Display::InlineGrid
                         | Display::InlineTable => {
-                            let wrap = style.white_space.wraps();
+                            let wrap = style.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
                     }
@@ -811,7 +811,7 @@ impl Builder<'_> {
                 node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
                 out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                     node,
-                    wrap: parent_style.white_space.wraps(),
+                    wrap: parent_style.wraps(),
                     intrinsic: Cell::new(None),
                 }))));
             }
@@ -842,7 +842,7 @@ impl Builder<'_> {
                     node.style.opacity = ps.opacity.clamp(0.0, 1.0) * alpha;
                     out.push(Child::Inline(InlineItem::Atomic(Box::new(AtomicItem {
                         node,
-                        wrap: parent_style.white_space.wraps(),
+                        wrap: parent_style.wraps(),
                         intrinsic: Cell::new(None),
                     }))));
                 }

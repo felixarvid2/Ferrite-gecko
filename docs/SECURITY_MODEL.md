@@ -488,6 +488,14 @@ Known limits of these controls:
   deviation.
 - The sibling budget (512 steps per `~` match) makes `a ~ b` fail when the nearest `a` is more than
   512 siblings back. This is a deliberate deviation.
+- `text-wrap: balance` (CSS Text 4) re-runs line breaking of a block that already broke into 2 to 6
+  lines (`lode_css::MAX_BALANCE_LINES`; longer blocks, justified text, blocks with atomic inlines
+  and `nowrap` blocks are left alone) by bisection on the line width: `BALANCE_STEPS` = 12
+  trials, each abandoned as soon as it has more lines than the unbalanced layout. The work is
+  therefore at most 13 layouts of a block of at most 6 lines (about 13 x the text of those lines)
+  plus one line more per trial, independent of the page's values; `line-clamp` (CSS Overflow 4)
+  adds one pass over the lines and boxes of the clamped block (linear, and it only removes
+  content). `line-clamp` counts are clamped to `lode_css::MAX_LINE_CLAMP` (1 000 000).
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 

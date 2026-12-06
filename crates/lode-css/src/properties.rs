@@ -28,7 +28,7 @@ use crate::{
     MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
     TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -92,6 +92,11 @@ pub(crate) enum Prop {
     TextAlign,
     TextAlignLast,
     WhiteSpace,
+    TextWrapMode,
+    TextWrapStyle,
+    LineClamp,
+    WebkitBox,
+    WebkitBoxOrient,
     ListStyleType,
     ListStylePosition,
     TextDecorationLine,
@@ -273,6 +278,8 @@ impl Prop {
                 | Prop::TextAlignLast
                 | Prop::Direction
                 | Prop::WhiteSpace
+                | Prop::TextWrapMode
+                | Prop::TextWrapStyle
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
                 | Prop::FontSynthesisWeight
@@ -399,6 +406,12 @@ pub(crate) enum Value {
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
     WhiteSpace(WhiteSpace),
+    TextWrapMode(TextWrapMode),
+    TextWrapStyle(TextWrapStyle),
+    /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
+    LineClamp(Option<u32>, bool),
+    /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
+    Flag(bool),
     Visibility(Visibility),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
@@ -644,6 +657,23 @@ fn ident(tok: &Token) -> Option<&str> {
     }
 }
 
+fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
+    match kw(tok)?.as_str() {
+        "wrap" => Some(TextWrapMode::Wrap),
+        "nowrap" => Some(TextWrapMode::Nowrap),
+        _ => None,
+    }
+}
+
+/// `stable` and `pretty` are not supported (they are hints that would lay out like `auto`).
+fn wrap_style(tok: &Token) -> Option<TextWrapStyle> {
+    match kw(tok)?.as_str() {
+        "auto" => Some(TextWrapStyle::Auto),
+        "balance" => Some(TextWrapStyle::Balance),
+        _ => None,
+    }
+}
+
 fn kw(tok: &Token) -> Option<String> {
     ident(tok).map(|s| s.to_ascii_lowercase())
 }
@@ -665,7 +695,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         ]
     };
     Some(match name {
-        "display" => vec![Prop::Display],
+        "display" => vec![Prop::Display, Prop::WebkitBox],
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
@@ -783,7 +813,12 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align-last" => vec![Prop::TextAlignLast],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
-        "white-space" => vec![Prop::WhiteSpace],
+        "white-space" => vec![Prop::WhiteSpace, Prop::TextWrapMode],
+        "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
+        "text-wrap-mode" => vec![Prop::TextWrapMode],
+        "text-wrap-style" => vec![Prop::TextWrapStyle],
+        "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
+        "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
         "box-shadow" => vec![Prop::BoxShadow],
         "text-shadow" => vec![Prop::TextShadow],
@@ -2405,8 +2440,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
         "display" => {
-            let d = match kw(one()?)?.as_str() {
-                "block" => Display::Block,
+            let name = kw(one()?)?;
+            // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
+            let webkit_box = name == "-webkit-box";
+            let d = match name.as_str() {
+                "block" | "-webkit-box" => Display::Block,
                 "grid" => Display::Grid,
                 "inline-grid" => Display::InlineGrid,
                 "flow-root" => Display::FlowRoot,
@@ -2429,6 +2467,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Display, Value::Display(d));
+            spec(out, Prop::WebkitBox, Value::Flag(webkit_box));
         }
         "color" => spec(out, Prop::Color, Value::Color(parse_single_color(toks)?)),
         "background-color" => spec(
@@ -2977,6 +3016,75 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+            // The Text 4 shorthand also sets `text-wrap-mode` (`pre` and `nowrap` do not wrap).
+            let mode = if w.wraps() {
+                TextWrapMode::Wrap
+            } else {
+                TextWrapMode::Nowrap
+            };
+            spec(out, Prop::TextWrapMode, Value::TextWrapMode(mode));
+        }
+        "text-wrap-mode" => spec(
+            out,
+            Prop::TextWrapMode,
+            Value::TextWrapMode(wrap_mode(one()?)?),
+        ),
+        "text-wrap-style" => spec(
+            out,
+            Prop::TextWrapStyle,
+            Value::TextWrapStyle(wrap_style(one()?)?),
+        ),
+        "text-wrap" => {
+            // `<'text-wrap-mode'> || <'text-wrap-style'>`; an omitted part is its initial value.
+            let (mut mode, mut style) = (None, None);
+            if toks.is_empty() || toks.len() > 2 {
+                return None;
+            }
+            for t in toks {
+                if let Some(m) = wrap_mode(t) {
+                    if mode.replace(m).is_some() {
+                        return None;
+                    }
+                } else if style.replace(wrap_style(t)?).is_some() {
+                    return None;
+                }
+            }
+            spec(
+                out,
+                Prop::TextWrapMode,
+                Value::TextWrapMode(mode.unwrap_or(TextWrapMode::Wrap)),
+            );
+            spec(
+                out,
+                Prop::TextWrapStyle,
+                Value::TextWrapStyle(style.unwrap_or(TextWrapStyle::Auto)),
+            );
+        }
+        "line-clamp" | "-webkit-line-clamp" => {
+            // `none | <integer [1,inf]>`; the `auto`, `<percentage>` and block-ellipsis forms
+            // are unsupported, so they are invalid.
+            let legacy = name.starts_with('-');
+            let v = match one()? {
+                Token::Number {
+                    value,
+                    is_int: true,
+                } if value.is_finite() && *value >= 1.0 => {
+                    Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
+                }
+                t if kw(t).as_deref() == Some("none") => None,
+                _ => return None,
+            };
+            spec(out, Prop::LineClamp, Value::LineClamp(v, legacy));
+        }
+        "-webkit-box-orient" => {
+            // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the
+            // vertical orientation is laid out (as a block container).
+            let vertical = match kw(one()?)?.as_str() {
+                "vertical" | "block-axis" => true,
+                "horizontal" | "inline-axis" => false,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxOrient, Value::Flag(vertical));
         }
         "transform" => spec(
             out,

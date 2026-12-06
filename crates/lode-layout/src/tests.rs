@@ -913,6 +913,7 @@ fn pre_preserves_spaces_and_newlines_without_wrapping() {
         "pre",
         ComputedStyle {
             white_space: WhiteSpace::Pre,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             width: LPA::Px(40.0),
             ..block()
         },
@@ -936,6 +937,7 @@ fn nowrap_collapses_but_never_wraps() {
         "p",
         ComputedStyle {
             white_space: WhiteSpace::Nowrap,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             width: LPA::Px(40.0),
             ..block()
         },
@@ -963,6 +965,7 @@ fn nowrap_span_inside_normal_text_stays_together() {
         "span",
         ComputedStyle {
             white_space: WhiteSpace::Nowrap,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             ..inline()
         },
     );
@@ -1519,6 +1522,7 @@ mod real_fonts {
             "pre",
             ComputedStyle {
                 white_space: WhiteSpace::Pre,
+                text_wrap_mode: lode_css::TextWrapMode::Nowrap,
                 ..block()
             },
         );
@@ -2995,6 +2999,7 @@ fn several_inline_blocks_share_a_line_and_wrap() {
         ComputedStyle {
             width: LPA::Px(200.0),
             white_space: WhiteSpace::Nowrap,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             ..block()
         },
     );
@@ -3979,6 +3984,7 @@ fn text_transform_in_pre_keeps_layout_of_spaces() {
         "pre",
         text_block(400.0, |s| {
             s.white_space = WhiteSpace::Pre;
+            s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
             s.text_transform = TextTransform::Uppercase;
         }),
     );
@@ -4129,6 +4135,7 @@ fn word_spacing_changes_line_breaking_and_pre_keeps_every_space() {
         "p",
         text_block(400.0, |s| {
             s.white_space = WhiteSpace::Pre;
+            s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
             s.word_spacing = 3.0;
         }),
     );
@@ -4617,6 +4624,11 @@ mod white_space_values {
     fn ws_block(ws: WhiteSpace, width: f32, align: TextAlign) -> ComputedStyle {
         ComputedStyle {
             white_space: ws,
+            text_wrap_mode: if ws.wraps() {
+                lode_css::TextWrapMode::Wrap
+            } else {
+                lode_css::TextWrapMode::Nowrap
+            },
             width: LPA::Px(width),
             text_align: align,
             ..block()
@@ -4828,6 +4840,7 @@ mod white_space_values {
             "span",
             ComputedStyle {
                 white_space: WhiteSpace::Pre,
+                text_wrap_mode: lode_css::TextWrapMode::Nowrap,
                 tab_size: TabSize::Count(2.0),
                 ..ComputedStyle::default()
             },
@@ -4910,6 +4923,7 @@ mod white_space_values {
             "span",
             ComputedStyle {
                 white_space: WhiteSpace::Pre,
+                text_wrap_mode: lode_css::TextWrapMode::Nowrap,
                 tab_size: TabSize::Length(30.0),
                 ..ib()
             },
@@ -5059,7 +5073,18 @@ mod white_space_values {
         let mut d = Doc::new();
         let (_, body) = d.html_body();
         let p = para(&mut d, body, Some(avail));
-        let b = d.el(p, "span", ib_with(|s| s.white_space = ws));
+        let b = d.el(
+            p,
+            "span",
+            ib_with(|s| {
+                s.white_space = ws;
+                s.text_wrap_mode = if ws.wraps() {
+                    lode_css::TextWrapMode::Wrap
+                } else {
+                    lode_css::TextWrapMode::Nowrap
+                };
+            }),
+        );
         d.text(b, text);
         let t = d.layout();
         get_any(&t, b).dimensions.content.width
@@ -5114,6 +5139,11 @@ mod soft_hyphens {
             ComputedStyle {
                 hyphens: h,
                 white_space: ws,
+                text_wrap_mode: if ws.wraps() {
+                    lode_css::TextWrapMode::Wrap
+                } else {
+                    lode_css::TextWrapMode::Nowrap
+                },
                 width: LPA::Px(w),
                 ..block()
             },
@@ -5248,6 +5278,11 @@ mod word_breaking {
             word_break: wb,
             overflow_wrap: ow,
             white_space: ws,
+            text_wrap_mode: if ws.wraps() {
+                lode_css::TextWrapMode::Wrap
+            } else {
+                lode_css::TextWrapMode::Nowrap
+            },
             width: LPA::Px(width),
             ..block()
         }
@@ -8626,6 +8661,7 @@ mod text_overflow {
             s.overflow_x = Overflow::Hidden;
             s.overflow_y = Overflow::Hidden;
             s.white_space = WhiteSpace::Nowrap;
+            s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
             s.text_overflow = to;
             f(s);
         })
@@ -8646,6 +8682,7 @@ mod text_overflow {
     fn nowrap_boxed() -> ComputedStyle {
         ComputedStyle {
             white_space: WhiteSpace::Nowrap,
+            text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             ..boxed_inline(2.0, 1.0)
         }
     }
@@ -8705,7 +8742,10 @@ mod text_overflow {
 
     #[test]
     fn wrapping_text_only_gets_an_ellipsis_on_lines_that_overflow() {
-        let wrap = |s: &mut ComputedStyle| s.white_space = WhiteSpace::Normal;
+        let wrap = |s: &mut ComputedStyle| {
+            s.white_space = WhiteSpace::Normal;
+            s.text_wrap_mode = lode_css::TextWrapMode::Wrap;
+        };
         let s = clip_block(80.0, TextOverflow::Ellipsis, wrap);
         // Everything wraps and fits: nothing changes.
         assert_eq!(lines(s.clone(), "aaaa bbbb cccc"), ["aaaa bbbb", "cccc"]);
@@ -8849,6 +8889,7 @@ mod text_overflow {
             "div",
             text_block(80.0, |s| {
                 s.white_space = WhiteSpace::Nowrap;
+                s.text_wrap_mode = lode_css::TextWrapMode::Nowrap;
                 s.text_overflow = TextOverflow::Ellipsis;
             }),
         );
