@@ -18,6 +18,7 @@ mod container;
 mod content;
 mod counter_style;
 mod custom;
+mod emphasis;
 mod filter;
 mod font_features;
 mod gradient;
@@ -51,6 +52,9 @@ pub use counter_style::{
     MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS,
     MAX_SYMBOL_BYTES, System as CounterSystem, builtin_names as builtin_counter_style_names,
     builtin_rules as builtin_counter_style_rules,
+};
+pub use emphasis::{
+    EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_features::{
@@ -546,6 +550,17 @@ pub enum ColumnFill {
     Balance,
     /// Fill columns sequentially; with an auto height the columns are balanced anyway.
     Auto,
+}
+
+/// `column-span` (CSS Multicol 1 §6.1). Not inherited. `all` only has an effect on a block-level
+/// in-flow direct child of a multicol container (see `lode-layout`'s multicol module).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ColumnSpan {
+    /// The box stays in its column (initial).
+    #[default]
+    None,
+    /// The box spans all the columns and splits the column content around it.
+    All,
 }
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
@@ -2000,6 +2015,12 @@ pub struct ComputedStyle {
     pub text_underline_offset: TextUnderlineOffset,
     /// `text-underline-position` (inherited).
     pub text_underline_position: TextUnderlinePosition,
+    /// Inherited. `text-emphasis-style`.
+    pub text_emphasis_style: TextEmphasisStyle,
+    /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
+    pub text_emphasis_color: Option<Color>,
+    /// Inherited. `text-emphasis-position`.
+    pub text_emphasis_position: TextEmphasisPosition,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -2039,6 +2060,8 @@ pub struct ComputedStyle {
     /// `column-rule-color` with `currentcolor` resolved.
     pub column_rule_color: Color,
     pub column_fill: ColumnFill,
+    /// `column-span` (not inherited).
+    pub column_span: ColumnSpan,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -2233,6 +2256,9 @@ impl Default for ComputedStyle {
             text_decoration_thickness: TextDecorationThickness::Auto,
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
+            text_emphasis_style: TextEmphasisStyle::None,
+            text_emphasis_color: None,
+            text_emphasis_position: TextEmphasisPosition::default(),
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
@@ -2254,6 +2280,7 @@ impl Default for ComputedStyle {
             column_rule_style: BorderStyle::None,
             column_rule_color: Color::BLACK,
             column_fill: ColumnFill::Balance,
+            column_span: ColumnSpan::None,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,
@@ -2379,6 +2406,9 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
             text_shadow: parent.text_shadow.clone(),
+            text_emphasis_style: parent.text_emphasis_style.clone(),
+            text_emphasis_color: parent.text_emphasis_color,
+            text_emphasis_position: parent.text_emphasis_position,
             ..ComputedStyle::default()
         }
     }

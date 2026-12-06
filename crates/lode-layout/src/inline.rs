@@ -374,11 +374,21 @@ pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -
         LineHeight::Px(v) => non_negative(v),
     };
     let half_leading = finite((line_height - content) / 2.0);
+    // `text-emphasis` marks need room above (below) the text; the leading may already have it.
+    let (over, under) = crate::emphasis::mark_extent(text, style);
     ItemFont {
         font,
         size,
-        above: finite(ascent + half_leading),
-        below: finite(descent + half_leading),
+        above: if over > 0.0 {
+            finite(ascent + half_leading).max(finite(ascent + over))
+        } else {
+            finite(ascent + half_leading)
+        },
+        below: if under > 0.0 {
+            finite(descent + half_leading).max(finite(descent + under))
+        } else {
+            finite(descent + half_leading)
+        },
         ascent,
         descent,
         line_height,
@@ -1696,6 +1706,14 @@ impl<T: TextSystem> InlineContext<'_, T> {
             } else {
                 Vec::new()
             };
+            let emphasis = crate::emphasis::marks(
+                self.text,
+                style,
+                &text,
+                &glyphs,
+                Point { x: pen, y: base },
+                (f.size, f.ascent, f.descent),
+            );
             fragments.push(TextFragment {
                 node: *node,
                 text,
@@ -1715,6 +1733,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 visible: style.visibility == lode_css::Visibility::Visible,
                 hittable: style.pointer_events == lode_css::PointerEvents::Auto,
                 skew: style.synthetic_skew(),
+                emphasis: emphasis.map(Box::new),
             });
             pen = finite(pen + width);
         }

@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3159 passed, 0
-  failed, 0 ignored. Per crate: lode-css 715, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 835, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 923,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3195 passed, 0
+  failed, 0 ignored. Per crate: lode-css 727, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 850, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 932,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -864,7 +864,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   columns in all; the rest stays in the last one and is clipped). A box cut across a break is sliced like
   `box-decoration-break: slice`: the cut edge loses its border, padding, margin and rounded corners; the margin at a break
   and the last margin of the content are truncated; a list marker stays with the first fragment. Hit testing follows the
-  painted slices. Not supported: `column-span`, `break-before / after / inside`, `orphans` / `widows` (unknown properties,
+  painted slices. `column-span: none | all` (not inherited): a block-level in-flow direct child of a multicol container with `all` is a spanner that splits the content: the children before it are laid out in columns and balanced on their own, the spanner takes the full content width, and the children after it form a new, separately balanced column set below it (at most 64 spanners per container, further ones act as `none`; a fixed `height` does not apply to the segments). Limitation: a `column-span: all` element nested inside a block child (or a float, or out of flow) is NOT promoted (browsers do promote it): it stays in its column. Not supported: `break-before / after / inside`, `orphans` / `widows` (unknown properties,
   dropped), fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
   box-shadow or outline per fragment (they use the fragment's box), and the static position of an absolutely positioned child
   with auto offsets (computed against the single column). Percentage `height`s inside a container with an auto height
@@ -1095,6 +1095,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   from the baseline (from the font's descent with `under`); `auto` is the font's underline
   position. Limits: `from-font`, `left` and `right` are not supported (the declaration is
   invalid); only underlines move; they also apply in `::first-letter` rules.
+- `text-emphasis-style`, `text-emphasis-color`, `text-emphasis-position` and the `text-emphasis`
+  shorthand: **Implemented (horizontal text)**, all inherited. Styles: `none`, `[filled | open] ||
+  [dot | circle | double-circle | triangle | sesame]` (a missing shape is `circle`, a missing fill
+  `filled`) and a `<string>` (its first grapheme cluster, at most 8 characters). A mark is the
+  style's character (U+2022/25E6 dot, U+25CF/25CB circle, U+25C9/25CE double circle, U+25B2/25B3
+  triangle, U+FE45/FE46 sesame) shaped at half the font size with the text's family (font
+  fallback applies), centred over (`over`) or under (`under`) each cluster whose first character
+  is not a separator (Z*), control (Cc) or punctuation (P*; a table for ASCII, Latin-1, General
+  Punctuation, CJK and fullwidth forms). The line box ascent (descent) grows to the text's
+  ascent (descent) plus the mark's height unless the leading already has room, so marks do not
+  overlap other lines. At most 4096 marks per text fragment. Limits: `left` / `right` are parsed
+  but vertical text does not exist, so they change nothing; marks are not covered by
+  `text-shadow`; a ligature gets one mark; the sesame marks are not in the bundled faces, so
+  nothing is drawn for them (no missing-glyph box) while the line still makes room; the other
+  nine shapes and strings render with the bundled faces; not applied in `::first-line` rules.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:
   opacity on inline elements is applied per text fragment.

@@ -79,6 +79,7 @@ pub(crate) enum Prop {
     ColumnRuleStyle,
     ColumnRuleColor,
     ColumnFill,
+    ColumnSpan,
     Width,
     Height,
     MinWidth,
@@ -194,6 +195,9 @@ pub(crate) enum Prop {
     ClipPath,
     TextUnderlineOffset,
     TextUnderlinePosition,
+    TextEmphasisStyle,
+    TextEmphasisColor,
+    TextEmphasisPosition,
     MaskImage,
     MaskMode,
     MaskRepeat,
@@ -322,6 +326,9 @@ impl Prop {
                 | Prop::Quotes
                 | Prop::TextUnderlineOffset
                 | Prop::TextUnderlinePosition
+                | Prop::TextEmphasisStyle
+                | Prop::TextEmphasisColor
+                | Prop::TextEmphasisPosition
         )
     }
 }
@@ -444,6 +451,8 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
+    TextEmphasisStyle(crate::TextEmphasisStyle),
+    TextEmphasisPosition(crate::TextEmphasisPosition),
     /// `border-image-source`: `None` is `none`.
     BorderImageSource(Option<SpecGradient>),
     BorderImageSlice(SpecSlice),
@@ -495,6 +504,7 @@ pub(crate) enum Value {
     /// `column-width`: `None` is `auto`; otherwise a positive length.
     ColumnWidth(Option<Lp>),
     ColumnFill(crate::ColumnFill),
+    ColumnSpan(crate::ColumnSpan),
     Order(i32),
     JustifyContent(JustifyContent),
     AlignItems(AlignItems),
@@ -809,6 +819,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::ColumnRuleColor,
         ],
         "column-fill" => vec![Prop::ColumnFill],
+        "column-span" => vec![Prop::ColumnSpan],
         "border" => {
             // `border` resets the `border-image-*` longhands too (CSS Backgrounds 3 §4.4).
             let mut v = border_all();
@@ -942,6 +953,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-decoration-thickness" => vec![Prop::TextDecorationThickness],
         "text-underline-offset" => vec![Prop::TextUnderlineOffset],
         "text-underline-position" => vec![Prop::TextUnderlinePosition],
+        "text-emphasis-style" => vec![Prop::TextEmphasisStyle],
+        "text-emphasis-color" => vec![Prop::TextEmphasisColor],
+        "text-emphasis-position" => vec![Prop::TextEmphasisPosition],
+        "text-emphasis" => vec![Prop::TextEmphasisStyle, Prop::TextEmphasisColor],
         "opacity" => vec![Prop::Opacity],
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
@@ -2953,6 +2968,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::ColumnFill, Value::ColumnFill(f));
         }
+        "column-span" => {
+            let [t] = toks else {
+                return None;
+            };
+            let v = match kw(t)?.as_str() {
+                "none" => crate::ColumnSpan::None,
+                "all" => crate::ColumnSpan::All,
+                _ => return None,
+            };
+            spec(out, Prop::ColumnSpan, Value::ColumnSpan(v));
+        }
         "width" => spec(out, Prop::Width, parse_size(toks, false)?),
         "height" => spec(out, Prop::Height, parse_size(toks, false)?),
         "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false)?),
@@ -3625,6 +3651,30 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             }),
         ),
+        "text-emphasis-style" => spec(
+            out,
+            Prop::TextEmphasisStyle,
+            Value::TextEmphasisStyle(crate::emphasis::parse_style(toks)?),
+        ),
+        "text-emphasis-color" => spec(
+            out,
+            Prop::TextEmphasisColor,
+            Value::Color(parse_single_color(toks)?),
+        ),
+        "text-emphasis-position" => spec(
+            out,
+            Prop::TextEmphasisPosition,
+            Value::TextEmphasisPosition(crate::emphasis::parse_position(toks)?),
+        ),
+        "text-emphasis" => {
+            let (style, color) = crate::emphasis::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::TextEmphasisStyle,
+                Value::TextEmphasisStyle(style),
+            );
+            spec(out, Prop::TextEmphasisColor, Value::Color(color));
+        }
         "text-decoration" => {
             let (line, color, style, thickness) = parse_text_decoration(toks)?;
             spec(

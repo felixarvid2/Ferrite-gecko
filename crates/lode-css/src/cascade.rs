@@ -43,10 +43,10 @@ use crate::{
     MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowClipBox, OverflowWrap,
     PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize,
     TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
-    TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, UnicodeBidi, VerticalAlign, Viewport, Visibility, WhiteSpaceCollapse,
-    WordBreak, accumulate_decorations,
+    TextDecorationThickness, TextEmphasisPosition, TextEmphasisStyle, TextOverflow, TextShadow,
+    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign,
+    Viewport, Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1313,6 +1313,21 @@ fn compute_element(
         Act::Value(Value::Color(ColorValue::Color(c))) => *c,
         Act::Value(_) => s.color,
     };
+    s.text_emphasis_style = match act(cascaded, Prop::TextEmphasisStyle) {
+        Act::Inherit => parent.text_emphasis_style.clone(),
+        Act::Value(Value::TextEmphasisStyle(v)) => v.clone(),
+        Act::Initial | Act::Value(_) => TextEmphasisStyle::None,
+    };
+    s.text_emphasis_color = match act(cascaded, Prop::TextEmphasisColor) {
+        Act::Inherit => parent.text_emphasis_color,
+        Act::Value(Value::Color(ColorValue::Color(c))) => Some(*c),
+        Act::Initial | Act::Value(_) => None,
+    };
+    s.text_emphasis_position = match act(cascaded, Prop::TextEmphasisPosition) {
+        Act::Inherit => parent.text_emphasis_position,
+        Act::Value(Value::TextEmphasisPosition(v)) => *v,
+        Act::Initial | Act::Value(_) => TextEmphasisPosition::default(),
+    };
     s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
         Act::Inherit => parent.text_decoration_style,
         Act::Value(Value::TextDecorationStyle(v)) => *v,
@@ -1474,6 +1489,11 @@ fn compute_element(
         Act::Inherit => parent.column_fill,
         Act::Value(Value::ColumnFill(v)) => *v,
         Act::Initial | Act::Value(_) => crate::ColumnFill::Balance,
+    };
+    s.column_span = match act(cascaded, Prop::ColumnSpan) {
+        Act::Inherit => parent.column_span,
+        Act::Value(Value::ColumnSpan(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::ColumnSpan::None,
     };
     s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
         Act::Inherit => parent.column_rule_style,

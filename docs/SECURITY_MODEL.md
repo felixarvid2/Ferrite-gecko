@@ -128,7 +128,10 @@ In place or being built:
     most `column-count + 1`); the single-column layout, the break collection and the cutting are
     each linear in the boxes and lines of the container. Boxes nested more than 64 deep inside a
     container are not cut (they move whole), so a deep chain cannot make a cut cost more than
-    64 fragments per column per chain. A multicol container is laid out once (not per column).
+    64 fragments per column per chain. A multicol container is laid out once (not per column). `column-span: all` children split a
+    container into segments, each cut and balanced on its own: at most 64 spanners per container
+    (`lode_layout::multicol::MAX_SPANNERS`), further ones act as `column-span: none`, so the extra
+    work is linear in the boxes plus at most 65 segment passes.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many
@@ -337,6 +340,11 @@ In place or being built:
   features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
   Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
   list is cloned per style and per shaped run, so its cost is bounded by those caps.
+- `text-emphasis-*`: a `<string>` mark is its first grapheme cluster and at most 8 characters
+  (`lode_css::MAX_EMPHASIS_MARK_CHARS`; longer makes the declaration invalid). A text fragment
+  carries at most 4096 marks (`lode_layout::MAX_EMPHASIS_MARKS`; later characters get none), one
+  glyph run per fragment, so the work and the display list are bounded by the fragment's glyph
+  count and that cap. The mark is shaped once per fragment.
 - Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
   outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
   cached like any glyph path; the added advance is a constant fraction of the font size, so no

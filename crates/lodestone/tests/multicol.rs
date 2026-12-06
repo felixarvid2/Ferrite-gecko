@@ -204,15 +204,15 @@ fn invalid_values_leave_a_single_column() {
 }
 
 #[test]
-fn column_span_and_breaks_are_not_supported_and_ignored() {
+fn break_properties_are_not_supported_and_ignored() {
     let f = render(
         "<!DOCTYPE html><style>body{margin:0}#c{width:300px;columns:2;column-gap:0}\
-         #c div{height:20px;background:#f00;column-span:all;break-before:column}</style>\
+         #c div{height:20px;background:#f00;break-before:column}</style>\
          <div id=c><div></div><div></div></div>",
         400,
         100,
     );
-    // Still two columns side by side: neither property has any effect.
+    // Still two columns side by side: `break-before` has no effect.
     assert_eq!(px(&f, 10, 10), RED);
     assert_eq!(px(&f, 160, 10), RED);
 }
@@ -254,4 +254,27 @@ fn a_slice_is_clipped_to_its_column() {
         BLUE,
         "the next block starts the second column"
     );
+}
+
+#[test]
+fn column_span_all_splits_the_columns_end_to_end() {
+    let f = render(
+        "<!DOCTYPE html><style>body{margin:0;background:#fff}\
+         #c{width:300px;columns:2;column-gap:0}\
+         .a{height:20px;background:#f00}.s{height:20px;background:#00f;column-span:all}</style>\
+         <div id=c><div class=a></div><div class=a></div><div class=s></div>\
+         <div class=a></div><div class=a></div></div>",
+        400,
+        100,
+    );
+    // First segment: one 20px block per 150px column.
+    assert_eq!(px(&f, 10, 10), RED);
+    assert_eq!(px(&f, 160, 10), RED);
+    // The spanner covers the full 300px width.
+    assert_eq!(px(&f, 10, 30), BLUE);
+    assert_eq!(px(&f, 290, 30), BLUE);
+    // Second segment below it, again in two columns.
+    assert_eq!(px(&f, 10, 50), RED);
+    assert_eq!(px(&f, 160, 50), RED);
+    assert_eq!(px(&f, 10, 70), WHITE);
 }

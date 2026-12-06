@@ -321,7 +321,7 @@ demo = "layout"
 [[category.feature]]
 name = "Multi-column layout"
 status = "partial"
-note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); not supported: `column-span`, `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
+note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); `column-span: none | all` on direct block children of the container (up to 64 spanners; a spanner nested in a block is not promoted, unlike browsers); not supported: `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
 demo = "columns"
 
 [[category.feature]]
@@ -446,6 +446,12 @@ demo = "typography"
 name = "`text-underline-offset`, `text-underline-position`"
 status = "partial"
 note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto or under only (no from-font, left, right); only underlines move"
+demo = "typography"
+
+[[category.feature]]
+name = "`text-emphasis` (style, color, position)"
+status = "partial"
+note = "inherited marks over or under each non-space, non-punctuation character (dot, circle, double-circle, triangle, sesame, or a string); the line box makes room; horizontal text only (left/right ignored), no text-shadow on marks, sesame has no glyph in the bundled faces"
 demo = "typography"
 
 [[category.feature]]
