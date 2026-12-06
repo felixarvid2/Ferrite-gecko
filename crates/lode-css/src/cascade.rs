@@ -14,7 +14,8 @@ use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTrack, Value,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
+    Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -24,15 +25,15 @@ use crate::transform::SpecFn;
 use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
-    AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
+    AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TextDecoration,
-    TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
-    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TemplateExtra,
+    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
     accumulate_decorations,
 };
 use lode_dom::Document;
@@ -552,9 +553,17 @@ fn gap_value(a: Act<'_>, inherited: Gap, ctx: &Ctx) -> Gap {
     }
 }
 
-/// A computed grid track list: lengths resolved to px, a negative result of a `calc()` is
-/// clamped later, where the percentage basis is known.
+/// A computed `grid-auto-columns` / `-rows` list: lengths resolved to px, a negative result of
+/// a `calc()` is clamped later, where the percentage basis is known.
 fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> {
+    match a {
+        Act::Inherit => inherited.to_vec(),
+        Act::Value(Value::GridTracks(v)) => v.iter().map(|t| track_size(t, ctx)).collect(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    }
+}
+
+fn track_size(t: &SpecTrack, ctx: &Ctx) -> TrackSize {
     let breadth = |b: &SpecBreadth| match b {
         SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
         SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
@@ -562,23 +571,47 @@ fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> 
         SpecBreadth::MaxContent => TrackBreadth::MaxContent,
         SpecBreadth::Auto => TrackBreadth::Auto,
     };
-    match a {
-        Act::Inherit => inherited.to_vec(),
-        Act::Value(Value::GridTracks(v)) => v
-            .iter()
-            .map(|SpecTrack { min, max }| TrackSize {
-                min: breadth(min),
-                max: breadth(max),
-            })
-            .collect(),
-        Act::Initial | Act::Value(_) => Vec::new(),
+    TrackSize {
+        min: breadth(&t.min),
+        max: breadth(&t.max),
     }
 }
 
-fn grid_line(a: Act<'_>, inherited: GridLine) -> GridLine {
+/// A computed `grid-template-columns` / `-rows`: the plain tracks, and the line names and auto
+/// repeat if there are any.
+fn template(
+    a: Act<'_>,
+    inherited: (&[TrackSize], &Option<Arc<TemplateExtra>>),
+    ctx: &Ctx,
+) -> (Vec<TrackSize>, Option<Arc<TemplateExtra>>) {
     match a {
-        Act::Inherit => inherited,
-        Act::Value(Value::GridLine(l)) => *l,
+        Act::Inherit => (inherited.0.to_vec(), inherited.1.clone()),
+        Act::Value(Value::GridTemplate(SpecTemplate {
+            tracks,
+            names,
+            repeat,
+        })) => {
+            let extra = (repeat.is_some() || !names.is_empty()).then(|| {
+                Arc::new(TemplateExtra {
+                    names: names.clone(),
+                    repeat: repeat.as_ref().map(|r| AutoRepeat {
+                        fit: r.fit,
+                        at: r.at,
+                        tracks: r.tracks.iter().map(|t| track_size(t, ctx)).collect(),
+                        names: r.names.clone(),
+                    }),
+                })
+            });
+            (tracks.iter().map(|t| track_size(t, ctx)).collect(), extra)
+        }
+        Act::Initial | Act::Value(_) => (Vec::new(), None),
+    }
+}
+
+fn grid_line(a: Act<'_>, inherited: &GridLine) -> GridLine {
+    match a {
+        Act::Inherit => inherited.clone(),
+        Act::Value(Value::GridLine(l)) => l.clone(),
         Act::Initial | Act::Value(_) => GridLine::Auto,
     }
 }
@@ -912,16 +945,21 @@ fn compute_element(
     };
     s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap, &ctx);
     s.column_gap = gap_value(act(cascaded, Prop::ColumnGap), parent.column_gap, &ctx);
-    s.grid_template_columns = track_list(
+    (s.grid_template_columns, s.grid_columns_extra) = template(
         act(cascaded, Prop::GridTemplateColumns),
-        &parent.grid_template_columns,
+        (&parent.grid_template_columns, &parent.grid_columns_extra),
         &ctx,
     );
-    s.grid_template_rows = track_list(
+    (s.grid_template_rows, s.grid_rows_extra) = template(
         act(cascaded, Prop::GridTemplateRows),
-        &parent.grid_template_rows,
+        (&parent.grid_template_rows, &parent.grid_rows_extra),
         &ctx,
     );
+    s.grid_template_areas = match act(cascaded, Prop::GridTemplateAreas) {
+        Act::Inherit => parent.grid_template_areas.clone(),
+        Act::Value(Value::GridAreas(v)) => v.clone().map(Arc::new),
+        Act::Initial | Act::Value(_) => None,
+    };
     s.grid_auto_columns = track_list(
         act(cascaded, Prop::GridAutoColumns),
         &parent.grid_auto_columns,
@@ -940,13 +978,13 @@ fn compute_element(
     s.grid_column = GridPlacement {
         start: grid_line(
             act(cascaded, Prop::GridColumnStart),
-            parent.grid_column.start,
+            &parent.grid_column.start,
         ),
-        end: grid_line(act(cascaded, Prop::GridColumnEnd), parent.grid_column.end),
+        end: grid_line(act(cascaded, Prop::GridColumnEnd), &parent.grid_column.end),
     };
     s.grid_row = GridPlacement {
-        start: grid_line(act(cascaded, Prop::GridRowStart), parent.grid_row.start),
-        end: grid_line(act(cascaded, Prop::GridRowEnd), parent.grid_row.end),
+        start: grid_line(act(cascaded, Prop::GridRowStart), &parent.grid_row.start),
+        end: grid_line(act(cascaded, Prop::GridRowEnd), &parent.grid_row.end),
     };
     s.justify_items = match act(cascaded, Prop::JustifyItems) {
         Act::Inherit => parent.justify_items,
@@ -967,9 +1005,9 @@ fn compute_element(
     };
     s.justify_content = match act(cascaded, Prop::JustifyContent) {
         Act::Inherit => parent.justify_content,
-        Act::Initial => JustifyContent::FlexStart,
+        Act::Initial => JustifyContent::Normal,
         Act::Value(Value::JustifyContent(v)) => *v,
-        Act::Value(_) => JustifyContent::FlexStart,
+        Act::Value(_) => JustifyContent::Normal,
     };
     s.align_items = match act(cascaded, Prop::AlignItems) {
         Act::Inherit => parent.align_items,

@@ -408,9 +408,24 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
   now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
   ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
-- [ ] (claimed: claude) Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
-  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
-  alignment.
+- [x] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid (baseline
+  alignment is split off below). Done: `grid-auto-flow: row | column` with `dense` (column flow is
+  the row algorithm with the axes swapped, dense restarts the search for every item, bounded by
+  the existing work budget); `justify-content` / `align-content` distribute the free space between
+  the tracks on top of the gaps (`JustifyContent` gained `Normal` and `Stretch`; `normal` /
+  `stretch` stretch `auto` tracks, flex containers treat them as `flex-start`);
+  `repeat(auto-fill | auto-fit, <fixed sizes>)` (count from the definite size, else max size, else
+  a definite min size, else 1; `auto-fit` removes empty repetitions and their gutters after
+  placement; only one auto repeat and only fixed sizes); `grid-template-areas` (rectangles, equal
+  rows, `.` cells; invalid strings drop the declaration) with `grid-area` and the implicit
+  `<area>-start` / `-end` lines; named lines `[name]` in track lists (also inside repeats) and
+  `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
+  side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
+  expanded names; see SECURITY_MODEL.md.
+- [ ] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+  `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
+  `start`.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |

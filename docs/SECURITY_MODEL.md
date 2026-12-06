@@ -84,7 +84,16 @@ In place or being built:
     (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
     re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
     memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
-    NaN-guarded like other lengths.
+    NaN-guarded like other lengths. Part 2: `repeat(auto-fill | auto-fit)` repeats at most as often as
+    the 1000-track cap allows (at least once; an indefinite size or a zero-size repetition counts as
+    described in the module doc), `grid-template-columns/rows` keep at most 1000 line names
+    (`MAX_GRID_LINE_NAMES`, also per auto repeat) and the expansion of an auto repeat's names is
+    capped at 10 000 (`MAX_EXPANDED_LINE_NAMES`), `grid-template-areas` is invalid with more than
+    1000 rows, columns or named areas (`MAX_GRID_AREAS`), a named line is looked up in a hash map
+    and `span <name>` counts are clamped to `MAX_GRID_SPAN`. Dense placement restarts its search for
+    every item, but every occupancy check is charged to the same 4 000 000 step work budget
+    (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
+    is linear in the items and tracks.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many

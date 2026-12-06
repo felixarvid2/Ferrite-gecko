@@ -1,37 +1,55 @@
-//! Grid layout (CSS Grid 1, part 1): `display: grid | inline-grid`.
+//! Grid layout (CSS Grid 1, parts 1 and 2): `display: grid | inline-grid`.
 //!
 //! Implemented: `grid-template-columns` / `grid-template-rows` (lengths, percentages, `fr`,
-//! `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`),
-//! `grid-auto-columns` / `grid-auto-rows` (cycled over the implicit tracks), `grid-auto-flow:
-//! row` (sparse), item placement by line number (positive and negative), `span <n>` and `auto`
-//! (`grid-column`, `grid-row` and their longhands), `row-gap` / `column-gap`, `justify-items` /
-//! `align-items` / `justify-self` / `align-self`, auto margins on items, `order`, anonymous grid
-//! items for text, out-of-flow children, and the §11 track sizing algorithm.
+//! `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`,
+//! `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names in `[...]`),
+//! `grid-template-areas`, `grid-auto-columns` / `grid-auto-rows` (cycled over the implicit
+//! tracks), `grid-auto-flow: row | column`, each sparse or `dense`, item placement by line
+//! number (positive and negative), by name (`name`, `name N`, `span name`, the implicit
+//! `<area>-start` / `<area>-end` lines and `grid-area: <area>`), `span <n>` and `auto`
+//! (`grid-column`, `grid-row`, `grid-area` and the longhands), `row-gap` / `column-gap`,
+//! `justify-content` / `align-content`, `justify-items` / `align-items` / `justify-self` /
+//! `align-self`, auto margins on items, `order`, anonymous grid items for text, out-of-flow
+//! children, and the §11 track sizing algorithm.
 //!
 //! The steps, as in the spec:
+//! 0. The explicit grid ([`axis_template`]): an `auto-fill` / `auto-fit` repeat is expanded to
+//!    the number of repetitions that fit the definite size (§7.2.3.2); the explicit grid has as
+//!    many tracks as the template or the areas, and every named line (template names, the
+//!    `<area>-start` / `<area>-end` lines of areas) is collected per axis ([`AxisLines`]).
 //! 1. §8.5 placement ([`place_items`]): items are taken in order-modified document order; items
 //!    with both axes definite are placed first, then items with a definite row (a per-row cursor
 //!    keeps them in order), then the implicit columns are counted, and the remaining items are
 //!    auto-placed with the sparse row-major cursor. The implicit grid grows as needed, also in
-//!    front of the explicit grid (negative lines).
+//!    front of the explicit grid (negative lines). `grid-auto-flow: column` runs the same
+//!    algorithm with the two axes swapped; `dense` restarts the search at the first slot for
+//!    every item. After placement the empty tracks of an `auto-fit` repeat are removed together
+//!    with their gutters ([`collapse_tracks`]).
 //! 2. §11 sizing of the columns, then each item is laid out at its used width, then the rows
 //!    ([`size_tracks`]): tracks are initialized (§11.4); intrinsic sizes are resolved (§11.5)
 //!    with items spanning one track first, then spanning items by growing span and the items
 //!    crossing flexible tracks last; free space maximizes the tracks (§11.6), flexible tracks
 //!    expand with the find-the-size-of-an-fr loop (§11.7), and `auto` tracks stretch (§11.8).
-//! 3. §6 alignment inside the grid area, then the item gets its final layout.
+//! 3. `justify-content` / `align-content` distribute the free space of the container (Box
+//!    Alignment 3 §5) between the tracks, on top of the gaps ([`distributed_offsets`]); `normal`
+//!    and `stretch` stretch the `auto` tracks instead (§11.8). §6 alignment inside the grid
+//!    area, then the item gets its final layout.
 //!
 //! Deviations (each deliberate and bounded):
-//! - `justify-content` / `align-content` are not applied (part 2). Tracks start at the start
-//!   edge; `auto` tracks stretch when `align-content` is `normal` / `stretch` (rows) and when
-//!   `justify-content` is `normal` / `flex-start` (columns; `normal` and `flex-start` are one
-//!   computed value).
-//! - Baseline alignment (`align-items: baseline`) is part 2: it behaves as `start`.
+//! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
+//!   are invalid at parse time. `flex-start` / `flex-end` act as `start` / `end`. `center` and
+//!   `end` overflow on the start side ("unsafe"); `space-between` with one track and every
+//!   `space-*` value without positive free space behave as `start`.
+//! - Baseline alignment (`align-items: baseline`) is not implemented: it behaves as `start`.
 //!   `justify-items` / `justify-self` do not accept it. `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
-//! - Only `grid-auto-flow: row` exists. Named lines, `grid-template-areas`, `grid-area`,
-//!   `grid-template` / `grid` shorthands, `auto-fill` / `auto-fit`, `fit-content()`, subgrid and
-//!   masonry are invalid at parse time, so they never reach layout.
+//! - `grid-template` / `grid` shorthands, `fit-content()`, subgrid and masonry are invalid at
+//!   parse time, so they never reach layout. The tracks of an auto repeat (and every other
+//!   track of the same list) must be fixed sizes, as in the grammar. In the intrinsic sizing of
+//!   an `inline-grid` and without a definite container size an auto repeat counts once.
+//! - `span <name>` with no definite opposite side counts plain tracks (`span <n>`). A name that
+//!   no line has resolves to the first implicit line after the explicit grid (§8.3). The tracks
+//!   that `grid-template-areas` adds beyond the template are sized by `grid-auto-*`.
 //! - Spanning items distribute their extra space as §11.5.1 does (equally up to growth limits,
 //!   then beyond), but the "infinitely growable" refinement of growth-limit increases is not
 //!   modelled (growth limits are raised on every affected track), and §11.5's "limited
@@ -69,14 +87,21 @@
 //! per axis from the parser, line numbers clamped to ±10000 there, spans to 1000, at most
 //! [`MAX_LEAD_TRACKS`] implicit tracks before the explicit grid, and [`MAX_GRID_WORK`] units of
 //! work for occupancy checks and spanning-item distribution per container and layout (what is
-//! left over is ignored: overlap checks pass and further spanning items add nothing).
+//! left over is ignored: overlap checks pass and further spanning items add nothing). Dense
+//! placement restarts its search for every item, so it is bounded by the same work budget. An
+//! auto repeat gives at most `MAX_GRID_TEMPLATE_TRACKS` (1000) tracks in all (at least one
+//! repetition), a template keeps at most 1000 line names (`MAX_GRID_LINE_NAMES`), the
+//! expansion of the names of a repeat at most [`MAX_EXPANDED_LINE_NAMES`], and
+//! `grid-template-areas` at most 1000 rows, columns and names each (`MAX_GRID_AREAS`).
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use lode_css::{
-    AlignContent, AlignItems, ComputedStyle, GridLine, GridPlacement, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, TrackBreadth, TrackSize,
+    AlignContent, AlignItems, ComputedStyle, GridAutoFlow, GridLine, GridPlacement,
+    GridTemplateAreas, JustifyContent, LengthPercentage, LengthPercentageAuto, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, TemplateExtra, TrackBreadth, TrackSize,
 };
 
 use crate::LayoutBox;
@@ -128,8 +153,92 @@ enum Axis {
     Auto { span: usize },
 }
 
-/// §8.3 / §8.1: the definite or automatic placement of one axis of `p`, for `explicit` tracks.
-fn resolve_axis(p: GridPlacement, explicit: usize) -> Axis {
+/// The explicit lines of one axis: how many tracks the explicit grid has and the lines that
+/// have names (template line names and the `<area>-start` / `<area>-end` lines of areas).
+#[derive(Default, Debug)]
+pub(crate) struct AxisLines {
+    /// Tracks of the explicit grid.
+    pub count: usize,
+    /// Name to its lines, as boundaries (line 1 is boundary 0), ascending.
+    names: HashMap<Arc<str>, Vec<i64>>,
+}
+
+impl AxisLines {
+    pub(crate) fn new(count: usize) -> Self {
+        AxisLines {
+            count,
+            names: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, name: Arc<str>, line: usize) {
+        let v = self.names.entry(name).or_default();
+        let line = line as i64;
+        if let Err(at) = v.binary_search(&line) {
+            v.insert(at, line);
+        }
+    }
+
+    fn lines(&self, name: &str) -> &[i64] {
+        self.names.get(name).map_or(&[], |v| v.as_slice())
+    }
+
+    /// §8.3: the `n`th line named `name`; past the explicit grid every implicit line has the
+    /// name.
+    fn nth(&self, name: &str, n: i32) -> i64 {
+        let v = self.lines(name);
+        let len = v.len() as i64;
+        let n = i64::from(n);
+        if n > 0 {
+            if n <= len {
+                v[(n - 1) as usize]
+            } else {
+                self.count as i64 + (n - len)
+            }
+        } else {
+            let m = -n;
+            if m <= len {
+                v[(len - m) as usize]
+            } else {
+                -(m - len)
+            }
+        }
+    }
+
+    /// The boundary `n` lines named `name` after `from` (`dir > 0`) or before it.
+    fn span_to(&self, name: &str, n: u32, from: i64, forward: bool) -> i64 {
+        let v = self.lines(name);
+        let n = i64::from(n);
+        if forward {
+            let after: Vec<i64> = v.iter().copied().filter(|&l| l > from).collect();
+            match after.get((n - 1) as usize) {
+                Some(&l) => l,
+                None => from.max(self.count as i64) + (n - after.len() as i64),
+            }
+        } else {
+            let before: Vec<i64> = v.iter().copied().filter(|&l| l < from).collect();
+            let k = before.len() as i64;
+            if n <= k {
+                before[(k - n) as usize]
+            } else {
+                from.min(0) - (n - k)
+            }
+        }
+    }
+}
+
+/// One side of a placement resolved against the explicit grid.
+enum Edge {
+    Auto,
+    /// A boundary (line 1 is boundary 0; lines before it are negative).
+    At(i64),
+    Span(usize),
+    SpanNamed(Arc<str>, u32),
+}
+
+/// §8.3: resolves one side of `grid-column` / `grid-row`.
+fn resolve_edge(l: &GridLine, start: bool, lines: &AxisLines) -> Edge {
+    let explicit = lines.count;
     let boundary = |line: i32| -> i64 {
         if line > 0 {
             i64::from(line) - 1
@@ -137,35 +246,72 @@ fn resolve_axis(p: GridPlacement, explicit: usize) -> Axis {
             explicit as i64 + 1 + i64::from(line)
         }
     };
-    use GridLine::*;
-    match (p.start, p.end) {
-        (Line(a), Line(b)) => {
-            let (a, b) = (boundary(a), boundary(b));
+    match l {
+        GridLine::Auto => Edge::Auto,
+        GridLine::Line(n) => Edge::At(boundary(*n)),
+        GridLine::Span(n) => Edge::Span(*n as usize),
+        GridLine::Ident(name) => {
+            // The edge of a named area first, else the first line with that name.
+            let key = format!("{name}-{}", if start { "start" } else { "end" });
+            match lines.lines(&key).first() {
+                Some(&b) => Edge::At(b),
+                None => Edge::At(lines.nth(name, 1)),
+            }
+        }
+        GridLine::Named { name, n } => Edge::At(lines.nth(name, *n)),
+        GridLine::SpanNamed { name, n } => Edge::SpanNamed(name.clone(), *n),
+    }
+}
+
+/// §8.3 / §8.1: the definite or automatic placement of one axis of `p`, for the explicit grid
+/// `lines`.
+fn resolve_axis(p: &GridPlacement, lines: &AxisLines) -> Axis {
+    let (mut s, mut e) = (
+        resolve_edge(&p.start, true, lines),
+        resolve_edge(&p.end, false, lines),
+    );
+    // A span to a named line needs the other side; without one it counts plain lines.
+    let span_cap = MAX_GRID_SPAN as usize;
+    if let Edge::SpanNamed(name, n) = &s {
+        s = match &e {
+            Edge::At(b) => {
+                Edge::Span(((b - lines.span_to(name, *n, *b, false)) as usize).min(span_cap))
+            }
+            _ => Edge::Span(*n as usize),
+        };
+    }
+    if let Edge::SpanNamed(name, n) = &e {
+        e = match &s {
+            Edge::At(b) => {
+                Edge::Span(((lines.span_to(name, *n, *b, true) - b) as usize).min(span_cap))
+            }
+            _ => Edge::Span(*n as usize),
+        };
+    }
+    match (s, e) {
+        (Edge::At(a), Edge::At(b)) => {
             let (s, e) = (a.min(b), a.max(b));
             Axis::Definite {
                 start: s,
-                span: (e - s).max(1) as usize,
+                span: ((e - s).max(1) as usize).min(span_cap),
             }
         }
-        (Line(a), Span(n)) => Axis::Definite {
-            start: boundary(a),
-            span: n as usize,
+        (Edge::At(a), Edge::Span(n)) => Axis::Definite {
+            start: a,
+            span: n.max(1),
         },
-        (Line(a), Auto) => Axis::Definite {
-            start: boundary(a),
-            span: 1,
+        (Edge::At(a), _) => Axis::Definite { start: a, span: 1 },
+        (Edge::Span(n), Edge::At(b)) => Axis::Definite {
+            start: b - n as i64,
+            span: n.max(1),
         },
-        (Span(n), Line(b)) => Axis::Definite {
-            start: boundary(b) - i64::from(n),
-            span: n as usize,
-        },
-        (Auto, Line(b)) => Axis::Definite {
-            start: boundary(b) - 1,
+        (Edge::Auto, Edge::At(b)) => Axis::Definite {
+            start: b - 1,
             span: 1,
         },
         // Two spans: the end one is dropped.
-        (Span(n), _) | (Auto, Span(n)) => Axis::Auto { span: n as usize },
-        (Auto, Auto) => Axis::Auto { span: 1 },
+        (Edge::Span(n), _) | (Edge::Auto, Edge::Span(n)) => Axis::Auto { span: n.max(1) },
+        _ => Axis::Auto { span: 1 },
     }
 }
 
@@ -255,7 +401,8 @@ enum Resolved {
     Auto(usize),
 }
 
-/// §8.5: places the items (in order-modified document order) into the implicit grid.
+/// §8.5: places the items (in order-modified document order) into the implicit grid with
+/// `grid-auto-flow: row` and no names (tests).
 #[inline(never)]
 #[cfg(test)]
 pub(crate) fn place_items(
@@ -263,25 +410,34 @@ pub(crate) fn place_items(
     explicit_cols: usize,
     explicit_rows: usize,
 ) -> Placement {
-    place_items_capped(styles, explicit_cols, explicit_rows, MAX_GRID_TRACKS)
+    place_items_capped(
+        styles,
+        &AxisLines::new(explicit_cols),
+        &AxisLines::new(explicit_rows),
+        GridAutoFlow::Row,
+        MAX_GRID_TRACKS,
+    )
 }
 
-/// [`place_items`] with at most `cap` tracks per axis.
+/// [`place_items`] with the explicit lines of both axes, the flow and at most `cap` tracks per
+/// axis.
 #[inline(never)]
 pub(crate) fn place_items_capped(
     styles: &[&ComputedStyle],
-    explicit_cols: usize,
-    explicit_rows: usize,
+    col_lines: &AxisLines,
+    row_lines: &AxisLines,
+    flow: GridAutoFlow,
     cap: usize,
 ) -> Placement {
+    let (explicit_cols, explicit_rows) = (col_lines.count, row_lines.count);
     let n = styles.len();
     let cols: Vec<Axis> = styles
         .iter()
-        .map(|s| resolve_axis(s.grid_column, explicit_cols))
+        .map(|s| resolve_axis(&s.grid_column, col_lines))
         .collect();
     let rows: Vec<Axis> = styles
         .iter()
-        .map(|s| resolve_axis(s.grid_row, explicit_rows))
+        .map(|s| resolve_axis(&s.grid_row, row_lines))
         .collect();
     let lead = |axes: &[Axis]| -> usize {
         let min = axes
@@ -307,12 +463,53 @@ pub(crate) fn place_items_capped(
     };
     let c: Vec<Resolved> = cols.iter().map(|&a| absolute(a, lead_c)).collect();
     let r: Vec<Resolved> = rows.iter().map(|&a| absolute(a, lead_r)).collect();
+    let counts = (
+        (lead_c + explicit_cols).min(cap),
+        (lead_r + explicit_rows).min(cap),
+    );
 
+    // Column flow is row flow with the axes swapped.
+    let (areas, (col_count, row_count)) = if flow.is_column() {
+        let (areas, (a, b)) = place_rows(&r, &c, (counts.1, counts.0), flow.is_dense(), cap);
+        let areas = areas
+            .into_iter()
+            .map(|a| Area {
+                col: a.row,
+                cols: a.rows,
+                row: a.col,
+                rows: a.cols,
+            })
+            .collect();
+        (areas, (b, a))
+    } else {
+        place_rows(&c, &r, counts, flow.is_dense(), cap)
+    };
+    debug_assert_eq!(areas.len(), n);
+    Placement {
+        areas,
+        columns: col_count.min(cap),
+        rows: row_count.min(cap),
+        lead_columns: lead_c,
+        lead_rows: lead_r,
+    }
+}
+
+/// §8.5 with rows as the major axis: `c` and `r` are the resolved columns and rows, `counts`
+/// the initial (column, row) counts. Returns the areas and the final counts.
+#[inline(never)]
+fn place_rows(
+    c: &[Resolved],
+    r: &[Resolved],
+    counts: (usize, usize),
+    dense: bool,
+    cap: usize,
+) -> (Vec<Area>, (usize, usize)) {
+    let n = c.len();
     let mut g = Grid {
         occ: Occupancy::default(),
         areas: vec![Area::default(); n],
-        col_count: (lead_c + explicit_cols).min(cap),
-        row_count: (lead_r + explicit_rows).min(cap),
+        col_count: counts.0,
+        row_count: counts.1,
     };
 
     // Step 1: both axes definite.
@@ -329,11 +526,16 @@ pub(crate) fn place_items_capped(
             );
         }
     }
-    // Step 2: a definite row, an automatic column. A cursor per row keeps these items in order.
+    // Step 2: a definite row, an automatic column. A cursor per row keeps these items in order
+    // (dense: every item searches from the first column).
     let mut row_cursor: HashMap<usize, usize> = HashMap::new();
     for i in 0..n {
         if let (Resolved::Auto(cn), Resolved::Def(row, rn)) = (c[i], r[i]) {
-            let mut col = row_cursor.get(&row).copied().unwrap_or(0);
+            let mut col = if dense {
+                0
+            } else {
+                row_cursor.get(&row).copied().unwrap_or(0)
+            };
             while col + cn <= cap {
                 match g.occ.conflict(row, rn, col, cn) {
                     Some(next) => col = next,
@@ -354,18 +556,20 @@ pub(crate) fn place_items_capped(
         }
     }
     // Step 3: the implicit grid has room for the widest item without a definite column.
-    for ax in &c {
+    for ax in c {
         if let Resolved::Auto(cn) = ax {
             g.col_count = g.col_count.max(*cn);
         }
     }
     g.col_count = g.col_count.min(cap);
-    // Step 4: the rest, with the sparse auto-placement cursor.
+    // Step 4: the rest, with the auto-placement cursor (dense: reset for every item).
     let (mut cr, mut cc) = (0usize, 0usize);
     for i in 0..n {
         match (c[i], r[i]) {
             (Resolved::Def(col, cn), Resolved::Auto(rn)) => {
-                if col < cc {
+                if dense {
+                    cr = 0;
+                } else if col < cc {
                     cr += 1;
                 }
                 cc = col;
@@ -383,65 +587,59 @@ pub(crate) fn place_items_capped(
                     },
                 );
             }
-            (Resolved::Auto(cn), Resolved::Auto(rn)) => loop {
-                let mut col = cc;
-                let mut found = None;
-                while col + cn <= g.col_count {
-                    match g.occ.conflict(cr, rn, col, cn) {
-                        Some(next) => col = next,
-                        None => {
-                            found = Some(col);
-                            break;
+            (Resolved::Auto(cn), Resolved::Auto(rn)) => {
+                if dense {
+                    cr = 0;
+                    cc = 0;
+                }
+                loop {
+                    let mut col = cc;
+                    let mut found = None;
+                    while col + cn <= g.col_count {
+                        match g.occ.conflict(cr, rn, col, cn) {
+                            Some(next) => col = next,
+                            None => {
+                                found = Some(col);
+                                break;
+                            }
                         }
                     }
+                    if let Some(col) = found {
+                        cc = col;
+                        g.place(
+                            i,
+                            Area {
+                                col,
+                                cols: cn,
+                                row: cr,
+                                rows: rn,
+                            },
+                        );
+                        break;
+                    }
+                    cr += 1;
+                    cc = 0;
+                    if cr + rn > cap {
+                        // The grid is full: the item goes to the last row (overlapping).
+                        cr = cap - rn;
+                        let cols = cn.min(g.col_count.max(1));
+                        g.place(
+                            i,
+                            Area {
+                                col: 0,
+                                cols,
+                                row: cr,
+                                rows: rn,
+                            },
+                        );
+                        break;
+                    }
                 }
-                if let Some(col) = found {
-                    cc = col;
-                    g.place(
-                        i,
-                        Area {
-                            col,
-                            cols: cn,
-                            row: cr,
-                            rows: rn,
-                        },
-                    );
-                    break;
-                }
-                cr += 1;
-                cc = 0;
-                if cr + rn > cap {
-                    // The grid is full: the item goes to the last row (overlapping).
-                    cr = cap - rn;
-                    let cols = cn.min(g.col_count.max(1));
-                    g.place(
-                        i,
-                        Area {
-                            col: 0,
-                            cols,
-                            row: cr,
-                            rows: rn,
-                        },
-                    );
-                    break;
-                }
-            },
+            }
             _ => {}
         }
     }
-    let Grid {
-        areas,
-        col_count,
-        row_count,
-        ..
-    } = g;
-    Placement {
-        areas,
-        columns: col_count.min(cap),
-        rows: row_count.min(cap),
-        lead_columns: lead_c,
-        lead_rows: lead_r,
-    }
+    (g.areas, (g.col_count, g.row_count))
 }
 
 /// The tracks of the implicit grid: `lead` implicit tracks, the explicit ones, then implicit
@@ -472,6 +670,256 @@ fn track_list(
             }
         })
         .collect()
+}
+
+// ------------------------------------------------------------------------------- explicit grid
+
+/// Most line names the explicit grid of one axis keeps after `repeat()` expansion.
+pub(crate) const MAX_EXPANDED_LINE_NAMES: usize = 10_000;
+
+/// The explicit grid of one axis: its tracks, its lines and the repeated tracks that collapse
+/// when empty (`auto-fit`).
+pub(crate) struct AxisTemplate {
+    pub tracks: Vec<TrackSize>,
+    pub lines: AxisLines,
+    /// Track indices (in the explicit grid) of the `auto-fit` repetitions.
+    pub fit: Option<Range<usize>>,
+}
+
+/// The size an auto repeat counts for (§7.2.3.2): the maximum if it is definite, else the
+/// minimum; `avail` resolves percentages.
+fn repeat_size(t: &TrackSize, avail: f32) -> f64 {
+    let breadth = |b: TrackBreadth| match b {
+        TrackBreadth::Length(lp) => Some(f64::from(resolve_lp(lp, avail))),
+        _ => None,
+    };
+    breadth(t.max).or(breadth(t.min)).unwrap_or(0.0).max(0.0)
+}
+
+/// §7.2.3.2: the number of repetitions of an auto repeat that fit in `avail` (1 when the size
+/// is indefinite or even one repetition overflows), at most what the track cap allows.
+fn repeat_count(
+    tracks: &[TrackSize],
+    extra: &TemplateExtra,
+    avail: Option<f32>,
+    gap: f32,
+) -> usize {
+    let Some(rep) = &extra.repeat else { return 1 };
+    let len = rep.tracks.len().max(1);
+    let room = (MAX_GRID_TEMPLATE_TRACKS.saturating_sub(tracks.len()) / len).max(1);
+    let Some(avail) = avail.filter(|a| a.is_finite()) else {
+        return 1;
+    };
+    let gap = f64::from(gap);
+    let fixed: f64 = tracks.iter().map(|t| repeat_size(t, avail)).sum();
+    let each: f64 = rep.tracks.iter().map(|t| repeat_size(t, avail)).sum();
+    let outer = tracks.len() as f64;
+    let num = f64::from(avail) - fixed - (outer - 1.0) * gap;
+    let den = each + len as f64 * gap;
+    if den <= 1e-6 {
+        return room;
+    }
+    let k = (num / den).floor();
+    if k.is_nan() || k < 1.0 {
+        1
+    } else {
+        (k.min(room as f64) as usize).max(1)
+    }
+}
+
+/// Builds the explicit grid of one axis from the template (`tracks` and `extra`), the areas
+/// (`area_tracks` tracks, and the lines of the named areas) and the size the repeat fills.
+#[inline(never)]
+pub(crate) fn axis_template(
+    template: &[TrackSize],
+    extra: Option<&TemplateExtra>,
+    areas: Option<(&GridTemplateAreas, bool)>,
+    avail: Option<f32>,
+    gap: f32,
+) -> AxisTemplate {
+    let mut names: Vec<(usize, Arc<str>)> = Vec::new();
+    let (tracks, fit) = match extra {
+        Some(extra) => {
+            let k = repeat_count(template, extra, avail, gap);
+            let (at, len) = extra
+                .repeat
+                .as_ref()
+                .map_or((0, 0), |r| (r.at, r.tracks.len()));
+            let added = len * k;
+            for (line, name, after) in &extra.names {
+                if names.len() >= MAX_EXPANDED_LINE_NAMES {
+                    break;
+                }
+                let moved = extra.repeat.is_some() && (*line > at || (*line == at && *after));
+                names.push((if moved { line + added } else { *line }, name.clone()));
+            }
+            let mut tracks = Vec::with_capacity(template.len() + added);
+            tracks.extend_from_slice(&template[..at.min(template.len())]);
+            let mut fit = None;
+            if let Some(rep) = &extra.repeat {
+                for j in 0..k {
+                    tracks.extend_from_slice(&rep.tracks);
+                    for (line, name) in &rep.names {
+                        if names.len() < MAX_EXPANDED_LINE_NAMES {
+                            names.push((at + j * len + line, name.clone()));
+                        }
+                    }
+                }
+                if rep.fit {
+                    fit = Some(at..at + added);
+                }
+            }
+            tracks.extend_from_slice(&template[at.min(template.len())..]);
+            (tracks, fit)
+        }
+        None => (template.to_vec(), None),
+    };
+    let area_tracks = areas.map_or(0, |(a, columns)| if columns { a.cols } else { a.rows });
+    let mut lines = AxisLines::new(tracks.len().max(area_tracks));
+    for (line, name) in names {
+        lines.add(name, line);
+    }
+    if let Some((a, columns)) = areas {
+        for area in &a.areas {
+            let (s, e) = if columns {
+                (area.col_start, area.col_end)
+            } else {
+                (area.row_start, area.row_end)
+            };
+            lines.add(Arc::from(format!("{}-start", area.name)), s);
+            lines.add(Arc::from(format!("{}-end", area.name)), e);
+        }
+    }
+    AxisTemplate { tracks, lines, fit }
+}
+
+/// §7.2.3.2: removes the tracks of `fit` (explicit indices) that no item occupies, and moves
+/// the items behind them up. Their gutters go with them.
+#[inline(never)]
+fn collapse_tracks(
+    areas: &mut [Area],
+    defs: &mut Vec<TrackSize>,
+    total: &mut usize,
+    lead: usize,
+    fit: &Range<usize>,
+    columns: bool,
+) {
+    let (start, end) = ((lead + fit.start).min(*total), (lead + fit.end).min(*total));
+    if start >= end {
+        return;
+    }
+    // Difference array of the occupied tracks of the range.
+    let mut diff = vec![0i32; end - start + 1];
+    for a in areas.iter() {
+        let (s, n) = if columns {
+            (a.col, a.cols)
+        } else {
+            (a.row, a.rows)
+        };
+        let (s, e) = (s.max(start), (s + n).min(end));
+        if s < e {
+            diff[s - start] += 1;
+            diff[e - start] -= 1;
+        }
+    }
+    let mut at = 0;
+    let mut collapsed_before = vec![0usize; end - start + 1];
+    for i in 0..end - start {
+        at += diff[i];
+        collapsed_before[i + 1] = collapsed_before[i] + usize::from(at == 0);
+    }
+    let removed = collapsed_before[end - start];
+    if removed == 0 {
+        return;
+    }
+    let shift = |i: usize| -> usize {
+        if i <= start {
+            0
+        } else {
+            collapsed_before[(i - start).min(end - start)]
+        }
+    };
+    for a in areas.iter_mut() {
+        let field = if columns { &mut a.col } else { &mut a.row };
+        *field -= shift(*field);
+    }
+    let mut keep = Vec::with_capacity(defs.len() - removed);
+    for (i, d) in defs.iter().enumerate() {
+        let gone =
+            i >= start && i < end && collapsed_before[i - start + 1] > collapsed_before[i - start];
+        if !gone {
+            keep.push(*d);
+        }
+    }
+    *defs = keep;
+    *total -= removed;
+}
+
+/// Box Alignment 3 §5.2: how free space is distributed between the tracks.
+#[derive(Copy, Clone, PartialEq)]
+enum Distribute {
+    Start,
+    End,
+    Center,
+    Between,
+    Around,
+    Evenly,
+}
+
+fn distribute_of_justify(j: JustifyContent) -> Distribute {
+    match j {
+        JustifyContent::Normal
+        | JustifyContent::Stretch
+        | JustifyContent::FlexStart
+        | JustifyContent::Start => Distribute::Start,
+        JustifyContent::FlexEnd | JustifyContent::End => Distribute::End,
+        JustifyContent::Center => Distribute::Center,
+        JustifyContent::SpaceBetween => Distribute::Between,
+        JustifyContent::SpaceAround => Distribute::Around,
+        JustifyContent::SpaceEvenly => Distribute::Evenly,
+    }
+}
+
+fn distribute_of_align(a: AlignContent) -> Distribute {
+    match a {
+        AlignContent::Stretch | AlignContent::FlexStart | AlignContent::Start => Distribute::Start,
+        AlignContent::FlexEnd | AlignContent::End => Distribute::End,
+        AlignContent::Center => Distribute::Center,
+        AlignContent::SpaceBetween => Distribute::Between,
+        AlignContent::SpaceAround => Distribute::Around,
+        AlignContent::SpaceEvenly => Distribute::Evenly,
+    }
+}
+
+/// The offset of the first track and the space added to every gap for `free` px of free space
+/// over `n` tracks. The `space-*` values fall back to `start` when the space is not positive
+/// (`space-between` with one track), `center` and `end` overflow on the start side.
+fn distribute_free(d: Distribute, free: f32, n: usize) -> (f32, f32) {
+    if n == 0 || !free.is_finite() {
+        return (0.0, 0.0);
+    }
+    let nf = n as f32;
+    match d {
+        Distribute::Start => (0.0, 0.0),
+        Distribute::End => (free, 0.0),
+        Distribute::Center => (free / 2.0, 0.0),
+        Distribute::Between if free > 0.0 && n > 1 => (0.0, free / (nf - 1.0)),
+        Distribute::Around if free > 0.0 => (free / nf / 2.0, free / nf),
+        Distribute::Evenly if free > 0.0 => (free / (nf + 1.0), free / (nf + 1.0)),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// The offsets of the tracks with `justify-content` / `align-content` applied: `free` is the
+/// container's size minus the tracks and gaps.
+fn distributed_offsets(sizes: &[f32], gap: f32, d: Distribute, container: f32) -> Vec<f32> {
+    let (_, total) = offsets(sizes, gap);
+    let (lead, between) = distribute_free(d, container - total, sizes.len());
+    let (mut pos, _) = offsets(sizes, gap + between);
+    for p in &mut pos {
+        *p = finite(*p + lead);
+    }
+    pos
 }
 
 // ---------------------------------------------------------------------------------- track sizing
@@ -1192,11 +1640,42 @@ fn stretched_height(it: &GItem, area_h: f32) -> Option<f32> {
 
 /// How the container's tracks stretch: `normal` and `stretch` stretch `auto` tracks.
 fn stretches_columns(cs: &ComputedStyle) -> bool {
-    cs.justify_content == JustifyContent::FlexStart
+    matches!(
+        cs.justify_content,
+        JustifyContent::Normal | JustifyContent::Stretch
+    )
 }
 
 fn stretches_rows(cs: &ComputedStyle) -> bool {
     cs.align_content == AlignContent::Stretch
+}
+
+/// The explicit grids of both axes of a grid container (`col_avail` / `row_avail` are the sizes
+/// that auto repeats fill, when definite).
+fn grid_templates(
+    cs: &ComputedStyle,
+    col_avail: Option<f32>,
+    row_avail: Option<f32>,
+    col_gap: f32,
+    row_gap: f32,
+) -> (AxisTemplate, AxisTemplate) {
+    let areas = cs.grid_template_areas.as_deref();
+    (
+        axis_template(
+            &cs.grid_template_columns,
+            cs.grid_columns_extra.as_deref(),
+            areas.map(|a| (a, true)),
+            col_avail,
+            col_gap,
+        ),
+        axis_template(
+            &cs.grid_template_rows,
+            cs.grid_rows_extra.as_deref(),
+            areas.map(|a| (a, false)),
+            row_avail,
+            row_gap,
+        ),
+    )
 }
 
 fn sizing_items(items: impl Iterator<Item = (Area, Contrib)>, columns: bool) -> Vec<SItem> {
@@ -1226,28 +1705,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let cbw = area.width;
         let mut ordered: Vec<&'b BoxNode> = boxes.iter().collect();
         ordered.sort_by_key(|b| b.style.order);
-        let plan = {
-            let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
-            self.grid_place(
-                &styles,
-                cs.grid_template_columns.len(),
-                cs.grid_template_rows.len(),
-            )
-        };
-        let col_defs = track_list(
-            &cs.grid_template_columns,
-            &cs.grid_auto_columns,
-            plan.lead_columns,
-            plan.columns,
-        );
-        let row_defs = track_list(
-            &cs.grid_template_rows,
-            &cs.grid_auto_rows,
-            plan.lead_rows,
-            plan.rows,
-        );
         let col_gap = gap_px(cs.column_gap, Some(cbw));
         let row_gap = gap_px(cs.row_gap, area.height);
+        // The size an auto repeat of the rows fills: the height, else the max height (floored
+        // by the min height), else a definite min height.
+        let row_avail = area
+            .height
+            .map(non_negative)
+            .or(area
+                .max_height
+                .map(|m| non_negative(m).max(area.min_height)))
+            .or((area.min_height > 0.0).then_some(area.min_height));
+        let (col_t, row_t) = grid_templates(cs, Some(cbw), row_avail, col_gap, row_gap);
+        let (plan, col_defs, row_defs) = {
+            let styles: Vec<&ComputedStyle> = ordered.iter().map(|b| &*b.style).collect();
+            self.grid_plan(cs, &styles, &col_t, &row_t)
+        };
         let mut work = 0usize;
 
         let mut items = self.grid_prepare_items(&ordered, &plan, cs, cbw);
@@ -1260,7 +1733,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             stretches_columns(cs),
             &mut work,
         );
-        let (col_pos, _) = offsets(&col_sizes, col_gap);
+        let col_pos = distributed_offsets(
+            &col_sizes,
+            col_gap,
+            distribute_of_justify(cs.justify_content),
+            cbw,
+        );
         self.grid_measure_items(&mut items, &col_sizes, &col_pos);
 
         let row_items = sizing_items(items.iter().map(|i| (i.area, i.row)), false);
@@ -1305,7 +1783,12 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             }
         };
-        let (row_pos, _) = offsets(&row_sizes, row_gap);
+        let row_pos = distributed_offsets(
+            &row_sizes,
+            row_gap,
+            distribute_of_align(cs.align_content),
+            height,
+        );
 
         let child_cb = ContainingBlock {
             x: area.x,
@@ -1329,19 +1812,55 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         out
     }
 
-    /// Places the items, charging the tracks to the pass's budget ([`MAX_GRID_TRACK_BUDGET`]).
+    /// Places the items, charging the tracks to the pass's budget ([`MAX_GRID_TRACK_BUDGET`]),
+    /// and returns the placement with the track sizes of both axes (empty `auto-fit` repeats
+    /// collapsed).
     #[inline(never)]
-    fn grid_place(&self, styles: &[&ComputedStyle], cols: usize, rows: usize) -> Placement {
+    fn grid_plan(
+        &self,
+        cs: &ComputedStyle,
+        styles: &[&ComputedStyle],
+        col_t: &AxisTemplate,
+        row_t: &AxisTemplate,
+    ) -> (Placement, Vec<TrackSize>, Vec<TrackSize>) {
         let budget = self.grid_track_budget.get();
         let cap = if budget == 0 {
             FALLBACK_TRACKS
         } else {
             MAX_GRID_TRACKS
         };
-        let plan = place_items_capped(styles, cols, rows, cap);
+        let mut plan =
+            place_items_capped(styles, &col_t.lines, &row_t.lines, cs.grid_auto_flow, cap);
         self.grid_track_budget
             .set(budget.saturating_sub(plan.columns + plan.rows));
-        plan
+        let mut col_defs = track_list(
+            &col_t.tracks,
+            &cs.grid_auto_columns,
+            plan.lead_columns,
+            plan.columns,
+        );
+        let mut row_defs = track_list(&row_t.tracks, &cs.grid_auto_rows, plan.lead_rows, plan.rows);
+        if let Some(f) = &col_t.fit {
+            collapse_tracks(
+                &mut plan.areas,
+                &mut col_defs,
+                &mut plan.columns,
+                plan.lead_columns,
+                f,
+                true,
+            );
+        }
+        if let Some(f) = &row_t.fit {
+            collapse_tracks(
+                &mut plan.areas,
+                &mut row_defs,
+                &mut plan.rows,
+                plan.lead_rows,
+                f,
+                false,
+            );
+        }
+        (plan, col_defs, row_defs)
     }
 
     /// Resolves every item's margins, edges and column contributions. No layout.
@@ -1517,17 +2036,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let mut ordered: Vec<&BoxNode> = children.iter().collect();
         ordered.sort_by_key(|c| c.style.order);
         let styles: Vec<&ComputedStyle> = ordered.iter().map(|c| &*c.style).collect();
-        let plan = self.grid_place(
-            &styles,
-            cs.grid_template_columns.len(),
-            cs.grid_template_rows.len(),
-        );
-        let defs = track_list(
-            &cs.grid_template_columns,
-            &cs.grid_auto_columns,
-            plan.lead_columns,
-            plan.columns,
-        );
+        // A percentage column gap cannot be resolved here and counts 0; auto repeats count 1.
+        let gap = gap_px(cs.column_gap, Some(0.0));
+        let (col_t, row_t) = grid_templates(cs, None, None, gap, 0.0);
+        let (plan, defs, _) = self.grid_plan(cs, &styles, &col_t, &row_t);
         let items: Vec<SItem> = ordered
             .iter()
             .zip(&plan.areas)
@@ -1544,8 +2056,6 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 }
             })
             .collect();
-        // A percentage column gap cannot be resolved here and counts 0.
-        let gap = gap_px(cs.column_gap, Some(0.0));
         let mut work = 0usize;
         let mut total = |space| {
             let (sizes, _) = size_tracks(&defs, &items, gap, space, false, &mut work);
