@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2156 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -101,7 +101,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import`,
-  `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
+  `@font-face`, `@property`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) but
@@ -120,9 +120,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, italics are a synthetic oblique of the upright faces, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
-  and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
-  they are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
-  padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradients and images are not supported. `overflow-x`/`-y`
+  and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
+  are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
+  padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases

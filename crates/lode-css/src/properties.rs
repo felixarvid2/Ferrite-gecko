@@ -5,11 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::background::{self, SpecBgSize};
+use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, parse_clip_path};
+use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
+use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
+use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
@@ -173,9 +176,31 @@ pub(crate) enum Prop {
     ClipPath,
     TextUnderlineOffset,
     TextUnderlinePosition,
+    MaskImage,
+    MaskMode,
+    MaskRepeat,
+    MaskPosition,
+    MaskSize,
+    MaskOrigin,
+    MaskClip,
+    MaskComposite,
+    BorderImageSource,
+    BorderImageSlice,
+    BorderImageWidth,
+    BorderImageOutset,
+    BorderImageRepeat,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextUnderlinePosition as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BorderImageRepeat as usize + 1;
+
+/// The `border-image` longhands.
+pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
+    Prop::BorderImageSource,
+    Prop::BorderImageSlice,
+    Prop::BorderImageWidth,
+    Prop::BorderImageOutset,
+    Prop::BorderImageRepeat,
+];
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -367,6 +392,13 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
+    /// `border-image-source`: `None` is `none`.
+    BorderImageSource(Option<SpecGradient>),
+    BorderImageSlice(SpecSlice),
+    BorderImageWidth([SpecWidth; 4]),
+    BorderImageOutset([SpecOutset; 4]),
+    /// Horizontal and vertical `border-image-repeat`.
+    BorderImageRepeat([crate::BorderImageRepeat; 2]),
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
@@ -442,6 +474,14 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `mask-mode` layers.
+    MaskMode(Vec<crate::MaskMode>),
+    /// `mask-composite` layers.
+    MaskComposite(Vec<crate::MaskComposite>),
+    /// `mask-clip` layers; `None` is `no-clip`.
+    MaskClip(Vec<Option<BackgroundBox>>),
+    /// `mask-position` layers.
+    MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
     ClipPath(Option<SpecClipPath>),
     /// `mix-blend-mode`.
@@ -629,7 +669,18 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::ColumnRuleColor,
         ],
         "column-fill" => vec![Prop::ColumnFill],
-        "border" => border_all(),
+        "border" => {
+            // `border` resets the `border-image-*` longhands too (CSS Backgrounds 3 §4.4).
+            let mut v = border_all();
+            v.extend(BORDER_IMAGE_PROPS);
+            v
+        }
+        "border-image-source" => vec![Prop::BorderImageSource],
+        "border-image-slice" => vec![Prop::BorderImageSlice],
+        "border-image-width" => vec![Prop::BorderImageWidth],
+        "border-image-outset" => vec![Prop::BorderImageOutset],
+        "border-image-repeat" => vec![Prop::BorderImageRepeat],
+        "border-image" => BORDER_IMAGE_PROPS.to_vec(),
         "border-top" => one_side(Side::Top),
         "border-right" => one_side(Side::Right),
         "border-bottom" => one_side(Side::Bottom),
@@ -731,6 +782,24 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
         "clip-path" => vec![Prop::ClipPath],
+        "mask-image" => vec![Prop::MaskImage],
+        "mask-mode" => vec![Prop::MaskMode],
+        "mask-repeat" => vec![Prop::MaskRepeat],
+        "mask-position" => vec![Prop::MaskPosition],
+        "mask-size" => vec![Prop::MaskSize],
+        "mask-origin" => vec![Prop::MaskOrigin],
+        "mask-clip" => vec![Prop::MaskClip],
+        "mask-composite" => vec![Prop::MaskComposite],
+        "mask" => vec![
+            Prop::MaskImage,
+            Prop::MaskMode,
+            Prop::MaskRepeat,
+            Prop::MaskPosition,
+            Prop::MaskSize,
+            Prop::MaskOrigin,
+            Prop::MaskClip,
+            Prop::MaskComposite,
+        ],
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
@@ -1039,22 +1108,6 @@ fn border_components(toks: &[Token]) -> Option<(Lp, BorderStyle, ColorValue)> {
     ))
 }
 
-pub(crate) fn list_style_type_kw(k: &str) -> Option<ListStyleType> {
-    Some(match k {
-        "none" => ListStyleType::None,
-        "disc" => ListStyleType::Disc,
-        "circle" => ListStyleType::Circle,
-        "square" => ListStyleType::Square,
-        "decimal" => ListStyleType::Decimal,
-        "decimal-leading-zero" => ListStyleType::DecimalLeadingZero,
-        "lower-alpha" | "lower-latin" => ListStyleType::LowerAlpha,
-        "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
-        "lower-roman" => ListStyleType::LowerRoman,
-        "upper-roman" => ListStyleType::UpperRoman,
-        _ => return None,
-    })
-}
-
 fn list_style_position_kw(k: &str) -> Option<ListStylePosition> {
     match k {
         "outside" => Some(ListStylePosition::Outside),
@@ -1071,14 +1124,19 @@ fn parse_list_style(toks: &[Token]) -> Option<(ListStyleType, ListStylePosition)
     let mut pos = None;
     let mut nones = 0u8;
     for t in toks {
-        let k = kw(t)?;
-        if k == "none" {
-            nones += 1;
-        } else if let Some(p) = list_style_position_kw(&k) {
-            if pos.replace(p).is_some() {
-                return None;
+        if let Some(k) = kw(t) {
+            if k == "none" {
+                nones += 1;
+                continue;
             }
-        } else if ty.replace(list_style_type_kw(&k)?).is_some() {
+            if let Some(p) = list_style_position_kw(&k) {
+                if pos.replace(p).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        }
+        if ty.replace(parse_list_style_type_token(t, true)?).is_some() {
             return None;
         }
     }
@@ -2425,6 +2483,59 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Color(parse_single_color(toks)?));
         }
+        "border-image-source" => spec(
+            out,
+            Prop::BorderImageSource,
+            Value::BorderImageSource(border_image::parse_source(toks)?),
+        ),
+        "border-image-slice" => spec(
+            out,
+            Prop::BorderImageSlice,
+            Value::BorderImageSlice(border_image::parse_slice(toks)?),
+        ),
+        "border-image-width" => spec(
+            out,
+            Prop::BorderImageWidth,
+            Value::BorderImageWidth(border_image::parse_width(toks)?),
+        ),
+        "border-image-outset" => spec(
+            out,
+            Prop::BorderImageOutset,
+            Value::BorderImageOutset(border_image::parse_outset(toks)?),
+        ),
+        "border-image-repeat" => spec(
+            out,
+            Prop::BorderImageRepeat,
+            Value::BorderImageRepeat(border_image::parse_repeat(toks)?),
+        ),
+        "border-image" => {
+            let b = border_image::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::BorderImageSource,
+                Value::BorderImageSource(b.source),
+            );
+            spec(
+                out,
+                Prop::BorderImageSlice,
+                Value::BorderImageSlice(b.slice),
+            );
+            spec(
+                out,
+                Prop::BorderImageWidth,
+                Value::BorderImageWidth(b.width),
+            );
+            spec(
+                out,
+                Prop::BorderImageOutset,
+                Value::BorderImageOutset(b.outset),
+            );
+            spec(
+                out,
+                Prop::BorderImageRepeat,
+                Value::BorderImageRepeat(b.repeat),
+            );
+        }
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let (w, s, c) = border_components(toks)?;
             let sides: &[Side] = match name {
@@ -2438,6 +2549,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(out, Prop::border_width(side), Value::BorderWidth(w.clone()));
                 spec(out, Prop::border_style(side), Value::BorderStyle(s));
                 spec(out, Prop::border_color(side), Value::Color(c));
+            }
+            if name == "border" {
+                // The `border` shorthand also resets `border-image` (CSS Backgrounds 3 §4.4).
+                for p in BORDER_IMAGE_PROPS {
+                    out.push((p, DeclValue::Initial));
+                }
             }
         }
         "outline" => {
@@ -2640,6 +2757,89 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "mask-image" => spec(
+            out,
+            Prop::MaskImage,
+            Value::BackgroundImage(mask::parse_image(toks)?),
+        ),
+        "mask-mode" => spec(
+            out,
+            Prop::MaskMode,
+            Value::MaskMode(mask::parse_mode(toks)?),
+        ),
+        "mask-repeat" => spec(
+            out,
+            Prop::MaskRepeat,
+            Value::BgRepeat(background::parse_repeat(toks)?),
+        ),
+        "mask-position" => spec(
+            out,
+            Prop::MaskPosition,
+            Value::MaskPos(mask::parse_position_list(toks)?),
+        ),
+        "mask-size" => spec(
+            out,
+            Prop::MaskSize,
+            Value::BgSize(background::parse_size(toks)?),
+        ),
+        "mask-origin" => spec(
+            out,
+            Prop::MaskOrigin,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "mask-clip" => spec(
+            out,
+            Prop::MaskClip,
+            Value::MaskClip(mask::parse_clip(toks)?),
+        ),
+        "mask-composite" => spec(
+            out,
+            Prop::MaskComposite,
+            Value::MaskComposite(mask::parse_composite(toks)?),
+        ),
+        "mask" => {
+            let l = mask::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::MaskImage,
+                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskMode,
+                Value::MaskMode(l.iter().map(|x| x.mode).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskRepeat,
+                Value::BgRepeat(l.iter().map(|x| x.repeat).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskPosition,
+                Value::MaskPos(l.iter().map(|x| x.position).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskSize,
+                Value::BgSize(l.iter().map(|x| x.size).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskOrigin,
+                Value::BgBox(l.iter().map(|x| x.origin).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskClip,
+                Value::MaskClip(l.iter().map(|x| x.clip).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskComposite,
+                Value::MaskComposite(l.iter().map(|x| x.composite).collect()),
+            );
+        }
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "mix-blend-mode" => {
             let v = BlendMode::from_keyword(&kw(one()?)?)?;
@@ -2823,7 +3023,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::VerticalAlign, v);
         }
         "list-style-type" => {
-            let t = list_style_type_kw(&kw(one()?)?)?;
+            let t = parse_list_style_type_token(one()?, true)?;
             spec(out, Prop::ListStyleType, Value::ListStyleType(t));
         }
         "list-style-position" => {

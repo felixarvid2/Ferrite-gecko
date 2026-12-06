@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Borders, masks and counter styles</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.row{display:flex;gap:14px;width:680px;align-items:center}
+.rb{width:110px;height:60px;border-radius:18px;background:#fff;text-align:center;line-height:60px;font-size:12px}
+.d1{border:4px dashed #e63946}.d2{border:5px dotted #2a9d8f}.d3{border:8px double #1d3557}
+.d4{border:4px dashed #457b9d;border-top-color:#e63946;border-right-style:solid;border-radius:30px 6px}
+.clip{width:120px;height:80px;border-radius:40px;overflow:hidden;border:3px solid #1d3557;background:#a8dadc}
+.clip div{width:160px;height:40px;background:#e63946}
+.bi{width:110px;height:56px;background:#fff;border:16px solid transparent;text-align:center;line-height:56px;font-size:12px}
+.bi1{border-image:linear-gradient(135deg,#e63946,#f1a208,#2a9d8f,#457b9d) 1}
+.bi2{border-image:repeating-linear-gradient(45deg,#1d3557 0 6px,#a8dadc 6px 12px) 16 / 16px round}
+.bi3{border-image:conic-gradient(#e63946,#f1a208,#2a9d8f,#457b9d,#e63946) 30% fill / 16px / 6px stretch}
+.bi4{border-image:radial-gradient(circle,#2a9d8f 40%,#1d3557 41%) 16 space}
+.mk{width:150px;height:70px;background:linear-gradient(90deg,#e63946,#457b9d);border-radius:8px;color:#fff;text-align:center;line-height:70px;font-weight:bold}
+.mk1{mask-image:linear-gradient(90deg,black,transparent)}
+.mk2{mask-image:radial-gradient(circle,black 50%,transparent 52%)}
+.mk3{mask-image:repeating-linear-gradient(90deg,black 0 8px,transparent 8px 12px)}
+.mk4{mask:linear-gradient(black,transparent),linear-gradient(90deg,black,transparent);mask-composite:intersect}
+@counter-style thumbs{system:cyclic;symbols:"\25B6" "\25C6" "\25CF";suffix:"  "}
+@counter-style dice{system:additive;additive-symbols:6 "\2685",5 "\2684",4 "\2683",3 "\2682",2 "\2681",1 "\2680";suffix:" "}
+.lists{display:flex;flex-wrap:wrap;gap:8px;width:680px}
+.lists ol{margin:0;padding:6px 6px 6px 48px;background:#fff;border-radius:8px;flex:1 1 180px;font-size:13px}
+.lists ol.roman{padding-left:96px}
+</style></head><body>
+<h1>Borders, masks and counter styles</h1>
+<p class="cap">Dashed, dotted and double borders along rounded corners, rounded overflow clipping, border-image and mask-image from gradients, and @counter-style with predefined styles, rendered by Lodestone.</p>
+<h2>Rounded corners: dashed, dotted, double, mixed sides</h2>
+<div class="row"><div class="rb d1">dashed</div><div class="rb d2">dotted</div><div class="rb d3">double</div><div class="rb d4">mixed sides</div></div>
+<h2>overflow: hidden clips the red child to the rounded padding box</h2>
+<div class="row"><div class="clip"><div></div></div></div>
+<h2>border-image from gradients: stretch, round, fill with outset, space</h2>
+<div class="row"><div class="bi bi1">stretch</div><div class="bi bi2">round</div><div class="bi bi3">fill</div><div class="bi bi4">space</div></div>
+<h2>mask-image: linear, radial, repeating, two layers with intersect</h2>
+<div class="row"><div class="mk mk1">fade</div><div class="mk mk2">circle</div><div class="mk mk3">stripes</div><div class="mk mk4">corner</div></div>
+<h2>Counter styles: lower-roman, armenian, hebrew, lower-greek, custom cyclic and additive</h2>
+<div class="lists">
+<ol class="roman" style="list-style-type:lower-roman" start="1997"><li>1997</li><li>1998</li><li>1999</li></ol>
+<ol style="list-style-type:armenian" start="10"><li>10</li><li>11</li><li>12</li></ol>
+<ol style="list-style-type:hebrew" start="14"><li>14</li><li>15</li><li>16</li></ol>
+<ol style="list-style-type:lower-greek" start="23"><li>23</li><li>24</li><li>25 (past omega: two letters)</li></ol>
+<ol style="list-style-type:thumbs"><li>one</li><li>two</li><li>three</li></ol>
+<ol style="list-style-type:dice" start="7"><li>7</li><li>8</li><li>9</li></ol>
+</div>
+</body></html>

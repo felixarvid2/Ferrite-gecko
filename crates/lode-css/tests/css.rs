@@ -2440,7 +2440,7 @@ fn list_style_of(css: &str) -> (ListStyleType, ListStylePosition) {
     let li = el(&mut d, html, "li", &[]);
     let st = only(&d, &format!("li {{ {css} }}"));
     let s = st.get(li).unwrap();
-    (s.list_style_type, s.list_style_position)
+    (s.list_style_type.clone(), s.list_style_position)
 }
 
 #[test]
@@ -2466,9 +2466,31 @@ fn list_style_type_keywords() {
             "{kw}"
         );
     }
-    // Unsupported keywords and strings drop the declaration: the initial value stays.
-    assert_eq!(list_style_of("list-style-type: armenian").0, Disc);
-    assert_eq!(list_style_of("list-style-type: 'x'").0, Disc);
+    // Other counter styles (predefined or the author's) are kept by name, strings as is.
+    assert_eq!(
+        list_style_of("list-style-type: Armenian").0,
+        Named("armenian".into())
+    );
+    assert_eq!(
+        list_style_of("list-style-type: MyStyle").0,
+        Named("MyStyle".into())
+    );
+    assert_eq!(list_style_of("list-style-type: 'x'").0, Str("x".into()));
+    // Invalid values drop the declaration: the initial value stays.
+    for bad in [
+        "1x",
+        "inherit inherit",
+        "default",
+        "'a' 'b'",
+        "url(a.png)",
+        "2",
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            Disc,
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -2548,7 +2570,7 @@ fn ua_list_styles_by_nesting() {
     let oli = el(&mut d, ol, "li", &[]);
     let oul = el(&mut d, oli, "ul", &[]);
     let st = compute_styles(&d, &[user_agent_stylesheet()]);
-    let ty = |n| st.get(n).unwrap().list_style_type;
+    let ty = |n| st.get(n).unwrap().list_style_type.clone();
     assert_eq!(ty(li1), ListStyleType::Disc);
     assert_eq!(ty(ul2), ListStyleType::Circle);
     assert_eq!(ty(li2), ListStyleType::Circle);
@@ -6287,4 +6309,181 @@ fn modern_colour_functions_work_wherever_colours_do() {
     );
     assert_eq!(one("color: lime; color: lab(50%, 0, 0)").color, lime);
     assert_eq!(one("color: lime; color: color(srgb 1 0 0)").color, lime);
+}
+
+// ---------- mask-image and the mask properties ----------
+
+const G1: &str = "linear-gradient(#000, transparent)";
+const G2: &str = "radial-gradient(#fff, #000)";
+
+#[test]
+fn mask_longhands_parse_per_layer() {
+    use lode_css::{MaskComposite as C, MaskMode as M};
+    assert!(one("mask-image: none").mask.is_empty());
+    assert!(one("").mask.is_empty());
+    let s = one(&format!("mask-image: {G1}, none, {G2}"));
+    assert_eq!(s.mask.len(), 3);
+    assert!(s.mask[0].image.is_some() && s.mask[1].image.is_none() && s.mask[2].image.is_some());
+    // The other lists default to the initial values.
+    assert!(s.mask.iter().all(|l| l.mode == M::MatchSource
+        && l.composite == C::Add
+        && l.origin == BackgroundBox::BorderBox
+        && l.clip == Some(BackgroundBox::BorderBox)));
+    let s = one(&format!(
+        "mask-image: {G1}, {G2}, {G1}; mask-mode: luminance, alpha; \
+         mask-composite: subtract, intersect, exclude; mask-clip: content-box, no-clip; \
+         mask-origin: padding-box; mask-repeat: no-repeat, repeat-x; mask-size: 10px 20%, cover; \
+         mask-position: right 5px top 10px, center"
+    ));
+    let modes: Vec<_> = s.mask.iter().map(|l| l.mode).collect();
+    assert_eq!(modes, [M::Luminance, M::Alpha, M::Luminance]);
+    let ops: Vec<_> = s.mask.iter().map(|l| l.composite).collect();
+    assert_eq!(ops, [C::Subtract, C::Intersect, C::Exclude]);
+    let clips: Vec<_> = s.mask.iter().map(|l| l.clip).collect();
+    assert_eq!(
+        clips,
+        [
+            Some(BackgroundBox::ContentBox),
+            None,
+            Some(BackgroundBox::ContentBox)
+        ]
+    );
+    assert!(s.mask.iter().all(|l| l.origin == BackgroundBox::PaddingBox));
+    assert_eq!(s.mask[0].repeat.x, BackgroundRepeatStyle::NoRepeat);
+    assert_eq!(s.mask[1].repeat.x, BackgroundRepeatStyle::Repeat);
+    assert_eq!(s.mask[1].repeat.y, BackgroundRepeatStyle::NoRepeat);
+    assert_eq!(s.mask[1].size, BackgroundSize::Cover);
+    assert_eq!(
+        s.mask[0].size,
+        BackgroundSize::Dims(
+            BackgroundSizeDim::Px(10.0),
+            BackgroundSizeDim::Percent(20.0)
+        )
+    );
+    assert_eq!(s.mask[0].position.x_percent, 100.0);
+    assert_eq!(s.mask[0].position.x_px, -5.0);
+    assert_eq!(s.mask[0].position.y_px, 10.0);
+    assert_eq!(s.mask[1].position.x_percent, 50.0);
+}
+
+#[test]
+fn mask_shorthand_parses_layers_and_resets_longhands() {
+    use lode_css::{MaskComposite as C, MaskMode as M};
+    let s = one(&format!(
+        "mask-mode: luminance; mask: {G1} 10px 20px / 30px 40px no-repeat padding-box content-box \
+         intersect alpha, {G2} no-clip subtract"
+    ));
+    assert_eq!(s.mask.len(), 2);
+    let a = &s.mask[0];
+    assert_eq!(a.mode, M::Alpha);
+    assert_eq!(a.composite, C::Intersect);
+    assert_eq!(a.origin, BackgroundBox::PaddingBox);
+    assert_eq!(a.clip, Some(BackgroundBox::ContentBox));
+    assert_eq!(a.repeat.x, BackgroundRepeatStyle::NoRepeat);
+    assert_eq!(
+        a.size,
+        BackgroundSize::Dims(BackgroundSizeDim::Px(30.0), BackgroundSizeDim::Px(40.0))
+    );
+    assert_eq!((a.position.x_px, a.position.y_px), (10.0, 20.0));
+    let b = &s.mask[1];
+    assert_eq!(b.mode, M::MatchSource, "the shorthand resets mask-mode");
+    assert_eq!(b.composite, C::Subtract);
+    assert_eq!(b.clip, None);
+    assert_eq!(b.origin, BackgroundBox::BorderBox);
+    // One box sets origin and clip.
+    let s = one(&format!("mask: {G1} content-box"));
+    assert_eq!(s.mask[0].origin, BackgroundBox::ContentBox);
+    assert_eq!(s.mask[0].clip, Some(BackgroundBox::ContentBox));
+    // `none` alone is no mask; it resets earlier longhands.
+    assert!(
+        one(&format!("mask-image: {G1}; mask: none"))
+            .mask
+            .is_empty()
+    );
+}
+
+#[test]
+fn mask_invalid_values_are_rejected() {
+    for bad in [
+        "mask-image: url(a.png)",
+        "mask-image: url(\"a.png\")",
+        "mask-image: url(#m)",
+        "mask-image: none, url(a.svg#m)",
+        "mask-image: image-set(\"a.png\" 1x)",
+        "mask-image: linear-gradient(#000)",
+        "mask-image: bogus",
+        "mask: url(a.svg#m) alpha",
+        "mask: none none",
+        "mask: no-clip border-box",
+        "mask: border-box no-clip",
+        "mask: repeat no-repeat repeat",
+        "mask: alpha luminance",
+        "mask: add subtract",
+        "mask: bogus",
+        "mask-composite: xor",
+        "mask-composite: add subtract",
+        "mask-composite: plus-lighter",
+        "mask-mode: bogus",
+        "mask-mode: alpha luminance",
+        "mask-clip: fill-box",
+        "mask-clip: stroke-box",
+        "mask-clip: margin-box",
+        "mask-origin: no-clip",
+        "mask-origin: view-box",
+        "mask-size: -1px",
+        "mask-size: 1px 2px 3px",
+        "mask-repeat: sideways",
+    ] {
+        // The bad declaration is dropped: the earlier valid mask stays as it was.
+        let s = one(&format!("mask-image: {G1}; {bad}"));
+        assert_eq!(s.mask.len(), 1, "{bad}");
+        assert!(s.mask[0].image.is_some(), "{bad}");
+        assert!(
+            s.mask[0].mode == lode_css::MaskMode::MatchSource
+                && s.mask[0].composite == lode_css::MaskComposite::Add
+                && s.mask[0].clip == Some(BackgroundBox::BorderBox),
+            "{bad}"
+        );
+    }
+    // More than 16 layers is invalid.
+    let many = vec![G1; 17].join(",");
+    assert!(one(&format!("mask-image: {many}")).mask.is_empty());
+    let many = vec![G1; 16].join(",");
+    assert_eq!(one(&format!("mask-image: {many}")).mask.len(), 16);
+}
+
+#[test]
+fn mask_is_not_inherited_but_inherit_works() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", &format!("mask-image: {G1}; mask-mode: luminance"))],
+    );
+    let plain = el(&mut d, outer, "div", &[]);
+    let inh = el(&mut d, outer, "div", &[("style", "mask-image: inherit")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().mask.len(), 1);
+    assert!(st.get(plain).unwrap().mask.is_empty());
+    let m = &st.get(inh).unwrap().mask;
+    assert_eq!(m.len(), 1);
+    assert!(m[0].image.is_some());
+}
+
+#[test]
+fn mask_properties_are_true_in_supports_except_urls() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red(&format!("(mask-image: {G1})")));
+    assert!(red("(mask-mode: luminance)"));
+    assert!(red("(mask-composite: exclude)"));
+    assert!(red("(mask-clip: no-clip)"));
+    assert!(!red("(mask-image: url(a.png))"));
+    assert!(!red("(mask-composite: xor)"));
 }

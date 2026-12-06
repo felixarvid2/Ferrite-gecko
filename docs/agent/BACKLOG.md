@@ -813,18 +813,51 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 8
 
-- [ ] (claimed: claude) Rounded corners, part 2: `dashed`, `dotted` and `double` borders along
+- [x] Rounded corners, part 2: `dashed`, `dotted` and `double` borders along
   rounded corners, and `overflow` clipping to the rounded padding box (nested rounded clips
   intersect, hit testing follows them). Pixel tests at the corners.
-- [ ] (claimed: claude) `border-image` with gradient sources (`url()` is invalid): slice, width,
+  Done: dashed and dotted borders on rounded boxes are strokes along the centre line (round caps
+  for dots, a whole number of dashes round the path), double borders two even-odd rings (solid
+  below 3px); differing sides are cut to their mitre trapezoids. Radius 0 uses the old straight-edge
+  code. `overflow` clipping on both axes of a rounded box adds a clip-path group with the rounded
+  padding edge (inner radius = outer minus border width) inside the rectangular clip; nested
+  rounded clips intersect and hit testing follows them. Caps: 10 000 dashes per border (then
+  solid), the layer caps for the clip group. `groove`/`ridge`/`inset`/`outset` stay solid. Tests:
+  `crates/lodestone/tests/rounded_borders_clip.rs`, lode-paint unit tests.
+- [x] `border-image` with gradient sources (`url()` is invalid): slice, width,
   outset, repeat (`stretch | repeat | round | space`) and the shorthand, nine-slice drawing per
   CSS Backgrounds 3 §6 with capped tiles. Pixel tests per repeat mode and for `fill`.
-- [ ] (claimed: claude) CSS Counter Styles 3: the counter style algorithms, `@counter-style` with
+  Done: `crates/lode-css/src/border_image.rs` (longhands, shorthand in any order with the
+  `slice / width / outset` slash forms, `url()` and other image functions invalid, reset by the
+  `border` shorthand) and `crates/lode-paint/src/border_image.rs`: the gradient is sized to the
+  border image area (border box plus outset) and nine-sliced; corners stretch, edges and the
+  `fill` middle stretch / repeat (centred) / round / space; §6.4 width scaling; replaces the
+  border styles, not clipped by `border-radius`. Cap: 64 tiles per region
+  (`MAX_BORDER_IMAGE_TILES`), more is stretched. Not done: image sources, `calc()` numbers,
+  inline boxes, `::first-letter`. Tests: `lode-css/tests/border_image.rs`,
+  `crates/lodestone/tests/border_image.rs`, lode-paint unit tests.
+- [x] CSS Counter Styles 3: the counter style algorithms, `@counter-style` with
   its descriptors (`extends`, `fallback`, `range`, `pad`, ...) and the simple predefined styles of
   §6, used by `list-style-type`, `counter()` / `counters()` and `::marker`. Capped output.
-- [ ] (claimed: claude) `mask-image` with gradient sources and the `mask-*` longhands and `mask`
+  Done: `crates/lode-css/src/counter_style.rs`: `@counter-style` with every descriptor (`speak-as`
+  parsed and ignored; `url()` symbols invalid), the six algorithms plus `extends`, protected names,
+  and every predefined style of §6 as built-in rules run by the same code (a test checks them
+  against the normative rules copied from the spec). Used by `list-style-type` (names and strings),
+  `counter()` / `counters()` and `::marker`; unknown names render as decimal. Caps: 256 rules per
+  sheet, 1024 per document, 256 symbols, 64 bytes per symbol, pad 64, chains of 16, 512 symbols
+  per representation. Not done: the §7 complex CJK / Ethiopic styles, `symbols()`, image symbols.
+  Tests: `lode-css/tests/counter_style.rs`, `crates/lodestone/tests/counter_style.rs`.
+- [x] `mask-image` with gradient sources and the `mask-*` longhands and `mask`
   shorthand (layers like backgrounds, `mask-mode`, `mask-composite`), painted through an offscreen
   layer with bounded size. Pixel tests for alpha and luminance masks and composite modes.
+  Done: `mask-image` (none / gradients), `mask-mode`, `-repeat`, `-position`, `-size`, `-origin`,
+  `-clip` (incl. `no-clip`), `-composite` and the `mask` shorthand, parsed and placed with the
+  background layer code (16 layers); `url()` and SVG mask references are invalid. Painted through a
+  `PushMask` group (a stacking context) with alpha or luminance coverage and the four composite
+  operators; per spec the mask does not affect hit testing. Caps: 2^24 pixels per group, 2^28
+  pixel passes per frame, 4096 tiles per layer (over a cap the group paints nothing). Not done:
+  `-webkit-mask-*`, `mask-type`, `mask-border-*`, masks on non-atomic inlines. Tests:
+  `crates/lodestone/tests/mask.rs` (17), CSS and paint unit tests.
 - [ ] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
   grown by `outline-offset`, incl. negative offsets) and outlines on inline elements (one ring per
   fragment). Today the outline is always rectangular and inline elements have none. Pixel tests.

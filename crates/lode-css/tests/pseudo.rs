@@ -100,12 +100,12 @@ fn invalid_content_values_drop_the_declaration() {
     let b = PseudoElement::Before;
     for bad in [
         "counter()",
-        "counter(n, upper-greek)",
+        "counter(n, inherit)",
         "counter(n, decimal, x)",
         "counter(none)",
         "counters(n)",
         "counters(n, 5)",
-        "counters(n, '.', nope)",
+        "counters(n, '.', default)",
         "attr()",
         "attr(title, 'x')",
         "attr(title string)",
@@ -126,7 +126,7 @@ fn invalid_content_values_drop_the_declaration() {
         // The invalid declaration is dropped, so the earlier valid one stays.
         assert_eq!(content_of(&css, b).as_deref(), Some("ok"), "{bad}");
     }
-    let s = author("p::before { content: ; content: counter(a, nope) }");
+    let s = author("p::before { content: ; content: counter(a, default) }");
     assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
 }
 

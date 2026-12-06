@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::hash::RandomState;
 use std::sync::Arc;
 
+use crate::border_image::{SpecOutset, SpecWidth};
 use crate::calc::{Lin, SCalc};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
@@ -27,11 +28,12 @@ use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
-    BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
-    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
-    GridPlacement, Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight,
-    Linear, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument,
+    BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
+    BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges, EmptyCells,
+    FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, Gap,
+    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite, MaskLayerStyle,
+    MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument,
     Stylesheet, TabSize, TableLayout, TemplateExtra, TextDecoration, TextDecorationLine,
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
     TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction,
@@ -381,6 +383,160 @@ fn initial_extra() -> Extra {
     }
 }
 
+/// A mask list property: `inherit` takes the parent's layers, a value is computed, anything
+/// else (initial or unset) is the empty list, which repeats the initial value.
+fn mask_list<T>(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    p: Prop,
+    inherit: impl FnOnce() -> Vec<T>,
+    value: impl FnOnce(&Value) -> Vec<T>,
+) -> Vec<T> {
+    match act(cascaded, p) {
+        Act::Inherit => inherit(),
+        Act::Value(v) => value(v),
+        Act::Initial => Vec::new(),
+    }
+}
+
+/// The mask layers (CSS Masking 1 §6): `mask-image` sets the layer count, the other lists
+/// repeat or are truncated to it. Empty when no layer has an image. Not inherited.
+fn compute_mask(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    ctx: &Ctx,
+    color: Color,
+) -> Vec<MaskLayerStyle> {
+    fn at<T: Copy>(list: &[T], i: usize, initial: T) -> T {
+        if list.is_empty() {
+            initial
+        } else {
+            list[i % list.len()]
+        }
+    }
+    let pm = &parent.mask;
+    let images: Vec<Option<Gradient>> = mask_list(
+        cascaded,
+        Prop::MaskImage,
+        || pm.iter().map(|l| l.image.clone()).collect(),
+        |v| match v {
+            Value::BackgroundImage(l) => l
+                .iter()
+                .map(|g| g.as_ref().map(|g| g.compute(ctx, color)))
+                .collect(),
+            _ => Vec::new(),
+        },
+    );
+    if images.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let modes = mask_list(
+        cascaded,
+        Prop::MaskMode,
+        || pm.iter().map(|l| l.mode).collect(),
+        |v| match v {
+            Value::MaskMode(l) => l.clone(),
+            _ => Vec::new(),
+        },
+    );
+    let sizes = mask_list(
+        cascaded,
+        Prop::MaskSize,
+        || pm.iter().map(|l| l.size).collect(),
+        |v| match v {
+            Value::BgSize(l) => l.iter().map(|z| z.compute(ctx)).collect(),
+            _ => Vec::new(),
+        },
+    );
+    let repeats = mask_list(
+        cascaded,
+        Prop::MaskRepeat,
+        || pm.iter().map(|l| l.repeat).collect(),
+        |v| match v {
+            Value::BgRepeat(l) => l.clone(),
+            _ => Vec::new(),
+        },
+    );
+    let origins = mask_list(
+        cascaded,
+        Prop::MaskOrigin,
+        || pm.iter().map(|l| l.origin).collect(),
+        |v| match v {
+            Value::BgBox(l) => l.clone(),
+            _ => Vec::new(),
+        },
+    );
+    let clips = mask_list(
+        cascaded,
+        Prop::MaskClip,
+        || pm.iter().map(|l| l.clip).collect(),
+        |v| match v {
+            Value::MaskClip(l) => l.clone(),
+            _ => Vec::new(),
+        },
+    );
+    let composites = mask_list(
+        cascaded,
+        Prop::MaskComposite,
+        || pm.iter().map(|l| l.composite).collect(),
+        |v| match v {
+            Value::MaskComposite(l) => l.clone(),
+            _ => Vec::new(),
+        },
+    );
+    let positions: Vec<GradientPoint> = mask_list(
+        cascaded,
+        Prop::MaskPosition,
+        || pm.iter().map(|l| l.position).collect(),
+        |v| match v {
+            Value::MaskPos(l) => l
+                .iter()
+                .map(|p| {
+                    let (x_percent, x_px) = p.x.compute(ctx);
+                    let (y_percent, y_px) = p.y.compute(ctx);
+                    GradientPoint {
+                        x_percent,
+                        x_px,
+                        y_percent,
+                        y_px,
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+    );
+    let zero = GradientPoint {
+        x_percent: 0.0,
+        x_px: 0.0,
+        y_percent: 0.0,
+        y_px: 0.0,
+    };
+    images
+        .into_iter()
+        .enumerate()
+        .map(|(i, image)| MaskLayerStyle {
+            image,
+            mode: at(&modes, i, MaskMode::MatchSource),
+            size: at(
+                &sizes,
+                i,
+                BackgroundSize::Dims(BackgroundSizeDim::Auto, BackgroundSizeDim::Auto),
+            ),
+            position: at(&positions, i, zero),
+            repeat: at(
+                &repeats,
+                i,
+                BackgroundRepeat {
+                    x: BackgroundRepeatStyle::Repeat,
+                    y: BackgroundRepeatStyle::Repeat,
+                },
+            ),
+            origin: at(&origins, i, BackgroundBox::BorderBox),
+            clip: at(&clips, i, Some(BackgroundBox::BorderBox)),
+            composite: at(&composites, i, MaskComposite::Add),
+        })
+        .collect()
+}
+
 enum Act<'a> {
     Inherit,
     Initial,
@@ -497,6 +653,76 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
             Resolved::Calc(c) => LengthPercentage::Calc(c),
         },
     }
+}
+
+/// The computed `border-image-*` longhands (CSS Backgrounds 3 §6): lengths in px (percentages
+/// of the border image area stay for the paint stage), the gradient with `currentcolor`
+/// resolved.
+fn compute_border_image(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    ctx: &Ctx,
+    color: Color,
+) -> BorderImage {
+    let mut b = BorderImage::default();
+    match act(cascaded, Prop::BorderImageSource) {
+        Act::Inherit => b.source = parent.border_image.source.clone(),
+        Act::Value(Value::BorderImageSource(g)) => {
+            b.source = g.as_ref().map(|g| g.compute(ctx, color));
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageSlice) {
+        Act::Inherit => {
+            b.slice = parent.border_image.slice;
+            b.fill = parent.border_image.fill;
+        }
+        Act::Value(Value::BorderImageSlice(v)) => {
+            b.slice = v.sides.map(|n| match n {
+                BorderImageSlice::Number(v) => BorderImageSlice::Number(clamp_non_negative(v)),
+                BorderImageSlice::Percent(v) => BorderImageSlice::Percent(clamp_non_negative(v)),
+            });
+            b.fill = v.fill;
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageWidth) {
+        Act::Inherit => b.width = parent.border_image.width,
+        Act::Value(Value::BorderImageWidth(v)) => {
+            b.width = v.each_ref().map(|w| match w {
+                SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
+                SpecWidth::Auto => BorderImageWidth::Auto,
+                SpecWidth::Lp(l) => BorderImageWidth::Length(match resolve_lp(l, ctx) {
+                    LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+                    LengthPercentage::Percent(p) => {
+                        LengthPercentage::Percent(clamp_non_negative(p))
+                    }
+                    c => c,
+                }),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageOutset) {
+        Act::Inherit => b.outset = parent.border_image.outset,
+        Act::Value(Value::BorderImageOutset(v)) => {
+            b.outset = v.each_ref().map(|o| match o {
+                SpecOutset::Number(n) => BorderImageOutset::Number(clamp_non_negative(*n)),
+                SpecOutset::Len(l) => BorderImageOutset::Px(clamp_non_negative(l.resolve(ctx))),
+                SpecOutset::Calc(Lp::Calc(c)) => {
+                    BorderImageOutset::Px(clamp_non_negative(calc_px(c, ctx, 0.0)))
+                }
+                SpecOutset::Calc(_) => BorderImageOutset::Px(0.0),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageRepeat) {
+        Act::Inherit => b.repeat = parent.border_image.repeat,
+        Act::Value(Value::BorderImageRepeat(v)) => b.repeat = *v,
+        _ => {}
+    }
+    b
 }
 
 /// A computed `clip-path`: lengths resolved to px, percentages kept for the paint stage (they
@@ -887,10 +1113,10 @@ fn compute_element(
         Act::Value(_) => VerticalAlign::Baseline,
     };
     s.list_style_type = match act(cascaded, Prop::ListStyleType) {
-        Act::Inherit => parent.list_style_type,
+        Act::Inherit => parent.list_style_type.clone(),
         Act::Initial => ComputedStyle::default().list_style_type,
-        Act::Value(Value::ListStyleType(v)) => *v,
-        Act::Value(_) => parent.list_style_type,
+        Act::Value(Value::ListStyleType(v)) => v.clone(),
+        Act::Value(_) => parent.list_style_type.clone(),
     };
     s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
         Act::Inherit => parent.list_style_position,
@@ -1436,6 +1662,7 @@ fn compute_element(
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
     };
+    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color);
     s.box_shadow = match act(cascaded, Prop::BoxShadow) {
         Act::Inherit => parent.box_shadow.clone(),
         Act::Value(Value::BoxShadow(list)) => {
@@ -1547,6 +1774,7 @@ fn compute_element(
         }
         Act::Initial | Act::Value(_) => Vec::new(),
     };
+    s.mask = compute_mask(cascaded, parent, &ctx, s.color);
     s.clip_path = match act(cascaded, Prop::ClipPath) {
         Act::Inherit => parent.clip_path.clone(),
         Act::Value(Value::ClipPath(Some(c))) => Some(Arc::new(resolve_clip_path(c, &ctx))),
@@ -1866,6 +2094,7 @@ fn run_with_budget(
         height: sane_extent(vp.height),
     };
     let mut out = StyledDocument::new(doc.len());
+    out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
     let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);

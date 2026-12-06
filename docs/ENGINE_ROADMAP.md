@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2156 passed,
-  0 failed, 0 ignored. Per crate: lode-css 464, lode-dom 9, lode-fuzz 20, lode-html 95,
-  lode-layout 719, lode-paint 329, lode-text 13, lodestone 494, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2288 passed, 0
+  failed, 0 ignored. Per crate: lode-css 505, lode-dom 9, lode-fuzz 20, lode-html 95,
+  lode-layout 719, lode-paint 365, lode-text 13, lodestone 549, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -239,7 +239,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
     excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
     `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
-  - Border styles other than `none` and `hidden` are drawn solid.
+  - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
@@ -370,9 +370,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Tabs in `pre` advance to multiples of 8 characters.
 - Min and max sizes (`min-width`, `max-width`, `min-height`, `max-height`; CSS 2.1 §10.4, §10.7)
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
-- List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
-  decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
-  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+- List markers for `display: list-item`: **Implemented**. `list-style-type` none, any counter
+  style (see "CSS Counter Styles 3" below: every predefined style of §6 and `@counter-style`
+  rules) or a string; the `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
   the marker left of the content box; `inside` makes it the first inline of the first line (in the
   first line of the first plain block descendant; before a table, flex container, scroll container
   or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
@@ -396,9 +396,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
   `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
   64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
-  `counters()` in `content` with the supported `list-style-type`s as counter styles (`disc`,
-  `circle` and `square` give •, ◦, ▪; `none` gives nothing; negative values and values outside
-  the alphabetic and roman ranges fall back to decimal), `attr(<name>)` (string form: the
+  `counters()` in `content` with any counter style (see "CSS Counter Styles 3" below; `none`
+  gives nothing, an unknown name is decimal), `attr(<name>)` (string form: the
   originating element's attribute, empty when missing), `open-quote`, `close-quote`,
   `no-open-quote`, `no-close-quote` and `quotes: auto | none | [<string> <string>]+` (inherited;
   `auto` is the English “ ” ‘ ’, the language is not consulted; deeper levels reuse the last
@@ -409,12 +408,41 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   does not know, and generation is already the single document-order walk. A counter lives in
   its parent's child list (the element, later siblings, their descendants, and the parent's
   `::before` / `::after`); a reset by a sibling replaces it, a reset in a descendant nests. Not
-  supported: `reversed()`, `attr()` with a type or fallback, custom `@counter-style`, other
-  counter styles (e.g. `lower-greek`), and counters on elements deeper than the 256-level box
+  supported: `reversed()`, `attr()` with a type or fallback, `symbols()` as a counter style, and counters on elements deeper than the 256-level box
   generation limit (they generate nothing). Caps: 64 counter entries per property, 64 `content`
   items, 64 KiB per generated string, 65 536 counters in scope at once, `counters()` joins at
   most 256 nested counters (one per frame), 4 MiB of computed generated text per document
   (later computed items generate nothing).
+- CSS Counter Styles 3 (`@counter-style`, predefined styles): **Implemented** (partial).
+  `lode-css` `counter_style.rs`. The algorithms of §3.1 (`cyclic`, `fixed [<integer>]`,
+  `symbolic`, `alphabetic`, `numeric`, `additive`, `extends <name>`) with `negative`, `prefix`,
+  `suffix` (default `". "`), `range` (`auto` per system, lists, `infinite`), `pad`, `fallback`
+  (default `decimal`; a value outside the range or one the algorithm cannot represent uses it,
+  and fallback loops end in decimal) and `speak-as` (parsed, ignored). Symbols are strings and
+  identifiers; a `url()` symbol makes the descriptor invalid, so do invalid rules (a system
+  without the symbols it needs, `extends` with `symbols`, additive weights not strictly
+  descending). Cascade: later rules with the same name win (UA sheet first, then author sheets in
+  order; `@media` is evaluated, `@layer` order is ignored); `decimal`, `disc`, `square`,
+  `circle`, `disclosure-open`, `disclosure-closed`, `none` and CSS-wide keywords cannot be
+  defined; `extends` cycles, an unknown target and chains deeper than 16 extend `decimal`.
+  Predefined styles of §6 are a Rust table of the same rules (`builtin_rules`): decimal,
+  decimal-leading-zero, the positional digit sets (arabic-indic, persian, bengali, devanagari,
+  gujarati, gurmukhi, kannada, malayalam, oriya, tamil, telugu, thai, lao, tibetan, myanmar,
+  khmer / cambodian, mongolian, cjk-decimal), lower- / upper-alpha and -latin, lower-greek,
+  lower- / upper-roman, armenian / upper-armenian / lower-armenian, georgian, hebrew, hiragana,
+  hiragana-iroha, katakana, katakana-iroha, cjk-earthly-branch, cjk-heavenly-stem, and the
+  bullets disc, circle, square, disclosure-open, disclosure-closed. Used by `list-style-type`
+  (and the shorthand, with strings), `counter()` / `counters()` and `::marker`; a marker is
+  `prefix` + representation + `suffix` of the named style (suffix `" "` for the bullets, `、` for
+  the Japanese and CJK branch/stem styles). An unknown name is `decimal`. Not supported: the
+  complex styles of §7 (`japanese-informal`, `japanese-formal`, `simp-chinese-*`,
+  `trad-chinese-*`, `korean-*`, `ethiopic-numeric`) and additional styles such as
+  `lower-hexadecimal` (all unknown names, so decimal), `symbols()`, image symbols, speech.
+  Deviations: pad counts `char`s and not the negative sign (`-03`); `lower-latin` /
+  `upper-latin` are the same value as `lower-alpha` / `upper-alpha`, so an author rule named
+  `lower-latin` is not used. Caps: 256 rules per stylesheet and 1024 per document, 256 symbols
+  per rule, 64 bytes per symbol, 16 ranges, pad at most 64, `extends` / `fallback` chains of 16,
+  512 symbols in an additive or symbolic representation (a larger value uses the fallback).
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
   shares the counters in scope (CSS counters scope like any other box). An `inline-grid` is atomic like it.
@@ -667,9 +695,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
   ends; dashes 3x the width with equal gaps, stretched so a side starts and ends with a dash;
   double = two lines of a third of the width, solid below 3px). Sides with different styles or
-  colours are cut on the corner diagonal. **Deviations:** on rounded corners (`border-radius` > 0)
-  every style is painted solid; `groove`, `ridge`, `inset` and `outset` are parsed but painted
-  solid (no shading); at most 10 000 dashes or dots per side, beyond that the side is solid.
+  colours are cut on the corner diagonal. On rounded corners (`border-radius` > 0) the pattern
+  follows the curve: dashed and dotted are strokes along the border's centre line (the border box
+  inset by half of each border width, radii reduced likewise; dots are round caps), with the
+  count stretched to a whole number round the closed path; double is two nested rings (thirds of
+  the width, filled even-odd). When all four sides agree the pattern runs unbroken round the
+  corners; when sides differ in colour, style or width each side's pattern is cut to its own
+  mitre trapezoid (the diagonal from the outer to the inner corner), so patterns of different
+  sides meet on that diagonal and may be out of phase there. **Deviations:** `groove`, `ridge`,
+  `inset` and `outset` are parsed but painted solid (no shading), also on rounded corners; at
+  most 10 000 dashes or dots per side (per border when rounded), beyond that it is solid; a
+  double border under 3px is solid.
 - `outline` (`outline-width`, `outline-style` incl. `auto` as solid, `outline-color` defaulting to
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
@@ -700,7 +736,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   100 px, at most 16 layers (extra ones dropped), a shadow needing more than 2^26 mask pixels is
   not painted; negative blur, percentages and unitless numbers are invalid. **Deviations:** the
   box blur is an approximation (results differ slightly from a true Gaussian); the shadow of an
-  inline (non-atomic) element is not painted; descendants are not clipped to the rounded shape.
+  inline (non-atomic) element is not painted.
 - `text-shadow` (`none | [<color>? && <length>{2,3}]#`, inherited, colour defaulting to
   `currentcolor`, `calc()` and all supported units): **Implemented**. Each layer paints the glyphs
   and the decoration lines (underline, overline, line-through) of the fragment, moved by the offset
@@ -777,6 +813,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   whose opposite offsets exceed the box is the empty shape (hides the box); a lone `<geometry-box>` follows
   `border-radius` only for `border-box`; `<position>` takes 1 or 2 values (no edge offsets);
   non-atomic inline elements ignore `clip-path`; coordinates and radii are capped at 1e7 px.
+- Image masks (CSS Masking 1 §6): **Implemented** with gradient sources. `mask-image: none | <gradient>#`,
+  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients; luminance uses the
+  `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB), `mask-repeat`, `mask-position`,
+  `mask-size`, `mask-origin` (`border-box`, `padding-box`, `content-box`), `mask-clip` (the same boxes and
+  `no-clip`), `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand, with up to 16
+  layers parsed and placed like background layers (positions, sizes, `repeat`/`space`/`round`). The layers
+  compose bottom-up; the last layer's operator is ignored; a `none` layer is transparent black and an
+  all-`none` list is no mask. A masked box is a stacking context (not a containing block) painted into one
+  offscreen group inside its transform group and outside its clip-path and filter groups; descendants are
+  masked with it. The mask does not affect hit testing (§6.1). Not inherited. **Not supported:** `url()`
+  sources (images and SVG `<mask>` references: the declaration is invalid; Lodestone loads no images),
+  `fill-box`, `stroke-box`, `view-box` and `margin-box`, `mask-type`, `mask-border-*`, and the
+  `-webkit-mask-*` aliases. **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per
+  frame, paints nothing; at most 4096 tiles of a layer's image paint (then only the first tile); the
+  layer limits of the other groups apply (32 nested surfaces, 2^27 live pixels). Non-atomic inline
+  elements ignore masks like `clip-path`.
 - `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
   `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
   hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to
@@ -874,14 +926,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
+- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient>`: linear, radial,
+  conic and the `repeating-` forms; `url()` and other images are invalid, as Lodestone loads no images),
+  `-slice` (1 to 4 numbers or percentages, `fill`), `-width` (lengths, percentages, numbers as multiples of
+  the border width, `auto` = the border width because a gradient has no intrinsic size; 1 to 4 values),
+  `-outset` (lengths and numbers, 1 to 4), `-repeat` (`stretch | repeat | round | space`, 1 or 2 values) and
+  the `border-image` shorthand (any order, `/` forms); not inherited; the `border` shorthand resets it.
+  A gradient is sized to the border image area (the border box grown by the outset) and cut into nine slices;
+  corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
+  rescales to a whole number, `space` shares the leftover space around whole tiles), widths that do not fit
+  are scaled down together (§6.4). It replaces the border styles' painting (border widths still lay out), is
+  not clipped by `border-radius` (box-shadow and background still use it) and follows `opacity`. Limits: at
+  most 64 tiles per region (more: stretched), `calc()` not accepted for the plain numbers of the slice, width
+  and outset, no `url()`/image sources, not painted on inline (non-atomic) elements or `::first-letter`,
+  collapsed table borders ignore it; pieces are snapped to device pixels (no anti-aliasing).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
-  Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
-  clipped to the rounded shape.
+  Rounded backgrounds and borders (solid, dashed, dotted and double; see "Border styles"). Mixed
+  side colours are clipped per side. Descendants of a box with `overflow` other than `visible` on
+  both axes are clipped to the rounded padding edge (inner radius = outer radius minus the border
+  width, floored at 0; CSS Backgrounds 3 §5.3), also for layered descendants and nested rounded
+  clips (they intersect), and hit testing honours it. With `overflow` clipping one axis only the
+  clip stays rectangular.
 - `overflow` / `overflow-x` / `overflow-y` clipping: **Implemented**. `overflow` is a shorthand for the
   two longhands (`visible | hidden | clip | scroll | auto`, one or two values, x first) with the CSS
   Overflow 3 §3.1 computed rule (`visible` next to `hidden`/`scroll`/`auto` computes to `auto`, `clip` to
   `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
-  unbounded) with a clip stack in the display list (rectangular; not clipped to rounded corners). Nested clips intersect; at
+  unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are

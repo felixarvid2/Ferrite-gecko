@@ -216,13 +216,13 @@ note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "disc, circle, square, decimal, roman, alpha; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
+note = "`list-style-type` with every predefined counter style of CSS Counter Styles 3 §6 (decimal, roman, alpha, greek, armenian, georgian, hebrew, Indic and CJK digits, hiragana, katakana, bullets), `@counter-style` rules and strings; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
 demo = "lists"
 
 [[category.feature]]
 name = "CSS counters, `attr()` and quotes in `content`"
 status = "partial"
-note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; no `reversed()`, typed `attr()` or `@counter-style`; documented caps"
+note = "`counter-reset`, `counter-increment`, `counter-set`, `counter()`, `counters()`, `attr(name)` (string form), `open-quote` and friends, `quotes`; list markers use the `list-item` counter; counter styles: predefined styles and `@counter-style` (no `symbols()`, image symbols or the complex CJK/Ethiopic styles of §7); no `reversed()` or typed `attr()`; documented caps"
 demo = "tables"
 
 [[category.feature]]
@@ -251,7 +251,7 @@ demo = "layout"
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); not clipped to rounded corners"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
 demo = "effects"
 
 [[category.feature]]
@@ -393,12 +393,13 @@ demo = "boxmodel"
 [[category.feature]]
 name = "Dashed, dotted and double borders"
 status = "supported"
-note = "Straight edges only: rounded corners, groove, ridge, inset and outset are painted solid"
+note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
+demo = "borders"
 
 [[category.feature]]
 name = "`border-radius`"
 status = "supported"
-note = "Children are not clipped to the rounded shape"
+note = "Backgrounds, borders of every painted style and the overflow clip of descendants follow the rounded corners (inner radius = outer minus border)"
 demo = "effects"
 
 [[category.feature]]
@@ -421,6 +422,12 @@ note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, satu
 name = "`clip-path` (basic shapes)"
 status = "supported"
 note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; no url()/path()/SVG boxes, no edge-offset positions, ignored on non-atomic inline elements; past the layer limits the element paints nothing"
+
+[[category.feature]]
+name = "`mask-image` and the `mask-*` properties (gradient masks)"
+status = "partial"
+note = "mask-image (none or gradients, up to 16 layers), mask-mode, -repeat, -position, -size, -origin, -clip (incl. no-clip), -composite and the mask shorthand; alpha and luminance masks multiply the element and its descendants through an offscreen group; a stacking context, does not affect hit testing; no url() or SVG <mask> references (invalid), no SVG boxes, mask-border, mask-type or -webkit-mask aliases; groups over 2^24 pixels paint nothing"
+demo = "borders"
 
 [[category.feature]]
 name = "`mix-blend-mode` and `isolation`"
@@ -478,6 +485,12 @@ name = "Radial, conic and repeating gradients"
 status = "partial"
 note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit sizes, at <position>), conic-gradient() (from, at, angle/percent stops) and repeating-linear/radial/conic-gradient() (a zero-length pattern paints the average colour); same stop rules as linear, sRGB interpolation only, @supports reports them. Conic is painted per pixel (no anti-aliasing between hard stops); same layer, tile and background-* support and limits as linear"
 demo = "tables"
+
+[[category.feature]]
+name = "`border-image` with gradient sources"
+status = "partial"
+note = "border-image-source (none or a gradient; url() is invalid), -slice (with fill), -width, -outset, -repeat (stretch, repeat, round, space) and the shorthand; nine-slice drawing per CSS Backgrounds 3 §6.5 with width scaling, not clipped by border-radius; max 64 tiles per region (then stretched). No image sources, not painted on inline elements or ::first-letter"
+demo = "paint"
 
 [[category.feature]]
 name = "Images (`<img>`, background images)"

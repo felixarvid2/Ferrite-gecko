@@ -197,7 +197,7 @@ pub(crate) fn build_root(doc: &Document, styles: &StyledDocument) -> Option<BoxN
     let builder = Builder {
         doc,
         styles,
-        counters: RefCell::new(Counters::new()),
+        counters: RefCell::new(Counters::with_styles(styles.counter_styles().clone())),
     };
     builder.enter(root, style);
     Some(builder.block(root, style, 1))
@@ -482,10 +482,11 @@ impl Builder<'_> {
         ordinal: i32,
     ) -> Option<(MarkerSpec, Option<Box<ComputedStyle>>)> {
         let Some(ms) = self.styles.pseudo(el, PseudoElement::Marker) else {
-            return marker_spec(cs.list_style_type, ordinal).map(|s| (s, None));
+            return marker_spec(self.styles.counter_styles(), &cs.list_style_type, ordinal)
+                .map(|s| (s, None));
         };
         let spec = match ms.content.as_ref() {
-            None => marker_spec(cs.list_style_type, ordinal)?,
+            None => marker_spec(self.styles.counter_styles(), &cs.list_style_type, ordinal)?,
             Some(items) if items.is_empty() => return None,
             Some(items) => {
                 let element = self.doc.element(el);

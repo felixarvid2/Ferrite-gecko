@@ -152,7 +152,11 @@ In place or being built:
     - cycles are detected (Tarjan); every property in a cycle is guaranteed-invalid;
     - inherited maps are shared via a persistent hash trie with a random per-computation hash key.
   - Clip stack (`overflow: hidden`): at most 256 nested clip entries (`MAX_CLIP_DEPTH`); deeper clips
-    are intersected into the innermost entry, so the stack stays bounded.
+    are intersected into the innermost entry, so the stack stays bounded. A rounded `overflow` clip
+    (`border-radius` with `overflow` clipping on both axes) additionally opens a clip-path group,
+    an offscreen surface limited to the padding box and the visible region, so it is subject to
+    the layer caps (`MAX_LAYER_DEPTH` 32 nested groups, `MAX_LAYER_PIXELS`): a group beyond them
+    paints nothing (content is lost, never shown outside the clip).
   - `@media`: 64 queries per list, 4096 prelude tokens, 32 parenthesis levels, 16 nested `@media`
     levels, 4096 `@media` blocks per sheet.
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
@@ -201,6 +205,17 @@ In place or being built:
     live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
     pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
     hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
+  - `mask-image` and the other mask properties: `none` or gradients only (`url()`, including a
+    reference to an SVG `<mask>`, and other image functions invalidate the declaration), at most 16
+    layers (`MAX_BACKGROUND_LAYERS`, more is invalid). A mask group is one offscreen surface of at
+    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget,
+    and additionally limited to 2^24 pixels (`lode_paint::MAX_MASK_PIXELS`) because it needs a
+    scratch surface and a 4-byte coverage value per pixel and per accumulated layer while it
+    closes. Each frame may spend 2^28 pixel passes (`MAX_MASK_WORK`: group pixels times one plus the
+    layers with an image) on masks. A group over either cap paints nothing, never unmasked content.
+    A layer paints at most 4096 tiles of its image (`MAX_MASK_TILES`; beyond that only the first
+    tile paints), so a huge element with a 1px repeating mask costs a bounded amount of work.
+    Painting is iterative.
   - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
     invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
     visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared
@@ -248,7 +263,10 @@ In place or being built:
 
 - Border painting: at most 10 000 dashes or dots per border side
   (`lode_paint::MAX_BORDER_SEGMENTS`); a side that would need more is painted solid, so the path
-  built per side stays bounded whatever the box size. Outlines reuse the border painter and add
+  built per side stays bounded whatever the box size. A rounded border counts the dashes or dots
+  round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
+  most four coverage masks at a time, each the size of the target pixmap (the viewport or the
+  clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
   one display item per box with a bounded extent.
 - `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
   the rest dropped at parse time); the blur radius is capped at 100 CSS px
@@ -302,6 +320,22 @@ In place or being built:
   looked up in a hash map by name (O(1) per operation) and removed in creation order when their
   frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
   the depth limit are not visited and generate no counters.
+- Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
+  (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
+  document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per
+  rule (`MAX_COUNTER_SYMBOLS`), 64 bytes per symbol (`MAX_SYMBOL_BYTES`), 16 `range` pairs
+  (`MAX_RANGES`) and a `pad` of at most 64 (`MAX_PAD`); a descriptor over a cap is invalid and
+  dropped (the rule is dropped when that leaves it without symbols). `extends` chains and
+  `fallback` chains are followed at most 16 steps (`MAX_EXTENDS_DEPTH`); cycles are detected by
+  rule identity and extend `decimal`, so resolution is O(16) per use. An additive or symbolic
+  representation has at most 512 symbols (`MAX_REPRESENTATION_SYMBOLS`; the additive count is
+  computed arithmetically, never by looping on the value): a huge value such as 2^31 - 1 is out of
+  the style's reach and uses the fallback (ending in decimal). Numeric and alphabetic output is
+  at most 32 symbols for an `i32`. `range` limits apply before the algorithm; a value outside
+  every range uses the fallback. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
+  padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
+  budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
+  ever requested.
 - Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
@@ -318,6 +352,17 @@ In place or being built:
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
   target surface (clipped to it), so its work and memory are bounded by the surface size per
   layer (at most 16 layers); the other kinds are shader-based.
+- `border-image` (gradient sources only): a region of a border image (one of the four edges or
+  the `fill` middle) in the `repeat`, `round` or `space` modes paints at most
+  `lode_paint::MAX_BORDER_IMAGE_TILES` (64) tiles (the middle: 64 in total over both axes); a
+  region that would need more is stretched instead, so tiny slices on a huge box cost at most
+  8 x 64 + 4 fills per item. Nothing is rasterised at the image's size: linear and radial
+  sources are shaders mapped onto each piece, a conic source is evaluated per pixel into a
+  scratch pixmap no larger than the target surface per piece (the pieces do not overlap, so the
+  total stays about the surface size). Slice offsets are clamped to the image, widths that
+  overflow the area are scaled down together (§6.4), outsets and widths are clamped to 10^7 px
+  like every computed length, a non-finite or empty area paints nothing, `url()` and other
+  image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
 
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear

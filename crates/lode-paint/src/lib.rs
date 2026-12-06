@@ -32,6 +32,15 @@
 //! layer caps paints nothing: the safe fallback is to lose the element, never to show it outside
 //! its shape. Hit testing treats the shape as a clip. The group is a stacking context.
 //!
+//! Masks: a box with a `mask-image` is wrapped in `PushMask`/`PopMask` (inside its transform group,
+//! outside its clip-path and filter groups). The rasterizer paints the group into an offscreen
+//! surface limited to the union of the mask layers' painting areas, rasterizes each gradient layer,
+//! turns it into coverage (alpha, or luminance times alpha), composes the layers bottom-up with
+//! `mask-composite` and multiplies the surface by the result (see [`MaskLayer`]). A group over
+//! [`MAX_MASK_PIXELS`], or past the frame's [`MAX_MASK_WORK`], paints nothing (never unmasked
+//! content). The mask does not affect hit testing (CSS Masking 1 §6.1). The group is a stacking
+//! context.
+//!
 //! Blending: a box with `mix-blend-mode` other than `normal`, or with `isolation: isolate`, is
 //! wrapped in `PushBlend`/`PopBlend` (outermost: outside its opacity layer, transform and filter
 //! groups, so the faded, moved and filtered result is what blends). The group is painted into
@@ -48,18 +57,22 @@
 //! block's own content and in-flow children.
 
 mod background;
+mod border_image;
 mod clip_path;
 mod filter;
 mod gradient;
+mod mask;
 pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
+pub use border_image::MAX_BORDER_IMAGE_TILES;
 pub use clip_path::ClipShape;
 pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
     filter_bounds, filter_growth,
 };
 pub use gradient::{ColorStop, GradientShape};
+pub use mask::{MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskLayer};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -79,8 +92,9 @@ pub struct Radius {
 /// Resolved corner radii of a border box, in px, after the overlap scaling of
 /// CSS Backgrounds 3 §5.5.
 ///
-/// Rounded shapes only affect the box's own background and border. Descendants are NOT clipped
-/// to the rounded shape: overflow clipping is rectangular (padding box) even with `border-radius`.
+/// Rounded shapes affect the box's own background and border and, for `overflow` other than
+/// `visible` on both axes, the clip of its descendants (the rounded padding edge, see
+/// `overflow_clip`).
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct CornerRadii {
     pub top_left: Radius,
@@ -331,6 +345,25 @@ pub enum DisplayItem {
         repeat: bool,
         stops: Vec<ColorStop>,
     },
+    /// A `border-image` with a gradient source (CSS Backgrounds 3 §6). `rect` is the border
+    /// image area (the border box grown by `border-image-outset`), the size of the gradient
+    /// image. `slice` are the slice offsets into that image (px; top, right, bottom, left; each
+    /// within the image) and `widths` the used border-image widths of the four sides (px, in
+    /// the same order, already scaled to fit). The nine parts are drawn per §6.5: the corners
+    /// stretched, the edges and (with `fill`) the middle per `repeat` (horizontal, vertical);
+    /// a region that would need more than [`MAX_BORDER_IMAGE_TILES`] tiles is stretched.
+    /// `shape`, `gradient_repeat` and `stops` describe the gradient as for
+    /// [`DisplayItem::Gradient`], with the image at `rect`. Not clipped by `border-radius`.
+    BorderImage {
+        rect: Rect,
+        slice: [f32; 4],
+        widths: [f32; 4],
+        fill: bool,
+        repeat: [lode_css::BorderImageRepeat; 2],
+        shape: GradientShape,
+        gradient_repeat: bool,
+        stops: Vec<ColorStop>,
+    },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
     Bullet {
@@ -443,6 +476,19 @@ pub enum DisplayItem {
     },
     /// Ends the innermost open [`DisplayItem::PushClipPath`] (groups share one stack).
     PopClipPath,
+    /// Starts a mask group: everything painted until the matching [`DisplayItem::PopMask`] is
+    /// painted into an offscreen surface (covering `bounds` limited to `area`, the union of the
+    /// layers' painting areas, and the visible region), multiplied by the composed `layers`
+    /// (top-most first, CSS Masking 1 §6) and composited. A group that would exceed
+    /// [`MAX_MASK_PIXELS`], [`MAX_LAYER_PIXELS`] or [`MAX_LAYER_DEPTH`], or take the frame's mask
+    /// work past [`MAX_MASK_WORK`], paints nothing. `area` is `None` when a layer has `no-clip`.
+    PushMask {
+        bounds: Rect,
+        area: Option<Rect>,
+        layers: Vec<MaskLayer>,
+    },
+    /// Ends the innermost open [`DisplayItem::PushMask`] (groups share one stack).
+    PopMask,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -689,6 +735,17 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a mask group. The mask does not affect hit testing (CSS Masking 1 §6.1), so nothing
+    /// is recorded for it.
+    fn push_mask(&mut self, area: Option<Rect>, layers: Vec<MaskLayer>) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushMask {
+            bounds: Rect::default(),
+            area,
+            layers,
+        });
+    }
+
     fn push_transform(&mut self, matrix: [f32; 6]) {
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
@@ -779,6 +836,30 @@ impl ListBuilder {
                 *bounds = visible.rect();
             }
             self.items.push(DisplayItem::PopClipPath);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
+        if matches!(self.items.get(idx), Some(DisplayItem::PushMask { .. })) {
+            let area = match self.items.get(idx) {
+                Some(DisplayItem::PushMask { area, .. }) => *area,
+                _ => None,
+            };
+            // The group only paints inside the layers' painting areas.
+            let visible = match (extent, area.and_then(Extent::of_rect)) {
+                (Some(e), Some(a)) => e.intersect(a),
+                (e, None) => e,
+                (None, Some(_)) => None,
+            };
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushMask { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = visible.rect();
+            }
+            self.items.push(DisplayItem::PopMask);
             if let Some(parent) = self.open.last_mut() {
                 parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
             }
@@ -881,7 +962,7 @@ struct Entry<'a> {
     stacking: bool,
     /// The padding-box clips of the `overflow` ancestors between the context's root and the box
     /// (outermost first); they still apply to it.
-    clips: Vec<Rect>,
+    clips: Vec<OverflowClip>,
 }
 
 /// Painting work still to do, in reverse order on a stack.
@@ -903,6 +984,7 @@ enum Work<'a> {
     PopTransform,
     PopFilter,
     PopClipPath,
+    PopMask,
     PopBlend,
     PopClip,
 }
@@ -918,6 +1000,7 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
         || b.style.clip_path.is_some()
+        || !b.style.mask.is_empty()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
         || matches!(
@@ -999,7 +1082,7 @@ fn content_boxes(b: &lode_layout::LayoutBox) -> impl Iterator<Item = &lode_layou
 fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
     // The `overflow` clips met on the way down as a tree in an arena (no recursive drop):
     // (padding box, parent index).
-    let mut arena: Vec<(Rect, Option<usize>)> = Vec::new();
+    let mut arena: Vec<(OverflowClip, Option<usize>)> = Vec::new();
     let mut entries = Vec::new();
     let mut stack: Vec<(
         &lode_layout::LayoutBox,
@@ -1013,7 +1096,7 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             let mut clips = Vec::new();
             let mut at = chain;
             while let Some(i) = at {
-                clips.push(arena[i].0);
+                clips.push(arena[i].0.clone());
                 at = arena[i].1;
             }
             clips.reverse();
@@ -1033,7 +1116,7 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
         }
         let mut below = chain;
         if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-            arena.push((overflow_clip_rect(b), chain));
+            arena.push((overflow_clip(b), chain));
             below = Some(arena.len() - 1);
         }
         let at = stack.len();
@@ -1140,10 +1223,20 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if clip_shape.as_ref().is_some_and(|s| s.bounds().is_none()) {
                     continue;
                 }
+                // A mask whose layers paint nowhere hides the box and everything inside it.
+                let mask = if b.style.mask.is_empty() {
+                    None
+                } else {
+                    match mask_layers(b) {
+                        Some(m) => Some(m),
+                        None => continue,
+                    }
+                };
                 let grouped = opacity < 1.0
                     || matrix.is_some()
                     || !b.style.filter.is_empty()
-                    || clip_shape.is_some();
+                    || clip_shape.is_some()
+                    || mask.is_some();
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
                     out.push_blend(mode);
@@ -1158,6 +1251,11 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if let Some(m) = matrix {
                     out.push_transform(m.to_f32());
                     stack.push(Work::PopTransform);
+                }
+                // The mask applies to the clipped, filtered result (Masking 1 §6.1).
+                if let Some((area, layers)) = mask {
+                    out.push_mask(area, layers);
+                    stack.push(Work::PopMask);
                 }
                 // The clip applies to the filtered result (Filter Effects 1 §2, Masking 1 §5).
                 if let Some(shape) = clip_shape {
@@ -1186,9 +1284,8 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 stack.extend(below.drain(..).rev().map(Work::Entry));
             }
             Work::Entry(e) => {
-                for r in &e.clips {
-                    out.push_clip(*r);
-                    stack.push(Work::PopClip);
+                for c in &e.clips {
+                    push_overflow_clip(&mut out, &mut stack, c);
                 }
                 // The clips pop after the box: the box runs first (it is on top).
                 stack.push(if e.stacking {
@@ -1241,6 +1338,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
             | Work::PopTransform
             | Work::PopFilter
             | Work::PopClipPath
+            | Work::PopMask
             | Work::PopBlend => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
@@ -1325,7 +1423,19 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     let w = b.style.border_width;
     let styles = b.style.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
-    if has_area
+    // A gradient border image replaces the border styles' painting (the widths still lay out).
+    let border_image = if has_area {
+        border_image_item(b, rect)
+    } else {
+        None
+    };
+    if let Some(item) = border_image {
+        let extent = match &item {
+            DisplayItem::BorderImage { rect, .. } => Extent::of_rect(*rect),
+            _ => None,
+        };
+        out.push(item, extent);
+    } else if has_area
         && (solid(w.top, styles.top)
             || solid(w.right, styles.right)
             || solid(w.bottom, styles.bottom)
@@ -1359,8 +1469,51 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
         stack.push(Work::Outline(item));
     }
     if b.style.overflow_x.clips() || b.style.overflow_y.clips() {
-        out.push_clip(overflow_clip_rect(b));
-        stack.push(Work::PopClip);
+        push_overflow_clip(out, stack, &overflow_clip(b));
+    }
+}
+
+/// The `overflow` clip of a box: the padding-box rectangle and, when the box has rounded
+/// corners and clips on both axes, the rounded padding edge.
+#[derive(Clone)]
+struct OverflowClip {
+    rect: Rect,
+    /// The padding edge with the inner radii (CSS Backgrounds 3 §5.3: the outer radii minus the
+    /// border widths, floored at 0); `None` for square corners.
+    shape: Option<ClipShape>,
+}
+
+fn overflow_clip(b: &lode_layout::LayoutBox) -> OverflowClip {
+    let rect = overflow_clip_rect(b);
+    let both = b.style.overflow_x.clips() && b.style.overflow_y.clips();
+    let border = b.dimensions.border_box();
+    let shape = both
+        .then(|| {
+            let outer = CornerRadii::resolve(&b.style.border_radius, border.width, border.height);
+            if outer.is_zero() {
+                return None;
+            }
+            let padding = b.dimensions.padding_box();
+            let inner = outer
+                .inset(b.dimensions.border)
+                .scaled_to_fit(padding.width, padding.height);
+            (!inner.is_zero()).then_some(ClipShape::Rect {
+                rect: padding,
+                radii: inner,
+            })
+        })
+        .flatten();
+    OverflowClip { rect, shape }
+}
+
+/// Opens `c` (a rectangle clip and, for rounded corners, a clip-path group around it) and
+/// queues the work that closes it, innermost first.
+fn push_overflow_clip<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, c: &OverflowClip) {
+    out.push_clip(c.rect);
+    stack.push(Work::PopClip);
+    if let Some(shape) = &c.shape {
+        out.push_clip_path(shape.clone());
+        stack.push(Work::PopClipPath);
     }
 }
 
@@ -1527,6 +1680,91 @@ fn gradient_layer_item(
         shape: r.shape.translated(p.tile.x, p.tile.y),
         repeat: r.repeat,
         stops: r.stops,
+    })
+}
+
+/// The paint layers of `b`'s mask and the union of their painting areas (`None` when a layer
+/// has `no-clip`, so the mask is not bounded by a box). The outer `None` is a mask that paints
+/// nowhere: the box is not visible.
+#[allow(clippy::type_complexity)]
+fn mask_layers(b: &lode_layout::LayoutBox) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
+    let rect = b.dimensions.border_box();
+    let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
+    let boxes = BackgroundBoxes::of(b, rect, radii);
+    let mut area: Option<Extent> = None;
+    let mut unbounded = false;
+    let mut any = false;
+    let layers: Vec<MaskLayer> = b
+        .style
+        .mask
+        .iter()
+        .map(|l| {
+            let gradient = l.image.as_ref().and_then(|g| {
+                let (origin, _) = boxes.get(l.origin);
+                let (clip, clip_radii) = match l.clip {
+                    Some(c) => {
+                        let (r, ra) = boxes.get(c);
+                        (Some(r), ra)
+                    }
+                    None => (None, CornerRadii::ZERO),
+                };
+                if clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0)) {
+                    return None;
+                }
+                let p = background::place(l.size, l.position, l.repeat, origin)?;
+                let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
+                match clip.and_then(Extent::of_rect) {
+                    Some(e) => area = Some(area.map_or(e, |a| a.union(e))),
+                    None if clip.is_none() => unbounded = true,
+                    None => return None,
+                }
+                any = true;
+                Some(MaskGradient {
+                    rect: clip,
+                    radii: clip_radii,
+                    tile: p.tile,
+                    tiling: p.tiling,
+                    shape: r.shape.translated(p.tile.x, p.tile.y),
+                    repeat: r.repeat,
+                    stops: r.stops,
+                })
+            });
+            MaskLayer {
+                luminance: l.mode == lode_css::MaskMode::Luminance,
+                composite: l.composite,
+                gradient,
+            }
+        })
+        .collect();
+    if !any {
+        return None;
+    }
+    Some((
+        if unbounded {
+            None
+        } else {
+            area.map(Extent::rect)
+        },
+        layers,
+    ))
+}
+
+/// The [`DisplayItem::BorderImage`] of a box with border box `rect`, if its `border-image-source`
+/// is a gradient that has a size. It ignores `border-radius`.
+fn border_image_item(b: &lode_layout::LayoutBox, rect: Rect) -> Option<DisplayItem> {
+    let style = &b.style.border_image;
+    let source = style.source.as_ref()?;
+    let g = border_image::geometry(style, rect, b.dimensions.border)?;
+    let (shape, gradient_repeat, stops) = border_image::resolve_source(source, &g)?;
+    Some(DisplayItem::BorderImage {
+        rect: g.area,
+        slice: g.slice,
+        widths: g.widths,
+        fill: g.fill,
+        repeat: g.repeat,
+        shape,
+        gradient_repeat,
+        stops,
     })
 }
 
@@ -1965,9 +2203,41 @@ fn clip_polygon(pts: &[(f32, f32)], c: [f32; 4]) -> Vec<(f32, f32)> {
     cur
 }
 
+/// The device rectangle `(x0, y0, x1, y1)` a border of `rect` can touch (its bounding box
+/// grown by 2px for antialiasing and stroke overhang), cut to a `width` x `height` pixmap;
+/// `None` when it misses the pixmap, is not axis-aligned or not finite.
+fn border_work_rect(
+    width: u32,
+    height: u32,
+    ts: Transform,
+    rect: Rect,
+) -> Option<(i32, i32, i32, i32)> {
+    if ts.kx != 0.0 || ts.ky != 0.0 {
+        return None;
+    }
+    let ax = rect.x * ts.sx + ts.tx;
+    let bx = (rect.x + rect.width) * ts.sx + ts.tx;
+    let ay = rect.y * ts.sy + ts.ty;
+    let by = (rect.y + rect.height) * ts.sy + ts.ty;
+    if ![ax, bx, ay, by].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let cut = |v: f32, max: u32| (v.clamp(0.0, max as f32)) as i32;
+    let (x0, x1) = (
+        cut(ax.min(bx).floor() - 2.0, width),
+        cut(ax.max(bx).ceil() + 2.0, width),
+    );
+    let (y0, y1) = (
+        cut(ay.min(by).floor() - 2.0, height),
+        cut(ay.max(by).ceil() + 2.0, height),
+    );
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
 /// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
 /// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
-/// scratch pixmap).
+/// scratch pixmap). Dashed, dotted and double borders follow the rounded path (see
+/// `rounded_side_pattern`).
 #[allow(clippy::too_many_arguments)]
 fn draw_border(
     pm: &mut Pixmap,
@@ -1984,6 +2254,29 @@ fn draw_border(
         .iter()
         .all(|v| v.is_finite())
     {
+        return;
+    }
+    // A rounded border works on a copy of just the pixels it can touch, so the coverage masks
+    // below cost the box's area, not the pixmap's.
+    if !radii.is_zero()
+        && let Some((x0, y0, x1, y1)) = border_work_rect(pm.width(), pm.height(), ts, rect)
+        && (x1 - x0 < pm.width() as i32 || y1 - y0 < pm.height() as i32)
+        && let Some(r) = tiny_skia::IntRect::from_ltrb(x0, y0, x1, y1)
+        && let Some(mut part) = pm.clone_rect(r)
+    {
+        let shifted = ts.post_translate(-x0 as f32, -y0 as f32);
+        draw_border(&mut part, shifted, rect, w, colors, styles, radii, None);
+        pm.draw_pixmap(
+            x0,
+            y0,
+            part.as_ref(),
+            &tiny_skia::PixmapPaint {
+                blend_mode: tiny_skia::BlendMode::Source,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
         return;
     }
     let (ox0, oy0, ox1, oy1) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -2034,6 +2327,12 @@ fn draw_border(
         })
         .flatten();
     if let Some(ring) = ring {
+        let patterned = |st: BorderStyle| {
+            matches!(
+                st,
+                BorderStyle::Dashed | BorderStyle::Dotted | BorderStyle::Double
+            )
+        };
         let first = sides
             .iter()
             .find(|(wd, c, st, _)| drawn(*wd, *c, *st))
@@ -2041,19 +2340,64 @@ fn draw_border(
         let Some(first) = first else { return };
         let uniform = sides
             .iter()
-            .all(|(wd, c, st, _)| !drawn(*wd, *c, *st) || *c == first);
+            .all(|(wd, c, st, _)| !drawn(*wd, *c, *st) || (*c == first && !patterned(*st)));
         if uniform {
             pm.fill_path(&ring, &paint_for(first), FillRule::EvenOdd, ts, None);
             return;
         }
-        // Mixed colours: each side's mitred trapezoid, clipped to the ring through a mask.
+        let geom = RoundedGeometry {
+            outer: (ox0, oy0, ox1, oy1),
+            radii: radii.scaled_to_fit(ox1 - ox0, oy1 - oy0),
+            widths: w,
+        };
+        // Four equal patterned sides: one pattern runs round the whole border, so dashes and
+        // dots flow through the corners without a cut.
+        let (w0, c0, s0, _) = sides[0];
+        let all_same = patterned(s0)
+            && sides
+                .iter()
+                .all(|(wd, c, st, _)| *wd == w0 && *c == c0 && *st == s0)
+            && drawn(w0, c0, s0);
+        if all_same {
+            if let Some(pattern) = rounded_side_pattern(s0, w0, &geom) {
+                if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
+                    mask.fill_path(&ring, FillRule::EvenOdd, true, ts);
+                    pattern.paint(pm, &paint_for(c0), ts, Some(&mask));
+                    return;
+                }
+            } else {
+                // Too many segments (or a double border under 3px): solid.
+                pm.fill_path(&ring, &paint_for(c0), FillRule::EvenOdd, ts, None);
+                return;
+            }
+        }
+        // Mixed colours or styles: each side's mitred trapezoid, clipped to the ring through a
+        // mask. A patterned side runs its pattern along the whole border and keeps only the
+        // part inside its own trapezoid, so sides meet on the corner diagonal.
         if let Some(mut mask) = Mask::new(pm.width(), pm.height()) {
             mask.fill_path(&ring, FillRule::EvenOdd, true, ts);
             for (width, color, style, pts) in sides {
-                if drawn(width, color, style)
-                    && let Some(path) = polygon(&pts)
-                {
-                    pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, Some(&mask));
+                if !drawn(width, color, style) {
+                    continue;
+                }
+                let Some(path) = polygon(&pts) else { continue };
+                let pattern = if patterned(style) {
+                    rounded_side_pattern(style, width, &geom)
+                } else {
+                    None
+                };
+                match pattern {
+                    None => {
+                        pm.fill_path(&path, &paint_for(color), FillRule::Winding, ts, Some(&mask));
+                    }
+                    Some(pattern) => {
+                        let Some(mut side) = Mask::new(pm.width(), pm.height()) else {
+                            continue;
+                        };
+                        side.fill_path(&ring, FillRule::EvenOdd, true, ts);
+                        side.intersect_path(&path, FillRule::Winding, true, ts);
+                        pattern.paint(pm, &paint_for(color), ts, Some(&side));
+                    }
                 }
             }
             return;
@@ -2124,8 +2468,140 @@ fn draw_border(
     }
 }
 
-/// At most this many dashes or dots are painted along one border side (a side that would need
-/// more is painted solid), bounding the path size for huge boxes.
+/// The geometry shared by the patterned sides of a rounded border: the border box, its
+/// outer radii (already fitted) and the four border widths.
+struct RoundedGeometry {
+    outer: (f32, f32, f32, f32),
+    radii: CornerRadii,
+    widths: EdgeSizes,
+}
+
+/// The dashes, dots or double lines of a rounded border, in document px.
+enum RoundedPattern {
+    /// Filled even-odd (double borders: nested contours).
+    Fill(Path),
+    /// Stroked with a dash pattern (dashed and dotted borders).
+    Stroke(Path, Stroke),
+}
+
+impl RoundedPattern {
+    fn paint(&self, pm: &mut Pixmap, paint: &Paint, ts: Transform, mask: Option<&Mask>) {
+        match self {
+            RoundedPattern::Fill(path) => pm.fill_path(path, paint, FillRule::EvenOdd, ts, mask),
+            RoundedPattern::Stroke(path, stroke) => pm.stroke_path(path, paint, stroke, ts, mask),
+        }
+    }
+}
+
+/// A contour of the rounded border box inset by `by` on each side (radii reduced by the same
+/// amount, floored at 0), appended to `pb`.
+fn push_inset_contour(pb: &mut PathBuilder, g: &RoundedGeometry, by: EdgeSizes) {
+    let (ox0, oy0, ox1, oy1) = g.outer;
+    let x0 = (ox0 + by.left).min(ox1);
+    let x1 = (ox1 - by.right).max(x0);
+    let y0 = (oy0 + by.top).min(oy1);
+    let y1 = (oy1 - by.bottom).max(y0);
+    let radii = g.radii.inset(by).scaled_to_fit(x1 - x0, y1 - y0);
+    push_rounded_rect(pb, x0, y0, x1, y1, &radii);
+}
+
+/// Perimeter of a rounded rectangle of this size and (fitted) radii, in px: the straight runs
+/// plus a Ramanujan estimate for each elliptical quarter.
+fn rounded_perimeter(width: f32, height: f32, r: &CornerRadii) -> f64 {
+    let quarter = |r: Radius| {
+        let (a, b) = (f64::from(r.x), f64::from(r.y));
+        0.25 * std::f64::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
+    };
+    let (w, h) = (f64::from(width), f64::from(height));
+    let straight = |full: f64, a: f32, b: f32| (full - f64::from(a) - f64::from(b)).max(0.0);
+    straight(w, r.top_left.x, r.top_right.x)
+        + straight(h, r.top_right.y, r.bottom_right.y)
+        + straight(w, r.bottom_right.x, r.bottom_left.x)
+        + straight(h, r.bottom_left.y, r.top_left.y)
+        + quarter(r.top_left)
+        + quarter(r.top_right)
+        + quarter(r.bottom_right)
+        + quarter(r.bottom_left)
+}
+
+/// The pattern of a dashed, dotted or double border side of `width` on a rounded border, as
+/// shapes that cover the whole border (the caller keeps the part inside the side's mitred
+/// trapezoid and the ring). `None` paints the side solid: a double border under 3px wide,
+/// more than [`MAX_BORDER_SEGMENTS`] dashes or dots round the perimeter, degenerate geometry.
+///
+/// Dashed and dotted are strokes of `width` along the border's centre line (the border box
+/// inset by half of each border width, radii reduced likewise), dashed with butt caps and
+/// dotted with round caps (dots of diameter `width`). Like the straight sides: dashes of 3x
+/// the width with equal gaps, dots at a pitch of twice the width, both stretched slightly so a
+/// whole number of them fits the closed path. Double is the two outer thirds of the border,
+/// as nested contours filled even-odd.
+fn rounded_side_pattern(
+    style: BorderStyle,
+    width: f32,
+    g: &RoundedGeometry,
+) -> Option<RoundedPattern> {
+    if !(width > 0.0 && width.is_finite()) {
+        return None;
+    }
+    let (ox0, oy0, ox1, oy1) = g.outer;
+    let third = |k: f32| EdgeSizes {
+        top: g.widths.top * k,
+        right: g.widths.right * k,
+        bottom: g.widths.bottom * k,
+        left: g.widths.left * k,
+    };
+    match style {
+        BorderStyle::Double => {
+            if width < 3.0 {
+                return None;
+            }
+            let mut pb = PathBuilder::new();
+            push_inset_contour(&mut pb, g, third(0.0));
+            push_inset_contour(&mut pb, g, third(1.0 / 3.0));
+            push_inset_contour(&mut pb, g, third(2.0 / 3.0));
+            push_inset_contour(&mut pb, g, third(1.0));
+            pb.finish().map(RoundedPattern::Fill)
+        }
+        BorderStyle::Dashed | BorderStyle::Dotted => {
+            let half = third(0.5);
+            let (cx0, cy0) = (ox0 + half.left, oy0 + half.top);
+            let (cx1, cy1) = ((ox1 - half.right).max(cx0), (oy1 - half.bottom).max(cy0));
+            let radii = g.radii.inset(half).scaled_to_fit(cx1 - cx0, cy1 - cy0);
+            let perimeter = rounded_perimeter(cx1 - cx0, cy1 - cy0, &radii);
+            let dotted = style == BorderStyle::Dotted;
+            // One dash (or dot) and its gap, in multiples of the width.
+            let period = f64::from(width) * if dotted { 2.0 } else { 6.0 };
+            let n = (perimeter / period).round().max(1.0);
+            if !(n.is_finite() && n <= MAX_BORDER_SEGMENTS as f64) {
+                return None;
+            }
+            let period = (perimeter / n) as f32;
+            let dash = if dotted {
+                vec![0.0, period]
+            } else {
+                vec![period / 2.0, period / 2.0]
+            };
+            let mut pb = PathBuilder::new();
+            push_rounded_rect(&mut pb, cx0, cy0, cx1, cy1, &radii);
+            let stroke = Stroke {
+                width,
+                line_cap: if dotted {
+                    tiny_skia::LineCap::Round
+                } else {
+                    tiny_skia::LineCap::Butt
+                },
+                dash: tiny_skia::StrokeDash::new(dash, 0.0),
+                ..Stroke::default()
+            };
+            pb.finish().map(|path| RoundedPattern::Stroke(path, stroke))
+        }
+        _ => None,
+    }
+}
+
+/// At most this many dashes or dots are painted along one border side, or round one rounded
+/// border (a border that would need more is painted solid), bounding the path size for huge
+/// boxes.
 pub const MAX_BORDER_SEGMENTS: usize = 10_000;
 
 /// The side's mitred trapezoid, in device px when `clip` cuts it (then with the identity
@@ -2446,6 +2922,9 @@ struct Surface {
     /// Set for the surface of a clip-path group: the shape (document px) its content is cut to
     /// before compositing, and the device px per CSS px and scroll it is placed with.
     clip_path: Option<(ClipShape, f32, (f32, f32))>,
+    /// Set for the surface of a mask group: the layers, the device px per CSS px and the scroll
+    /// it is placed with.
+    mask: Option<(Vec<MaskLayer>, f32, (f32, f32))>,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -2477,6 +2956,8 @@ struct LayerStack {
     live_pixels: u64,
     /// Filter work (pixel passes) spent in this frame, against [`MAX_FILTER_WORK`].
     filter_work: u64,
+    /// Mask work (pixel passes) spent in this frame, against [`MAX_MASK_WORK`].
+    mask_work: u64,
 }
 
 impl Default for LayerStack {
@@ -2488,6 +2969,7 @@ impl Default for LayerStack {
             skipping: 0,
             live_pixels: 0,
             filter_work: 0,
+            mask_work: 0,
         }
     }
 }
@@ -2570,6 +3052,7 @@ impl LayerStack {
                 filter: None,
                 blend: tiny_skia::BlendMode::SourceOver,
                 clip_path: None,
+                mask: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2648,6 +3131,7 @@ impl LayerStack {
                 filter: None,
                 blend: blend_mode(mode),
                 clip_path: None,
+                mask: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2721,6 +3205,83 @@ impl LayerStack {
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: Some((shape.clone(), scale, scroll)),
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
+    }
+
+    /// Opens a mask group: a surface covering `bounds` inside the surface below and the clip,
+    /// multiplied by the mask when it closes. A group that does not fit the layer or mask caps
+    /// (or lies wholly outside the visible region) paints nothing, never unmasked content.
+    fn push_mask(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        layers: &[MaskLayer],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite {
+            self.skip();
+            return;
+        }
+        let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+        let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+        let (x0, y0, x1, y1) = (
+            (dx(bounds.x).floor() as i32).max(px0),
+            (dy(bounds.y).floor() as i32).max(py0),
+            (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+            (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let work = pixels
+            .saturating_mul(1 + layers.iter().filter(|l| l.gradient.is_some()).count() as u64);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_MASK_PIXELS
+            && self.mask_work.saturating_add(work) <= MAX_MASK_WORK
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            self.skip();
+            return;
+        };
+        self.live_pixels += pixels;
+        self.mask_work += work;
+        self.surfaces.push(Surface {
+            pm,
+            ox: x0,
+            oy: y0,
+            opacity: 1.0,
+            composite: None,
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: Some((layers.to_vec(), scale, scroll)),
         });
         self.groups.push(Group::Layer);
     }
@@ -2824,6 +3385,7 @@ impl LayerStack {
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: None,
+            mask: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2912,6 +3474,7 @@ impl LayerStack {
             filter: Some((filters.to_vec(), scale)),
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: None,
+            mask: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2953,6 +3516,18 @@ impl LayerStack {
                             .pre_translate(-sx, -sy)
                             .post_translate(-(layer.ox as f32), -(layer.oy as f32));
                         shape.apply(&mut layer.pm, ts);
+                    }
+                    if let Some((layers, scale, (sx, sy))) = layer.mask.take() {
+                        let ts = Transform::from_scale(scale, scale)
+                            .pre_translate(-sx, -sy)
+                            .post_translate(-(layer.ox as f32), -(layer.oy as f32));
+                        let view = Rect {
+                            x: layer.ox as f32 / scale + sx,
+                            y: layer.oy as f32 / scale + sy,
+                            width: layer.pm.width() as f32 / scale,
+                            height: layer.pm.height() as f32 / scale,
+                        };
+                        mask::apply(&mut layer.pm, &layers, ts, view);
                     }
                     self.live_pixels = self
                         .live_pixels
@@ -3505,6 +4080,8 @@ struct GradientDraw<'a> {
     repeat: bool,
     stops: &'a [ColorStop],
     flat: f32,
+    /// Most tiles painted; beyond it only the first tile paints.
+    max_tiles: usize,
 }
 
 impl GradientDraw<'_> {
@@ -3559,7 +4136,7 @@ impl GradientDraw<'_> {
             rect.height,
         );
         let count = (c1 - c0) * (r1 - r0);
-        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
+        let (cols, rows) = if count <= self.max_tiles as f32 {
             ((c0, c1), (r0, r1))
         } else {
             ((0.0, 1.0), (0.0, 1.0))
@@ -3719,18 +4296,7 @@ impl GradientDraw<'_> {
                 let uy = inv.ky * dx + inv.sy * dy + inv.ty - origin.y;
                 let turns = (ux - cx).atan2(cy - uy) / std::f32::consts::TAU - from_turns;
                 let u = (turns.rem_euclid(1.0) / period).rem_euclid(1.0);
-                let k = stops.partition_point(|s| s.0 <= u);
-                let rgba = match (k.checked_sub(1).map(|i| &stops[i]), stops.get(k)) {
-                    (None, Some(s)) | (Some(s), None) => s.1,
-                    (Some(a), Some(b)) => {
-                        let t = (u - a.0) / (b.0 - a.0);
-                        std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
-                    }
-                    (None, None) => [0.0; 4],
-                };
-                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-                *px = tiny_skia::ColorU8::from_rgba(q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3]))
-                    .premultiply();
+                *px = gradient::conic_pixel(&stops, u);
             }
         }
         let shader = tiny_skia::Pattern::new(
@@ -4086,6 +4652,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopBlend
         | DisplayItem::PushClipPath { .. }
         | DisplayItem::PopClipPath
+        | DisplayItem::PushMask { .. }
+        | DisplayItem::PopMask
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -4094,6 +4662,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedRect { rect, .. }
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
+        | DisplayItem::BorderImage { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -4405,10 +4974,20 @@ fn rasterize_inner(
                 layers.push_clip_path(&pm, *bounds, shape, scale, (sx, sy), clip);
                 continue;
             }
+            DisplayItem::PushMask {
+                bounds,
+                layers: mask,
+                ..
+            } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_mask(&pm, *bounds, mask, scale, (sx, sy), clip);
+                continue;
+            }
             DisplayItem::PopLayer
             | DisplayItem::PopTransform
             | DisplayItem::PopFilter
             | DisplayItem::PopClipPath
+            | DisplayItem::PopMask
             | DisplayItem::PopBlend => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
@@ -4494,6 +5073,8 @@ fn rasterize_inner(
             | DisplayItem::PopBlend
             | DisplayItem::PushClipPath { .. }
             | DisplayItem::PopClipPath
+            | DisplayItem::PushMask { .. }
+            | DisplayItem::PopMask
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -4730,6 +5311,44 @@ fn rasterize_inner(
                     radii,
                     shape: *shape,
                     repeat: *repeat,
+                    stops,
+                    flat,
+                    max_tiles: MAX_GRADIENT_TILES,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
+                    }),
+                }
+            }
+            DisplayItem::BorderImage {
+                rect,
+                slice,
+                widths,
+                fill,
+                repeat,
+                shape,
+                gradient_repeat,
+                stops,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = border_image::BorderImageDraw {
+                    geometry: border_image::Geometry {
+                        area: *rect,
+                        slice: *slice,
+                        widths: *widths,
+                        fill: *fill,
+                        repeat: *repeat,
+                    },
+                    shape: *shape,
+                    repeat: *gradient_repeat,
                     stops,
                     flat,
                 };
@@ -5041,6 +5660,7 @@ mod tests {
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
+                DisplayItem::BorderImage { .. } => "border-image".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
@@ -5049,6 +5669,8 @@ mod tests {
                 DisplayItem::PopBlend => "popblend".into(),
                 DisplayItem::PushClipPath { .. } => "pushclippath".into(),
                 DisplayItem::PopClipPath => "popclippath".into(),
+                DisplayItem::PushMask { .. } => "pushmask".into(),
+                DisplayItem::PopMask => "popmask".into(),
             })
             .collect();
         assert_eq!(
@@ -7385,6 +8007,190 @@ mod tests {
         assert_eq!(l.items[5], DisplayItem::PopClip);
     }
 
+    /// A clipping 60x60 box with `border` px borders and `radius` px corners at (10, 10), with a
+    /// 80x80 red child covering it, under a root.
+    fn rounded_clipper(radius: f32, border: f32, axes: (Overflow, Overflow)) -> LayoutTree {
+        let mut b = lbox(
+            rect(10.0, 10.0, 60.0 - 2.0 * border, 60.0 - 2.0 * border),
+            BLUE,
+        );
+        b.dimensions.border = EdgeSizes {
+            top: border,
+            right: border,
+            bottom: border,
+            left: border,
+        };
+        b.style.border_radius = uniform_radius(radius);
+        b.style.overflow_x = axes.0;
+        b.style.overflow_y = axes.1;
+        b.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
+        let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
+        root.children = vec![b];
+        tree(root)
+    }
+
+    #[test]
+    fn rounded_border_work_area_is_bounded_by_the_box() {
+        let ts = Transform::from_scale(1.0, 1.0).post_translate(0.0, 0.0);
+        let r = rect(100.0, 200.0, 20.0, 20.0);
+        let (x0, y0, x1, y1) = border_work_rect(800, 100_000, ts, r).unwrap();
+        assert!(((x1 - x0) * (y1 - y0)) as f32 <= (20.0 + 4.0) * (20.0 + 4.0));
+        // A box bigger than the pixmap is capped at the pixmap.
+        let big = rect(-1e6, -1e6, 2e6, 2e6);
+        assert_eq!(border_work_rect(50, 40, ts, big), Some((0, 0, 50, 40)));
+        assert_eq!(
+            border_work_rect(50, 40, ts, rect(500.0, 0.0, 5.0, 5.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn cropped_rounded_border_matches_the_full_pixmap_drawing() {
+        let r = rect(30.5, 40.25, 20.0, 20.0);
+        let w = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        let colors = Edges {
+            top: BLUE,
+            right: RED,
+            bottom: RED,
+            left: RED,
+        };
+        let styles = Edges::all(BorderStyle::Dashed);
+        let ts = Transform::from_scale(1.0, 1.0);
+        let draw = |pm: &mut Pixmap| draw_border(pm, ts, r, w, colors, styles, &radii(6.0), None);
+        let mut big = Pixmap::new(120, 120).unwrap();
+        draw(&mut big);
+        // Reference: a pixmap exactly the work rect, drawn with the shifted transform and copied.
+        let (x0, y0, x1, y1) = border_work_rect(120, 120, ts, r).unwrap();
+        let mut part = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32).unwrap();
+        draw_border(
+            &mut part,
+            ts.post_translate(-x0 as f32, -y0 as f32),
+            r,
+            w,
+            colors,
+            styles,
+            &radii(6.0),
+            None,
+        );
+        for y in 0..120i32 {
+            for x in 0..120i32 {
+                let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
+                let got = big.pixel(x as u32, y as u32).unwrap();
+                let want = if inside {
+                    part.pixel((x - x0) as u32, (y - y0) as u32).unwrap()
+                } else {
+                    tiny_skia::PremultipliedColorU8::TRANSPARENT
+                };
+                assert_eq!(got, want, "({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn rounded_overflow_clip_is_a_rect_clip_plus_a_clip_path_group() {
+        let both = (Overflow::Hidden, Overflow::Hidden);
+        let l = build_display_list(&rounded_clipper(20.0, 0.0, both));
+        let shape = l.items.iter().find_map(|i| match i {
+            DisplayItem::PushClipPath { shape, .. } => Some((**shape).clone()),
+            _ => None,
+        });
+        match shape {
+            Some(ClipShape::Rect { radii: r, .. }) => assert_eq!(r, radii(20.0)),
+            other => panic!("{other:?}"),
+        }
+        let pos = |f: fn(&DisplayItem) -> bool| l.items.iter().position(f).unwrap();
+        let (push, group) = (
+            pos(|i| matches!(i, DisplayItem::PushClip { .. })),
+            pos(|i| matches!(i, DisplayItem::PushClipPath { .. })),
+        );
+        let (pop_group, pop) = (
+            pos(|i| matches!(i, DisplayItem::PopClipPath)),
+            pos(|i| matches!(i, DisplayItem::PopClip)),
+        );
+        assert!(push < group && group < pop_group && pop_group < pop);
+        // Square corners, or a clip on one axis only, keep the plain rectangle.
+        for tree in [
+            rounded_clipper(0.0, 0.0, both),
+            rounded_clipper(20.0, 0.0, (Overflow::Hidden, Overflow::Visible)),
+        ] {
+            let l = build_display_list(&tree);
+            assert!(
+                !l.items
+                    .iter()
+                    .any(|i| matches!(i, DisplayItem::PushClipPath { .. }))
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_overflow_clip_uses_outer_radius_minus_border_floored_at_zero() {
+        let both = (Overflow::Hidden, Overflow::Hidden);
+        let shape_of = |radius: f32, border: f32| {
+            build_display_list(&rounded_clipper(radius, border, both))
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    DisplayItem::PushClipPath { shape, .. } => Some((**shape).clone()),
+                    _ => None,
+                })
+        };
+        match shape_of(20.0, 5.0) {
+            Some(ClipShape::Rect { rect: r, radii: rr }) => {
+                assert_eq!((r.x, r.width), (10.0, 50.0));
+                assert_eq!(rr, radii(15.0));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Border at least as wide as the radius: the padding edge is square, no group.
+        assert!(shape_of(5.0, 5.0).is_none());
+        assert!(shape_of(5.0, 8.0).is_none());
+    }
+
+    #[test]
+    fn rounded_overflow_clip_cuts_the_child_at_the_corner() {
+        let both = (Overflow::Hidden, Overflow::Scroll);
+        let l = build_display_list(&rounded_clipper(25.0, 0.0, both));
+        let img = rasterize(&l, &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(40, 40), RED_PX);
+        assert_eq!(img.pixel(40, 11), RED_PX, "straight edge intact");
+        assert_eq!(img.pixel(11, 11), WHITE_PX, "corner cut");
+        assert_eq!(img.pixel(68, 68), WHITE_PX, "opposite corner cut");
+        assert_eq!(img.pixel(75, 40), WHITE_PX, "outside the box");
+    }
+
+    #[test]
+    fn nested_rounded_clips_intersect_when_painted() {
+        let both = (Overflow::Hidden, Overflow::Hidden);
+        let mut outer = rounded_clipper(30.0, 0.0, both);
+        // Inner clipper at the outer's top-left corner, also rounded.
+        let root = outer.root.as_mut().unwrap();
+        let o = &mut root.children[0];
+        let mut inner = lbox(rect(10.0, 10.0, 40.0, 40.0), BLUE);
+        inner.style.border_radius = uniform_radius(20.0);
+        inner.style.overflow_x = Overflow::Hidden;
+        inner.style.overflow_y = Overflow::Hidden;
+        inner.children = vec![lbox(rect(0.0, 0.0, 100.0, 100.0), RED)];
+        o.children = vec![inner];
+        let img = rasterize(&build_display_list(&outer), &fonts(), 100, 100, 1.0);
+        assert_eq!(img.pixel(30, 30), RED_PX, "inside both");
+        assert_eq!(img.pixel(11, 11), WHITE_PX, "outside the outer");
+        assert_ne!(
+            img.pixel(48, 12),
+            RED_PX,
+            "outside the inner (its corner is round)"
+        );
+        assert_ne!(
+            img.pixel(13, 13),
+            RED_PX,
+            "outside the outer, inside the inner box"
+        );
+    }
+
     #[test]
     fn visible_overflow_and_clip_keyword_emit_the_right_items() {
         let build = |o: Overflow| {
@@ -8375,6 +9181,8 @@ mod index_tests {
 }
 
 #[cfg(test)]
+mod border_image_tests;
+#[cfg(test)]
 mod border_tests;
 
 #[cfg(test)]
@@ -8431,6 +9239,40 @@ mod hit_map_tests {
         assert_eq!(m.hit(15.0, 7.0), None);
         assert_eq!(m.hit(f32::NAN, 7.0), None);
         assert_eq!(m.hit(10.0, 2.0), None);
+    }
+
+    #[test]
+    fn rounded_overflow_clip_hides_hits_outside_the_corner() {
+        let clip = |r| DisplayItem::PushClip { rect: r };
+        let target = rect(10.0, 10.0, 60.0, 60.0);
+        let (m, ids) = map(vec![
+            (clip(target), None),
+            (
+                DisplayItem::PushClipPath {
+                    bounds: target,
+                    shape: Box::new(ClipShape::Rect {
+                        rect: target,
+                        radii: CornerRadii {
+                            top_left: Radius { x: 25.0, y: 25.0 },
+                            top_right: Radius { x: 25.0, y: 25.0 },
+                            bottom_right: Radius { x: 25.0, y: 25.0 },
+                            bottom_left: Radius { x: 25.0, y: 25.0 },
+                        },
+                    }),
+                },
+                None,
+            ),
+            (solid(rect(0.0, 0.0, 100.0, 100.0)), Some(0)),
+            (DisplayItem::PopClipPath, None),
+            (DisplayItem::PopClip, None),
+        ]);
+        assert_eq!(m.hit(40.0, 40.0).unwrap().node, ids[0]);
+        assert_eq!(m.hit(40.0, 11.0).unwrap().node, ids[0]);
+        assert!(
+            m.hit(11.0, 11.0).is_none(),
+            "the corner is outside the rounded clip"
+        );
+        assert!(m.hit(5.0, 5.0).is_none());
     }
 
     #[test]
@@ -8666,3 +9508,6 @@ mod background_tests;
 
 #[cfg(test)]
 mod clip_path_tests;
+
+#[cfg(test)]
+mod mask_tests;

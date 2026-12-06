@@ -232,6 +232,29 @@ fn content_functions_parse() {
 }
 
 #[test]
+fn counter_functions_take_any_counter_style_name() {
+    // Predefined and author counter styles are kept by name (resolved when formatted);
+    // an unknown name is valid and renders as decimal.
+    assert_eq!(
+        content("content: counter(a, LOWER-GREEK)"),
+        Some(vec![ContentItem::Counter {
+            name: name("a"),
+            style: ListStyleType::Named(name("lower-greek"))
+        }])
+    );
+    assert_eq!(
+        content("content: counters(a, '.', MyStyle)"),
+        Some(vec![ContentItem::Counters {
+            name: name("a"),
+            separator: name("."),
+            style: ListStyleType::Named(name("MyStyle"))
+        }])
+    );
+    // Strings are not counter styles.
+    assert_eq!(content("content: counter(a, 'x')"), None);
+}
+
+#[test]
 fn invalid_content_functions_drop_the_declaration() {
     for bad in [
         "counter()",
@@ -239,7 +262,7 @@ fn invalid_content_functions_drop_the_declaration() {
         "counter('a')",
         "counter(a,)",
         "counter(a, decimal, x)",
-        "counter(a, upper-greek)",
+        "counter(a, inherit)",
         "counter(a, 'decimal')",
         "counter(none)",
         "counter(inherit)",
@@ -247,7 +270,7 @@ fn invalid_content_functions_drop_the_declaration() {
         "counters(a)",
         "counters(a,)",
         "counters(a, b)",
-        "counters(a, '.', bogus)",
+        "counters(a, '.', default)",
         "counters(a, '.', decimal, x)",
         "attr()",
         "attr(a b)",
