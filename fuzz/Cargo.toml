@@ -53,4 +53,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "image_decode"
+path = "fuzz_targets/image_decode.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

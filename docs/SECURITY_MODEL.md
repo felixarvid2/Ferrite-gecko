@@ -419,7 +419,14 @@ In place or being built:
   `-clip` take at most 16 comma-separated layers like the image list (more is invalid); a
   computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
   size paints no image, and `round` / `space` only compute a tile count with floating-point
-  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap.
+  `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
+  through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
+  512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each
+  restyle); a layer that is not loaded paints nothing. `repeat` and `round` are one repeating
+  shader (no tile loop, so the tile count does not cost anything); `space` paints at most
+  `lode_paint::MAX_BACKGROUND_IMAGE_TILES` (10 000) tiles per layer, then only the first tile;
+  the tile size is capped at `MAX_TILE_SIZE` like gradients, and non-finite geometry is skipped. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
   Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
   gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
@@ -491,6 +498,14 @@ Known limits of these controls:
   deviation.
 - The sibling budget (512 steps per `~` match) makes `a ~ b` fail when the nearest `a` is more than
   512 siblings back. This is a deliberate deviation.
+- `text-wrap: balance` (CSS Text 4) re-runs line breaking of a block that already broke into 2 to 6
+  lines (`lode_css::MAX_BALANCE_LINES`; longer blocks, justified text, blocks with atomic inlines
+  and `nowrap` blocks are left alone) by bisection on the line width: `BALANCE_STEPS` = 12
+  trials, each abandoned as soon as it has more lines than the unbalanced layout. The work is
+  therefore at most 13 layouts of a block of at most 6 lines (about 13 x the text of those lines)
+  plus one line more per trial, independent of the page's values; `line-clamp` (CSS Overflow 4)
+  adds one pass over the lines and boxes of the clamped block (linear, and it only removes
+  content). `line-clamp` counts are clamped to `lode_css::MAX_LINE_CLAMP` (1 000 000).
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
@@ -517,9 +532,17 @@ Known limits of these controls:
 
 ### URL policy and limits (`lode-net`, phase 6 M3.1, M3.3, M3.4)
 
-Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
-is M3.2, the shell's `--allow-network` flag is not built). Without the cargo feature
-`http-client`, `lode-net` has no HTTP client, TLS or socket code.
+Applied by the engine to document navigation (M3.2, M3.3: URL policy and the redirect driver per
+hop, sniffing of the final response) and to `<img>` requests (M3.7 part 1, below). Networking is
+reachable from `View` only when the embedder passes a `Fetcher` in `ViewServices`; without one
+`http(s)` fails with `UnsupportedScheme` and no socket is opened. The library has no HTTP client,
+TLS or socket code unless the cargo feature `http-client` of `lode-net` is on (not a default
+feature; `lodestone` does not enable it). `lode-shell` compiles it in but builds an `HttpFetcher`
+only with `--allow-network` (off by default; the shell then refuses `http(s)` URLs before any
+connection). Document redirects: the delegate (`!Send`) is asked about the first URL and, when
+redirects led elsewhere, about the final URL after the fetch, so a vetoed redirect target has
+already been requested by the fetcher; per hop only URL policy runs (a `ResourcePolicy` for
+documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -580,13 +603,59 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
+External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
+imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
+(`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
+128 MiB of sheet text per page, and 2 s in total for the network fetches of one page build (`BLOCKING_TIMEOUT`; a late
+sheet is dropped). An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
+only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
+request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
+Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.
+
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
-enforced in `lode-net`; the image, subresource-total and concurrency limits are enforced by later
-milestones (M3.2, M3.7).
+enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
+subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (256 sheets, 128 MiB). The concurrency limits wait
+for M3.2.
+
+### Images (`lode-image`, phase 6 M3.7 part 1)
+
+- Format sniffing is by content (magic bytes); a MIME type or file name is never trusted. Only
+  PNG, JPEG, GIF and WebP decode (`image` 0.25 with no default features, D10: `png`, `jpeg`
+  (zune-jpeg), `gif`, `webp`); anything else, SVG included, is a broken image.
+- Per image (`lode_image::ImageLimits`, defaults from `lode_net::limits`): at most 16 MiB of encoded
+  bytes (checked before a decoder exists), 16384 px per side and 2^25 px (checked from the
+  **header** before any pixel buffer is allocated: a PNG claiming 100000 x 100000 fails without
+  allocating) and 768 MiB of decoder allocation (`max_alloc`, passed to the decoder as well). A
+  decoder error, truncated or corrupt data is an `ImageError`, never a panic; the `image_decode`
+  fuzz target and tests with truncated files cover it. An animated GIF decodes its first frame
+  only, so an animation cannot multiply the memory.
+- Per page (`lodestone::images`): `<img>` URLs are looked up once each (a resource map keyed by URL
+  without fragment; a failure is remembered). At most 1024 distinct URLs, 128 MiB of encoded
+  bytes and 512 MiB of decoded pixels per page: the pixels left in that budget become the
+  `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
+  eviction). Decoding is synchronous during the page build, so a hostile page can make the load
+  take as long as decoding 512 MiB of pixels; moving it off-thread is part of the async work.
+- Mutations: an `<img>` inserted or given a new `src` by `View::mutate` loads at the next
+  rendering update through the same path and counts against the same per-page totals; the
+  resource map is never emptied, so inserting and removing images cannot be used to get past the
+  caps or to decode the same URL twice. The sync is a linear walk of the document, once per
+  update that has child-list or `src` mutations. No new cap was added.
+- Smoothing: an image shown at under half size is reduced by a 2x2 box filter per level (at most
+  12 levels) at each draw; the temporary is smaller than the image and the work is linear in its
+  pixels (already capped by the decoder limits). There is no cache.
+- Policy: every image request goes through `lode_net::policy::check_request` with destination
+  `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
+  when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL
+  while file access is off, cannot read local files through an image). `data:` images are decoded
+  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (decoding is synchronous in the page
+  build, which must not block on a fetcher), so they are broken images and no image request leaves
+  the process.
+- Paint: an image is a pattern over the content box, so its work is bounded by the box area,
+  clipped to the surface. A replaced element's size comes from its image and the style, clamped
+  to the layout coordinate bound like every other length.
 
 Planned, for the phases that need them:
 
-- Applying the URL policy, the redirect driver and the fetcher in the engine (phase 6, M3.2)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
   (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
@@ -594,6 +663,34 @@ Planned, for the phases that need them:
   browsing (phase 6)
 - Script isolation (phase 7)
 - Process isolation, evaluated in phases 6 to 8
+
+### Network workers and cancellation (`lodestone`, phase 6 M3.2)
+
+- A fixed pool of 4 threads per `Engine` (`lode-net-0` to `lode-net-3`), started on the first
+  `http(s)` load of a deferred view, never grown. Jobs wait in a bounded queue (16); when it is
+  full the load fails at once with `LoadError::Network("network busy ...")` instead of spawning
+  or queueing more. At most one navigation per view is in flight, and starting another cancels
+  the first, so one view cannot hold more than one worker (a cancelled fetch that ignores its
+  token still occupies a worker until it returns; `Fetcher`s must honour the token and apply
+  their read timeouts, `limits::READ_TIMEOUT`).
+- Workers never see the view, the delegate or the DOM: they hold `Arc`s to the fetcher, the cancel
+  token, the result channel and the waker. A panicking fetcher is caught and becomes
+  `LoadError::Network`; the worker survives. Results of cancelled navigations are dropped by id.
+- Dropping a view sets the cancel token; workers are not joined (a transport read cannot be
+  interrupted), so the embedder never blocks on a hung server. Pool threads exit when the engine
+  and its views are dropped.
+- The body is read under `max_document_bytes` (`LoadError::TooLarge`), the 120 s total deadline
+  and the cancel token (checked per 16 KiB chunk). Document URL policy (scheme, bad ports) runs
+  before the delegate and the fetcher.
+- Redirects are followed by `lode_net::redirect::fetch_with_redirects` on the worker (20 hops,
+  `LoadError::TooManyRedirects`), with URL policy per hop: a redirect to `file:`, `data:`,
+  `javascript:` or a bad port fails with `LoadError::Blocked` before the target is requested. The
+  fragment is inherited when `Location` has none.
+- The response type is sniffed from the first 1445 bytes (`nosniff` honoured). `text/plain` is
+  rendered by escaping the text into a `<pre>` document (`&`, `<`, `>`, `"`, `'`), so its markup
+  never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
+- The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
+  it has no subresources and no script, and uses only the document's own inline style.
 
 ## Review checklist (planned)
 

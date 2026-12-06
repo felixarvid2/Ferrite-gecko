@@ -190,6 +190,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     #[inline(never)]
     fn content_intrinsic_single(&self, b: &BoxNode) -> Intrinsic {
+        // A replaced element's content width is its used width (percentages count as `auto`).
+        if let Some(r) = b.replaced() {
+            let (w, _) = crate::replaced::used_size(&b.style, r.natural(), None, None);
+            return Intrinsic::new(w, w);
+        }
         match &b.content {
             BoxContent::Blocks(_) if b.style.display.is_table() => self.table_intrinsic(b),
             // A single-line flex container in a row is as wide as its items side by side (the

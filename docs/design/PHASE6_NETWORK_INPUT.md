@@ -1,7 +1,6 @@
 # Phase 6 design: networking, navigation, input, hit testing
 
-Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 and
-M3.1 are **implemented** (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
+Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 to M3.4 are **implemented**, M3.5 partly (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
 `lode-layout`, `lode-paint` and `lode-css` need the architect's agreement.
 
 ## Decisions
@@ -229,11 +228,11 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
 |---|---|---|
 | M3.0 (**done**) | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped. Done: `View::pump(now) -> PumpStatus { next_wakeup, wants_frame }` (`#[non_exhaustive]`; `next_wakeup` is always `None` until timers exist), `View::set_waker(Arc<dyn Fn() + Send + Sync>)` (stored on the view, coalesced until the next pump; it is per view, not `Engine::set_waker` as sketched in section 2, because nothing is shared between views yet). `NavigationId` is returned by `load_url`, `load_html` and (as `Option`) `reload`, `go_back`, `go_forward`, and carried by `NavigationStarted`, `UrlChanged`, `LoadFinished` and `LoadFailed`. A request queues the navigation and `pump()` performs only the newest; older ones end with `LoadFailed { error: Aborted }` and nothing else of them happens (no delegate call, no history entry). `LoadMode::Immediate` (the default) runs the queued navigation before the request call returns, so existing callers and the reftests are unchanged; `LoadMode::Deferred` (used by `lode-shell`) leaves it to `pump()`. `stop()` is still a no-op: there is nothing in flight yet. |
 | M3.1 | **Done.** `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
-| M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
-| M3.3 | **Done.** Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
-| M3.4 | **Done** for the fetcher (`HttpFetcher`, feature `http-client`); the shell `--allow-network` flag is **not done** | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
+| M3.2 | **Done** (with deviations below). Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit. Done: `Engine::create_view_with(config, ViewServices { delegate, fetcher: Option<Arc<dyn Fetcher>>, policy: Option<Arc<dyn ResourcePolicy>> })` (`create_view` unchanged); `ResourcePolicy` (`Send + Sync`, `resource_request(&ResourceRequest) -> ResourceDecision`) is defined but nothing consults it until M3.6. The `Engine` owns a fixed pool of 4 threads (`lode-net-N`, started on the first network load, bounded queue of 16, no join); a full queue fails the load with `LoadError::Network("network busy ...")`. In `Deferred` mode an `http(s)` navigation: delegate, URL policy, `NavigationStarted`, then the fetch and the body read (`max_document_bytes`, 120 s deadline, cancel token) run on a worker; the next `pump()` that finds the result decodes, parses, builds the page, records history and queues `UrlChanged`/`TitleChanged`/`FrameInvalidated`/`LoadFinished` with the id; the view's waker is called from the worker once the result is queued. In `Immediate` mode the same fetch runs inline and the request call blocks. A new request, `stop()` or dropping the view sets the cancel token; the old navigation gets one `LoadFailed { Aborted }` at that moment (not at the next pump) and its late result is dropped; `stop()` also aborts queued navigations and leaves page, history and scroll alone. Without a fetcher `http(s)` fails with `UnsupportedScheme`. New `LoadError` variants (the enum is now `#[non_exhaustive]`): `Blocked(String)`, `Network(String)`, `TimedOut`, `NotRenderable { mime }`, `RedirectNotSupported { status }`. **Deviations:** (1) no redirects at the time (a 3xx failed with `RedirectNotSupported`, since removed: M3.3 wired the driver into `fetch_document` in `crates/lodestone/src/net.rs`). (2) URL policy for the document runs on the embedder thread before the delegate (pure and instant), not on the worker. (3) Only `text/html` and `application/xhtml+xml` (or no `Content-Type`) render, anything else is `NotRenderable`; `text/plain` and sniffing came with M3.3 (below); the header's charset is ignored (the bytes are sniffed). (4) `file:`, `about:blank` and `load_html` stay synchronous inside `pump()`; top-level `data:` is still `UnsupportedScheme`. (5) The waker is per view (as in M3.0), the pool per engine; `network_threads` is a constant (4), not configuration. (6) No `User-Agent` yet (no config for it); `Accept` is set. |
+| M3.3 | **Done**, wired into `View` navigation (see "M3.3 as wired" below). Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
+| M3.4 | **Done**: the fetcher (`HttpFetcher`, feature `http-client`) and the shell `--allow-network` flag (see "M3.4 as wired") | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
 
-**M3.3 as built** (`lode_net::redirect`, `lode_net::sniff`; not wired into `View`, that is M3.2):
+**M3.3 as built** (`lode_net::redirect`, `lode_net::sniff`; wired into `View` navigation, see below):
 `fetch_with_redirects(fetcher, request, PolicyContext, hook, FetchLimits) -> FinalResponse`.
 Deviations and details:
 - The hook is a closure `FnMut(&RedirectHop) -> HopDecision` (the stand-in for `ResourcePolicy` and
@@ -262,14 +261,79 @@ or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decomp
 ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
-| M3.5 | History scroll restore, fragments, error pages, `load_html` origin | Fragment nav does not fetch; back restores scroll; error-page reload retries |
-| M3.6 | Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
-| M3.7 | Images, limits, replaced inline layout, `Image` item (M3.7b block images) | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
-| M3.8 | `InlineFragment`, `overflow`, `hit_test` | Links, nested spans, multi-line links, overflowing children |
-| M3.9 | Pointer input, cursor/hover, activation, new-view requests | Click → `LinkClick`; down/up on different links; Ctrl-click |
+| M3.5 | History scroll restore, fragments, error pages, `load_html` origin. **Partly done:** the built-in error page only (below); the rest is open | Fragment nav does not fetch; back restores scroll; error-page reload retries |
+| M3.6 | **Done** (with deviations below). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
+
+**M3.6 as built** (`crates/lodestone/src/stylesheets.rs`; `lode_css::author_stylesheets_with`, `parse_stylesheet_gated`,
+`Stylesheet::imports`). `<link rel=stylesheet href>` and `@import` load from `data:`, `file:` and the view's `Fetcher`
+(through `fetch_with_redirects`, destination `Style`, `Accept: text/css,*/*;q=0.1`); the URL policy, then `ResourcePolicy`
+(also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked { nav, url, destination }` (once per URL
+and page, after `TitleChanged` and before `Diagnostics`). **Deviations:** (1) loading is synchronous inside the page build,
+not asynchronous with restyle on arrival, so there is no arrival order to test: the `SheetSource` slot idea reduces to
+loading in document order, and the "reversed arrival" test checks that the cascade follows document order whatever order
+the fetcher answers in. (2) The "up to 2 s" render block is a 2 s budget for all network fetches of one page build
+(`BLOCKING_TIMEOUT`, a fetch gets the time that is left); a sheet that is late fails and is never applied later. (3)
+`ResourcePolicy` runs on the embedder thread (the fetch runs there too), not on a worker. (4) `@import` is supported
+(the design said no): at the top, `@charset` allowed first, optional media list; `layer()` and `supports()` drop the
+import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
+skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
+reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
+cache). (7) No `<base href>`. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
+type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
+HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
+separately from images.
+
+| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
+| M3.8 | **Done**: inline hit testing and `pointer-events`. Built on the paint-order `HitMap` (per-line text and inline-box fragments between the display list's clips) instead of a layout-tree `hit_test` with `InlineFragment` / `LayoutBox.overflow`: clips, transforms, rounded corners and z-order were already exact there. `TextFragment` and `InlineBoxFragment` gain `hittable`. `HitTestResult` gains `text` and `link`. | Links, nested spans, multi-line links, overflowing children, `pointer-events`, scroll |
+| M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | Focus, Enter, scroll keys, ring | Tab order and wraparound; ring reftest |
 | M3.11 | Bin index, raster timing | Identical pixels with/without index (random lists); timing recorded |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
+
+**M3.3 as wired** (`crates/lodestone/src/net.rs`, `lib.rs`; tests in `crates/lodestone/tests/redirects.rs`):
+- `fetch_document` calls `fetch_with_redirects` with `Initiator::Embedder`, destination `Document`
+  and the 20-hop limit, on the worker (Deferred) or inline (Immediate). The final URL becomes the
+  page URL, the `UrlChanged`/`LoadFinished` URL and the history entry (back, forward and reload
+  then request the final URL directly). `RedirectNotSupported` was removed; `TooManyRedirects` is
+  new. A redirect to `file:`, `data:`, `javascript:` or a bad port is `LoadError::Blocked`; a
+  3xx without a usable `Location` is `LoadError::Network("bad redirect: ...")`.
+- **Delegate:** `navigation_request` is `!Send`, so it cannot run per hop on a worker. It runs on
+  the embedder thread for the first URL before the fetch and, if redirects changed the URL, for
+  the final URL after the fetch (same `cause`; a deny is `LoadError::Denied`). Intermediate hops
+  and the final request are therefore already made when the delegate vetoes the final URL; only
+  URL policy runs per hop. There is no `Redirected` event and no `NavigationCause::Redirect` yet.
+- **Sniffing:** `sniff_document` on the final response (declared type, `nosniff`, the first
+  1445 bytes). `text/html` and `application/xhtml+xml` render as HTML; `text/plain` renders as an
+  HTML string `<pre>` document built by escaping the text (`&`, `<`, `>`, `"`, `'`) and parsed
+  normally, with `pre-wrap` so long lines wrap and a doubled leading line feed so none is lost to
+  the parser; a missing type is sniffed (HTML signature, else text, else binary); everything else,
+  including images as documents (not implemented), is `NotRenderable { mime }`. The header's
+  charset is still ignored (BOM and `<meta>` prescan decide the encoding).
+- **Error page (M3.5, partly):** `EngineConfig::error_pages` (default off, so an embedder that
+  renders its own page or keeps the old page is unchanged). When on, a failed top-level
+  navigation other than `Aborted`, `Denied` or an invalid URL commits a built-in page (title
+  "Page failed to load", the failed URL and the error text, escaped; no subresources, no script)
+  after `LoadFailed`, with the failed URL as page URL and no `LoadFinished`. The history entry
+  keeps the real URL as a normal URL entry, so reload retries it and back/forward work. Not done:
+  `View::load_error_page` for an embedder-supplied page, an opaque origin for it, scroll
+  restore, fragment navigation, `load_html` origin.
+
+**M3.4 as wired:** `lode-shell --allow-network` (off by default) builds a
+`lode_net::HttpFetcher` and passes it as `ViewServices::fetcher`. The shell depends on `lode-net`
+with `features = ["http-client"]` unconditionally (the code is in the binary, but it is only
+reachable with the flag, and the library crate `lodestone` has no networking feature or default),
+so a workspace build also compiles and tests the `http-client` code of `lode-net`. Without the
+flag an `http(s)` URL is refused before any connection, with a message that names the flag. A
+headless render (`--png`) loads with `LoadMode::Immediate`; a window uses `Deferred` and the view
+waker posts a winit user event so the event loop pumps when a worker's result is ready. Tests
+(`shell/tests/cli.rs`) run the binary against a local `TcpListener` server (redirect, `text/plain`,
+refused connection).
+
+**Images over `http(s)`: still missing.** `crates/lodestone/src/images.rs` decodes during the page
+build, on the embedder thread; calling the fetcher there would block `pump()` for up to the 120 s
+limit per image. It needs the asynchronous subresource work (M3.6/M3.7 part 2: fetch on the pool,
+decode, relayout on arrival, with the mixed-content upgrade of decision 4 already in
+`check_request`).
 
 ## 8. Ferrite integration needs (phase 8, only with approval)
 

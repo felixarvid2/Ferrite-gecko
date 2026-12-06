@@ -19,6 +19,9 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --window        Open a window (default when --png is not given)
   --events        Print view events to stderr
+  --allow-network Allow http(s) URLs (built-in HTTP client with TLS certificate
+                  verification, redirects, no cookies, no cache); without it the shell
+                  makes no network access and an http(s) URL is refused
   --system-fonts  Match font-family names against the system's fonts (output then
                   depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
@@ -51,6 +54,8 @@ pub struct Options {
     pub events: bool,
     /// `--system-fonts`: also use the operating system's fonts.
     pub system_fonts: bool,
+    /// `--allow-network`: give the view an `HttpFetcher`.
+    pub allow_network: bool,
     /// `--bench`: element count of the generated page.
     pub bench: Option<usize>,
     pub bench_iterations: usize,
@@ -82,6 +87,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
     let mut system_fonts = false;
+    let mut allow_network = false;
     let mut bench = None;
     let mut bench_iterations = None;
     let mut timings = None;
@@ -100,6 +106,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--window" => window = true,
             "--events" => events = true,
             "--system-fonts" => system_fonts = true,
+            "--allow-network" => allow_network = true,
             "--bench" => {
                 // The count is optional: only a purely numeric next argument is taken.
                 let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
@@ -173,6 +180,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if bench_iterations.is_some() {
         return Err("--bench-iterations needs --bench".into());
     }
+    if allow_network && (bench.is_some() || timings.is_some()) {
+        return Err("--allow-network cannot be combined with --bench or --timings".into());
+    }
     if timings.is_some() {
         if bench.is_some() || png.is_some() || window || full_page || events {
             return Err(
@@ -212,6 +222,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         full_page,
         events,
         system_fonts,
+        allow_network,
         bench,
         bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
         timings,
@@ -260,6 +271,21 @@ mod tests {
             panic!()
         };
         assert!(o.system_fonts);
+    }
+
+    #[test]
+    fn allow_network_flag_is_opt_in() {
+        let Command::Run(o) = parse(&args(&["http://a.test/"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.allow_network);
+        let Command::Run(o) = parse(&args(&["--allow-network", "http://a.test/"])).unwrap() else {
+            panic!()
+        };
+        assert!(o.allow_network);
+        assert_eq!(o.target, "http://a.test/");
+        assert!(parse(&args(&["--allow-network", "--bench"])).is_err());
+        assert!(parse(&args(&["--allow-network", "--timings"])).is_err());
     }
 
     #[test]

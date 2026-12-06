@@ -318,3 +318,59 @@ fn hostile_tilings_do_not_panic() {
         let _ = render(tiled(a, tile, tiling), 100, 100);
     }
 }
+
+mod image_sizes {
+    use super::*;
+    use crate::background::place_image;
+
+    fn tile_size(size: BackgroundSize, intrinsic: (f32, f32)) -> Option<(f32, f32)> {
+        let p = place_image(
+            size,
+            TOP_LEFT,
+            rep(R::NoRepeat, R::NoRepeat),
+            area(100.0, 40.0),
+            Some(intrinsic),
+        )?;
+        Some((p.tile.width, p.tile.height))
+    }
+
+    #[test]
+    fn raster_images_use_their_intrinsic_size_and_ratio() {
+        let auto = BackgroundSize::Dims(D::Auto, D::Auto);
+        assert_eq!(tile_size(auto, (20.0, 10.0)), Some((20.0, 10.0)));
+        assert_eq!(
+            tile_size(BackgroundSize::Cover, (20.0, 10.0)),
+            Some((100.0, 50.0))
+        );
+        assert_eq!(
+            tile_size(BackgroundSize::Contain, (20.0, 10.0)),
+            Some((80.0, 40.0))
+        );
+        assert_eq!(
+            tile_size(BackgroundSize::Dims(D::Px(30.0), D::Auto), (20.0, 10.0)),
+            Some((30.0, 15.0))
+        );
+        assert_eq!(
+            tile_size(
+                BackgroundSize::Dims(D::Auto, D::Percent(50.0)),
+                (20.0, 10.0)
+            ),
+            Some((40.0, 20.0))
+        );
+        assert_eq!(
+            tile_size(BackgroundSize::Dims(D::Px(7.0), D::Px(9.0)), (20.0, 10.0)),
+            Some((7.0, 9.0))
+        );
+    }
+
+    #[test]
+    fn degenerate_images_and_sizes_place_nothing() {
+        let auto = BackgroundSize::Dims(D::Auto, D::Auto);
+        assert_eq!(tile_size(auto, (0.0, 10.0)), None);
+        assert_eq!(tile_size(auto, (f32::NAN, 10.0)), None);
+        assert_eq!(
+            tile_size(BackgroundSize::Dims(D::Px(0.0), D::Auto), (20.0, 10.0)),
+            None
+        );
+    }
+}

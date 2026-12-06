@@ -20,8 +20,9 @@
 //!   [`Fetcher`] on ureq 3 and rustls (ring provider, platform certificate verifier) with
 //!   gzip/deflate/br decoding. Certificate verification cannot be disabled.
 //!
-//! Not here yet: the wiring into `lodestone::View` (M3.2) and the shell's `--allow-network`
-//! flag. Nothing in the engine calls the [`Fetcher`] today.
+//! The engine (`lodestone::View`) calls the redirect driver and the sniffer for every `http(s)`
+//! document navigation when the embedder supplies a [`Fetcher`]; `lode-shell --allow-network`
+//! supplies an `HttpFetcher`. Images and stylesheets over the network are not loaded yet.
 
 pub mod body;
 pub mod data_url;

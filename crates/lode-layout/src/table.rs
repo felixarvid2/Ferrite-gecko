@@ -1386,7 +1386,9 @@ fn table_assemble<'b>(
 
 /// Whether `style` paints a background.
 fn paints_background(style: &ComputedStyle) -> bool {
-    !style.background_color.is_transparent() || !style.background_image.is_empty()
+    !style.background_color.is_transparent()
+        || !style.background_image.is_empty()
+        || style.background_urls.iter().any(Option::is_some)
 }
 
 /// The box painting the background of `style` over `rect`.
@@ -1396,6 +1398,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
     s.visibility = style.visibility;
     s.background_color = style.background_color;
     s.background_image = style.background_image.clone();
+    s.background_urls = style.background_urls.clone();
     s.background_layers = style.background_layers.clone();
     s.background_color_clip = style.background_color_clip;
     LayoutBox {
@@ -1409,6 +1412,7 @@ fn background_box(style: &ComputedStyle, rect: Rect) -> LayoutBox {
         children: Vec::new(),
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     }
 }
 
@@ -1500,6 +1504,7 @@ fn is_empty_box(b: &LayoutBox) -> bool {
 fn hide_box_painting(style: &mut ComputedStyle) {
     style.background_color = Color::TRANSPARENT;
     style.background_image.clear();
+    style.background_urls.clear();
     style.background_layers.clear();
     style.box_shadow.clear();
     style.border_style = Edges::all(BorderStyle::None);
@@ -1637,6 +1642,7 @@ fn line_box(vertical: bool, line: Line, pos: f32, start: f32, len: f32) -> Layou
         children: Vec::new(),
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     }
 }
 
@@ -1666,6 +1672,7 @@ fn internal_box(
         children,
         lines: Vec::new(),
         marker: None,
+        replaced: None,
     };
     apply_relative(&mut b, cb);
     b

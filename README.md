@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2766 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3024 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -30,6 +30,7 @@ Last updated: 2026-12-06
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 412 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 662 tests) |
+| `lode-image` | Bounded image decoding (PNG, JPEG, GIF, WebP) to premultiplied RGBA8 | **Implemented** |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 418 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
@@ -77,16 +78,28 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 ## Limitations
 
-- No networking. Only `about:blank`, `file:` URLs (off by default in the engine, enabled by the
-  shell) and HTML strings passed in by the embedder are loaded. `http`, `https`, `data` and other
-  schemes fail with `UnsupportedScheme`.
+- Networking is opt-in. By default only `about:blank`, `file:` URLs (off by default in the engine,
+  enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
+  load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
+  the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text. No cookies, cache or
+  proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
+  other schemes fail the same way.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
-- Loads are synchronous. There is no pointer or keyboard input and no event dispatch; only wheel
-  scrolling is handled. `View::hit_test` finds the topmost element under a point (no
-  `pointer-events`, no `opacity: 0` targets).
-- No subresources: images and external stylesheets are not loaded.
+- Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
+  cursor, link clicks, new-view requests); there is no keyboard input or focus and no event
+  dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  elements and links, and honours `pointer-events` (no `opacity: 0` targets).
+- Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
+  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are
+  not loaded (images are decoded synchronously while the page is built, which must not block on the
+  network), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
+  `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
+  text). Not supported: `srcset` / `<picture>`, animated GIFs
+  (first frame only), `list-style-image`, `border-image` and `mask`
+  image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
   ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte encodings and the multi-byte decoders (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR, replacement, x-user-defined; no encoders); HTTP charsets are not supported, the default is UTF-8). Fragment
@@ -97,13 +110,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  `:nth-child(An+B of S)` takes a complex selector list. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
-  `@import`,
-  `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
+  `@import layer()`,
+  `@font-face`, `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `@media`
-  has no color or resolution features and no `<link media>`. See the roadmap for the full list.
+  has no color or resolution features. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and are as tall as the floats they contain
@@ -111,7 +124,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   clears.
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
+  replaced elements other than `<img>`. Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
   `column-fill`) cuts between blocks and lines only: no `column-span`, `break-*`, `orphans` / `widows`, and tables, flex
   and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; no `last baseline`, subgrid or `grid` shorthands). Tables support `table-layout: fixed`, percentage column
@@ -119,7 +132,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
   and `min-width` / `max-width` on cells and columns (no table wrapper box).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
-  `list-style-image` is not supported.
+  `list-style-image` is not supported. `text-wrap: pretty | stable`, `line-clamp: auto` and the block-ellipsis forms of `line-clamp` are not supported (`text-wrap: balance` handles blocks of up to 6 lines).
 - Fonts: the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono), plus opt-in system fonts
   (`EngineConfig::system_fonts`, `lode-shell --system-fonts`; named `font-family` entries only, no
   `font-stretch`, no `@font-face`); italics are a synthetic oblique of the upright faces and bold serif and monospace are synthesized (`font-synthesis` controls both). Bidirectional text (`direction`, `unicode-bidi`, `dir`, `<bdo>`, `<bdi>`, UAX #9 reordering) works in block, inline, flex, grid and table layout (`text-overflow: ellipsis` included); not supported: vertical writing modes.

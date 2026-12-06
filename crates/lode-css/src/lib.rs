@@ -995,6 +995,112 @@ pub enum Visibility {
     Collapse,
 }
 
+/// `object-fit` (CSS Images 3 §5.5): how a replaced element's image fits its content box.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ObjectFit {
+    /// Stretched to the box, ignoring the aspect ratio (initial).
+    #[default]
+    Fill,
+    /// Scaled to fit inside, keeping the ratio.
+    Contain,
+    /// Scaled to cover, keeping the ratio; the overflow is clipped.
+    Cover,
+    /// Natural size.
+    None,
+    /// `none` or `contain`, whichever is smaller.
+    ScaleDown,
+}
+
+/// `image-rendering` (CSS Images 3 §5.3): the resampling of a scaled image. `smooth` and
+/// `high-quality` compute to `Auto`. `crisp-edges` is drawn like `pixelated` (nearest neighbour).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ImageRendering {
+    #[default]
+    Auto,
+    Pixelated,
+    CrispEdges,
+}
+
+/// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
+/// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
+/// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
+/// (`visiblePainted`, `all`, ...) are not supported and make the declaration invalid.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum PointerEvents {
+    #[default]
+    Auto,
+    None,
+}
+
+/// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration
+/// is invalid). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
+/// default arrow elsewhere.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Auto,
+    Default,
+    None,
+    ContextMenu,
+    Help,
+    Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    AllScroll,
+    ColResize,
+    RowResize,
+    EwResize,
+    NsResize,
+    ZoomIn,
+    ZoomOut,
+}
+
+impl Cursor {
+    /// The keyword for `name` (ASCII lower case), if it is one of the supported cursors.
+    pub fn from_keyword(name: &str) -> Option<Cursor> {
+        Some(match name {
+            "auto" => Cursor::Auto,
+            "default" => Cursor::Default,
+            "none" => Cursor::None,
+            "context-menu" => Cursor::ContextMenu,
+            "help" => Cursor::Help,
+            "pointer" => Cursor::Pointer,
+            "progress" => Cursor::Progress,
+            "wait" => Cursor::Wait,
+            "cell" => Cursor::Cell,
+            "crosshair" => Cursor::Crosshair,
+            "text" => Cursor::Text,
+            "vertical-text" => Cursor::VerticalText,
+            "alias" => Cursor::Alias,
+            "copy" => Cursor::Copy,
+            "move" => Cursor::Move,
+            "no-drop" => Cursor::NoDrop,
+            "not-allowed" => Cursor::NotAllowed,
+            "grab" => Cursor::Grab,
+            "grabbing" => Cursor::Grabbing,
+            "all-scroll" => Cursor::AllScroll,
+            "col-resize" => Cursor::ColResize,
+            "row-resize" => Cursor::RowResize,
+            "ew-resize" => Cursor::EwResize,
+            "ns-resize" => Cursor::NsResize,
+            "zoom-in" => Cursor::ZoomIn,
+            "zoom-out" => Cursor::ZoomOut,
+            _ => return None,
+        })
+    }
+}
+
 /// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
 /// and at most 1e7 (px or spaces); a calc that is negative computes to 0.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1004,6 +1110,31 @@ pub enum TabSize {
     /// A length in px.
     Length(f32),
 }
+
+/// `text-wrap-mode` (CSS Text 4 §5.1): whether lines may be broken at soft wrap opportunities.
+/// Inherited. The `white-space` shorthand sets it (`pre` and `nowrap` give `nowrap`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextWrapMode {
+    #[default]
+    Wrap,
+    Nowrap,
+}
+
+/// `text-wrap-style` (CSS Text 4 §5.2). Inherited. `stable` and `pretty` are not supported.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextWrapStyle {
+    #[default]
+    Auto,
+    /// Evens out the lines of a block of at most [`MAX_BALANCE_LINES`] lines.
+    Balance,
+}
+
+/// Longest block (in lines) `text-wrap: balance` is applied to (Chrome uses 6 as well); longer
+/// blocks wrap as with `auto`.
+pub const MAX_BALANCE_LINES: usize = 6;
+
+/// Largest `line-clamp` count kept (larger values are clamped to it).
+pub const MAX_LINE_CLAMP: u32 = 1_000_000;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
@@ -1496,8 +1627,9 @@ pub enum BackgroundSize {
 /// `at <position>`); `GradientPoint` is reused for its four numbers.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BackgroundLayerStyle {
-    /// Whether this layer has an image; the images of the layers that have one are the
-    /// entries of [`ComputedStyle::background_image`], in the same order.
+    /// Whether this layer has a gradient image; the gradients of the layers that have one are
+    /// the entries of [`ComputedStyle::background_image`], in the same order. A `url()` layer
+    /// is `false` here and listed in [`ComputedStyle::background_urls`].
     pub has_image: bool,
     pub size: BackgroundSize,
     pub position: GradientPoint,
@@ -1614,8 +1746,25 @@ pub struct ComputedStyle {
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
     pub white_space: WhiteSpace,
+    /// `text-wrap-mode` (inherited): the one that decides soft wrapping, `white-space` only
+    /// decides collapsing (its shorthand sets both).
+    pub text_wrap_mode: TextWrapMode,
+    /// `text-wrap-style` (inherited).
+    pub text_wrap_style: TextWrapStyle,
+    /// `line-clamp` / `-webkit-line-clamp` (not inherited): `None` is `none`.
+    pub line_clamp: Option<u32>,
+    /// `line_clamp` was set through `-webkit-line-clamp`, which works only on a `-webkit-box`.
+    pub line_clamp_legacy: bool,
+    /// `display: -webkit-box` (computes to `block`; not inherited).
+    pub webkit_box: bool,
+    /// `-webkit-box-orient: vertical` (not inherited).
+    pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
+    /// Inherited. `none` makes the element transparent to hit testing.
+    pub pointer_events: PointerEvents,
+    /// Inherited.
+    pub cursor: Cursor,
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
@@ -1656,9 +1805,14 @@ pub struct ComputedStyle {
     pub list_style_position: ListStylePosition,
     // Not inherited
     pub background_color: Color,
-    /// `background-image` layers, top-most first (`none` layers are dropped). Gradients are the
-    /// only image type; at most [`MAX_BACKGROUND_LAYERS`].
+    /// `background-image` gradient layers, top-most first (`none` and `url()` layers are
+    /// dropped; see [`ComputedStyle::background_urls`]); at most [`MAX_BACKGROUND_LAYERS`].
     pub background_image: Vec<Gradient>,
+    /// The `url()` of each [`ComputedStyle::background_layers`] entry that is an image
+    /// reference (same indexing; a layer with a gradient or `none` has `None`, and a layer has
+    /// at most one of gradient and URL). Not resolved: the string as written in the style
+    /// sheet, escapes decoded.
+    pub background_urls: Vec<Option<std::sync::Arc<str>>>,
     /// One entry per `background-image` layer (`none` layers included), top-most first, with
     /// `background-size`, `-position`, `-repeat`, `-origin` and `-clip` already repeated or
     /// truncated to the layer count (CSS Backgrounds 3 §3). Never empty after the cascade.
@@ -1812,6 +1966,13 @@ pub struct ComputedStyle {
     pub container_type: ContainerType,
     /// `container-name`: the names of the container; empty for `none` (not inherited).
     pub container_name: Vec<Arc<str>>,
+    /// `object-fit` (not inherited).
+    pub object_fit: ObjectFit,
+    /// `object-position` (not inherited): where the image sits in the content box, as
+    /// `percent * (box - image) + px` per axis. Initial `50% 50%`.
+    pub object_position: GradientPoint,
+    /// `image-rendering` (inherited).
+    pub image_rendering: ImageRendering,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
     /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>`: the `auto`
     /// part only prefers a replaced element's natural ratio, and no replaced element has one yet.
@@ -1872,7 +2033,15 @@ impl Default for ComputedStyle {
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
             white_space: WhiteSpace::Normal,
+            text_wrap_mode: TextWrapMode::Wrap,
+            text_wrap_style: TextWrapStyle::Auto,
+            line_clamp: None,
+            line_clamp_legacy: false,
+            webkit_box: false,
+            webkit_box_vertical: false,
             visibility: Visibility::Visible,
+            pointer_events: PointerEvents::Auto,
+            cursor: Cursor::Auto,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
             font_synthesis_weight: true,
@@ -1895,6 +2064,7 @@ impl Default for ComputedStyle {
             list_style_position: ListStylePosition::Outside,
             background_color: Color::TRANSPARENT,
             background_image: Vec::new(),
+            background_urls: Vec::new(),
             background_layers: Vec::new(),
             background_color_clip: BackgroundBox::BorderBox,
             margin: Edges::all(LengthPercentageAuto::Px(0.0)),
@@ -1973,6 +2143,9 @@ impl Default for ComputedStyle {
             container_name: Vec::new(),
             mask: Vec::new(),
             aspect_ratio: None,
+            object_fit: ObjectFit::Fill,
+            object_position: GradientPoint::CENTER,
+            image_rendering: ImageRendering::Auto,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),
@@ -1984,6 +2157,25 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Soft wrapping is allowed (`text-wrap-mode: wrap`).
+    pub fn wraps(&self) -> bool {
+        self.text_wrap_mode == TextWrapMode::Wrap
+    }
+
+    /// The number of lines this box clamps its content to, if it is a clamping block container:
+    /// `line-clamp: N` on any block container, `-webkit-line-clamp: N` only with `display:
+    /// -webkit-box` and `-webkit-box-orient: vertical` (the one case browsers support; the
+    /// legacy flex-like box layout is not implemented, a `-webkit-box` lays out as a block).
+    pub fn effective_line_clamp(&self) -> Option<u32> {
+        let n = self.line_clamp?;
+        let block = matches!(
+            self.display,
+            Display::Block | Display::FlowRoot | Display::InlineBlock | Display::ListItem
+        );
+        let allowed = !self.line_clamp_legacy || (self.webkit_box && self.webkit_box_vertical);
+        (block && allowed).then_some(n)
+    }
+
     /// The shear of the synthetic oblique for this style: [`FontStyle::skew`], or 0 when
     /// `font-synthesis-style` is `none`.
     pub fn synthetic_skew(&self) -> f32 {
@@ -2015,7 +2207,12 @@ impl ComputedStyle {
             text_align_last: parent.text_align_last,
             direction: parent.direction,
             white_space: parent.white_space,
+            text_wrap_mode: parent.text_wrap_mode,
+            text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
+            image_rendering: parent.image_rendering,
+            pointer_events: parent.pointer_events,
+            cursor: parent.cursor,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
             font_synthesis_weight: parent.font_synthesis_weight,
@@ -2289,6 +2486,7 @@ impl StyledDocument {
         if background {
             s.background_color = fl.background_color;
             s.background_image = fl.background_image.clone();
+            s.background_urls = fl.background_urls.clone();
             s.background_layers = fl.background_layers.clone();
             s.background_color_clip = fl.background_color_clip;
         }
@@ -2346,7 +2544,22 @@ pub struct Stylesheet {
     pub(crate) properties: Vec<registered::SheetProperty>,
     /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
     pub(crate) cq_units: bool,
+    /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
+    pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
+}
+
+impl Stylesheet {
+    /// Whether any rule can match differently when the pointer moves (`:hover` or `:active`
+    /// somewhere in a selector). `@scope` blocks count as using it (their start selectors are
+    /// not inspected). A page without such rules needs no restyle when the pointer moves.
+    pub fn uses_pointer_state(&self) -> bool {
+        !self.scopes.is_empty()
+            || self
+                .rules
+                .iter()
+                .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
+    }
 }
 
 impl Default for Stylesheet {
@@ -2362,6 +2575,7 @@ impl Default for Stylesheet {
             counter_styles: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
+            imports: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -2374,6 +2588,12 @@ impl Stylesheet {
     }
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+    /// The `@import` rules found at the top of the sheet (before any other rule), in source
+    /// order. The sheet itself does not load them: a loader parses each target with
+    /// [`parse_stylesheet_gated`] and orders the sheets before this one in the cascade.
+    pub fn imports(&self) -> &[ImportRule] {
+        &self.imports
     }
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
@@ -2440,15 +2660,45 @@ pub fn parse_declaration_list(source: &str) -> DeclarationBlock {
     }
 }
 
+/// A media query list that gates a whole stylesheet (`<link media>`, `@import ... <media>`),
+/// evaluated like an `@media` prelude against the viewport at every style computation.
+#[derive(Clone, Debug)]
+pub struct MediaCondition(pub(crate) media::MediaQueryList);
+
+impl MediaCondition {
+    /// Parses a media query list such as `screen and (min-width: 600px)`. Malformed queries
+    /// never match (`not all`), as in `@media`; a list over the query caps never matches. The
+    /// empty text matches everything.
+    pub fn parse(text: &str) -> MediaCondition {
+        MediaCondition(
+            media::parse_media_query_list(&tokenizer::tokenize(text))
+                .unwrap_or_else(|_| media::MediaQueryList::never()),
+        )
+    }
+}
+
+pub use parser::{ImportRule, MAX_IMPORTS_PER_SHEET};
+
 /// Parses CSS source. Never fails: invalid rules/declarations are dropped
 /// per CSS error recovery and recorded as diagnostics.
 ///
 /// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
-/// by [`compute_styles_with_viewport`]. Other at-rules (`@import`, `@font-face`, ...) are
-/// consumed correctly but skipped.
+/// by [`compute_styles_with_viewport`]. `@import` rules before all other rules are recorded
+/// ([`Stylesheet::imports`]) but not loaded; other at-rules (`@font-face`, ...) are consumed
+/// correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
+    parse_stylesheet_gated(source, origin, &[])
+}
+
+/// [`parse_stylesheet`] for a sheet that applies only while every condition of `gates` matches
+/// (the sheet behaves as if wrapped in one `@media` block per gate).
+pub fn parse_stylesheet_gated(
+    source: &str,
+    origin: Origin,
+    gates: &[MediaCondition],
+) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let parsed = parser::parse_rules(source, &mut diagnostics);
+    let parsed = parser::parse_rules(source, &mut diagnostics, gates);
     Stylesheet {
         origin,
         rules: parsed.rules,
@@ -2460,6 +2710,7 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         counter_styles: parsed.counter_styles,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
+        imports: parsed.imports,
         diagnostics,
     }
 }
@@ -2501,17 +2752,34 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 /// Author stylesheets from the document's `<style>` elements, in tree order.
 /// `<style>` elements inside template contents are inert and are skipped.
 ///
-/// `<link rel=stylesheet>` is not supported (there is no network layer yet).
+/// `<link>` elements contribute nothing here; see [`author_stylesheets_with`].
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
-    doc.descendants(doc.root())
-        .filter(|&n| doc.is_element(n, "style") && !doc.in_template_contents(n))
-        .map(|n| {
+    author_stylesheets_with(doc, |_| Vec::new())
+}
+
+/// [`author_stylesheets`] that also visits the `<link>` elements (outside template contents) in
+/// tree order, interleaved with the `<style>` elements: `link` gets each `<link>` node and
+/// returns the sheets it contributes at that position (none for a link that is not a usable
+/// stylesheet). It is the loader's job to check `rel`, `media` and the rest.
+pub fn author_stylesheets_with(
+    doc: &Document,
+    mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
+) -> Vec<Stylesheet> {
+    let mut out = Vec::new();
+    for n in doc.descendants(doc.root()) {
+        if doc.in_template_contents(n) {
+            continue;
+        }
+        if doc.is_element(n, "style") {
             let mut sheet = parse_stylesheet(&doc.text_content(n), Origin::Author);
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
             sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
-            sheet
-        })
-        .collect()
+            out.push(sheet);
+        } else if doc.is_element(n, "link") {
+            out.extend(link(n));
+        }
+    }
+    out
 }
 
 /// Runs selector matching, the cascade (including `style` attributes) and

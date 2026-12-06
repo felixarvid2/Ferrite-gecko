@@ -35,16 +35,17 @@ use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
-    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Direction, Display,
-    Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
-    FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite,
-    MaskLayerStyle, MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword,
-    StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration,
-    TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow,
-    TextTransform, TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize,
-    TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport, Visibility,
-    WordBreak, accumulate_decorations,
+    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Cursor, Direction,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
+    GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow,
+    OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet,
+    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
+    Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1111,11 +1112,48 @@ fn compute_element(
         Act::Value(Value::Visibility(v)) => *v,
         Act::Value(_) => parent.visibility,
     };
+    s.pointer_events = match act(cascaded, Prop::PointerEvents) {
+        Act::Inherit => parent.pointer_events,
+        Act::Initial => PointerEvents::Auto,
+        Act::Value(Value::PointerEvents(v)) => *v,
+        Act::Value(_) => parent.pointer_events,
+    };
+    s.cursor = match act(cascaded, Prop::Cursor) {
+        Act::Inherit => parent.cursor,
+        Act::Initial => Cursor::Auto,
+        Act::Value(Value::Cursor(v)) => *v,
+        Act::Value(_) => parent.cursor,
+    };
     s.white_space = match act(cascaded, Prop::WhiteSpace) {
         Act::Inherit => parent.white_space,
         Act::Initial => ComputedStyle::default().white_space,
         Act::Value(Value::WhiteSpace(v)) => *v,
         Act::Value(_) => parent.white_space,
+    };
+    s.text_wrap_mode = match act(cascaded, Prop::TextWrapMode) {
+        Act::Inherit => parent.text_wrap_mode,
+        Act::Value(Value::TextWrapMode(v)) => *v,
+        Act::Initial | Act::Value(_) => TextWrapMode::Wrap,
+    };
+    s.text_wrap_style = match act(cascaded, Prop::TextWrapStyle) {
+        Act::Inherit => parent.text_wrap_style,
+        Act::Value(Value::TextWrapStyle(v)) => *v,
+        Act::Initial | Act::Value(_) => TextWrapStyle::Auto,
+    };
+    (s.line_clamp, s.line_clamp_legacy) = match act(cascaded, Prop::LineClamp) {
+        Act::Inherit => (parent.line_clamp, parent.line_clamp_legacy),
+        Act::Value(Value::LineClamp(n, legacy)) => (*n, *legacy),
+        Act::Initial | Act::Value(_) => (None, false),
+    };
+    s.webkit_box = match act(cascaded, Prop::WebkitBox) {
+        Act::Inherit => parent.webkit_box,
+        Act::Value(Value::Flag(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
+    };
+    s.webkit_box_vertical = match act(cascaded, Prop::WebkitBoxOrient) {
+        Act::Inherit => parent.webkit_box_vertical,
+        Act::Value(Value::Flag(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
     };
     s.word_break = match act(cascaded, Prop::WordBreak) {
         Act::Inherit => parent.word_break,
@@ -1562,24 +1600,41 @@ fn compute_element(
 
     // Background layers (CSS Backgrounds 3 §3): the image list sets the layer count, the other
     // lists repeat or are truncated to it.
-    let images: Vec<Option<Gradient>> = match act(cascaded, Prop::BackgroundImage) {
+    enum Img {
+        Gradient(Gradient),
+        Url(std::sync::Arc<str>),
+    }
+    let images: Vec<Option<Img>> = match act(cascaded, Prop::BackgroundImage) {
         Act::Inherit => {
             let mut gradients = parent.background_image.iter();
             parent
                 .background_layers
                 .iter()
-                .map(|l| {
+                .enumerate()
+                .map(|(i, l)| {
                     if l.has_image {
-                        gradients.next().cloned()
+                        gradients.next().cloned().map(Img::Gradient)
                     } else {
-                        None
+                        parent
+                            .background_urls
+                            .get(i)
+                            .cloned()
+                            .flatten()
+                            .map(Img::Url)
                     }
                 })
                 .collect()
         }
-        Act::Value(Value::BackgroundImage(layers)) => layers
+        Act::Value(Value::BgImage(layers)) => layers
             .iter()
-            .map(|g| g.as_ref().map(|g| g.compute(&ctx, s.color)))
+            .map(|g| {
+                g.as_ref().map(|g| match g {
+                    crate::background::SpecImg::Gradient(g) => {
+                        Img::Gradient(g.compute(&ctx, s.color))
+                    }
+                    crate::background::SpecImg::Url(u) => Img::Url(u.as_str().into()),
+                })
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -1628,7 +1683,7 @@ fn compute_element(
             let (x_percent, x_px) = at(&xs, i, (0.0, 0.0));
             let (y_percent, y_px) = at(&ys, i, (0.0, 0.0));
             BackgroundLayerStyle {
-                has_image: images.get(i).is_some_and(Option::is_some),
+                has_image: matches!(images.get(i), Some(Some(Img::Gradient(_)))),
                 size: at(
                     &sizes,
                     i,
@@ -1654,7 +1709,20 @@ fn compute_element(
         })
         .collect();
     s.background_color_clip = at(&clips, count - 1, BackgroundBox::BorderBox);
-    s.background_image = images.into_iter().flatten().collect();
+    s.background_urls = images
+        .iter()
+        .map(|i| match i {
+            Some(Img::Url(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .collect();
+    s.background_image = images
+        .into_iter()
+        .filter_map(|i| match i {
+            Some(Img::Gradient(g)) => Some(g),
+            _ => None,
+        })
+        .collect();
 
     (s.width, s.size_keywords.width) = match act(cascaded, Prop::Width) {
         Act::Inherit => (parent.width, parent.size_keywords.width),
@@ -1847,6 +1915,30 @@ fn compute_element(
         Act::Value(Value::MixBlendMode(m)) => *m,
         Act::Initial | Act::Value(_) => BlendMode::Normal,
     };
+    s.object_fit = match act(cascaded, Prop::ObjectFit) {
+        Act::Inherit => parent.object_fit,
+        Act::Value(Value::ObjectFit(v)) => *v,
+        Act::Initial | Act::Value(_) => ObjectFit::Fill,
+    };
+    s.object_position = match act(cascaded, Prop::ObjectPosition) {
+        Act::Inherit => parent.object_position,
+        Act::Value(Value::ObjectPosition(p)) => {
+            let (x_percent, x_px) = p.x.compute(&ctx);
+            let (y_percent, y_px) = p.y.compute(&ctx);
+            GradientPoint {
+                x_percent,
+                x_px,
+                y_percent,
+                y_px,
+            }
+        }
+        Act::Initial | Act::Value(_) => GradientPoint::CENTER,
+    };
+    s.image_rendering = match act(cascaded, Prop::ImageRendering) {
+        Act::Inherit => parent.image_rendering,
+        Act::Value(Value::ImageRendering(v)) => *v,
+        Act::Initial | Act::Value(_) => ImageRendering::Auto,
+    };
     s.isolate = match act(cascaded, Prop::Isolation) {
         Act::Inherit => parent.isolate,
         Act::Value(Value::Isolation(v)) => *v,
@@ -1982,7 +2074,7 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 14] = [
+const MARKER_PROPS: [Prop; 15] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -1993,6 +2085,7 @@ const MARKER_PROPS: [Prop; 14] = [
     Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
     Prop::WhiteSpace,
+    Prop::TextWrapMode,
     Prop::TextTransform,
     Prop::LetterSpacing,
     Prop::WordSpacing,
@@ -2119,13 +2212,58 @@ fn is_block_container(d: Display) -> bool {
     )
 }
 
+/// The declarations an element's presentational attributes stand for. Only `<img>` `width` and
+/// `height` are mapped (an HTML dimension: digits with an optional fraction, then an optional
+/// `%`; anything else is ignored, as are a zero or negative value and a number too large to be
+/// a length). Not mapped: `border`, `align`, `hspace`/`vspace` and the table attributes.
+fn presentational_hints(data: &lode_dom::ElementData) -> Vec<Declaration> {
+    if data.name != "img" {
+        return Vec::new();
+    }
+    let mut css = String::new();
+    for name in ["width", "height"] {
+        if let Some(v) = data.attr(name).and_then(html_dimension) {
+            css.push_str(&format!("{name}:{v};"));
+        }
+    }
+    if css.is_empty() {
+        return Vec::new();
+    }
+    parse_declarations(&tokenize(&css), &mut Vec::new())
+}
+
+/// HTML §2.4.4.4 "rules for parsing dimension values", reduced to the common forms: `12`,
+/// `12.5`, `12px`-less numbers and `50%`. Returns the CSS length text, `None` when invalid or
+/// not positive.
+fn html_dimension(value: &str) -> Option<String> {
+    let v = value.trim_matches(|c: char| c.is_ascii_whitespace());
+    let end = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let (number, rest) = v.split_at(end);
+    if number.is_empty() || number.starts_with('.') && number.len() == 1 {
+        return None;
+    }
+    let n: f64 = number.parse().ok()?;
+    if !(n.is_finite() && n > 0.0 && n < 1e7) {
+        return None;
+    }
+    // After the number HTML ignores the rest, except that a `%` makes it a percentage.
+    Some(if rest.starts_with('%') {
+        format!("{n}%")
+    } else {
+        format!("{n}px")
+    })
+}
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
+/// `(hints, attr_decls)` are the presentational hints and the `style` attribute of the element.
 fn cascade_declarations(
     sheets: &[&Stylesheet],
     matched: &[Hit],
     layer_keys: &LayerKeys,
-    attr_decls: &[Declaration],
+    (hints, attr_decls): (&[Declaration], &[Declaration]),
     env: &VarEnv<'_>,
     hasher: &RandomState,
     var_budget: &mut Budget,
@@ -2147,6 +2285,16 @@ fn cascade_declarations(
             let layer = if d.important { key.1 } else { key.0 };
             applicable.push(((level, false, layer, spec, u32::MAX - prox, si, ri, di), d));
         }
+    }
+    // Presentational hints (HTML §15.3.3 and §15.4.3: `<img width height>`): author level with
+    // specificity 0 before every author rule, so they beat the user agent sheet and lose to any
+    // author declaration. Level 0 with the inline-style flag sorts after the UA rules and
+    // before the author rules.
+    for (di, d) in hints.iter().enumerate() {
+        applicable.push((
+            (0, true, 0, (0, 0, 0), u32::MAX, usize::MAX, usize::MAX, di),
+            d,
+        ));
     }
     for (di, d) in attr_decls.iter().enumerate() {
         let level = importance_level(Origin::Author, d.important);
@@ -2362,6 +2510,7 @@ fn run_with_budget(
             Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
             None => Vec::new(),
         };
+        let hints = presentational_hints(data);
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let mut matched = index.matching_rules(&path, &filter, &mut budget, &scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
@@ -2376,7 +2525,7 @@ fn run_with_budget(
             sheets,
             &matched,
             &index.layer_keys,
-            &attr_decls,
+            (&hints, &attr_decls),
             &VarEnv {
                 vars: parent_vars,
                 reg: &registry,
@@ -2426,7 +2575,7 @@ fn run_with_budget(
                     sheets,
                     &matched,
                     &index.layer_keys,
-                    &[],
+                    (&[], &[]),
                     &VarEnv {
                         vars: &vars,
                         reg: &registry,
@@ -2505,7 +2654,7 @@ fn run_with_budget(
                 sheets,
                 &matched,
                 &index.layer_keys,
-                &[],
+                (&[], &[]),
                 &VarEnv {
                     vars: &vars,
                     reg: &registry,
@@ -2553,7 +2702,7 @@ fn run_with_budget(
                     sheets,
                     &matched,
                     &index.layer_keys,
-                    &[],
+                    (&[], &[]),
                     &VarEnv {
                         vars: &vars,
                         reg: &registry,
@@ -2610,7 +2759,7 @@ fn run_with_budget(
                     sheets,
                     &matched,
                     &index.layer_keys,
-                    &[],
+                    (&[], &[]),
                     &VarEnv {
                         vars: &vars,
                         reg: &registry,

@@ -11,7 +11,7 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
+use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
 use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -22,13 +22,14 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Clear, Direction, Display, EmptyCells, FlexDirection,
-    FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine,
-    GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
+    FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents, Position,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
+    TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -92,6 +93,11 @@ pub(crate) enum Prop {
     TextAlign,
     TextAlignLast,
     WhiteSpace,
+    TextWrapMode,
+    TextWrapStyle,
+    LineClamp,
+    WebkitBox,
+    WebkitBoxOrient,
     ListStyleType,
     ListStylePosition,
     TextDecorationLine,
@@ -123,6 +129,8 @@ pub(crate) enum Prop {
     TabSize,
     TextIndent,
     Visibility,
+    PointerEvents,
+    Cursor,
     BoxShadow,
     WordBreak,
     OverflowWrap,
@@ -197,9 +205,12 @@ pub(crate) enum Prop {
     ContainerName,
     Direction,
     UnicodeBidi,
+    ObjectFit,
+    ObjectPosition,
+    ImageRendering,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::UnicodeBidi as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ImageRendering as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -273,6 +284,8 @@ impl Prop {
                 | Prop::TextAlignLast
                 | Prop::Direction
                 | Prop::WhiteSpace
+                | Prop::TextWrapMode
+                | Prop::TextWrapStyle
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
                 | Prop::FontSynthesisWeight
@@ -285,6 +298,9 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::ImageRendering
+                | Prop::PointerEvents
+                | Prop::Cursor
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::Hyphens
@@ -399,7 +415,15 @@ pub(crate) enum Value {
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
     WhiteSpace(WhiteSpace),
+    TextWrapMode(TextWrapMode),
+    TextWrapStyle(TextWrapStyle),
+    /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
+    LineClamp(Option<u32>, bool),
+    /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
+    Flag(bool),
     Visibility(Visibility),
+    PointerEvents(PointerEvents),
+    Cursor(Cursor),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
@@ -470,9 +494,10 @@ pub(crate) enum Value {
     GridAreas(Option<GridTemplateAreas>),
     GridAutoFlow(GridAutoFlow),
     GridLine(GridLine),
-    /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
-    /// that is not supported in the shorthand's `url()`, which paints nothing).
+    /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
     BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `background-image` layers, top-most first; `None` is a `none` layer.
+    BgImage(Vec<Option<background::SpecImg>>),
     /// `background-size` layers.
     BgSize(Vec<SpecBgSize>),
     /// `background-repeat` layers.
@@ -509,6 +534,12 @@ pub(crate) enum Value {
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
     Isolation(bool),
+    /// `object-fit`.
+    ObjectFit(crate::ObjectFit),
+    /// `object-position`.
+    ObjectPosition(SpecPoint),
+    /// `image-rendering`.
+    ImageRendering(crate::ImageRendering),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>),
     /// `container-type`.
@@ -644,6 +675,23 @@ fn ident(tok: &Token) -> Option<&str> {
     }
 }
 
+fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
+    match kw(tok)?.as_str() {
+        "wrap" => Some(TextWrapMode::Wrap),
+        "nowrap" => Some(TextWrapMode::Nowrap),
+        _ => None,
+    }
+}
+
+/// `stable` and `pretty` are not supported (they are hints that would lay out like `auto`).
+fn wrap_style(tok: &Token) -> Option<TextWrapStyle> {
+    match kw(tok)?.as_str() {
+        "auto" => Some(TextWrapStyle::Auto),
+        "balance" => Some(TextWrapStyle::Balance),
+        _ => None,
+    }
+}
+
 fn kw(tok: &Token) -> Option<String> {
     ident(tok).map(|s| s.to_ascii_lowercase())
 }
@@ -665,7 +713,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         ]
     };
     Some(match name {
-        "display" => vec![Prop::Display],
+        "display" => vec![Prop::Display, Prop::WebkitBox],
         "color" => vec![Prop::Color],
         "background-color" => vec![Prop::BackgroundColor],
         "content" => vec![Prop::Content],
@@ -783,8 +831,15 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align-last" => vec![Prop::TextAlignLast],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
-        "white-space" => vec![Prop::WhiteSpace],
+        "white-space" => vec![Prop::WhiteSpace, Prop::TextWrapMode],
+        "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
+        "text-wrap-mode" => vec![Prop::TextWrapMode],
+        "text-wrap-style" => vec![Prop::TextWrapStyle],
+        "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
+        "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
+        "pointer-events" => vec![Prop::PointerEvents],
+        "cursor" => vec![Prop::Cursor],
         "box-shadow" => vec![Prop::BoxShadow],
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
@@ -878,6 +933,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
+        "object-fit" => vec![Prop::ObjectFit],
+        "object-position" => vec![Prop::ObjectPosition],
+        "image-rendering" => vec![Prop::ImageRendering],
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -2405,8 +2463,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     let lp_one = |allow_negative: bool| parse_lp(toks, allow_negative);
     match name {
         "display" => {
-            let d = match kw(one()?)?.as_str() {
-                "block" => Display::Block,
+            let name = kw(one()?)?;
+            // `-webkit-box` is a block container here (see `ComputedStyle::effective_line_clamp`).
+            let webkit_box = name == "-webkit-box";
+            let d = match name.as_str() {
+                "block" | "-webkit-box" => Display::Block,
                 "grid" => Display::Grid,
                 "inline-grid" => Display::InlineGrid,
                 "flow-root" => Display::FlowRoot,
@@ -2429,6 +2490,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Display, Value::Display(d));
+            spec(out, Prop::WebkitBox, Value::Flag(webkit_box));
         }
         "color" => spec(out, Prop::Color, Value::Color(parse_single_color(toks)?)),
         "background-color" => spec(
@@ -2439,7 +2501,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "background-image" => spec(
             out,
             Prop::BackgroundImage,
-            Value::BackgroundImage(parse_background_image(toks)?),
+            Value::BgImage(background::parse_bg_image(toks)?),
         ),
         "background-size" => spec(
             out,
@@ -2491,7 +2553,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(
                 out,
                 Prop::BackgroundImage,
-                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+                Value::BgImage(l.iter().map(|x| x.image.clone()).collect()),
             );
             spec(
                 out,
@@ -2977,6 +3039,75 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
+            // The Text 4 shorthand also sets `text-wrap-mode` (`pre` and `nowrap` do not wrap).
+            let mode = if w.wraps() {
+                TextWrapMode::Wrap
+            } else {
+                TextWrapMode::Nowrap
+            };
+            spec(out, Prop::TextWrapMode, Value::TextWrapMode(mode));
+        }
+        "text-wrap-mode" => spec(
+            out,
+            Prop::TextWrapMode,
+            Value::TextWrapMode(wrap_mode(one()?)?),
+        ),
+        "text-wrap-style" => spec(
+            out,
+            Prop::TextWrapStyle,
+            Value::TextWrapStyle(wrap_style(one()?)?),
+        ),
+        "text-wrap" => {
+            // `<'text-wrap-mode'> || <'text-wrap-style'>`; an omitted part is its initial value.
+            let (mut mode, mut style) = (None, None);
+            if toks.is_empty() || toks.len() > 2 {
+                return None;
+            }
+            for t in toks {
+                if let Some(m) = wrap_mode(t) {
+                    if mode.replace(m).is_some() {
+                        return None;
+                    }
+                } else if style.replace(wrap_style(t)?).is_some() {
+                    return None;
+                }
+            }
+            spec(
+                out,
+                Prop::TextWrapMode,
+                Value::TextWrapMode(mode.unwrap_or(TextWrapMode::Wrap)),
+            );
+            spec(
+                out,
+                Prop::TextWrapStyle,
+                Value::TextWrapStyle(style.unwrap_or(TextWrapStyle::Auto)),
+            );
+        }
+        "line-clamp" | "-webkit-line-clamp" => {
+            // `none | <integer [1,inf]>`; the `auto`, `<percentage>` and block-ellipsis forms
+            // are unsupported, so they are invalid.
+            let legacy = name.starts_with('-');
+            let v = match one()? {
+                Token::Number {
+                    value,
+                    is_int: true,
+                } if value.is_finite() && *value >= 1.0 => {
+                    Some((*value).min(f64::from(crate::MAX_LINE_CLAMP)) as u32)
+                }
+                t if kw(t).as_deref() == Some("none") => None,
+                _ => return None,
+            };
+            spec(out, Prop::LineClamp, Value::LineClamp(v, legacy));
+        }
+        "-webkit-box-orient" => {
+            // `horizontal` and `inline-axis` are accepted but make the clamp inert: only the
+            // vertical orientation is laid out (as a block container).
+            let vertical = match kw(one()?)?.as_str() {
+                "vertical" | "block-axis" => true,
+                "horizontal" | "inline-axis" => false,
+                _ => return None,
+            };
+            spec(out, Prop::WebkitBoxOrient, Value::Flag(vertical));
         }
         "transform" => spec(
             out,
@@ -3106,6 +3237,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             );
             spec(out, Prop::ContainerType, Value::ContainerType(ty));
         }
+        "object-fit" => {
+            let v = match kw(one()?)?.as_str() {
+                "fill" => crate::ObjectFit::Fill,
+                "contain" => crate::ObjectFit::Contain,
+                "cover" => crate::ObjectFit::Cover,
+                "none" => crate::ObjectFit::None,
+                "scale-down" => crate::ObjectFit::ScaleDown,
+                _ => return None,
+            };
+            spec(out, Prop::ObjectFit, Value::ObjectFit(v));
+        }
+        "object-position" => spec(
+            out,
+            Prop::ObjectPosition,
+            Value::ObjectPosition(crate::gradient::parse_position(toks)?),
+        ),
+        "image-rendering" => {
+            // `smooth` and `high-quality` are hints for the default smoothing.
+            let v = match kw(one()?)?.as_str() {
+                "auto" | "smooth" | "high-quality" => crate::ImageRendering::Auto,
+                "pixelated" => crate::ImageRendering::Pixelated,
+                "crisp-edges" => crate::ImageRendering::CrispEdges,
+                _ => return None,
+            };
+            spec(out, Prop::ImageRendering, Value::ImageRendering(v));
+        }
         "aspect-ratio" => spec(
             out,
             Prop::AspectRatio,
@@ -3135,6 +3292,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));
+        }
+        "pointer-events" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => PointerEvents::Auto,
+                "none" => PointerEvents::None,
+                _ => return None,
+            };
+            spec(out, Prop::PointerEvents, Value::PointerEvents(v));
+        }
+        "cursor" => {
+            // Keywords only: a `url()` image list is not supported, so it is invalid.
+            let v = Cursor::from_keyword(&kw(one()?)?)?;
+            spec(out, Prop::Cursor, Value::Cursor(v));
         }
         "text-transform" => {
             let t = match kw(one()?)?.as_str() {

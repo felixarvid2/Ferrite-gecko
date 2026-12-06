@@ -399,6 +399,7 @@ fn styled_box(rect: Rect, shadows: Vec<BoxShadow>) -> LayoutBox {
         children: vec![],
         lines: vec![],
         marker: None,
+        replaced: None,
     }
 }
 
@@ -785,6 +786,7 @@ mod text_shadow {
                 skew: 0.0,
                 opacity: 1.0,
                 visible: true,
+                hittable: true,
             }],
             atomics: vec![],
             inline_boxes: vec![],

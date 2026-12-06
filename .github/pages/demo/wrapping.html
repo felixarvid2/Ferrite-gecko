@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Line clamping and balanced wrapping</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.5}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.row{display:flex;gap:14px;width:720px}
+.card{flex:1;min-width:0;background:#fff;border-radius:8px;padding:10px 12px}
+.card h3{margin:0 0 6px;font-size:20px;line-height:1.25;color:#1d3557}
+.bal h3{text-wrap:balance}
+.clamp2{line-clamp:2}
+.clamp3{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
+.rtl{direction:rtl}
+.nowrap{text-wrap-mode:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{font-size:12px;color:#457b9d;font-weight:bold}
+</style></head><body>
+<h1>Line clamping and balanced wrapping</h1>
+<p class="cap">text-wrap: balance evens out headings of up to six lines; line-clamp and -webkit-line-clamp cut a block after N lines and end it in an ellipsis.</p>
+<h2>text-wrap: auto vs balance</h2>
+<div class="row">
+<div class="card"><span class="tag">auto</span><h3>An independent browser engine written from scratch in Rust</h3></div>
+<div class="card bal"><span class="tag">balance</span><h3>An independent browser engine written from scratch in Rust</h3></div>
+</div>
+<h2>line-clamp</h2>
+<div class="row">
+<div class="card"><span class="tag">line-clamp: 2</span><p class="clamp2">Lodestone parses HTML with its own tokenizer and tree builder, cascades CSS with its own selector engine, lays out blocks, inlines, floats, flexbox, grid and tables, and paints with tiny-skia. None of it comes from another browser.</p></div>
+<div class="card"><span class="tag">-webkit-line-clamp: 3</span><p class="clamp3">Lodestone parses HTML with its own tokenizer and tree builder, cascades CSS with its own selector engine, lays out blocks, inlines, floats, flexbox, grid and tables, and paints with tiny-skia. None of it comes from another browser.</p></div>
+</div>
+<h2>Right to left and nowrap</h2>
+<div class="row">
+<div class="card rtl"><span class="tag">rtl, line-clamp: 2</span><p class="clamp2">שלום עולם. זהו מנוע דפדפן עצמאי שנכתב מאפס. הוא מנתח HTML ו-CSS, פורס את הדף ומצייר אותו בעצמו, בלי קוד מדפדפן אחר.</p></div>
+<div class="card"><span class="tag">text-wrap-mode: nowrap</span><p class="nowrap">A single line that does not wrap and ends in an ellipsis where it overflows the card.</p></div>
+</div>
+</body></html>

@@ -12,5 +12,8 @@ workspace = true
 
 [dependencies]
 lodestone.workspace = true
+# The built-in HTTP(S) fetcher is compiled into the shell binary, but only used with
+# `--allow-network`. The `lodestone` library itself has no network code of its own.
+lode-net = { workspace = true, features = ["http-client"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 softbuffer = "0.4"

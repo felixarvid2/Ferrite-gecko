@@ -434,3 +434,110 @@ fn reported_by_supports() {
         assert!(!red(bad), "{bad}");
     }
 }
+
+fn urls(s: &ComputedStyle) -> Vec<Option<String>> {
+    s.background_urls
+        .iter()
+        .map(|u| u.as_deref().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn url_background_images() {
+    let a = |s: &str| Some(s.to_string());
+    // Unquoted, quoted (both kinds), upper case function name, spaces inside.
+    for decl in [
+        "background-image: url(a.png)",
+        "background-image: url( a.png )",
+        "background-image: url(\"a.png\")",
+        "background-image: url( 'a.png' )",
+        "background-image: URL(a.png)",
+        "background: url(a.png) no-repeat",
+    ] {
+        let s = one(decl);
+        assert_eq!(urls(&s), vec![a("a.png")], "{decl}");
+        assert!(!layer(&s, 0).has_image, "{decl}");
+        assert!(s.background_image.is_empty(), "{decl}");
+    }
+    // Escapes are decoded.
+    assert_eq!(
+        urls(&one("background-image: url(a\\ b.png)")),
+        vec![a("a b.png")]
+    );
+    assert_eq!(
+        urls(&one("background-image: url(\"a\\\"b\\41 .png\")")),
+        vec![a("a\"bA.png")]
+    );
+    // Data URLs.
+    assert_eq!(
+        urls(&one("background-image: url(data:image/png;base64,AAA+/=)")),
+        vec![a("data:image/png;base64,AAA+/=")]
+    );
+}
+
+#[test]
+fn url_layers_mix_with_gradients_and_none() {
+    let s = one(
+        "background-image: url(a.png), linear-gradient(red, blue), none, url('b.png');\
+         background-size: 5px, 6px, 7px, 8px",
+    );
+    assert_eq!(s.background_layers.len(), 4);
+    assert_eq!(
+        urls(&s),
+        vec![
+            Some("a.png".to_string()),
+            None,
+            None,
+            Some("b.png".to_string())
+        ]
+    );
+    let has: Vec<bool> = s.background_layers.iter().map(|l| l.has_image).collect();
+    assert_eq!(has, [false, true, false, false]);
+    assert_eq!(s.background_image.len(), 1);
+    assert_eq!(layer(&s, 3).size, BackgroundSize::Dims(Px(8.0), Auto));
+    // The shorthand keeps the order too, and the colour.
+    let s = one("background: url(a.png) 0 0 / 5px, linear-gradient(red, blue) 0 0 / 9px #fff");
+    assert_eq!(urls(&s), vec![Some("a.png".to_string()), None]);
+    assert_eq!(s.background_color, Color::rgb(255, 255, 255));
+}
+
+#[test]
+fn invalid_url_values_are_rejected() {
+    for decl in [
+        "background-image: url()",
+        "background-image: url(\"\")",
+        "background-image: url(\"a.png\" x)",
+        "background-image: url(a.png) url(b.png)",
+        "background-image: url(a.png) red",
+        "background-image: url(a b.png)",
+        "background-image: url(a.png),",
+        "background: url(a.png) url(b.png)",
+        "background: url() no-repeat",
+        "background: url(\"a\" x) no-repeat",
+    ] {
+        let s = one(&format!(
+            "background-image: linear-gradient(red, blue); {decl}"
+        ));
+        // The invalid declaration is dropped, so the earlier gradient stays.
+        assert!(
+            urls(&s).iter().all(Option::is_none),
+            "{decl}: {:?}",
+            urls(&s)
+        );
+        assert_eq!(s.background_image.len(), 1, "{decl}");
+    }
+    // A too long URL is invalid.
+    let long = "a".repeat(9000);
+    let s = one(&format!("background-image: url({long})"));
+    assert!(urls(&s).iter().all(Option::is_none));
+}
+
+#[test]
+fn url_values_reset_and_mask_image_stays_invalid() {
+    let s = one("background-image: url(a.png); background-image: none");
+    assert!(urls(&s).iter().all(Option::is_none));
+    let s = one("background-image: url(a.png); background-image: initial");
+    assert!(urls(&s).iter().all(Option::is_none));
+    let s = one("mask-image: url(a.png)");
+    assert!(s.mask.is_empty());
+}

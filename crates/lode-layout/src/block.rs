@@ -1031,6 +1031,10 @@ fn float_width<T: TextSystem>(
             .any()
             .then(|| engine.box_intrinsic(child)),
     );
+    // A replaced element's width follows the replaced sizing rules (CSS 2.2 §10.3.2).
+    if let Some(r) = child.replaced() {
+        return crate::replaced::used_size(style, r.natural(), Some(cbw), cbh).0;
+    }
     let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     let definite = sizes
         .width
@@ -1066,7 +1070,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
         let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
             .then(|| self.content_intrinsic(b));
+        // A replaced block-level box in normal flow takes its width from the replaced sizing
+        // rules (CSS 2.2 §10.3.4) and then the margin rules of §10.3.3, which the table flow
+        // runs for a decided width (auto margins centre the box).
+        let replaced = b.replaced().map(|r| r.natural());
+        let flow = match (replaced, flow) {
+            (Some(nat), Flow::Normal) => Flow::Table {
+                width: crate::replaced::used_size(&b.style, nat, Some(cb.width), cb.height).0,
+            },
+            (_, f) => f,
+        };
         let mut g = geometry(&b.style, cb, flow, intr);
+        if let Some(nat) = replaced {
+            self.replaced_height(&b.style, nat, cb, flow, &mut g);
+        }
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
         // A block formatting context has floats of its own (and contains those of its content).
@@ -1084,6 +1101,39 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             self.floats.replace(outer);
         }
         self.close_block(b, &g, y, top_set, st, floats_bottom)
+    }
+
+    /// The content height of a replaced box (CSS 2.2 §10.6.2). A height decided by the flex or
+    /// absolute-positioning algorithm stays; otherwise it follows from the used width.
+    #[inline(never)]
+    fn replaced_height(
+        &self,
+        style: &ComputedStyle,
+        natural: Option<(f32, f32)>,
+        cb: ContainingBlock,
+        flow: Flow,
+        g: &mut Geometry,
+    ) {
+        let h = match flow {
+            Flow::Flex {
+                height: Some(_), ..
+            } => return,
+            Flow::Abs(a) if a.height.is_some() => return,
+            // The width was decided by the algorithm of the flow (stretch, shrink-to-fit, ...).
+            Flow::Flex { width, .. } | Flow::Float { width } | Flow::Atomic { width } => {
+                crate::replaced::height_for_width(style, natural, width, Some(cb.width), cb.height)
+            }
+            Flow::Abs(a) => crate::replaced::height_for_width(
+                style,
+                natural,
+                a.width,
+                Some(cb.width),
+                cb.height,
+            ),
+            _ => crate::replaced::used_size(style, natural, Some(cb.width), cb.height).1,
+        };
+        g.specified_height = Some(g.clamp_h(h));
+        g.table_height = g.specified_height;
     }
 
     /// Lays out the grid of the table `b` into `st` (a separate step so that nested tables do not
@@ -1565,6 +1615,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         mut st: Flowed<'b>,
         floats_bottom: Option<f32>,
     ) -> BlockResult<'b> {
+        // `line-clamp`: the content ends after line N.
+        if let Some(n) = b.style.effective_line_clamp()
+            && let Some(cut) = crate::line_clamp::clamp(
+                self.text,
+                (&b.style, b.node),
+                &mut st.children,
+                &mut st.lines,
+                n,
+            )
+        {
+            st.cursor = cut.bottom;
+            st.baseline = Some(cut.baseline);
+            st.pending = CollapsedMargin::default();
+        }
         let zero_height = g.specified_height.is_none_or(|h| h == 0.0) && g.min_h == 0.0;
         if !st.has_content && !g.separated_top && !g.separated_bottom && zero_height {
             // Collapses through: top and bottom margins (and those of the empty
@@ -1650,6 +1714,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 children: st.children,
                 lines: st.lines,
                 marker,
+                replaced: b.replaced().cloned(),
             },
             baseline: st.baseline,
             margin_out,
