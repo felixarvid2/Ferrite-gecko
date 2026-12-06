@@ -633,6 +633,127 @@ fn fragment_context_template_keeps_nested_forms() {
 }
 
 #[test]
+fn fragment_context_annotation_xml_integration_point() {
+    // A MathML `annotation-xml` context element without an `encoding`
+    // attribute is not an HTML integration point: `figure` is not a breakout
+    // tag, so it becomes a MathML element.
+    assert_eq!(
+        dump_fragment("math annotation-xml", "<figure></figure>"),
+        "| <math figure>"
+    );
+    // With `encoding="text/html"` or `"application/xhtml+xml"` it is one, so
+    // the start tag is inserted in the HTML namespace.
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="text/html""#,
+            "<figure></figure>"
+        ),
+        "| <figure>"
+    );
+    assert_eq!(
+        dump_fragment(
+            "math annotation-xml encoding=application/xhtml+xml",
+            "<figure></figure>"
+        ),
+        "| <figure>"
+    );
+    // The value is matched ASCII case-insensitively; surrounding whitespace
+    // makes it something else.
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="Text/htmL""#,
+            "<figure></figure>"
+        ),
+        "| <figure>"
+    );
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding=" text/html ""#,
+            "<figure></figure>"
+        ),
+        "| <math figure>"
+    );
+    // Any other encoding value does not make it an integration point.
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="application/svg+xml""#,
+            "<figure></figure>"
+        ),
+        "| <math figure>"
+    );
+    // The attribute only matters on a MathML `annotation-xml` context: other
+    // foreign contexts keep the foreign rules.
+    assert_eq!(
+        dump_fragment(r#"math math encoding="text/html""#, "<figure></figure>"),
+        "| <math figure>"
+    );
+    assert_eq!(
+        dump_fragment(r#"svg path encoding="text/html""#, "<figure></figure>"),
+        "| <svg figure>"
+    );
+}
+
+#[test]
+fn fragment_context_attributes_follow_start_tag_syntax() {
+    // Unquoted and single-quoted values are accepted.
+    assert_eq!(
+        dump_fragment("math annotation-xml encoding=text/html", "<figure>"),
+        "| <figure>"
+    );
+    assert_eq!(
+        dump_fragment("math annotation-xml encoding='text/html'", "<figure>"),
+        "| <figure>"
+    );
+    // Character references in the value are decoded as in a start tag.
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="text&#x2F;html""#,
+            "<figure>"
+        ),
+        "| <figure>"
+    );
+    // The first of two `encoding` attributes wins (HTML drops duplicates).
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="text/html" encoding="application/svg+xml""#,
+            "<figure>"
+        ),
+        "| <figure>"
+    );
+    assert_eq!(
+        dump_fragment(
+            r#"math annotation-xml encoding="application/svg+xml" encoding="text/html""#,
+            "<figure>"
+        ),
+        "| <math figure>"
+    );
+    // Other attributes and leading whitespace before the local name are fine.
+    assert_eq!(
+        dump_fragment(
+            "math \tannotation-xml class=x encoding=\"text/html\"",
+            "<figure>"
+        ),
+        "| <figure>"
+    );
+}
+
+#[test]
+fn fragment_context_attributes_are_bounded() {
+    let start = std::time::Instant::now();
+    // The first 512 attributes are kept: an `encoding` among them counts.
+    let context = format!(
+        r#"math annotation-xml encoding="text/html"{}"#,
+        " a=b".repeat(100_000)
+    );
+    assert_eq!(dump_fragment(&context, "<figure>"), "| <figure>");
+    // Beyond the cap the tokenizer drops the attribute, so it does not count.
+    let attrs: String = (0..100_000).map(|i| format!(" a{i}=b")).collect();
+    let context = format!(r#"math annotation-xml{attrs} encoding="text/html""#);
+    assert_eq!(dump_fragment(&context, "<figure>"), "| <math figure>");
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+#[test]
 fn fragment_null_characters() {
     // "In body" ignores U+0000 NULLs in a run.
     assert_eq!(dump_fragment("div", "\0a\0b"), "| \"ab\"");

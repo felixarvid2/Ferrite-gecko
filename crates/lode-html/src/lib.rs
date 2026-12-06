@@ -31,15 +31,14 @@
 //!   `selectedcontent` elements are filled with a copy of the selected option
 //!   after parsing.
 //! * Fragment parsing ([`parse_fragment`], section 13.4): the context element
-//!   supplies its namespace and local name for the tokenizer state, the
-//!   insertion mode and the form element pointer. The result is the root `html`
-//!   element's children.
+//!   supplies its namespace, local name and attributes for the tokenizer state,
+//!   the insertion mode, the form element pointer and the HTML integration
+//!   point checks (a MathML `annotation-xml` with an `encoding` attribute).
+//!   The result is the root `html` element's children.
 //!
 //! # Not supported (yet)
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
-//!   as ordinary boxes), encoding sniffing. A fragment context element's
-//!   attributes are not available, so an `annotation-xml` context is never an
-//!   HTML integration point.
+//!   as ordinary boxes), encoding sniffing.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -126,10 +125,16 @@ pub fn parse_with_options(input: &str, options: ParserOptions) -> Document {
 /// Parses a fragment (`innerHTML`-style, section 13.4) with the default
 /// options (scripting off).
 ///
-/// `context` is the context element: an optional namespace prefix (`svg` or
-/// `math`) and the local name determine the tokenizer state and the insertion
-/// mode (`"svg foreignObject"`, `"math mtext"`, `"td"`, ...). The fragment's nodes are the children of the root `html` element
-/// of the returned document; serialize them with
+/// `context` names the context element: an optional namespace prefix (`svg`
+/// or `math`), the local name and optionally attributes, e.g.
+/// `"svg foreignObject"`, `"math mtext"` or
+/// `"math annotation-xml encoding=\"text/html\""`. The attributes follow the
+/// tokenizer's start-tag syntax (quoted or unquoted values, character
+/// references, duplicates dropped, at most 512 kept). The context element
+/// determines the tokenizer state, the insertion mode and the form element
+/// pointer; its `encoding` attribute makes a MathML `annotation-xml` an HTML
+/// integration point. The fragment's nodes are the children of the root
+/// `html` element of the returned document; serialize them with
 /// [`serialize_html5lib_fragment`].
 pub fn parse_fragment(context: &str, input: &str) -> ParseOutput {
     parse_fragment_with_options(context, input, ParserOptions::default())

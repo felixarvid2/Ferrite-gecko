@@ -16,8 +16,10 @@
 //! Fragment parsing (the "initialize an HTML fragment parser" algorithm of
 //! section 13.4) is supported: the context element supplies its namespace and
 //! local name for the tokenizer state, the insertion mode and the form
-//! pointer. The root `html` element is created and pushed as for a
-//! document, so the fragment's nodes are its children.
+//! pointer, and its attributes (an `encoding` attribute makes a MathML
+//! `annotation-xml` element an HTML integration point). The root `html`
+//! element is created and pushed as for a document, so the fragment's nodes
+//! are its children.
 //!
 //! Foreign content (section 13.2.6.5) is parsed as the current spec specifies:
 //! the tree construction dispatcher routes tokens to the foreign rules while the
@@ -32,10 +34,6 @@
 //! category respect namespaces: a foreign element is never a scope target.
 //!
 //! Known simplifications (see the crate docs for the full list):
-//! * The context element of a fragment only supplies its local name and
-//!   namespace, not its attributes, so an `annotation-xml` context element is
-//!   never an HTML integration point (an `encoding` attribute would make it
-//!   one).
 //! * A template contents fragment is a [`lode_dom::NodeData::TemplateContents`]
 //!   node inserted as the template element's only child: the parser and the
 //!   html5lib dump treat it as the fragment. Nodes in it are still part of the
@@ -251,6 +249,23 @@ fn is_integration_name(namespace: Namespace, name: &str) -> bool {
             || name.eq_ignore_ascii_case("desc")
             || name.eq_ignore_ascii_case("title")))
         || (namespace == Namespace::MathMl && name.eq_ignore_ascii_case("annotation-xml"))
+}
+
+/// Whether `name` in `namespace`, whose `encoding` attribute has `encoding`
+/// as its value, is an HTML integration point (section 13.2.6.5).
+fn is_html_integration(namespace: Namespace, name: &str, encoding: Option<&str>) -> bool {
+    if namespace == Namespace::Svg {
+        return is_integration_name(namespace, name);
+    }
+    namespace == Namespace::MathMl
+        && name.eq_ignore_ascii_case("annotation-xml")
+        && encoding.is_some_and(is_html_integration_encoding)
+}
+
+/// Whether an `encoding` attribute value makes a MathML `annotation-xml`
+/// element an HTML integration point (ASCII case-insensitive).
+fn is_html_integration_encoding(value: &str) -> bool {
+    value.eq_ignore_ascii_case("text/html") || value.eq_ignore_ascii_case("application/xhtml+xml")
 }
 
 fn is_scope_boundary(namespace: Namespace, name: &str, kind: Scope) -> bool {
@@ -482,11 +497,74 @@ fn adjust_attrs(namespace: Namespace, attrs: Attrs) -> Vec<Attribute> {
     out
 }
 
-/// The fragment context element (section 13.4): its local name and namespace.
+/// The fragment context element (section 13.4): its local name, namespace and
+/// attributes. Only the `encoding` attribute of a MathML `annotation-xml`
+/// context element is read: it decides whether the element is an HTML
+/// integration point (section 13.2.6.5).
 #[derive(Clone, Debug)]
 struct Context {
     name: String,
     namespace: Namespace,
+    attrs: Vec<Attribute>,
+}
+
+impl Context {
+    /// Parses the context element of the API: an optional namespace prefix
+    /// (`svg` or `math`), the local name and optionally attributes, which
+    /// are tokenized as in a start tag (so quotes, character references,
+    /// duplicate removal and the attribute cap follow the tokenizer).
+    fn parse(context: &str) -> Context {
+        let (namespace, local) = match context.split_once([' ', '\t']) {
+            Some((ns, rest)) if ns.eq_ignore_ascii_case("svg") => (Namespace::Svg, rest),
+            Some((ns, rest)) if ns.eq_ignore_ascii_case("math") => (Namespace::MathMl, rest),
+            _ => (Namespace::Html, context),
+        };
+        let local = local.trim_start();
+        // The first whitespace-separated token is the local name even when
+        // the attributes do not tokenize.
+        let fallback = local.split([' ', '\t']).next().unwrap_or(local);
+        let source = format!("<{local}>");
+        let mut tok = Tokenizer::new(&source);
+        loop {
+            match tok.next_token() {
+                Token::StartTag {
+                    name, attrs: raw, ..
+                } => {
+                    let attrs = raw
+                        .into_iter()
+                        .map(|(name, value)| Attribute::new(name, value))
+                        .collect();
+                    return Context {
+                        name,
+                        namespace,
+                        attrs,
+                    };
+                }
+                Token::Eof => {
+                    return Context {
+                        name: fallback.to_ascii_lowercase(),
+                        namespace,
+                        attrs: Vec::new(),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the context element is an HTML integration point: an SVG
+    /// `foreignObject`, `desc` or `title`, or a MathML `annotation-xml`
+    /// whose `encoding` attribute is `text/html` or `application/xhtml+xml`.
+    fn is_html_integration_point(&self) -> bool {
+        is_html_integration(
+            self.namespace,
+            &self.name,
+            self.attrs
+                .iter()
+                .find(|a| a.matches("encoding"))
+                .map(|a| a.value.as_str()),
+        )
+    }
 }
 
 const HEADINGS: &[&str] = &["h1", "h2", "h3", "h4", "h5", "h6"];
@@ -685,25 +763,12 @@ impl TreeBuilder {
 
     /// A tree builder for the fragment parsing algorithm (section 13.4) with
     /// `context` the context element: an optional namespace prefix (`svg` or
-    /// `math`) and the local name, such as `"svg foreignObject"` or `"td"`.
+    /// `math`), the local name and optionally attributes, such as
+    /// `"svg foreignObject"`, `"td"` or
+    /// `"math annotation-xml encoding=\"text/html\""`.
     pub(crate) fn new_fragment(input: &str, context: &str, options: ParserOptions) -> Self {
         let mut builder = TreeBuilder::new(input, options);
-        // Only the local name and the namespace matter; a fragment context's
-        // attributes are not available (a documented deviation).
-        let (namespace, local) = match context.split_once([' ', '\t']) {
-            Some((ns, rest)) if ns.eq_ignore_ascii_case("svg") => {
-                (Namespace::Svg, rest.trim_start())
-            }
-            Some((ns, rest)) if ns.eq_ignore_ascii_case("math") => {
-                (Namespace::MathMl, rest.trim_start())
-            }
-            _ => (Namespace::Html, context),
-        };
-        let name = local.split([' ', '\t']).next().unwrap_or(local);
-        builder.context = Some(Context {
-            name: name.to_ascii_lowercase(),
-            namespace,
-        });
+        builder.context = Some(Context::parse(context));
         builder
     }
 
@@ -921,12 +986,10 @@ impl TreeBuilder {
     /// Whether the adjusted current node is an HTML integration point.
     fn adjusted_is_html_integration_point(&self) -> bool {
         if self.stack.len() <= 1 {
-            return self.context.as_ref().is_some_and(|c| {
-                c.namespace == Namespace::Svg
-                    && (c.name.eq_ignore_ascii_case("foreignobject")
-                        || c.name.eq_ignore_ascii_case("desc")
-                        || c.name.eq_ignore_ascii_case("title"))
-            });
+            return self
+                .context
+                .as_ref()
+                .is_some_and(Context::is_html_integration_point);
         }
         self.stack
             .last()
@@ -937,18 +1000,11 @@ impl TreeBuilder {
     /// `desc` or `title`, or a MathML `annotation-xml` whose `encoding`
     /// attribute is `text/html` or `application/xhtml+xml`.
     fn is_html_integration_point(&self, id: NodeId) -> bool {
-        let ns = self.namespace_of(id);
-        if ns == Namespace::Svg {
-            return is_integration_name(ns, self.name_of(id));
-        }
-        ns == Namespace::MathMl
-            && self.name_of(id).eq_ignore_ascii_case("annotation-xml")
-            && self.doc.element(id).is_some_and(|e| {
-                e.attr("encoding").is_some_and(|v| {
-                    v.eq_ignore_ascii_case("text/html")
-                        || v.eq_ignore_ascii_case("application/xhtml+xml")
-                })
-            })
+        is_html_integration(
+            self.namespace_of(id),
+            self.name_of(id),
+            self.doc.element(id).and_then(|e| e.attr("encoding")),
+        )
     }
 
     /// Whether `id` is in the special category (section 13.2.6.2).

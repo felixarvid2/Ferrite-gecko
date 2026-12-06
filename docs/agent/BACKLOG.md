@@ -54,9 +54,11 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   helpers respect namespaces; the dump prints `<svg name>`/`<math name>` and `prefix local`.
   `BASELINE` is 1875, 0 failed, 0 skipped (was 1577 with 298 skipped); lode-html has 64 tests
   and lode-dom 9.
-- [ ] Foreign content, part 1b: fragment context attributes, so an `annotation-xml` context element
+- [x] Foreign content, part 1b: fragment context attributes, so an `annotation-xml` context element
   with an `encoding` attribute is an HTML integration point (the API passes only its namespace and
-  local name).
+  local name). Done: the context string may carry start-tag attributes (`math annotation-xml
+  encoding="text/html"`), tokenized like a start tag; `Context::is_html_integration_point` shares
+  the encoding check with DOM elements, 2 new `.dat` cases and 3 robustness tests, `BASELINE` 1877.
 - [x] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
   Done: covered by part 1a; the html5lib foreign cases need the full algorithm.
 
