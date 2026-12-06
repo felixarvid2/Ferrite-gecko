@@ -140,3 +140,146 @@ fn overflow_hidden_still_clips_a_raised_descendant() {
     assert_eq!(px(&f, 25, 25), RED);
     assert_eq!(px(&f, 70, 70), WHITE);
 }
+
+// Flex and grid items (CSS Flexbox 1 §4.3, CSS Grid 1 §9.5): a `z-index` other than `auto`
+// makes a stacking context even with `position: static`.
+
+/// Two 60x60 flex items overlapping at (45, 45): `a` (red) sits 30px down, `b` (blue) is pulled
+/// 30px left by a negative margin.
+fn flex_pair(a_style: &str, b_style: &str, container: &str) -> Frame {
+    render(
+        &format!(
+            "<style>body{{margin:0}} #c{{display:flex;align-items:flex-start;{container}}}\
+             #c>div{{width:60px;height:60px}}\
+             #a{{background:#f00;margin-top:30px;{a_style}}}\
+             #b{{background:#00f;margin-left:-30px;{b_style}}}</style>\
+             <div id=c><div id=a></div><div id=b></div></div>"
+        ),
+        100,
+        100,
+    )
+}
+
+#[test]
+fn static_flex_items_paint_in_tree_order_by_default() {
+    let f = flex_pair("", "", "");
+    assert_eq!(px(&f, 45, 45), BLUE);
+    assert_eq!(px(&f, 10, 80), RED);
+}
+
+#[test]
+fn z_index_on_a_static_flex_item_reorders_it() {
+    assert_eq!(px(&flex_pair("z-index:1", "", ""), 45, 45), RED);
+    assert_eq!(px(&flex_pair("z-index:2", "z-index:1", ""), 45, 45), RED);
+    assert_eq!(px(&flex_pair("z-index:1", "z-index:1", ""), 45, 45), BLUE);
+    assert_eq!(
+        px(&flex_pair("z-index:auto", "z-index:0", ""), 45, 45),
+        BLUE
+    );
+    // Negative: below the container's own in-flow content, above its background (the container
+    // is made a stacking context so the layer stays inside it).
+    let f = flex_pair(
+        "",
+        "z-index:-1",
+        "background:#0a0;position:relative;z-index:0",
+    );
+    assert_eq!(px(&f, 45, 45), RED);
+    assert_eq!(px(&f, 80, 10), BLUE);
+}
+
+#[test]
+fn flex_item_z_index_follows_order() {
+    let page = |bz: u8| {
+        render(
+            &format!(
+                "<style>body{{margin:0}} #c{{display:flex;align-items:flex-start}}\
+                 #c>div{{width:60px;height:60px}}\
+                 #a{{background:#f00;order:2;z-index:1;margin-left:-30px;margin-top:30px}}\
+                 #b{{background:#00f;order:1;z-index:{bz}}}</style>\
+                 <div id=c><div id=a></div><div id=b></div></div>"
+            ),
+            100,
+            100,
+        )
+    };
+    // b is laid out first (order 1); on equal z-index the later one in order, a, is on top.
+    assert_eq!(px(&page(1), 45, 45), RED);
+    assert_eq!(px(&page(2), 45, 45), BLUE);
+}
+
+#[test]
+fn z_index_on_a_non_item_static_box_is_still_ignored() {
+    // The container is a plain block, so its children are not items.
+    let f = render(
+        "<style>body{margin:0} #c>div{width:60px;height:60px}\
+         #a{background:#f00;z-index:5}\
+         #b{background:#00f;margin-left:30px;margin-top:-30px;z-index:1}</style>\
+         <div id=c><div id=a></div><div id=b></div></div>",
+        100,
+        100,
+    );
+    assert_eq!(px(&f, 45, 45), BLUE);
+}
+
+#[test]
+fn a_flex_item_context_scopes_its_positioned_descendants() {
+    // a's child has z-index 9 but lives in a's context (z 1), so b (z 2) still covers it.
+    let f = render(
+        "<style>body{margin:0} #c{display:flex;align-items:flex-start}\
+         #c>div{width:60px;height:60px}\
+         #a{background:#f00;z-index:1;margin-top:30px}\
+         #k{position:relative;width:60px;height:60px;background:#0a0;z-index:9}\
+         #b{background:#00f;margin-left:-30px;z-index:2}</style>\
+         <div id=c><div id=a><div id=k></div></div><div id=b></div></div>",
+        100,
+        100,
+    );
+    assert_eq!(px(&f, 45, 45), BLUE);
+}
+
+#[test]
+fn absolute_children_of_a_flex_container_keep_working() {
+    let f = render(
+        "<style>body{margin:0} #c{display:flex;position:relative}\
+         #c>div{width:60px;height:60px}\
+         #a{background:#f00;position:absolute;left:0;top:0;z-index:3}\
+         #b{background:#00f;z-index:1}</style>\
+         <div id=c><div id=a></div><div id=b></div></div>",
+        100,
+        100,
+    );
+    assert_eq!(px(&f, 30, 30), RED);
+}
+
+fn grid_pair(a: &str, b: &str) -> Frame {
+    render(
+        &format!(
+            "<style>body{{margin:0}} #c{{display:grid;grid-template-columns:100px}}\
+             #c>div{{grid-area:1/1;width:60px;height:60px}}\
+             #a{{background:#f00;{a}}}\
+             #b{{background:#00f;{b}}}</style>\
+             <div id=c><div id=a></div><div id=b></div></div>"
+        ),
+        100,
+        100,
+    )
+}
+
+#[test]
+fn z_index_on_grid_items_in_the_same_cell() {
+    assert_eq!(px(&grid_pair("", ""), 30, 30), BLUE);
+    assert_eq!(px(&grid_pair("z-index:1", ""), 30, 30), RED);
+    assert_eq!(px(&grid_pair("z-index:2", "z-index:3"), 30, 30), BLUE);
+    assert_eq!(px(&grid_pair("", "z-index:-1"), 30, 30), RED);
+    // z-index 0 is a context painted in the layer 0 step, above the auto item (inline-block-like).
+    assert_eq!(px(&grid_pair("z-index:0", ""), 30, 30), RED);
+    assert_eq!(px(&grid_pair("", "z-index:0"), 30, 30), BLUE);
+}
+
+#[test]
+fn grid_order_with_z_index() {
+    let f = grid_pair("order:2;z-index:1", "order:1;z-index:1");
+    assert_eq!(px(&f, 30, 30), RED);
+    let f = grid_pair("order:2;z-index:1", "order:1;z-index:2");
+    assert_eq!(px(&f, 30, 30), BLUE);
+}

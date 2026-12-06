@@ -592,9 +592,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
   (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
   `text-align: justify` and `letter-spacing`.
-- [ ] (claimed: claude) `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
+- [x] `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
   than `auto` even when `position: static` (CSS Flexbox §4.3, Grid §9.5). Pixel tests with
-  overlapping items, negative values and `order`.
+  overlapping items, negative values and `order`. Done: in lode-paint `collect_entries` treats a
+  static child of a flex/grid container with an integer `z-index` as a stacking-context entry
+  (layer = its `z-index`; `auto` stays in flow like an inline-block; absolute/fixed children are not
+  items); `order` is already applied in the layout tree. Hit testing shares the display list so it
+  agrees. Pixel tests (negative margins, same grid cell, negative/positive z, `order`, non-item
+  static box ignores z-index) and hit tests. No new caps.
 - [ ] (claimed: claude) `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
   list markers; other properties are ignored as the spec lists. Tests for `outside` and `inside`
   markers and `content: none`.

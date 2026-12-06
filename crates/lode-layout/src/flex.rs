@@ -38,7 +38,7 @@
 //!   in the container's `abs` list (anchor 0), so their static position is the start of the
 //!   content box. The unclaimed out-of-flow descendants of the items are carried up with their
 //!   static positions shifted along with the item.
-//! - `z-index` on a static flex item does not create a stacking context (paint keys off
+//! - (z-index on a static flex item creates a stacking context: lode-paint `is_item_context`.)
 //!   `position`).
 //! - `order` sorts the items stably before layout, so the layout tree (hit testing, paint order)
 //!   follows it as §5.4 asks; out-of-flow children keep their own list. A generated `::before` /

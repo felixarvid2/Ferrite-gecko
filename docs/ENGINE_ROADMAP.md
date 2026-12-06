@@ -348,8 +348,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with the start of the container's content box as static position;
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
-  no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
-  create a stacking context (only positioned boxes take part in z-ordering).
+  no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
+  even when it is `position: static` (§4.3; see the `z-index` entry below).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - Intrinsic sizing memoizes each box's content measure for the layout pass (`content_intrinsic`,
   by box address), so nested flex containers and inline-blocks are measured once per layout
@@ -418,8 +418,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
-  `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
+  `overflow` clips of ancestors apply to the layered descendants. A flex or grid item (a child of a `flex`, `inline-flex`, `grid` or
+  `inline-grid` container, in order-modified document order) with an integer `z-index` starts a stacking context even with
+  `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
+  `position: absolute | fixed` children are not items. Hit testing follows the same display list. Not supported: stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
 - Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
