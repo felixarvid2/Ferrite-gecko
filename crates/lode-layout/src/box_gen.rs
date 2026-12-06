@@ -877,11 +877,12 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
             }
             BoxContent::Blocks(blocks) => {
                 let descend = blocks.first().is_some_and(|f| {
-                    f.kind == BoxKind::AnonymousBlock
-                        || f.kind == BoxKind::Block
-                            && matches!(f.style.display, Display::Block | Display::ListItem)
-                            && f.style.overflow_x == lode_css::Overflow::Visible
-                            && f.style.overflow_y == lode_css::Overflow::Visible
+                    f.style.float == lode_css::Float::None
+                        && (f.kind == BoxKind::AnonymousBlock
+                            || f.kind == BoxKind::Block
+                                && matches!(f.style.display, Display::Block | Display::ListItem)
+                                && f.style.overflow_x == lode_css::Overflow::Visible
+                                && f.style.overflow_y == lode_css::Overflow::Visible)
                 });
                 if !descend {
                     let style = boxed_anonymous(&cur.style);

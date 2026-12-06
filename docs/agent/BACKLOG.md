@@ -105,7 +105,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [x] `display: inline-block` (shrink-to-fit width, baseline alignment). Done: atomic inline with
   memoized intrinsic sizing; inline-grid and inline-table still compute as inline.
 - [x] `position: relative` with `top`, `left`, `right` and `bottom`. Done: offsets applied after layout; absolute/fixed/sticky compute to static.
-- [ ] Floats, part 1: `float: left|right` for block boxes, with lines shortened around floats.
+- [x] Floats, part 1a (part 1 split into 1a and 1b): `float: left|right` for block boxes and
+  their placement, with no line shortening yet. Done: `lode-css` `Float` and `ComputedStyle::float`
+  (not inherited; `inline-start`/`inline-end` invalid; blockifies `display` per §9.7 and computes to
+  `none` on absolute/fixed boxes); `lode-layout` `Flow::Float` and `Floats`, so a float is generated
+  in its parent's flow order like a block, laid out with its §10.3.5 width (shrink-to-fit), placed
+  at the flow position against the left/right content edge and below the floats it does not fit
+  beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
+  widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
+  order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
+- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
+  ends before the right floats whose margin box contains its top edge, floats reach the nested
+  blocks that do not establish a block formatting context, and a word that does not fit beside a
+  float moves the line below it.
 - [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.

@@ -48,7 +48,7 @@
 //! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, //! `colspan` / `rowspan` and collapsed borders in tables,
+//! Not supported in milestone 1: `clear` and float containment, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
