@@ -93,6 +93,7 @@ note = "`::before` and `::after` with `content` of strings, counters, `attr()` a
 
 [[category]]
 name = "CSS cascade and values"
+demo = "typography"
 
 [[category.feature]]
 name = "Cascade: origins, `!important`, specificity, `style` attribute"
@@ -314,7 +315,7 @@ demo = "text"
 name = "`tab-size`"
 status = "supported"
 note = "number of spaces (fractions allowed, includes letter-spacing) or length, non-negative, inherited; `word-spacing` not added yet"
-demo = "text"
+demo = "typography"
 
 [[category.feature]]
 name = "`overflow-wrap` / `word-wrap`, `word-break`"
@@ -326,7 +327,7 @@ demo = "paint"
 name = "`hyphens` and soft hyphens (`&shy;`)"
 status = "partial"
 note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity under `manual` that shows U+2010 (else `-`) counted in the line width only when the line breaks there, invisible and zero-width otherwise, min-content includes the hyphen; `hyphens: auto` is invalid (no dictionaries); no break next to spaces or hyphens, no hyphen inside `overflow-wrap` emergency breaks"
-demo = "text"
+demo = "typography"
 
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
@@ -337,19 +338,19 @@ demo = "text"
 name = "`word-spacing`"
 status = "supported"
 note = "`normal` or a length (negative allowed, also `calc()`); added to every word separator in breaking, intrinsic widths and painted advances; percentages are invalid"
-demo = "text"
+demo = "typography"
 
 [[category.feature]]
 name = "`text-underline-offset`, `text-underline-position`"
 status = "partial"
 note = "offset auto, lengths, percentages of 1em, calc(), negative allowed, from the baseline (from the descent with position under); position auto or under only (no from-font, left, right); only underlines move"
-demo = "text"
+demo = "typography"
 
 [[category.feature]]
 name = "`text-decoration` (line, color, style, thickness)"
 status = "supported"
 note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
-demo = "text"
+demo = "typography"
 
 [[category.feature]]
 name = "Bidirectional text (RTL)"
