@@ -52,12 +52,13 @@
 //! `about:blank`; session history (back/forward/reload); resizing; vertical
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
-//! ([`EngineConfig::error_pages`]). Not yet: event dispatch, pointer and keyboard input,
-//! JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
+//! [`InputEvent`]). Not yet: keyboard input and event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod images;
+mod pointer;
 mod stylesheets;
 
 use std::collections::VecDeque;
@@ -82,6 +83,7 @@ use lode_text::FontContext;
 pub use images::ImageStats;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
+pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
 pub use stylesheets::StylesheetStats;
 pub use url::Url;
 
@@ -179,6 +181,7 @@ impl Engine {
             inflight: None,
             frame_wanted: false,
             counters: DebugCounters::default(),
+            pointer: pointer::PointerState::default(),
             _not_send: PhantomData,
         }
     }
@@ -421,6 +424,8 @@ pub enum NavigationCause {
     Embedder,
     BackForward,
     Reload,
+    /// A click on a link in the document (see [`InputEvent::PointerUp`]).
+    LinkClick,
 }
 
 #[derive(Clone, Debug)]
@@ -560,6 +565,21 @@ pub enum ViewEvent {
     },
     /// The rendered output changed; call [`View::render`].
     FrameInvalidated,
+    /// The cursor under the pointer changed (never [`Cursor::Auto`]); see [`InputEvent`].
+    CursorChanged {
+        cursor: Cursor,
+    },
+    /// The link under the pointer changed: its URL (resolved against the document URL), or
+    /// `None` when the pointer left the link. Only followable links are reported.
+    HoveredLinkChanged {
+        url: Option<Url>,
+    },
+    /// A click asked for a new view instead of navigating this one (Ctrl, Meta or middle click,
+    /// or `target="_blank"`). The embedder decides what to do; nothing happens in this view.
+    OpenInNewViewRequested {
+        url: Url,
+        disposition: OpenDisposition,
+    },
     /// Non-fatal problems found while loading (HTML parse errors, CSS errors).
     Diagnostics {
         html_errors: usize,
@@ -567,13 +587,33 @@ pub enum ViewEvent {
     },
 }
 
-/// Input events. Only scrolling is handled in this milestone; pointer and
-/// keyboard input arrive with hit testing.
+/// Input events. Pointer positions are CSS pixels relative to the top-left of the viewport (the
+/// space of [`View::hit_test`]; the scroll offset is added by the view). See the `pointer`
+/// module documentation for what they cause. Keyboard input is not handled yet.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
     /// Scroll by this many CSS pixels (positive = down).
     Wheel { delta_y: f32 },
+    /// The pointer moved: updates `:hover`, the cursor and the hovered link. A position outside
+    /// the viewport, or not finite, counts as [`InputEvent::PointerLeave`].
+    PointerMove { x: f32, y: f32 },
+    /// The pointer left the view.
+    PointerLeave,
+    /// A button went down: starts a click and (primary) sets `:active`.
+    PointerDown {
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        modifiers: Modifiers,
+    },
+    /// A button went up: completes a click when it is over the link the press started on.
+    PointerUp {
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        modifiers: Modifiers,
+    },
 }
 
 /// A rendered frame: straight-alpha RGBA8, row-major, device pixels.
@@ -635,6 +675,9 @@ struct Page {
     /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
     has_sticky: bool,
+    /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
+    /// position stored in the document (and restyles the page).
+    pointer_rules: bool,
     /// Changes since the last rendering update, from the document's mutation log.
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
@@ -813,6 +856,11 @@ pub struct HitTestResult {
     /// root-element fallback (no box was hit).
     pub x: f32,
     pub y: f32,
+    /// The point is over text (`node` is then the text's parent element).
+    pub text: bool,
+    /// The nearest `<a href>` ancestor-or-self of `node`, resolved against the document URL, if
+    /// it is a link the engine follows (`http`, `https`, `file`; see [`InputEvent`]).
+    pub link: Option<Url>,
 }
 
 /// Where a history entry's content comes from.
@@ -950,6 +998,8 @@ pub struct View {
     /// The output changed since the last `render()`.
     frame_wanted: bool,
     counters: DebugCounters,
+    /// Hover, press, cursor and hovered link (see the `pointer` module).
+    pointer: pointer::PointerState,
     /// Keeps the view `!Send` on purpose (single-threaded embedding model).
     _not_send: PhantomData<Rc<()>>,
 }
@@ -1160,6 +1210,7 @@ impl View {
                     self.invalidate_frame();
                 }
             }
+            other => self.pointer_input(other),
         }
     }
 
@@ -1182,15 +1233,34 @@ impl View {
     /// has on its lines. A point that hits nothing (the canvas, or margins around the root box)
     /// returns the root element (`<html>`).
     ///
-    /// Not supported: `pointer-events` (every painted box is a target), hits on box shadows,
-    /// outlines and list markers (not targets), elements with `opacity: 0` and their subtrees
-    /// (not painted, so not hit; browsers still hit them). No event is dispatched.
+    /// `pointer-events: none` removes an element's own boxes and fragments from the targets (the
+    /// point falls through to what is painted below; a descendant with `pointer-events: auto`
+    /// is still hit). Not supported: hits on box shadows, outlines and list markers (not
+    /// targets), elements with `opacity: 0` and their subtrees (not painted, so not hit;
+    /// browsers still hit them). No event is dispatched; see [`InputEvent`] for pointer input.
     ///
     /// Transforms: a transformed element and its descendants are hit where they are painted (2D
     /// transforms, nested ones included; a clip outside the element applies in the outer space,
     /// a clip inside it in the element's own space). A box whose transform is not invertible
     /// paints nothing and is not hit.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTestResult> {
+        let (node, local, text) = self.locate(x, y)?;
+        let page = self.page.as_ref()?;
+        let el = page.document.element(node)?;
+        Some(HitTestResult {
+            link: page.link_of(node).map(|(_, url)| url),
+            text,
+            node: NodeHandle(node.index() as u32),
+            tag: el.name.clone(),
+            id: el.id().map(str::to_owned),
+            x: local.0,
+            y: local.1,
+        })
+    }
+
+    /// The element under the viewport point and the point in its box; the flag says the point
+    /// is over text (the element is then the text's parent).
+    fn locate(&self, x: f32, y: f32) -> Option<(lode_dom::NodeId, (f32, f32), bool)> {
         let page = self.page.as_ref()?;
         let size = self.viewport.css_size();
         if !(x.is_finite() && y.is_finite())
@@ -1208,10 +1278,12 @@ impl View {
             None => (None, (0.0, 0.0)),
         };
         // A text node hits as its parent element.
+        let mut text = false;
         while let Some(n) = node {
             if doc.element(n).is_some() {
                 break;
             }
+            text = true;
             node = doc.node(n).parent();
         }
         let node = match node {
@@ -1221,14 +1293,7 @@ impl View {
                 doc.document_element()?
             }
         };
-        let el = doc.element(node)?;
-        Some(HitTestResult {
-            node: NodeHandle(node.index() as u32),
-            tag: el.name.clone(),
-            id: el.id().map(str::to_owned),
-            x: local.0,
-            y: local.1,
-        })
+        Some((node, local, text))
     }
 
     /// Height of the laid-out document in CSS pixels (0 with no document).
@@ -1656,6 +1721,7 @@ impl View {
             html_errors = 0;
         }
         self.page = Some(page);
+        self.pointer.reset();
         self.scroll_y = 0.0;
         self.events.push_back(ViewEvent::UrlChanged {
             nav,
@@ -1724,6 +1790,7 @@ impl View {
         images::load_backgrounds(&mut images, &layout);
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
+        let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
         let mut page = Page {
@@ -1747,6 +1814,7 @@ impl View {
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_sticky,
+            pointer_rules,
             dirty: DirtySet::default(),
             title,
         };
@@ -1806,6 +1874,21 @@ impl View {
             page.author = loaded.sheets;
             page.sheet_stats = loaded.stats;
             blocked = loaded.newly_blocked;
+            let rules = page.author.iter().any(|s| s.uses_pointer_state());
+            if rules != page.pointer_rules {
+                // The sheets started (or stopped) using `:hover` / `:active`: store the
+                // pointer's position in the document (or forget it) and take that change in too.
+                page.pointer_rules = rules;
+                let (hover, active) = if rules {
+                    (self.pointer.hover, self.pointer.active)
+                } else {
+                    (None, None)
+                };
+                page.document.set_hover(hover);
+                page.document.set_active(active);
+                let batch = page.document.take_mutations();
+                page.dirty.absorb(&page.document, &batch);
+            }
         }
         if let (Some(nav), false) = (page.nav, blocked.is_empty()) {
             self.queue_blocked(nav, blocked);

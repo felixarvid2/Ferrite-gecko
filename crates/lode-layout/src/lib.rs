@@ -212,6 +212,8 @@ pub struct TextFragment {
     pub opacity: f32,
     /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
     pub visible: bool,
+    /// `pointer-events` is not `none`: the fragment is a hit target.
+    pub hittable: bool,
     /// Horizontal shear of a synthetic oblique (`font-style: italic | oblique`, see
     /// `FontStyle::skew`); 0 for upright text. Advances and `width` are those of the upright
     /// glyphs; painting skews the outlines about the baseline.
@@ -256,6 +258,8 @@ pub struct InlineBoxFragment {
     pub opacity: f32,
     /// The element's `visibility` is `visible`.
     pub visible: bool,
+    /// The element's `pointer-events` is not `none`: the fragment is a hit target.
+    pub hittable: bool,
     /// The element's outline, drawn as one ring around this fragment (CSS UI 4 §4.1 allows a
     /// ring per line fragment). Elements with an outline get a fragment even without a
     /// background or border.

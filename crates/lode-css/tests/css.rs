@@ -341,16 +341,16 @@ fn root_and_first_child() {
 #[test]
 fn invalid_selector_drops_whole_rule() {
     for bad in [
-        "p, a:hover { color: red }",
+        "p, a:focus { color: red }",
         "p::selection { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",
         "a:not(p >) { color: red }",
-        "a:not(p q, :hover) { color: red }",
+        "a:not(p q, :focus) { color: red }",
         "a:not() { color: red }",
         "li:nth-child(2 of .x >) { color: red }",
-        "li:nth-child(2 of .x > p, :hover) { color: red }",
+        "li:nth-child(2 of .x > p, :focus) { color: red }",
         "li:nth-child(2n+) { color: red }",
         "a:has(:has(b)) { color: red }",
         "p, { color: red }",
@@ -367,7 +367,7 @@ fn invalid_selector_drops_whole_rule() {
     assert_eq!(author("p, a { color: red }").rule_count(), 1);
     // Complex arguments are valid inside the logical pseudo-classes.
     assert_eq!(author("a:not(p q) { color: red }").rule_count(), 1);
-    assert_eq!(author("a:is(p q, :hover) { color: red }").rule_count(), 1);
+    assert_eq!(author("a:is(p q, :focus) { color: red }").rule_count(), 1);
     assert_eq!(author("a:has(> b) { color: red }").rule_count(), 1);
     assert_eq!(
         author("li:nth-child(2 of .x > p) { color: red }").rule_count(),

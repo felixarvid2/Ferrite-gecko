@@ -1,6 +1,6 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
-//! Limitations: no pseudo-classes, so links use `a[href]` instead of `:any-link`; `sub`/`sup`
+//! Limitations: links use `a[href]` rather than `:any-link` (same match, no `:visited`); `sub`/`sup`
 //! the presentational table attributes (`border`, `cellpadding`, `valign`, ...) are not mapped; `big`/`small` use `larger`/`smaller` (x1.2).
 
 pub(crate) const UA_CSS: &str = r#"
@@ -48,7 +48,7 @@ h1, h2, h3, h4, h5, h6 { font-weight: bold }
 
 b, strong { font-weight: bolder }
 i, em, cite, var, dfn { font-style: italic }
-a[href] { color: #0000EE; text-decoration: underline }
+a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 

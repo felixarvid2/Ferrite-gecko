@@ -284,8 +284,8 @@ HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total a
 separately from images.
 
 | M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
-| M3.8 | `InlineFragment`, `overflow`, `hit_test` | Links, nested spans, multi-line links, overflowing children |
-| M3.9 | Pointer input, cursor/hover, activation, new-view requests | Click → `LinkClick`; down/up on different links; Ctrl-click |
+| M3.8 | **Done**: inline hit testing and `pointer-events`. Built on the paint-order `HitMap` (per-line text and inline-box fragments between the display list's clips) instead of a layout-tree `hit_test` with `InlineFragment` / `LayoutBox.overflow`: clips, transforms, rounded corners and z-order were already exact there. `TextFragment` and `InlineBoxFragment` gain `hittable`. `HitTestResult` gains `text` and `link`. | Links, nested spans, multi-line links, overflowing children, `pointer-events`, scroll |
+| M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | Focus, Enter, scroll keys, ring | Tab order and wraparound; ring reftest |
 | M3.11 | Bin index, raster timing | Identical pixels with/without index (random lists); timing recorded |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |

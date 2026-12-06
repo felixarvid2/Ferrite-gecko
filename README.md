@@ -88,9 +88,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
-- Loads are synchronous. There is no pointer or keyboard input and no event dispatch; only wheel
-  scrolling is handled. `View::hit_test` finds the topmost element under a point (no
-  `pointer-events`, no `opacity: 0` targets).
+- Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
+  cursor, link clicks, new-view requests); there is no keyboard input or focus and no event
+  dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are
   not loaded (images are decoded synchronously while the page is built, which must not block on the
@@ -109,7 +110,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  `:nth-child(An+B of S)` takes a complex selector list. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,

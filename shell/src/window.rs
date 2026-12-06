@@ -4,13 +4,13 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use lodestone::{InputEvent, View, ViewConfig};
+use lodestone::{Cursor, InputEvent, Modifiers, PointerButton, View, ViewConfig, ViewEvent};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 /// Pixels scrolled per mouse-wheel line and per arrow-key press (CSS px).
 const LINE_PX: f32 = 40.0;
@@ -30,6 +30,7 @@ pub fn run(view: View, print_events: bool) -> Result<(), String> {
         print_events,
         gfx: None,
         modifiers: ModifiersState::empty(),
+        pointer: (0.0, 0.0),
         error: None,
     };
     event_loop
@@ -48,7 +49,39 @@ struct App {
     print_events: bool,
     gfx: Option<Gfx>,
     modifiers: ModifiersState,
+    /// The last pointer position in CSS px (a button event carries none).
+    pointer: (f32, f32),
     error: Option<String>,
+}
+
+/// The window cursor for a `cursor` value the engine reports.
+fn icon(cursor: Cursor) -> CursorIcon {
+    match cursor {
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::VerticalText => CursorIcon::VerticalText,
+        Cursor::ContextMenu => CursorIcon::ContextMenu,
+        Cursor::Help => CursorIcon::Help,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
+        Cursor::Cell => CursorIcon::Cell,
+        Cursor::Crosshair => CursorIcon::Crosshair,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NoDrop => CursorIcon::NoDrop,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::AllScroll => CursorIcon::AllScroll,
+        Cursor::ColResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::EwResize => CursorIcon::EwResize,
+        Cursor::NsResize => CursorIcon::NsResize,
+        Cursor::ZoomIn => CursorIcon::ZoomIn,
+        Cursor::ZoomOut => CursorIcon::ZoomOut,
+        _ => CursorIcon::Default,
+    }
 }
 
 impl App {
@@ -82,6 +115,42 @@ impl App {
 
     fn scroll(&mut self, dy: f32) {
         self.view.send_input(InputEvent::Wheel { delta_y: dy });
+        self.sync_events();
+    }
+
+    fn pointer_modifiers(&self) -> Modifiers {
+        Modifiers {
+            ctrl: self.modifiers.control_key(),
+            shift: self.modifiers.shift_key(),
+            alt: self.modifiers.alt_key(),
+            meta: self.modifiers.super_key(),
+        }
+    }
+
+    /// Sends a pointer event and acts on the events it caused: the window cursor, new-view
+    /// requests (this host has one view, so they are only reported) and a failed navigation. The
+    /// events are taken here because the shared reporting (`report_events`) would drop them.
+    fn pointer_input(&mut self, event: InputEvent) {
+        self.view.send_input(event);
+        for e in self.view.drain_events() {
+            if self.print_events {
+                eprintln!("event: {e:?}");
+            }
+            match e {
+                ViewEvent::CursorChanged { cursor } => {
+                    if let Some(gfx) = &self.gfx {
+                        gfx.window.set_cursor(icon(cursor));
+                    }
+                }
+                ViewEvent::OpenInNewViewRequested { url, disposition } => {
+                    eprintln!("lode-shell: new view requested ({disposition:?}): {url}");
+                }
+                ViewEvent::LoadFailed { url, error, .. } => {
+                    eprintln!("lode-shell: failed to load {url}: {error}");
+                }
+                _ => {}
+            }
+        }
         self.sync_events();
     }
 
@@ -210,6 +279,40 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
                 };
                 self.scroll(dy);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = self
+                    .gfx
+                    .as_ref()
+                    .map_or(1.0, |g| g.window.scale_factor() as f32);
+                let (x, y) = (position.x as f32 / scale, position.y as f32 / scale);
+                self.pointer = (x, y);
+                self.pointer_input(InputEvent::PointerMove { x, y });
+            }
+            WindowEvent::CursorLeft { .. } => self.pointer_input(InputEvent::PointerLeave),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    MouseButton::Right => PointerButton::Secondary,
+                    _ => return,
+                };
+                let (x, y) = self.pointer;
+                let modifiers = self.pointer_modifiers();
+                self.pointer_input(match state {
+                    ElementState::Pressed => InputEvent::PointerDown {
+                        x,
+                        y,
+                        button,
+                        modifiers,
+                    },
+                    ElementState::Released => InputEvent::PointerUp {
+                        x,
+                        y,
+                        button,
+                        modifiers,
+                    },
+                });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(&event.logical_key, event_loop);

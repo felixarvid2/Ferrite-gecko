@@ -1021,6 +1021,86 @@ pub enum ImageRendering {
     CrispEdges,
 }
 
+/// `pointer-events` (CSS UI 4 / SVG 2, HTML boxes only): `none` makes the element and its
+/// painted fragments transparent to hit testing and pointer input; the pointer reaches whatever
+/// is painted below. Inherited, so a descendant can switch back to `auto`. The other SVG keywords
+/// (`visiblePainted`, `all`, ...) are not supported and make the declaration invalid.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum PointerEvents {
+    #[default]
+    Auto,
+    None,
+}
+
+/// `cursor` (CSS UI 4 §6.1.1), keywords only; `url()` images are not supported (the declaration
+/// is invalid). Inherited. `Auto` leaves the choice to the engine: the text cursor over text, the
+/// default arrow elsewhere.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Auto,
+    Default,
+    None,
+    ContextMenu,
+    Help,
+    Pointer,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    AllScroll,
+    ColResize,
+    RowResize,
+    EwResize,
+    NsResize,
+    ZoomIn,
+    ZoomOut,
+}
+
+impl Cursor {
+    /// The keyword for `name` (ASCII lower case), if it is one of the supported cursors.
+    pub fn from_keyword(name: &str) -> Option<Cursor> {
+        Some(match name {
+            "auto" => Cursor::Auto,
+            "default" => Cursor::Default,
+            "none" => Cursor::None,
+            "context-menu" => Cursor::ContextMenu,
+            "help" => Cursor::Help,
+            "pointer" => Cursor::Pointer,
+            "progress" => Cursor::Progress,
+            "wait" => Cursor::Wait,
+            "cell" => Cursor::Cell,
+            "crosshair" => Cursor::Crosshair,
+            "text" => Cursor::Text,
+            "vertical-text" => Cursor::VerticalText,
+            "alias" => Cursor::Alias,
+            "copy" => Cursor::Copy,
+            "move" => Cursor::Move,
+            "no-drop" => Cursor::NoDrop,
+            "not-allowed" => Cursor::NotAllowed,
+            "grab" => Cursor::Grab,
+            "grabbing" => Cursor::Grabbing,
+            "all-scroll" => Cursor::AllScroll,
+            "col-resize" => Cursor::ColResize,
+            "row-resize" => Cursor::RowResize,
+            "ew-resize" => Cursor::EwResize,
+            "ns-resize" => Cursor::NsResize,
+            "zoom-in" => Cursor::ZoomIn,
+            "zoom-out" => Cursor::ZoomOut,
+            _ => return None,
+        })
+    }
+}
+
 /// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
 /// and at most 1e7 (px or spaces); a calc that is negative computes to 0.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1681,6 +1761,10 @@ pub struct ComputedStyle {
     pub webkit_box_vertical: bool,
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
+    /// Inherited. `none` makes the element transparent to hit testing.
+    pub pointer_events: PointerEvents,
+    /// Inherited.
+    pub cursor: Cursor,
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
@@ -1956,6 +2040,8 @@ impl Default for ComputedStyle {
             webkit_box: false,
             webkit_box_vertical: false,
             visibility: Visibility::Visible,
+            pointer_events: PointerEvents::Auto,
+            cursor: Cursor::Auto,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
             font_synthesis_weight: true,
@@ -2125,6 +2211,8 @@ impl ComputedStyle {
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
             image_rendering: parent.image_rendering,
+            pointer_events: parent.pointer_events,
+            cursor: parent.cursor,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
             font_synthesis_weight: parent.font_synthesis_weight,
@@ -2459,6 +2547,19 @@ pub struct Stylesheet {
     /// The `@import` rules at the top, in order (see [`Stylesheet::imports`]).
     pub(crate) imports: Vec<ImportRule>,
     pub(crate) diagnostics: Vec<String>,
+}
+
+impl Stylesheet {
+    /// Whether any rule can match differently when the pointer moves (`:hover` or `:active`
+    /// somewhere in a selector). `@scope` blocks count as using it (their start selectors are
+    /// not inspected). A page without such rules needs no restyle when the pointer moves.
+    pub fn uses_pointer_state(&self) -> bool {
+        !self.scopes.is_empty()
+            || self
+                .rules
+                .iter()
+                .any(|r| r.selectors.iter().any(|s| s.uses_pointer_state()))
+    }
 }
 
 impl Default for Stylesheet {

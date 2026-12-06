@@ -272,6 +272,9 @@ pub enum Mutation {
     Attribute { node: NodeId, name: String },
     /// The character data of the text or comment node `node` changed.
     Text { node: NodeId },
+    /// The interaction state of the element `node` (`:hover` or `:active`, see
+    /// [`Document::set_hover`]) changed.
+    State { node: NodeId },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
     Children {
@@ -306,6 +309,10 @@ struct MutationLog {
 pub struct Document {
     nodes: Vec<Node>,
     log: MutationLog,
+    /// The innermost element under the pointer; it and its ancestors match `:hover`.
+    hover: Option<NodeId>,
+    /// The innermost element being pressed; it and its ancestors match `:active`.
+    active: Option<NodeId>,
 }
 
 impl Default for Document {
@@ -320,6 +327,8 @@ impl Document {
         Document {
             nodes: vec![Self::raw(NodeData::Document)],
             log: MutationLog::default(),
+            hover: None,
+            active: None,
         }
     }
 
@@ -372,6 +381,67 @@ impl Document {
 
     pub fn data(&self, id: NodeId) -> &NodeData {
         &self.node(id).data
+    }
+
+    // ---- interaction state ----
+
+    /// The element the pointer is over (it and its ancestors match `:hover`).
+    pub fn hover(&self) -> Option<NodeId> {
+        self.hover
+    }
+
+    /// The element being pressed (it and its ancestors match `:active`).
+    pub fn active(&self) -> Option<NodeId> {
+        self.active
+    }
+
+    /// Sets the `:hover` target. Returns whether it changed; every element whose `:hover` state
+    /// changed (the symmetric difference of the old and new ancestor chains) is logged as
+    /// [`Mutation::State`].
+    pub fn set_hover(&mut self, node: Option<NodeId>) -> bool {
+        let old = std::mem::replace(&mut self.hover, node);
+        self.log_state_change(old, node)
+    }
+
+    /// Sets the `:active` target, like [`Document::set_hover`].
+    pub fn set_active(&mut self, node: Option<NodeId>) -> bool {
+        let old = std::mem::replace(&mut self.active, node);
+        self.log_state_change(old, node)
+    }
+
+    /// Whether `node` is `target` or one of its ancestors (the `:hover` / `:active` rule).
+    pub fn in_chain_of(&self, node: NodeId, target: Option<NodeId>) -> bool {
+        let mut cur = target;
+        while let Some(c) = cur {
+            if c == node {
+                return true;
+            }
+            cur = self.get(c).and_then(|n| n.parent());
+        }
+        false
+    }
+
+    fn log_state_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) -> bool {
+        if old == new {
+            return false;
+        }
+        let chain = |doc: &Document, from: Option<NodeId>| {
+            let mut v = Vec::new();
+            let mut cur = from.filter(|&n| doc.get(n).is_some());
+            while let Some(c) = cur {
+                v.push(c);
+                cur = doc.get(c).and_then(|n| n.parent());
+            }
+            v
+        };
+        let (a, b) = (chain(self, old), chain(self, new));
+        for n in a.iter().filter(|n| !b.contains(n)) {
+            self.record(Mutation::State { node: *n });
+        }
+        for n in b.iter().filter(|n| !a.contains(n)) {
+            self.record(Mutation::State { node: *n });
+        }
+        true
     }
 
     // ---- mutation log ----

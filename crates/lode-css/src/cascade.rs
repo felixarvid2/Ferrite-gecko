@@ -35,16 +35,17 @@ use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
-    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Direction, Display,
-    Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
-    FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
-    ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear,
-    MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow, OverflowWrap, Position,
-    PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra,
-    TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
-    TextOverflow, TextShadow, TextTransform, TextUnderlineOffset, TextUnderlinePosition,
-    TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
-    UnicodeBidi, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Cursor, Direction,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
+    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
+    GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
+    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow,
+    OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet,
+    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
+    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
+    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
+    Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1110,6 +1111,18 @@ fn compute_element(
         Act::Initial => Visibility::Visible,
         Act::Value(Value::Visibility(v)) => *v,
         Act::Value(_) => parent.visibility,
+    };
+    s.pointer_events = match act(cascaded, Prop::PointerEvents) {
+        Act::Inherit => parent.pointer_events,
+        Act::Initial => PointerEvents::Auto,
+        Act::Value(Value::PointerEvents(v)) => *v,
+        Act::Value(_) => parent.pointer_events,
+    };
+    s.cursor = match act(cascaded, Prop::Cursor) {
+        Act::Inherit => parent.cursor,
+        Act::Initial => Cursor::Auto,
+        Act::Value(Value::Cursor(v)) => *v,
+        Act::Value(_) => parent.cursor,
     };
     s.white_space = match act(cascaded, Prop::WhiteSpace) {
         Act::Inherit => parent.white_space,
