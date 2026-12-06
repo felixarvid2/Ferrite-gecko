@@ -4,16 +4,17 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1749 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1779 passed,
   0 failed, 0 ignored.
-  - lode-css 372 (82 unit, 181 in `tests/css.rs`, 13 in `tests/background_layers.rs`, 22 in
+  - lode-css 384 (94 unit, 181 in `tests/css.rs`, 13 in `tests/background_layers.rs`, 22 in
     `tests/calc.rs`, 11 in `tests/counters.rs`, 40 in `tests/custom_properties.rs`, 13 in
     `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 9, lode-fuzz 19 (3 unit, 16 in
-    `tests/regressions.rs`), lode-html 67 (27 unit, 39 robustness, 1 html5lib conformance
+    `tests/regressions.rs`), lode-html 79 (39 unit, 39 robustness, 1 html5lib conformance
     harness), lode-layout 591, lode-paint 328, lode-text 13, lode-shell 13 (6 unit, 7 CLI),
-    lodestone 337 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`,
+    lodestone 343 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`,
     13 in `tests/background_layers.rs`, 10 in `tests/blend_modes.rs`, 12 in `tests/borders.rs`, 8
-    in `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 16 in `tests/counters.rs`, 16 in `tests/filters.rs`, 3 in
+    in `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/complex_selectors.rs`, 16 in
+    `tests/counters.rs`, 3 in `tests/encoding.rs`, 16 in `tests/filters.rs`, 3 in
     `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
     `tests/grid.rs`, 15 in `tests/hit_test.rs`, 3 in `tests/justify.rs`, 5 in
     `tests/list_inside.rs`, 6 in `tests/oblique.rs`, 7 in `tests/overflow.rs`, 6 in
