@@ -964,6 +964,18 @@ pub enum WordBreak {
     BreakWord,
 }
 
+/// `line-break` (CSS Text 3 §5.3). Only `anywhere` changes layout; the other keywords are parsed
+/// and inherited but break like `auto` (UAX #14 default rules).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum LineBreak {
+    #[default]
+    Auto,
+    Loose,
+    Normal,
+    Strict,
+    Anywhere,
+}
+
 /// `overflow-wrap` / `word-wrap` (CSS Text 3 §5.5).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum OverflowWrap {
@@ -1779,6 +1791,8 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     /// Inherited.
     pub overflow_wrap: OverflowWrap,
+    /// `line-break` (inherited).
+    pub line_break: LineBreak,
     /// Inherited.
     pub hyphens: Hyphens,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
@@ -2049,6 +2063,7 @@ impl Default for ComputedStyle {
             font_synthesis_small_caps: true,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            line_break: LineBreak::Auto,
             hyphens: Hyphens::Manual,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -2220,6 +2235,7 @@ impl ComputedStyle {
             font_synthesis_small_caps: parent.font_synthesis_small_caps,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
+            line_break: parent.line_break,
             hyphens: parent.hyphens,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,

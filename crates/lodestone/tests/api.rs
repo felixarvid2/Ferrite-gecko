@@ -1194,6 +1194,42 @@ fn overflow_wrap_and_word_break_wrap_long_words() {
     assert!(ib("anywhere") >= 200.0, "{}", ib("anywhere"));
 }
 
+#[test]
+fn line_break_anywhere_end_to_end() {
+    let e = engine();
+    let height = |css: &str| {
+        let mut v = view_with(&e, 400, 10, 1.0);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='width:100px;font:16px monospace;line-height:20px;{css}'>ab cdefghijkl mnopqr</div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    let auto = height("");
+    assert_eq!(auto, height("line-break:strict"));
+    assert_eq!(auto, height("line-break:loose"));
+    assert_eq!(height("line-break:bogus"), auto, "invalid keeps auto");
+    // 18 chars of ~9.6px: anywhere fills each 100px line completely.
+    let any = height("line-break:anywhere");
+    assert!(any >= 40.0 && any <= auto, "{any} vs {auto}");
+    assert_eq!(height("line-break:anywhere;white-space:nowrap"), 20.0);
+    // Inherited, and counted in min-content of a shrink-to-fit inline-block.
+    let ib = |lb: &str| {
+        let mut v = view_with(&e, 400, 10, 1.0);
+        v.load_html(
+            &format!(
+                "<body style='margin:0;line-break:{lb}'><div style='width:5px;font:16px monospace;line-height:20px'><span style='display:inline-block'>mmmmmmmmmm</span></div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    assert_eq!(ib("auto"), 20.0);
+    assert!(ib("anywhere") >= 200.0, "{}", ib("anywhere"));
+}
+
 // ---- flexbox ----
 
 fn render_flex(body: &str) -> lodestone::Frame {

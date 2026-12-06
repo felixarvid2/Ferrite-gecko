@@ -39,9 +39,9 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
     FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
     GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin, Overflow,
-    OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet,
-    TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
+    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin,
+    Overflow, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
     TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
     TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
@@ -1166,6 +1166,12 @@ fn compute_element(
         Act::Initial => OverflowWrap::Normal,
         Act::Value(Value::OverflowWrap(v)) => *v,
         Act::Value(_) => parent.overflow_wrap,
+    };
+    s.line_break = match act(cascaded, Prop::LineBreak) {
+        Act::Inherit => parent.line_break,
+        Act::Initial => LineBreak::Auto,
+        Act::Value(Value::LineBreak(v)) => *v,
+        Act::Value(_) => parent.line_break,
     };
     s.hyphens = match act(cascaded, Prop::Hyphens) {
         Act::Inherit => parent.hyphens,

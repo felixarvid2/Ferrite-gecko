@@ -1013,6 +1013,15 @@ pub fn break_opportunities_break_all(text: &str) -> Vec<BreakOpportunity> {
         .collect()
 }
 
+/// Byte offsets strictly inside `text` that are extended grapheme cluster boundaries (UAX #29),
+/// ascending. Used for `line-break: anywhere`.
+pub fn grapheme_boundaries(text: &str) -> Vec<usize> {
+    text.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .filter(|&i| i > 0)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1200,6 +1209,14 @@ mod tests {
         assert_eq!(o.skewed(-0.25).commands[1], PathCmd::LineTo(5.0, -20.0));
         assert_eq!(o.skewed(f32::NAN), o);
         assert_eq!(o.skewed(f32::INFINITY), o);
+    }
+
+    #[test]
+    fn grapheme_boundaries_keep_clusters_together() {
+        assert_eq!(grapheme_boundaries("abc"), vec![1, 2]);
+        assert_eq!(grapheme_boundaries("e\u{301}x"), vec![3]);
+        assert_eq!(grapheme_boundaries("\r\n"), Vec::<usize>::new());
+        assert!(grapheme_boundaries("").is_empty());
     }
 
     #[test]

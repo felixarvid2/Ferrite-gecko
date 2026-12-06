@@ -53,7 +53,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, FontVariantCaps, Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak,
+    ComputedStyle, FontVariantCaps, Hyphens, LineBreak, OverflowWrap, TextTransform, WhiteSpace,
+    WordBreak,
 };
 use lode_dom::{Document, NodeData};
 
@@ -132,6 +133,8 @@ pub(crate) struct Run {
     pub word_break: WordBreak,
     /// `overflow-wrap` of the run's style; `word-break: break-word` makes it `Anywhere`.
     pub overflow_wrap: OverflowWrap,
+    /// `line-break` of the run's style (only `Anywhere` acts).
+    pub line_break: LineBreak,
 }
 
 /// `(word-break, overflow-wrap)` as they act in layout: `word-break: break-word` behaves as
@@ -271,6 +274,7 @@ struct Builder {
     /// The `Run::word_break` / `Run::overflow_wrap` of the characters being pushed.
     word_break: WordBreak,
     overflow_wrap: OverflowWrap,
+    line_break: LineBreak,
     /// `hyphens` of the text being pushed.
     hyphens: Hyphens,
     /// `font-variant-caps` of the text being pushed.
@@ -410,6 +414,7 @@ impl Builder {
                 atomic: false,
                 word_break: self.word_break,
                 overflow_wrap: self.overflow_wrap,
+                line_break: self.line_break,
             }),
         }
     }
@@ -498,6 +503,7 @@ impl Builder {
         self.hang = ws == WhiteSpace::PreWrap;
         self.break_spaces = ws == WhiteSpace::BreakSpaces;
         (self.word_break, self.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
+        self.line_break = style.line_break;
         self.hyphens = style.hyphens;
         // `font-synthesis-small-caps: none` leaves the text as it is (there is no real small-caps face).
         self.caps = if style.font_synthesis_small_caps {
@@ -573,6 +579,7 @@ pub(crate) fn process_with(
         break_spaces: false,
         word_break: WordBreak::Normal,
         overflow_wrap: OverflowWrap::Normal,
+        line_break: LineBreak::Auto,
         hyphens: Hyphens::Manual,
         caps: FontVariantCaps::Normal,
         n: items.len(),
@@ -599,6 +606,7 @@ pub(crate) fn process_with(
                 b.break_spaces = false;
                 b.word_break = WordBreak::Normal;
                 b.overflow_wrap = OverflowWrap::Normal;
+                b.line_break = LineBreak::Auto;
                 b.caps = FontVariantCaps::Normal;
                 b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
                 if let Some(r) = b.current.runs.last_mut() {
