@@ -57,6 +57,7 @@
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
+mod base_url;
 mod images;
 mod pointer;
 mod stylesheets;
@@ -644,6 +645,9 @@ impl Frame {
 /// A loaded page: the full pipeline output.
 struct Page {
     url: Url,
+    /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
+    /// against.
+    base: Url,
     html: Rc<str>,
     /// The encoding the source was decoded with.
     encoding: Encoding,
@@ -1761,11 +1765,13 @@ impl View {
         let mut document = parsed.document;
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
+        let base = base_url::document_base(&document, &url);
         let mut sheet_cache = stylesheets::SheetCache::default();
         let loaded = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
                 document_url: &url,
+                base_url: &base,
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
                 policy: self.net.policy.as_ref(),
@@ -1775,7 +1781,7 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let mut images = images::load(&document, &url, self.engine_config.allow_file_urls);
+        let mut images = images::load(&document, &url, &base, self.engine_config.allow_file_urls);
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
@@ -1795,6 +1801,7 @@ impl View {
         let title = document.title();
         let mut page = Page {
             url,
+            base,
             html,
             encoding,
             document,
@@ -1844,9 +1851,20 @@ impl View {
         if page.document.has_pending_mutations() {
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &batch);
+            // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
+            // mutation itself) and links.
+            let mut base_changed = false;
+            if base_url::affects(&batch) {
+                let base = base_url::document_base(&page.document, &page.url);
+                if base != page.base {
+                    page.images.set_base(&base);
+                    page.base = base;
+                    base_changed = true;
+                }
+            }
             // An inserted or removed subtree or a changed `src` may change which images the
             // page shows; the layout that follows is already requested by the dirty bits.
-            if images::affects(&batch) {
+            if base_changed || images::affects(&batch) {
                 page.images.sync(&page.document);
             }
             let title = page.document.title();
@@ -1865,6 +1883,7 @@ impl View {
                 &page.document,
                 &stylesheets::SheetServices {
                     document_url: &page.url,
+                    base_url: &page.base,
                     allow_file: self.engine_config.allow_file_urls,
                     fetcher: self.net.fetcher.as_ref(),
                     policy: self.net.policy.as_ref(),

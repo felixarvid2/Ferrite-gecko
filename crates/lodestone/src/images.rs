@@ -1,8 +1,8 @@
 //! Page images: resolving, loading and decoding the `<img>` elements of a document (HTML §4.8.3)
 //! while the page is built, without a network.
 //!
-//! The `src` of each `<img>` is resolved against the document URL (`<base href>` is not
-//! honoured yet, like for links). Then, for destination `Image`:
+//! The `src` of each `<img>` is resolved against the document base URL (`<base href>`, see
+//! [`crate::base_url`]); the document URL stays the initiator of the policy checks. Then, for destination `Image`:
 //! - `lode_net::policy::check_request` decides (scheme allowlist, bad ports, `file:` only from a
 //!   `file:` document, mixed content);
 //! - `data:` URLs go through `lode_net::data_url`;
@@ -30,8 +30,9 @@
 //! `background-image: url()` layers are loaded by [`load_backgrounds`] after the cascade, from
 //! the `url()`s of the boxes of the layout tree, through the same resource map (so the same
 //! limits, the same policy, one decode per URL even when an `<img>` uses it too). They are
-//! resolved against the document URL: there is no per-sheet base URL yet, so a `url()` in an
-//! external style sheet is relative to the document, not to the sheet.
+//! absolute when they come from a style sheet (the sheet parser resolved them against the
+//! sheet's URL, or the document base for `<style>`); only the relative ones of `style`
+//! attributes are resolved here, against the document base URL.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -68,7 +69,9 @@ pub(crate) struct PageImages {
     /// The images of `background-image: url()` layers, by the URL as written in the style (see
     /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
     pub backgrounds: lode_paint::BackgroundImages,
-    /// The document URL `src` values resolve against.
+    /// The document URL: the initiator of the policy checks.
+    document_url: Url,
+    /// The document base URL `src` values resolve against.
     base: Url,
     allow_file: bool,
     /// Every URL looked up so far and its result; kept for the life of the page, so an already
@@ -81,11 +84,17 @@ pub(crate) struct PageImages {
     node_urls: HashMap<NodeId, Url>,
 }
 
-/// Loads the images of `document`, whose URL is `base`.
-pub(crate) fn load(document: &Document, base: &Url, allow_file: bool) -> PageImages {
+/// Loads the images of `document`, whose URL is `document_url` and whose base URL is `base`.
+pub(crate) fn load(
+    document: &Document,
+    document_url: &Url,
+    base: &Url,
+    allow_file: bool,
+) -> PageImages {
     let mut out = PageImages {
         by_node: lode_layout::ImageMap::new(),
         stats: ImageStats::default(),
+        document_url: document_url.clone(),
         base: base.clone(),
         allow_file,
         resources: HashMap::new(),
@@ -98,6 +107,16 @@ pub(crate) fn load(document: &Document, base: &Url, allow_file: bool) -> PageIma
 }
 
 impl PageImages {
+    /// Changes the base URL `src` values resolve against (a `<base>` changed). The caller
+    /// follows with [`PageImages::sync`]. Background images are keyed by the URL as written, so
+    /// they are forgotten and looked up again after the next layout.
+    pub(crate) fn set_base(&mut self, base: &Url) {
+        if self.base != *base {
+            self.base = base.clone();
+            self.backgrounds.clear();
+        }
+    }
+
     /// Brings the images in line with the document after it changed: every connected `<img>`
     /// with a `src` has the image of its current URL (loaded under the same policy and the same
     /// page-wide caps as at page build, a known URL reused), and nodes that are gone, are no
@@ -147,7 +166,7 @@ impl PageImages {
             None
         } else {
             load_one(
-                &self.base,
+                &self.document_url,
                 url,
                 self.allow_file,
                 &mut self.encoded_total,
@@ -163,8 +182,8 @@ impl PageImages {
     }
 }
 
-/// Loads the images of the `background-image: url()` layers of `tree` (resolved against the
-/// document URL) into [`PageImages::backgrounds`]. Safe to call again after a restyle:
+/// Loads the images of the `background-image: url()` layers of `tree` (absolute, or resolved
+/// against the document base URL) into [`PageImages::backgrounds`]. Safe to call again after a restyle:
 /// URLs already looked up are not fetched again.
 pub(crate) fn load_backgrounds(images: &mut PageImages, tree: &lode_layout::LayoutTree) {
     for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
@@ -193,7 +212,7 @@ pub(crate) fn affects(batch: &lode_dom::MutationBatch) -> bool {
 }
 
 /// Resolves an `src` value (leading and trailing ASCII white space removed) against the
-/// document URL, fragment removed. `None` for an empty or invalid reference.
+/// document base URL, fragment removed. `None` for an empty or invalid reference.
 fn resolve(base: &Url, src: &str) -> Option<Url> {
     let src = src.trim_matches(|c: char| c.is_ascii_whitespace());
     if src.is_empty() {
@@ -330,7 +349,7 @@ mod tests {
         let a = tiny(255, 0, 0);
         let b = tiny(0, 0, 255);
         let mut doc = lode_html::parse(&format!("<body><img id=x src=\"{a}\">"));
-        let mut imgs = load(&doc, &base, false);
+        let mut imgs = load(&doc, &base, &base, false);
         let x = img_ids(&doc)[0];
         assert_eq!(imgs.by_node.len(), 1);
         let first = imgs.by_node[&x].clone();
@@ -383,7 +402,7 @@ mod tests {
     fn the_request_cap_holds_across_syncs() {
         let base = Url::parse("https://example.test/").unwrap();
         let mut doc = lode_html::parse("<body>");
-        let mut imgs = load(&doc, &base, false);
+        let mut imgs = load(&doc, &base, &base, false);
         let body = doc
             .descendants(doc.root())
             .find(|&n| doc.is_element(n, "body"))
