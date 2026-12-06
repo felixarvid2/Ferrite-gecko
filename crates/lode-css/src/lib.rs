@@ -844,6 +844,16 @@ pub enum Visibility {
     Hidden,
 }
 
+/// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
+/// and at most 1e7 (px or spaces); a calc that is negative computes to 0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TabSize {
+    /// A multiple of the advance of U+0020 (plus `letter-spacing`).
+    Count(f32),
+    /// A length in px.
+    Length(f32),
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -1303,6 +1313,8 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     /// `word-spacing` in px, added to every word separator (inherited; `normal` is 0).
     pub word_spacing: f32,
+    /// `tab-size`; inherited. Initial 8 (spaces).
+    pub tab_size: TabSize,
     /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
     pub border_spacing: (f32, f32),
     /// Inherited; applies to tables.
@@ -1507,6 +1519,7 @@ impl Default for ComputedStyle {
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            tab_size: TabSize::Count(8.0),
             border_spacing: (0.0, 0.0),
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
@@ -1612,6 +1625,7 @@ impl ComputedStyle {
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
+            tab_size: parent.tab_size,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,

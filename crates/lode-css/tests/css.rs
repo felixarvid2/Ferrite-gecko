@@ -2877,6 +2877,83 @@ fn word_spacing_values() {
 }
 
 #[test]
+fn tab_size_values() {
+    assert_eq!(one("").tab_size, TabSize::Count(8.0));
+    assert_eq!(one("tab-size: 4").tab_size, TabSize::Count(4.0));
+    assert_eq!(one("tab-size: 0").tab_size, TabSize::Count(0.0));
+    assert_eq!(one("tab-size: 2.5").tab_size, TabSize::Count(2.5));
+    assert_eq!(one("tab-size: 20px").tab_size, TabSize::Length(20.0));
+    assert_eq!(one("tab-size: 0px").tab_size, TabSize::Length(0.0));
+    assert_eq!(
+        one("font-size: 10px; tab-size: 3em").tab_size,
+        TabSize::Length(30.0)
+    );
+    assert_eq!(
+        one("tab-size: calc(1px + 2px)").tab_size,
+        TabSize::Length(3.0)
+    );
+    assert_eq!(one("tab-size: calc(2 + 2)").tab_size, TabSize::Count(4.0));
+    // A negative calc clamps at computed-value time.
+    assert_eq!(
+        one("tab-size: calc(1px - 5px)").tab_size,
+        TabSize::Length(0.0)
+    );
+    // Absurd values are clamped, never infinite.
+    assert_eq!(
+        one("tab-size: 1e30px").tab_size,
+        TabSize::Length(10_000_000.0)
+    );
+    assert_eq!(one("tab-size: 1e30").tab_size, TabSize::Count(10_000_000.0));
+    assert_eq!(one("tab-size: initial").tab_size, TabSize::Count(8.0));
+    for bad in [
+        "-1",
+        "-4px",
+        "10%",
+        "red",
+        "1px 2px",
+        "auto",
+        "calc(10% + 1px)",
+    ] {
+        assert_eq!(
+            one(&format!("tab-size: 3; tab-size: {bad}")).tab_size,
+            TabSize::Count(3.0),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn tab_size_inherits() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "tab-size: 4; font-size: 10px")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    let own = el(&mut d, outer, "p", &[("style", "tab-size: 2em")]);
+    let reset = el(&mut d, outer, "p", &[("style", "tab-size: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().tab_size, TabSize::Count(4.0));
+    assert_eq!(st.get(own).unwrap().tab_size, TabSize::Length(20.0));
+    assert_eq!(st.get(reset).unwrap().tab_size, TabSize::Count(8.0));
+    // A length is inherited as px, not re-resolved against the child's font size.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "tab-size: 1em; font-size: 10px")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    assert_eq!(
+        styled_only_style(&d).get(inner).unwrap().tab_size,
+        TabSize::Length(10.0)
+    );
+}
+
+#[test]
 fn text_indent_values() {
     assert_eq!(one("").text_indent, LengthPercentage::Px(0.0));
     assert_eq!(

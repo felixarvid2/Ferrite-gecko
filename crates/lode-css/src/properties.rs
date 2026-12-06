@@ -104,6 +104,7 @@ pub(crate) enum Prop {
     TextTransform,
     LetterSpacing,
     WordSpacing,
+    TabSize,
     TextIndent,
     Visibility,
     BoxShadow,
@@ -229,6 +230,7 @@ impl Prop {
                 | Prop::TextTransform
                 | Prop::LetterSpacing
                 | Prop::WordSpacing
+                | Prop::TabSize
                 | Prop::TextIndent
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
@@ -621,6 +623,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "word-spacing" => vec![Prop::WordSpacing],
+        "tab-size" => vec![Prop::TabSize],
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
@@ -2514,6 +2517,20 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::WordSpacing, Value::Lp(v));
+        }
+        "tab-size" => {
+            // A non-negative number (a count of spaces) or a non-negative length (CSS Text 3 §4.2).
+            match toks {
+                [Token::Number { value, .. }] if *value >= 0.0 => {
+                    spec(out, Prop::TabSize, Value::Number(*value as f32));
+                }
+                [Token::Number { .. } | Token::Percentage(_)] => return None,
+                [_] => spec(out, Prop::TabSize, Value::Lp(parse_lp(toks, false)?)),
+                _ => match parse_calc_number(toks) {
+                    Some(n) => spec(out, Prop::TabSize, Value::Number(n)),
+                    None => spec(out, Prop::TabSize, Value::Lp(parse_calc_lp(toks, false)?)),
+                },
+            }
         }
         "border-spacing" => {
             // One or two non-negative lengths (CSS 2.1 §17.6.1); a single value is both axes.

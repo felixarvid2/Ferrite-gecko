@@ -31,7 +31,7 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TemplateExtra,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra,
     TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
     TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
     VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
@@ -796,6 +796,16 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.word_spacing,
     };
+    s.tab_size = match act(cascaded, Prop::TabSize) {
+        Act::Inherit => parent.tab_size,
+        Act::Initial => TabSize::Count(8.0),
+        Act::Value(Value::Number(n)) => TabSize::Count(clamp_non_negative(*n)),
+        Act::Value(Value::Lp(Lp::Len(l))) => TabSize::Length(clamp_non_negative(l.resolve(&ctx))),
+        Act::Value(Value::Lp(Lp::Calc(c))) => {
+            TabSize::Length(clamp_non_negative(calc_px(c, &ctx, 0.0)))
+        }
+        Act::Value(_) => parent.tab_size,
+    };
     s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
         Act::Inherit => parent.border_spacing,
         Act::Initial => (0.0, 0.0),
@@ -1526,9 +1536,9 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 }
 
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
-/// the supported ones. `word-spacing`, `direction`, `unicode-bidi` and `text-combine-upright`
-/// are not supported properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 9] = [
+/// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
+/// properties. Custom properties always apply.
+const MARKER_PROPS: [Prop; 10] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
@@ -1537,6 +1547,7 @@ const MARKER_PROPS: [Prop; 9] = [
     Prop::WhiteSpace,
     Prop::TextTransform,
     Prop::LetterSpacing,
+    Prop::WordSpacing,
     Prop::Content,
 ];
 

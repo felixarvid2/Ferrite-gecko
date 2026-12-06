@@ -184,6 +184,11 @@ In place or being built:
     never drop content. `isolate` on a box that already has a group adds no surface.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
+  - `tab-size`: the computed value (a number of spaces or a length) is clamped to 0..=1e7 and a
+    non-finite value is 0; a tab stop distance in px (count times the advance of a space, or the
+    length) is clamped to 0..=1e7 again at layout. Placing a tab is one division and remainder
+    (O(1) per tab, the tab count is bounded by the text), so a huge value only makes a wide line,
+    never loops. A segment holding tabs is shaped again at most once when it moves to a new line.
   - Boxes deeper than 256 levels are dropped.
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to

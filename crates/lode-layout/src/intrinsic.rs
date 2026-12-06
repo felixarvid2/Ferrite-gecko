@@ -36,10 +36,8 @@ use lode_text::FontId;
 
 use crate::block::{BlockLayout, clamp_size, horizontal_edges, resolve_margin, width_sizes};
 use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
-use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent};
-use crate::text_system::{
-    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
-};
+use crate::inline::{break_cuts, cluster_widths, edge_widths, resolve_indent, tabbed_width};
+use crate::text_system::{MAX_COORD, TextSystem, finite, font_query, font_size, non_negative};
 use crate::whitespace::{Paragraph, process};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
@@ -208,7 +206,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let mut first = true;
             let mut start = 0;
             for (end, mandatory) in break_cuts(self.text, p) {
-                let s = m.segment(p, start, end);
+                let s = m.segment(p, start, end, line);
                 start = end;
                 let min = if first {
                     finite(indent + s.body_min)
@@ -293,7 +291,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
 
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing
     /// collapsible spaces) and the hanging spaces, each measured per run.
-    fn segment(&mut self, p: &Paragraph, start: usize, end: usize) -> SegmentWidths {
+    fn segment(&mut self, p: &Paragraph, start: usize, end: usize, origin: f32) -> SegmentWidths {
         let body_end = p.hang_start(start, end);
         let mut w = SegmentWidths {
             body_min: 0.0,
@@ -336,9 +334,15 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         let width = match p.text.get(lo..hi) {
                             Some(slice) => {
                                 let spacing = (style.letter_spacing, style.word_spacing);
-                                non_negative(
-                                    shape_spaced(self.engine.text, font, size, slice, spacing)
-                                        .width,
+                                // Tabs depend on where they fall on the line.
+                                tabbed_width(
+                                    self.engine.text,
+                                    font,
+                                    size,
+                                    spacing,
+                                    style.tab_size,
+                                    slice,
+                                    finite(origin + w.full_max),
                                 )
                             }
                             None => 0.0,

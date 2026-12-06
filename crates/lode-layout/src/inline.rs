@@ -67,8 +67,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TextAlign, TextAlignLast,
-    TextDecoration, TextDecorationThickness, VerticalAlign, WordBreak,
+    ComputedStyle, LengthPercentage, LineHeight, Overflow, OverflowWrap, TabSize, TextAlign,
+    TextAlignLast, TextDecoration, TextDecorationThickness, VerticalAlign, WordBreak,
 };
 use lode_text::{FontId, ShapedGlyph};
 
@@ -496,16 +496,27 @@ impl<T: TextSystem> InlineContext<'_, T> {
             .runs
             .iter()
             .any(|r| r.wrap && r.overflow_wrap != OverflowWrap::Normal);
+        // Tabs are laid out against their position on the line, so a segment that holds one is
+        // shaped again when it moves to a new line.
+        let tabs = p.text.contains('\t');
         for &(end, mandatory) in &cuts {
-            let open_before = emergency.then(|| self.shaping_open.clone());
-            let mut segment = self.shape_segment(p, start..end);
-            let body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
+            let open_before = (emergency || tabs).then(|| self.shaping_open.clone());
+            let origin = finite(self.line_indent() + line_width);
+            let mut segment = self.shape_segment(p, start..end, origin);
+            let mut body: f32 = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
             if !line.is_empty() && line_width + body > self.line_width() + FIT_EPSILON {
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);
                 line_width = line.iter().map(|p| p.width).sum();
+                if tabs && let Some(before) = open_before.clone() {
+                    self.shaping_open = before;
+                    let origin = finite(self.line_indent() + line_width);
+                    segment = self.shape_segment(p, start..end, origin);
+                    body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
+                }
             }
-            if let Some(open_before) = open_before
+            if emergency
+                && let Some(open_before) = open_before
                 && body > self.line_width() + FIT_EPSILON
             {
                 // The word does not fit a line of its own: break it between clusters.
@@ -586,17 +597,28 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.shaping_open = open_before;
         let mut from = range.start;
         for cut in cuts {
-            line.extend(self.shape_segment(p, from..cut));
+            let origin = self.origin_after(line);
+            line.extend(self.shape_segment(p, from..cut, origin));
             *line = self.finish_line(std::mem::take(line), true);
             from = cut;
         }
         *line_width = line.iter().map(|p| p.width).sum();
-        Some(self.shape_segment(p, from..range.end))
+        let origin = self.origin_after(line);
+        Some(self.shape_segment(p, from..range.end, origin))
+    }
+
+    /// Where the next piece goes on the line holding `line`, from the content edge (tab stops are
+    /// measured from there; the `text-indent` of the first line counts).
+    fn origin_after(&self, line: &[Piece]) -> f32 {
+        finite(self.line_indent() + line.iter().map(|p| p.width).sum::<f32>())
     }
 
     /// Shapes `range` of the paragraph, one piece per run, splitting off
-    /// trailing collapsible spaces as hanging pieces.
-    fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>) -> Vec<Piece> {
+    /// trailing collapsible spaces as hanging pieces. `origin` is the distance from the content
+    /// edge to where the segment starts on its line (for tab stops); each tab becomes a piece of
+    /// its own with one invisible glyph.
+    fn shape_segment(&mut self, p: &Paragraph, range: Range<usize>, origin: f32) -> Vec<Piece> {
+        let mut x = origin;
         let body_end = p.hang_start(range.start, range.end);
         let mut pieces = Vec::new();
         // Element edges, emitted in front of the first run starting at or after their offset.
@@ -623,7 +645,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 while let Some(&(offset, item, open)) = marks.get(next_mark)
                     && offset <= lo
                 {
-                    pieces.push(self.edge_piece(item, open));
+                    let e = self.edge_piece(item, open);
+                    x = finite(x + e.width);
+                    pieces.push(e);
                     next_mark += 1;
                 }
                 if run.atomic {
@@ -632,6 +656,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         .get(run.item)
                         .and_then(|a| a.as_ref())
                         .map_or(0.0, |a| a.advance);
+                    x = finite(x + width);
                     pieces.push(Piece {
                         edge: Edge::None,
                         item: run.item,
@@ -645,20 +670,50 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     continue;
                 }
                 let f = self.item_font(run.item);
-                let spacing = self
+                let (spacing, tab) = self
                     .item_style(run.item)
-                    .map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
-                let shaped = shape_spaced(self.text, f.font, f.size, &p.text[lo..hi], spacing);
-                pieces.push(Piece {
-                    edge: Edge::None,
-                    item: run.item,
-                    text: p.text[lo..hi].to_string(),
-                    glyphs: shaped.glyphs,
-                    width: non_negative(shaped.width),
-                    hang,
-                    keep: !run.collapsible,
-                    hung: false,
-                });
+                    .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
+                        ((s.letter_spacing, s.word_spacing), s.tab_size)
+                    });
+                let slice = &p.text[lo..hi];
+                let tab_ctx = slice
+                    .contains('\t')
+                    .then(|| TabContext::new(self.text, f.font, f.size, spacing));
+                for chunk in slice.split_inclusive('\t') {
+                    let (body, is_tab) = match chunk.strip_suffix('\t') {
+                        Some(b) => (b, true),
+                        None => (chunk, false),
+                    };
+                    if !body.is_empty() {
+                        let shaped = shape_spaced(self.text, f.font, f.size, body, spacing);
+                        let width = non_negative(shaped.width);
+                        x = finite(x + width);
+                        pieces.push(Piece {
+                            edge: Edge::None,
+                            item: run.item,
+                            text: body.to_string(),
+                            glyphs: shaped.glyphs,
+                            width,
+                            hang,
+                            keep: !run.collapsible,
+                            hung: false,
+                        });
+                    }
+                    if let (true, Some(ctx)) = (is_tab, &tab_ctx) {
+                        let width = ctx.advance(tab, x);
+                        x = finite(x + width);
+                        pieces.push(Piece {
+                            edge: Edge::None,
+                            item: run.item,
+                            text: "\t".to_string(),
+                            glyphs: vec![ctx.glyph(width)],
+                            width,
+                            hang,
+                            keep: !run.collapsible,
+                            hung: false,
+                        });
+                    }
+                }
             }
         }
         for &(_, item, open) in &marks[next_mark..] {
@@ -1240,6 +1295,99 @@ fn place_box(va: VerticalAlign, own: &ItemFont, parent: &(ItemFont, usize, f32))
         },
     };
     Place::Shift(*frame, finite(pdy + finite(shift)))
+}
+
+/// The largest tab stop distance in px. `tab-size` is already clamped to 1e7 (px or spaces) when
+/// computed; a count times a wide space advance is clamped to this again. Placing a tab is a
+/// division and a remainder, so it costs the same however large the value is.
+pub(crate) const MAX_TAB_STOP: f32 = 1e7;
+
+/// What a tab needs from its run's font: the advance of U+0020 (with `letter-spacing` and
+/// `word-spacing`) and an
+/// invisible glyph to carry the tab's width.
+pub(crate) struct TabContext {
+    space: f32,
+    glyph: ShapedGlyph,
+}
+
+impl TabContext {
+    pub(crate) fn new<T: TextSystem>(
+        text: &T,
+        font: FontId,
+        size: f32,
+        spacing: (f32, f32),
+    ) -> Self {
+        let shaped = shape_spaced(text, font, size, " ", spacing);
+        let glyph = shaped.glyphs.first().copied().unwrap_or(ShapedGlyph {
+            glyph_id: 0,
+            cluster: 0,
+            x_advance: 0.0,
+            x_offset: 0.0,
+            y_offset: 0.0,
+        });
+        TabContext {
+            space: non_negative(shaped.width),
+            glyph,
+        }
+    }
+
+    /// The width of a tab at distance `x` from the content edge: up to the next multiple of the
+    /// tab stop distance (CSS Text 3 §4.2), a whole stop when `x` is on one, and 0 when `tab-size`
+    /// is 0.
+    pub(crate) fn advance(&self, tab: TabSize, x: f32) -> f32 {
+        let stop = match tab {
+            TabSize::Count(n) => finite(n) * self.space,
+            TabSize::Length(l) => finite(l),
+        };
+        let stop = if stop.is_finite() {
+            stop.clamp(0.0, MAX_TAB_STOP)
+        } else {
+            0.0
+        };
+        if stop <= 0.0 {
+            return 0.0;
+        }
+        non_negative((stop - finite(x).rem_euclid(stop)).clamp(0.0, stop))
+    }
+
+    /// The glyph for a tab `width` px wide: the space glyph with the tab's advance.
+    pub(crate) fn glyph(&self, width: f32) -> ShapedGlyph {
+        ShapedGlyph {
+            cluster: 0,
+            x_advance: width,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            ..self.glyph
+        }
+    }
+}
+
+/// The width of `s` laid out from distance `x` from the content edge, tabs included.
+pub(crate) fn tabbed_width<T: TextSystem>(
+    text: &T,
+    font: FontId,
+    size: f32,
+    spacing: (f32, f32),
+    tab: TabSize,
+    s: &str,
+    x: f32,
+) -> f32 {
+    if !s.contains('\t') {
+        return non_negative(shape_spaced(text, font, size, s, spacing).width);
+    }
+    let ctx = TabContext::new(text, font, size, spacing);
+    let mut at = x;
+    for chunk in s.split_inclusive('\t') {
+        let body = chunk.strip_suffix('\t');
+        let plain = body.unwrap_or(chunk);
+        if !plain.is_empty() {
+            at = finite(at + non_negative(shape_spaced(text, font, size, plain, spacing).width));
+        }
+        if body.is_some() {
+            at = finite(at + ctx.advance(tab, at));
+        }
+    }
+    non_negative(at - x)
 }
 
 /// What [`cluster_widths`] needs to know about an inline item: font, size, (letter, word) spacing and, for

@@ -591,9 +591,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   decoration (merged only when colour, style and thickness are equal); at most 512 rectangles per
   dotted/dashed/wavy line (`MAX_DECORATION_SEGMENTS`), thickness capped at 1000 px; `from-font` is
   the same as `auto`; dots are squares; text-shadow of non-solid lines is solid.
-- [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
+- [x] `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
   `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
   values (invalid) and inheritance.
+  Done: `ComputedStyle::tab_size: TabSize { Count, Length }` (inherited, initial 8; `<number>` per
+  CSS Text 3, so fractions work; calc supported; clamped to 1e7). Tabs are no longer expanded to
+  spaces in `whitespace.rs`; `inline.rs` `TabContext` makes each tab its own piece with the width
+  to the next stop (O(1) via remainder), re-shaping a segment that wraps; `intrinsic.rs` uses
+  `tabbed_width`. The space advance includes `word-spacing`. Limits: emergency `overflow-wrap` breaks approximate tab
+  widths. Cap documented in `docs/SECURITY_MODEL.md`.
 - [x] `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
   (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
   `text-align: justify` and `letter-spacing`.
@@ -618,7 +624,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   properties (`cascade::MARKER_PROPS`). `content: none` now computes to an empty list (no box for
   `::before` / `::after`, no marker for `::marker`); `box_gen::marker_for` renders string and
   counter content at the item, before its children. Outside markers honour colour and font only
-  (no `white-space` / `text-transform` / `letter-spacing`); `word-spacing`, `direction` and
+  (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
   `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
   `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
 - [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,

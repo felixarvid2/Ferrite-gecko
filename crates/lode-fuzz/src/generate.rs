@@ -596,6 +596,7 @@ const PROPS: &[&str] = &[
     "text-transform",
     "letter-spacing",
     "word-spacing",
+    "tab-size",
     "vertical-align",
     "flex",
     "flex-grow",
