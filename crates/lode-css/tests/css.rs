@@ -3924,7 +3924,7 @@ fn flex_properties_parse_and_compute() {
     assert_eq!(s.flex_direction, FlexDirection::Row);
     assert_eq!((s.flex_grow, s.flex_shrink), (0.0, 1.0));
     assert_eq!(s.flex_basis, FlexBasis::Auto);
-    assert_eq!(s.justify_content, JustifyContent::FlexStart);
+    assert_eq!(s.justify_content, JustifyContent::Normal);
     assert_eq!(s.align_items, AlignItems::Stretch);
     assert_eq!(s.align_self, None);
 
@@ -3981,7 +3981,7 @@ fn flex_properties_parse_and_compute() {
     );
     assert_eq!(
         one("justify-content: normal").justify_content,
-        JustifyContent::FlexStart
+        JustifyContent::Normal
     );
     assert_eq!(
         one("align-items: baseline").align_items,
@@ -4780,10 +4780,21 @@ fn grid_repeat_expands_and_is_capped() {
 #[test]
 fn invalid_grid_templates_are_dropped() {
     for bad in [
-        "grid-template-columns: 1px [a] 2px",
-        "grid-template-columns: [a] 1px",
-        "grid-template-columns: repeat(auto-fill, 10px)",
-        "grid-template-columns: repeat(auto-fit, 10px)",
+        "grid-template-columns: 1px [a",
+        "grid-template-columns: [a b",
+        "grid-template-columns: [] ",
+        "grid-template-columns: [span] 1px",
+        "grid-template-columns: [a 1px] 2px",
+        "grid-template-columns: repeat(auto-fill, 1fr)",
+        "grid-template-columns: repeat(auto-fit, auto)",
+        "grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 10px)",
+        "grid-template-columns: repeat(auto-fill, 10px) 1fr",
+        "grid-template-columns: repeat(auto-fill, 10px) auto",
+        "grid-template-columns: repeat(auto-fill, minmax(auto, 1fr))",
+        "grid-template-columns: repeat(auto-fill)",
+        "grid-template-columns: repeat(auto-fill, )",
+        "grid-template-columns: repeat(auto-fill, repeat(2, 1px))",
+        "grid-template-columns: repeat(2, repeat(auto-fill, 1px))",
         "grid-template-columns: repeat(0, 10px)",
         "grid-template-columns: repeat(-2, 10px)",
         "grid-template-columns: repeat(1.5, 10px)",
@@ -4825,10 +4836,39 @@ fn grid_auto_tracks_and_flow() {
     );
     assert_eq!(s.grid_auto_flow, GridAutoFlow::Row);
     assert!(one("grid-auto-rows: 1px").grid_auto_columns.is_empty());
-    // `column` and `dense` are not supported: the declaration is invalid.
+    assert_eq!(
+        one("grid-auto-flow: column").grid_auto_flow,
+        GridAutoFlow::Column
+    );
+    assert_eq!(
+        one("grid-auto-flow: dense").grid_auto_flow,
+        GridAutoFlow::RowDense
+    );
+    assert_eq!(
+        one("grid-auto-flow: row dense").grid_auto_flow,
+        GridAutoFlow::RowDense
+    );
+    assert_eq!(
+        one("grid-auto-flow: dense column").grid_auto_flow,
+        GridAutoFlow::ColumnDense
+    );
+    assert_eq!(
+        one("grid-auto-flow: COLUMN DENSE").grid_auto_flow,
+        GridAutoFlow::ColumnDense
+    );
+    // Duplicates, extra keywords and unknown ones make the declaration invalid.
     let (mut d, _, _, body) = skeleton("");
     let n = el(&mut d, body, "div", &[]);
-    for bad in ["column", "dense", "row dense", "column dense"] {
+    for bad in [
+        "row column",
+        "dense dense",
+        "row row",
+        "column column dense",
+        "row dense column",
+        "sparse",
+        "auto",
+        "",
+    ] {
         let sheet = author(&format!("div {{ grid-auto-flow: {bad} }}"));
         assert_eq!(sheet.diagnostics().len(), 1, "{bad}");
         assert_eq!(
@@ -4875,9 +4915,14 @@ fn grid_lines_parse() {
         "span 0",
         "span -1",
         "1.5",
-        "foo",
-        "1 foo",
-        "span foo",
+        "span span",
+        "span 2 foo bar",
+        "1 2 foo",
+        "foo bar",
+        "foo 0",
+        "span foo 0",
+        "span foo -2",
+        "auto foo",
         "1 / 2 / 3",
         "1 /",
         "/ 2",
@@ -5357,4 +5402,298 @@ fn clip_path_is_reported_by_supports() {
     ] {
         assert!(!red(&format!("(clip-path: {f})")), "{f}");
     }
+}
+
+// ------------------------------------------------------------------------------- grid, part 2
+
+fn ident(n: &str) -> GridLine {
+    GridLine::Ident(std::sync::Arc::from(n))
+}
+
+#[test]
+fn auto_repeat_parses_with_fixed_tracks_and_names() {
+    let s = one("grid-template-columns: 50px repeat(auto-fill, 100px 20%) 1em; display: grid");
+    assert_eq!(s.grid_template_columns, vec![fixed(50.0), fixed(16.0)]);
+    let r = s.grid_columns_extra.unwrap().repeat.clone().unwrap();
+    assert!(!r.fit);
+    assert_eq!(r.at, 1);
+    assert_eq!(r.tracks.len(), 2);
+    assert_eq!(r.tracks[0], fixed(100.0));
+    let s = one("grid-template-columns: repeat(AUTO-FIT, minmax(100px, 1fr))");
+    let r = s.grid_columns_extra.unwrap().repeat.clone().unwrap();
+    assert!(r.fit);
+    assert_eq!(r.at, 0);
+    assert_eq!(
+        r.tracks,
+        vec![TrackSize {
+            min: len(100.0),
+            max: TrackBreadth::Fr(1.0)
+        }]
+    );
+    assert!(s.grid_template_columns.is_empty());
+    // Rows too, and a plain template has no extra data.
+    assert!(
+        one("grid-template-rows: repeat(auto-fill, 10px)")
+            .grid_rows_extra
+            .is_some()
+    );
+    assert!(
+        one("grid-template-columns: 1px 2px")
+            .grid_columns_extra
+            .is_none()
+    );
+    // `minmax(auto, 10px)` is a fixed size.
+    let s = one("grid-template-columns: repeat(auto-fill, minmax(auto, 10px))");
+    assert!(s.grid_columns_extra.is_some());
+}
+
+#[test]
+fn line_names_parse_in_track_lists() {
+    let s = one(
+        "grid-template-columns: [a b] 10px [c] 20px [d]; grid-template-rows: repeat(2, [x] 5px [y])",
+    );
+    let e = s.grid_columns_extra.unwrap();
+    let names: Vec<(usize, &str)> = e.names.iter().map(|(l, n, _)| (*l, &**n)).collect();
+    assert_eq!(names, vec![(0, "a"), (0, "b"), (1, "c"), (2, "d")]);
+    assert_eq!(s.grid_template_columns.len(), 2);
+    let e = s.grid_rows_extra.unwrap();
+    let names: Vec<(usize, &str)> = e.names.iter().map(|(l, n, _)| (*l, &**n)).collect();
+    // Lines: x y  x y (one for each repetition start / end).
+    assert_eq!(names, vec![(0, "x"), (1, "y"), (1, "x"), (2, "y")]);
+    // Names are case-sensitive and inside an auto repeat they stay with it.
+    let s = one("grid-template-columns: [A] 10px repeat(auto-fill, [a] 10px [b]) [z]");
+    let e = s.grid_columns_extra.unwrap();
+    assert_eq!(&*e.names[0].1, "A");
+    assert_eq!(e.names[1], (1, "z".into(), true));
+    let r = e.repeat.as_ref().unwrap();
+    assert_eq!(r.names, vec![(0, "a".into()), (1, "b".into())]);
+}
+
+#[test]
+fn line_name_count_is_capped() {
+    let names = "[a] 1px ".repeat(3000);
+    let s = one(&format!("grid-template-columns: {names}"));
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    assert!(s.grid_columns_extra.unwrap().names.len() <= MAX_GRID_LINE_NAMES);
+}
+
+#[test]
+fn grid_template_areas_parse() {
+    let s = one("grid-template-areas: 'head head' 'nav main' '. foot'; display: grid");
+    let a = s.grid_template_areas.unwrap();
+    assert_eq!((a.rows, a.cols), (3, 2));
+    let get = |n: &str| a.areas.iter().find(|x| &*x.name == n).unwrap().clone();
+    let h = get("head");
+    assert_eq!(
+        (h.row_start, h.row_end, h.col_start, h.col_end),
+        (0, 1, 0, 2)
+    );
+    let f = get("foot");
+    assert_eq!(
+        (f.row_start, f.row_end, f.col_start, f.col_end),
+        (2, 3, 1, 2)
+    );
+    assert_eq!(a.areas.len(), 4);
+    // Several dots are one empty cell, strings may have any spacing, multi-row areas work.
+    let s = one("grid-template-areas: \"a  ... b\" \"a . b\"");
+    let a = s.grid_template_areas.unwrap();
+    assert_eq!((a.rows, a.cols), (2, 3));
+    assert_eq!(a.areas[0].row_end, 2);
+    // Case matters.
+    let s = one("grid-template-areas: 'a A'");
+    assert_eq!(s.grid_template_areas.unwrap().areas.len(), 2);
+    // `none` leaves none; later declarations win.
+    assert!(
+        one("grid-template-areas: none")
+            .grid_template_areas
+            .is_none()
+    );
+    assert!(
+        one("grid-template-areas: 'a'; grid-template-areas: none")
+            .grid_template_areas
+            .is_none()
+    );
+}
+
+#[test]
+fn invalid_grid_template_areas_are_dropped() {
+    for bad in [
+        // Not a rectangle: L shape, split name, hole.
+        "'a a' 'a b'",
+        "'a b a'",
+        "'a b' 'b b'",
+        "'a . a'",
+        // Unequal row lengths, empty rows, no strings, other tokens.
+        "'a a' 'b'",
+        "'a' 'b b'",
+        "''",
+        "'  '",
+        "'a' ''",
+        "",
+        "a",
+        "'a' b",
+        "'a', 'b'",
+        "none 'a'",
+        "'a' none",
+        // Characters that are neither name characters nor dots.
+        "'a, b'",
+        "'a/b'",
+        "'a (b)'",
+        "'a #'",
+    ] {
+        let s = one(&format!("grid-template-areas: {bad}"));
+        assert!(s.grid_template_areas.is_none(), "{bad} was accepted");
+    }
+    // Too many rows or columns (more than the track cap) and too many names.
+    let rows = "'a' ".repeat(MAX_GRID_TEMPLATE_TRACKS + 1);
+    assert!(
+        one(&format!("grid-template-areas: {rows}"))
+            .grid_template_areas
+            .is_none()
+    );
+    let rows = "'a' ".repeat(MAX_GRID_TEMPLATE_TRACKS);
+    assert!(
+        one(&format!("grid-template-areas: {rows}"))
+            .grid_template_areas
+            .is_some()
+    );
+    let cols = format!("'{}'", "a ".repeat(MAX_GRID_TEMPLATE_TRACKS + 1));
+    assert!(
+        one(&format!("grid-template-areas: {cols}"))
+            .grid_template_areas
+            .is_none()
+    );
+    let names: String = (0..=MAX_GRID_AREAS).map(|i| format!("n{i} ")).collect();
+    assert!(
+        one(&format!("grid-template-areas: '{names}'"))
+            .grid_template_areas
+            .is_none()
+    );
+    let names: String = (0..MAX_GRID_AREAS).map(|i| format!("n{i} ")).collect();
+    assert!(
+        one(&format!("grid-template-areas: '{names}'"))
+            .grid_template_areas
+            .is_some()
+    );
+}
+
+#[test]
+fn grid_area_and_named_placements_parse() {
+    let s = one("grid-area: main");
+    assert_eq!(s.grid_row.start, ident("main"));
+    assert_eq!(s.grid_column.start, ident("main"));
+    assert_eq!(s.grid_row.end, ident("main"));
+    assert_eq!(s.grid_column.end, ident("main"));
+    // Omitted sides copy a custom ident, else they are `auto`.
+    let s = one("grid-area: 2 / 3");
+    assert_eq!(s.grid_row.start, GridLine::Line(2));
+    assert_eq!(s.grid_column.start, GridLine::Line(3));
+    assert_eq!(s.grid_row.end, GridLine::Auto);
+    assert_eq!(s.grid_column.end, GridLine::Auto);
+    let s = one("grid-area: a / b / c");
+    assert_eq!(s.grid_row.start, ident("a"));
+    assert_eq!(s.grid_column.start, ident("b"));
+    assert_eq!(s.grid_row.end, ident("c"));
+    assert_eq!(s.grid_column.end, ident("b"));
+    let s = one("grid-area: 1 / 2 / span 3 / -1");
+    assert_eq!(s.grid_row.start, GridLine::Line(1));
+    assert_eq!(s.grid_column.start, GridLine::Line(2));
+    assert_eq!(s.grid_row.end, GridLine::Span(3));
+    assert_eq!(s.grid_column.end, GridLine::Line(-1));
+    let s = one("grid-row: foo; grid-column: bar / span baz");
+    assert_eq!(s.grid_row.end, ident("foo"));
+    assert_eq!(s.grid_column.start, ident("bar"));
+    assert_eq!(
+        s.grid_column.end,
+        GridLine::SpanNamed {
+            name: "baz".into(),
+            n: 1
+        }
+    );
+    let s = one("grid-column: 2 foo / foo 3; grid-row: span 2 bar / span baz 4");
+    assert_eq!(
+        s.grid_column.start,
+        GridLine::Named {
+            name: "foo".into(),
+            n: 2
+        }
+    );
+    assert_eq!(
+        s.grid_column.end,
+        GridLine::Named {
+            name: "foo".into(),
+            n: 3
+        }
+    );
+    assert_eq!(
+        s.grid_row.start,
+        GridLine::SpanNamed {
+            name: "bar".into(),
+            n: 2
+        }
+    );
+    assert_eq!(
+        s.grid_row.end,
+        GridLine::SpanNamed {
+            name: "baz".into(),
+            n: 4
+        }
+    );
+    // Names are case-sensitive; `grid-row: 3` leaves the end `auto` (not an ident).
+    assert_eq!(one("grid-row: Foo").grid_row.start, ident("Foo"));
+    assert_eq!(one("grid-row: 3").grid_row.end, GridLine::Auto);
+}
+
+#[test]
+fn invalid_grid_area_declarations_are_dropped() {
+    for bad in [
+        "grid-area: ",
+        "grid-area: a / b / c / d / e",
+        "grid-area: a //",
+        "grid-area: a / / b",
+        "grid-area: span",
+        "grid-area: 0",
+        "grid-area: auto auto",
+        "grid-area: span 0 foo",
+        "grid-area: span span foo",
+        "grid-area: 1 2",
+        "grid-area: foo bar",
+        "grid-row: span foo foo",
+        "grid-row: foo / span",
+        "grid-column-start: a / b",
+        "grid-column-end: 1 / 2",
+    ] {
+        let s = one(&format!("{bad}; display: grid"));
+        assert_eq!(s.grid_row, GridPlacement::default(), "{bad}");
+        assert_eq!(s.grid_column, GridPlacement::default(), "{bad}");
+    }
+    // `span` and `auto` are not names (`grid-area: auto` is auto).
+    assert_eq!(one("grid-area: auto").grid_row.start, GridLine::Auto);
+    assert_eq!(one("grid-row: SPAN").grid_row, GridPlacement::default());
+}
+
+#[test]
+fn justify_content_for_grids_parses() {
+    use JustifyContent::*;
+    for (v, want) in [
+        ("normal", Normal),
+        ("stretch", Stretch),
+        ("flex-start", FlexStart),
+        ("start", Start),
+        ("end", End),
+        ("center", Center),
+        ("space-between", SpaceBetween),
+        ("space-around", SpaceAround),
+        ("space-evenly", SpaceEvenly),
+    ] {
+        assert_eq!(
+            one(&format!("justify-content: {v}")).justify_content,
+            want,
+            "{v}"
+        );
+    }
+    assert_eq!(
+        one("justify-content: left").justify_content,
+        JustifyContent::Normal
+    );
 }

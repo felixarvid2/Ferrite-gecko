@@ -1,6 +1,7 @@
 //! Supported properties, their specified values, and declaration value parsing
 //! (including shorthand expansion).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::background::{self, SpecBgSize};
@@ -9,6 +10,7 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
 use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
+use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
@@ -18,10 +20,11 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
-    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
-    TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, JustifyContent, ListStylePosition,
+    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
+    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow, TextTransform,
+    VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -120,6 +123,7 @@ pub(crate) enum Prop {
     AlignSelf,
     GridTemplateColumns,
     GridTemplateRows,
+    GridTemplateAreas,
     GridAutoColumns,
     GridAutoRows,
     GridAutoFlow,
@@ -370,8 +374,12 @@ pub(crate) enum Value {
     AlignSelf(Option<AlignItems>),
     /// `justify-self`: `None` is `auto`.
     JustifySelf(Option<AlignItems>),
-    /// `grid-template-*` / `grid-auto-*`: the tracks with `repeat()` expanded.
+    /// `grid-auto-columns` / `grid-auto-rows`: the tracks.
     GridTracks(Vec<SpecTrack>),
+    /// `grid-template-columns` / `-rows`.
+    GridTemplate(SpecTemplate),
+    /// `grid-template-areas`: `None` is `none`.
+    GridAreas(Option<GridTemplateAreas>),
     GridAutoFlow(GridAutoFlow),
     GridLine(GridLine),
     /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
@@ -417,6 +425,24 @@ pub(crate) enum SpecBreadth {
     MinContent,
     MaxContent,
     Auto,
+}
+
+/// A specified `grid-template-columns` / `-rows` value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SpecTemplate {
+    pub(crate) tracks: Vec<SpecTrack>,
+    /// (line in `0..=tracks.len()`, name, written after the auto repeat).
+    pub(crate) names: Vec<(usize, Arc<str>, bool)>,
+    pub(crate) repeat: Option<SpecRepeat>,
+}
+
+/// A specified `repeat(auto-fill | auto-fit, ...)`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpecRepeat {
+    pub(crate) fit: bool,
+    pub(crate) at: usize,
+    pub(crate) tracks: Vec<SpecTrack>,
+    pub(crate) names: Vec<(usize, Arc<str>)>,
 }
 
 /// A specified grid track size (`min` and `max` of `minmax()`).
@@ -615,6 +641,13 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "justify-self" => vec![Prop::JustifySelf],
         "grid-template-columns" => vec![Prop::GridTemplateColumns],
         "grid-template-rows" => vec![Prop::GridTemplateRows],
+        "grid-template-areas" => vec![Prop::GridTemplateAreas],
+        "grid-area" => vec![
+            Prop::GridRowStart,
+            Prop::GridColumnStart,
+            Prop::GridRowEnd,
+            Prop::GridColumnEnd,
+        ],
         "grid-auto-columns" => vec![Prop::GridAutoColumns],
         "grid-auto-rows" => vec![Prop::GridAutoRows],
         "grid-auto-flow" => vec![Prop::GridAutoFlow],
@@ -1318,28 +1351,157 @@ fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
     })
 }
 
-/// `grid-template-columns` / `-rows` (`template`) and `grid-auto-columns` / `-rows`: `none` is
-/// the empty list (`template` only), else tracks; `repeat(<integer>, <track-size>+)` (template
-/// only) is expanded, and the list stops at `max` tracks. Line names, `auto-fill` / `auto-fit`,
-/// `fit-content()`, `subgrid` and `masonry` are invalid.
-fn parse_track_list(toks: &[Token], template: bool, max: usize) -> Option<Vec<SpecTrack>> {
-    if let [t] = toks
-        && template
-        && kw(t).as_deref() == Some("none")
-    {
-        return Some(Vec::new());
-    }
+/// A `<fixed-size>` (CSS Grid 1 §7.2.3): one of its two breadths is a length or percentage.
+fn is_fixed_size(t: &SpecTrack) -> bool {
+    matches!(t.min, SpecBreadth::Length(_)) || matches!(t.max, SpecBreadth::Length(_))
+}
+
+/// `grid-auto-columns` / `grid-auto-rows`: one or more `<track-size>`s, at most `max` (further
+/// tracks are dropped). `repeat()`, line names, `fit-content()`, `subgrid` and `masonry` are
+/// invalid.
+fn parse_track_list(toks: &[Token], max: usize) -> Option<Vec<SpecTrack>> {
     let mut out = Vec::new();
     for part in components(toks)? {
+        let t = parse_track_size(part)?;
+        if out.len() < max {
+            out.push(t);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// A `<custom-ident>` for a line or area name: not `span`, `auto` or a CSS-wide keyword.
+fn custom_ident(tok: &Token) -> Option<&str> {
+    let s = ident(tok)?;
+    let l = s.to_ascii_lowercase();
+    (!matches!(
+        l.as_str(),
+        "span" | "auto" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default"
+    ))
+    .then_some(s)
+}
+
+/// `[name name ...]` at `toks[i]` (a `[`): the names and the index after the `]`.
+fn parse_line_names(toks: &[Token], i: usize) -> Option<(Vec<Arc<str>>, usize)> {
+    let mut names = Vec::new();
+    let mut j = i + 1;
+    loop {
+        match toks.get(j)? {
+            Token::RBracket => return Some((names, j + 1)),
+            t => names.push(Arc::from(custom_ident(t)?)),
+        }
+        j += 1;
+    }
+}
+
+/// Collects the tracks and line names of a `<track-list>` body (the arguments of a repeat or
+/// the top level): `[names]? <track-size> [names]? ...`.
+struct TemplateParts {
+    tracks: Vec<SpecTrack>,
+    names: Vec<(usize, Arc<str>)>,
+}
+
+/// Parses `[<line-names>? <track-size>]* <line-names>?` (no repeats), at most `max` tracks.
+fn parse_simple_list(toks: &[Token], max: usize) -> Option<TemplateParts> {
+    let mut parts = TemplateParts {
+        tracks: Vec::new(),
+        names: Vec::new(),
+    };
+    let mut i = 0;
+    while i < toks.len() {
+        if toks[i] == Token::LBracket {
+            let (names, next) = parse_line_names(toks, i)?;
+            for n in names {
+                if parts.names.len() < MAX_GRID_LINE_NAMES {
+                    parts.names.push((parts.tracks.len(), n));
+                }
+            }
+            i = next;
+            continue;
+        }
+        let end = if matches!(toks[i], Token::Function(_)) {
+            let (end, closed) = skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            end
+        } else {
+            i + 1
+        };
+        let t = parse_track_size(&toks[i..end])?;
+        if parts.tracks.len() >= max {
+            return None;
+        }
+        parts.tracks.push(t);
+        i = end;
+    }
+    Some(parts)
+}
+
+/// `grid-template-columns` / `-rows`: `none`, or a track list with line names, `repeat(<integer>,
+/// ...)` and one `repeat(auto-fill | auto-fit, ...)` whose tracks (and all others then) are
+/// fixed sizes. The list stops at `max` tracks. `fit-content()`, `subgrid` and `masonry` are
+/// invalid.
+fn parse_template(toks: &[Token], max: usize) -> Option<SpecTemplate> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(SpecTemplate::default());
+    }
+    let mut out = SpecTemplate::default();
+    let mut i = 0;
+    while i < toks.len() {
+        if toks[i] == Token::LBracket {
+            let (names, next) = parse_line_names(toks, i)?;
+            for n in names {
+                if out.names.len() < MAX_GRID_LINE_NAMES {
+                    out.names.push((out.tracks.len(), n, out.repeat.is_some()));
+                }
+            }
+            i = next;
+            continue;
+        }
+        let end = if matches!(toks[i], Token::Function(_)) {
+            let (end, closed) = skip_block(toks, i);
+            if !closed {
+                return None;
+            }
+            end
+        } else {
+            i + 1
+        };
+        let part = &toks[i..end];
+        i = end;
         match part.first() {
             Some(Token::Function(name)) if name.eq_ignore_ascii_case("repeat") => {
-                if !template || part.last() != Some(&Token::RParen) {
+                if part.last() != Some(&Token::RParen) {
                     return None;
                 }
                 let args = split_commas(&part[1..part.len() - 1]);
                 let [count, list] = args.as_slice() else {
                     return None;
                 };
+                let auto = match count {
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("auto-fill") => Some(false),
+                    [Token::Ident(k)] if k.eq_ignore_ascii_case("auto-fit") => Some(true),
+                    _ => None,
+                };
+                if let Some(fit) = auto {
+                    if out.repeat.is_some() {
+                        return None;
+                    }
+                    let inner = parse_simple_list(list, max)?;
+                    if inner.tracks.is_empty() {
+                        return None;
+                    }
+                    out.repeat = Some(SpecRepeat {
+                        fit,
+                        at: out.tracks.len(),
+                        tracks: inner.tracks,
+                        names: inner.names,
+                    });
+                    continue;
+                }
                 let [
                     Token::Number {
                         value,
@@ -1352,34 +1514,134 @@ fn parse_track_list(toks: &[Token], template: bool, max: usize) -> Option<Vec<Sp
                 if !value.is_finite() || *value < 1.0 {
                     return None;
                 }
-                let mut tracks = Vec::new();
-                for c in components(list)? {
-                    tracks.push(parse_track_size(c)?);
-                }
-                if tracks.is_empty() {
+                let inner = parse_simple_list(list, max)?;
+                if inner.tracks.is_empty() {
                     return None;
                 }
                 // Each repetition adds at least one track, so this is bounded by `max`.
                 let mut n = *value;
-                while n >= 1.0 && out.len() < max {
-                    let room = max - out.len();
-                    out.extend(tracks.iter().take(room).cloned());
+                while n >= 1.0 && out.tracks.len() < max {
+                    let base = out.tracks.len();
+                    for (line, name) in &inner.names {
+                        if base + line <= max && out.names.len() < MAX_GRID_LINE_NAMES {
+                            out.names
+                                .push((base + line, name.clone(), out.repeat.is_some()));
+                        }
+                    }
+                    let room = max - out.tracks.len();
+                    out.tracks.extend(inner.tracks.iter().take(room).cloned());
                     n -= 1.0;
                 }
             }
             _ => {
                 let t = parse_track_size(part)?;
-                if out.len() < max {
-                    out.push(t);
+                if out.tracks.len() < max {
+                    out.tracks.push(t);
                 }
             }
         }
     }
-    (!out.is_empty()).then_some(out)
+    let n = out.tracks.len();
+    out.names.retain(|(line, _, _)| *line <= n);
+    if let Some(r) = &out.repeat {
+        // With an auto repeat every track must be a fixed size.
+        if !r.tracks.iter().chain(&out.tracks).all(is_fixed_size) || r.tracks.len() > max {
+            return None;
+        }
+    } else if out.tracks.is_empty() {
+        return None;
+    }
+    Some(out)
 }
 
-/// One `<grid-line>`: `auto`, a non-zero integer or `span <positive integer>` (either order).
-/// Names are not supported.
+/// `grid-template-areas`: `none`, or one or more strings of cell tokens (names and `.`) with
+/// the same number of cells, whose named cells form rectangles.
+fn parse_template_areas(toks: &[Token]) -> Option<Option<GridTemplateAreas>> {
+    if let [t] = toks
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(None);
+    }
+    // name -> (first row, last row, first column, last column, cells), in first-seen order.
+    let mut names: Vec<(&str, [usize; 5])> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let (mut rows, mut cols) = (0usize, 0usize);
+    for t in toks {
+        let Token::String(row) = t else {
+            return None;
+        };
+        if rows >= MAX_GRID_TEMPLATE_TRACKS {
+            return None;
+        }
+        let mut col = 0usize;
+        let mut rest = row.as_str();
+        loop {
+            rest = rest.trim_start_matches([' ', '\t', '\n']);
+            let Some(first) = rest.chars().next() else {
+                break;
+            };
+            let name_char = |c: char| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
+            let len = if first == '.' {
+                rest.find(|c| c != '.').unwrap_or(rest.len())
+            } else if name_char(first) {
+                rest.find(|c| !name_char(c)).unwrap_or(rest.len())
+            } else {
+                return None;
+            };
+            let (cell, tail) = rest.split_at(len);
+            rest = tail;
+            if col >= MAX_GRID_TEMPLATE_TRACKS {
+                return None;
+            }
+            if first != '.' {
+                let i = match index.get(cell) {
+                    Some(&i) => i,
+                    None => {
+                        if names.len() >= MAX_GRID_AREAS {
+                            return None;
+                        }
+                        names.push((cell, [rows, rows, col, col, 0]));
+                        index.insert(cell, names.len() - 1);
+                        names.len() - 1
+                    }
+                };
+                let b = &mut names[i].1;
+                b[0] = b[0].min(rows);
+                b[1] = b[1].max(rows);
+                b[2] = b[2].min(col);
+                b[3] = b[3].max(col);
+                b[4] += 1;
+            }
+            col += 1;
+        }
+        if col == 0 || (rows > 0 && col != cols) {
+            return None;
+        }
+        cols = col;
+        rows += 1;
+    }
+    if rows == 0 {
+        return None;
+    }
+    let mut areas = Vec::with_capacity(names.len());
+    for (name, [r0, r1, c0, c1, n]) in names {
+        // Every cell has one name, so a full bounding box is a rectangle.
+        if n != (r1 - r0 + 1) * (c1 - c0 + 1) {
+            return None;
+        }
+        areas.push(NamedArea {
+            name: Arc::from(name),
+            row_start: r0,
+            row_end: r1 + 1,
+            col_start: c0,
+            col_end: c1 + 1,
+        });
+    }
+    Some(Some(GridTemplateAreas { rows, cols, areas }))
+}
+
+/// One `<grid-line>`: `auto`, a non-zero integer, `<custom-ident>`, `<integer> <custom-ident>`
+/// or `span` with an integer and / or a custom ident.
 fn parse_grid_line(toks: &[Token]) -> Option<GridLine> {
     let int = |t: &Token| match t {
         Token::Number {
@@ -1388,42 +1650,126 @@ fn parse_grid_line(toks: &[Token]) -> Option<GridLine> {
         } if value.is_finite() => Some(*value),
         _ => None,
     };
+    let is_span = |t: &Token| kw(t).as_deref() == Some("span");
+    let max_line = f64::from(MAX_GRID_LINE);
+    let line = |v: f64| (v != 0.0).then(|| v.clamp(-max_line, max_line) as i32);
+    let span = |v: f64| (v >= 1.0).then(|| v.min(f64::from(MAX_GRID_SPAN)) as u32);
     match toks {
         [t] => {
             if kw(t).as_deref() == Some("auto") {
                 return Some(GridLine::Auto);
             }
-            let v = int(t)?;
-            if v == 0.0 {
-                return None;
+            if let Some(name) = custom_ident(t) {
+                return Some(GridLine::Ident(Arc::from(name)));
             }
-            let max = f64::from(MAX_GRID_LINE);
-            Some(GridLine::Line(v.clamp(-max, max) as i32))
+            Some(GridLine::Line(line(int(t)?)?))
         }
         [a, b] => {
-            let n = match (kw(a).as_deref(), kw(b).as_deref()) {
-                (Some("span"), None) => int(b)?,
-                (None, Some("span")) => int(a)?,
+            if is_span(a) || is_span(b) {
+                let other = if is_span(a) { b } else { a };
+                if is_span(other) {
+                    return None;
+                }
+                return match (int(other), custom_ident(other)) {
+                    (Some(n), _) => Some(GridLine::Span(span(n)?)),
+                    (None, Some(name)) => Some(GridLine::SpanNamed {
+                        name: Arc::from(name),
+                        n: 1,
+                    }),
+                    _ => None,
+                };
+            }
+            let (n, name) = match (int(a), int(b)) {
+                (Some(n), None) => (n, custom_ident(b)?),
+                (None, Some(n)) => (n, custom_ident(a)?),
                 _ => return None,
             };
-            if n < 1.0 {
+            Some(GridLine::Named {
+                name: Arc::from(name),
+                n: line(n)?,
+            })
+        }
+        [a, b, c] => {
+            let spans = [a, b, c].iter().filter(|t| is_span(t)).count();
+            if spans != 1 {
                 return None;
             }
-            Some(GridLine::Span(n.min(f64::from(MAX_GRID_SPAN)) as u32))
+            let rest: Vec<&Token> = [a, b, c].into_iter().filter(|t| !is_span(t)).collect();
+            let (n, name) = match (int(rest[0]), int(rest[1])) {
+                (Some(n), None) => (n, custom_ident(rest[1])?),
+                (None, Some(n)) => (n, custom_ident(rest[0])?),
+                _ => return None,
+            };
+            Some(GridLine::SpanNamed {
+                name: Arc::from(name),
+                n: span(n)?,
+            })
         }
         _ => None,
     }
 }
 
-/// `grid-column` / `grid-row`: `<grid-line> [ / <grid-line> ]?` (an omitted end is `auto`).
+/// The `grid-row-end`-style default of an omitted side: the same name when `other` is a bare
+/// identifier, else `auto`.
+fn omitted_line(other: &GridLine) -> GridLine {
+    match other {
+        GridLine::Ident(_) => other.clone(),
+        _ => GridLine::Auto,
+    }
+}
+
+/// `grid-column` / `grid-row`: `<grid-line> [ / <grid-line> ]?`.
 fn parse_grid_placement(toks: &[Token]) -> Option<(GridLine, GridLine)> {
     let mut parts = toks.split(|t| *t == Token::Delim('/'));
     let start = parse_grid_line(parts.next()?)?;
     let end = match parts.next() {
         Some(e) => parse_grid_line(e)?,
-        None => GridLine::Auto,
+        None => omitted_line(&start),
     };
     parts.next().is_none().then_some((start, end))
+}
+
+/// `grid-area`: `<grid-line> [ / <grid-line> ]{0,3}`, the sides in the order row-start,
+/// column-start, row-end, column-end; omitted ones copy a bare identifier or are `auto`.
+fn parse_grid_area(toks: &[Token]) -> Option<[GridLine; 4]> {
+    let mut lines = Vec::new();
+    for part in toks.split(|t| *t == Token::Delim('/')) {
+        if lines.len() == 4 {
+            return None;
+        }
+        lines.push(parse_grid_line(part)?);
+    }
+    let mut it = lines.into_iter();
+    let row_start = it.next()?;
+    let col_start = it.next().unwrap_or_else(|| omitted_line(&row_start));
+    let row_end = it.next().unwrap_or_else(|| omitted_line(&row_start));
+    let col_end = it.next().unwrap_or_else(|| omitted_line(&col_start));
+    Some([row_start, col_start, row_end, col_end])
+}
+
+/// `grid-auto-flow`: `[ row | column ] || dense`.
+fn parse_grid_auto_flow(toks: &[Token]) -> Option<GridAutoFlow> {
+    let (mut column, mut dense, mut axis) = (false, false, false);
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    for t in toks {
+        match kw(t)?.as_str() {
+            "row" if !axis => axis = true,
+            "column" if !axis => {
+                axis = true;
+                column = true;
+            }
+            "dense" if !dense => dense = true,
+            _ => return None,
+        }
+    }
+    Some(match (column, dense) {
+        (false, false) => GridAutoFlow::Row,
+        (true, false) => GridAutoFlow::Column,
+        (false, true) => GridAutoFlow::RowDense,
+        (true, true) => GridAutoFlow::ColumnDense,
+    })
 }
 
 /// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`.
@@ -2337,7 +2683,9 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         }
         "justify-content" => {
             let j = match kw(one()?)?.as_str() {
-                "normal" | "flex-start" => JustifyContent::FlexStart,
+                "normal" => JustifyContent::Normal,
+                "stretch" => JustifyContent::Stretch,
+                "flex-start" => JustifyContent::FlexStart,
                 "flex-end" => JustifyContent::FlexEnd,
                 "center" => JustifyContent::Center,
                 "space-between" => JustifyContent::SpaceBetween,
@@ -2371,26 +2719,28 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::JustifySelf, Value::JustifySelf(a));
         }
-        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
-            let template = name.starts_with("grid-template");
-            let max = if template {
-                MAX_GRID_TEMPLATE_TRACKS
-            } else {
-                MAX_GRID_AUTO_TRACKS
-            };
+        "grid-template-columns" | "grid-template-rows" => {
             let p = longhands_of(name)?[0];
-            let tracks = parse_track_list(toks, template, max)?;
+            let t = parse_template(toks, MAX_GRID_TEMPLATE_TRACKS)?;
+            spec(out, p, Value::GridTemplate(t));
+        }
+        "grid-auto-columns" | "grid-auto-rows" => {
+            let p = longhands_of(name)?[0];
+            let tracks = parse_track_list(toks, MAX_GRID_AUTO_TRACKS)?;
             spec(out, p, Value::GridTracks(tracks));
         }
+        "grid-template-areas" => {
+            spec(
+                out,
+                Prop::GridTemplateAreas,
+                Value::GridAreas(parse_template_areas(toks)?),
+            );
+        }
         "grid-auto-flow" => {
-            // `column` and `dense` are not supported.
-            if kw(one()?)?.as_str() != "row" {
-                return None;
-            }
             spec(
                 out,
                 Prop::GridAutoFlow,
-                Value::GridAutoFlow(GridAutoFlow::Row),
+                Value::GridAutoFlow(parse_grid_auto_flow(toks)?),
             );
         }
         "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {
@@ -2406,6 +2756,13 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let (s, e) = parse_grid_placement(toks)?;
             spec(out, Prop::GridRowStart, Value::GridLine(s));
             spec(out, Prop::GridRowEnd, Value::GridLine(e));
+        }
+        "grid-area" => {
+            let [rs, cs, re, ce] = parse_grid_area(toks)?;
+            spec(out, Prop::GridRowStart, Value::GridLine(rs));
+            spec(out, Prop::GridColumnStart, Value::GridLine(cs));
+            spec(out, Prop::GridRowEnd, Value::GridLine(re));
+            spec(out, Prop::GridColumnEnd, Value::GridLine(ce));
         }
         "text-overflow" => {
             // Two values and `<string>` are unsupported, so they are invalid.

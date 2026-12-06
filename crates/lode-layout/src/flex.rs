@@ -226,7 +226,11 @@ fn justify(j: JustifyContent, reverse: bool, free: f32, n: usize) -> (f32, f32) 
     };
     let n = n as f32;
     match j {
-        JustifyContent::FlexStart | JustifyContent::Start | JustifyContent::End => (0.0, 0.0),
+        JustifyContent::Normal
+        | JustifyContent::Stretch
+        | JustifyContent::FlexStart
+        | JustifyContent::Start
+        | JustifyContent::End => (0.0, 0.0),
         JustifyContent::FlexEnd => (free, 0.0),
         JustifyContent::Center => (free / 2.0, 0.0),
         JustifyContent::SpaceBetween => {

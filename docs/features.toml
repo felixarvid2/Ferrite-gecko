@@ -265,7 +265,7 @@ demo = "layout"
 [[category.feature]]
 name = "Grid"
 status = "partial"
-note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`), `grid-column` / `grid-row` (lines, negative lines, `span`), sparse row-major auto-placement, `grid-auto-rows/columns`, `gap`, `justify-items/self`, `align-items/self`, `order`; no named lines or areas, `auto-fill/fit`, `dense`, `justify-content`/`align-content`, subgrid, baseline alignment"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or baseline alignment (acts as start)"
 demo = "grid"
 
 [[category.feature]]
