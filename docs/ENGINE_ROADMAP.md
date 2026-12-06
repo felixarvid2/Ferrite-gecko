@@ -229,6 +229,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   without percentages; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic
   widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
+- `word-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()` without
+  percentages; computed as an absolute px length; negative values are allowed. Added after every
+  word-separator cluster (U+0020, U+00A0, U+1361, U+10100, U+10101, U+1039F, U+1091F) in line
+  breaking, intrinsic widths and painted glyph advances, also for preserved spaces in `pre`;
+  collapsed-away spaces get none. `text-align: justify` adds on top. Percentages are invalid
+  (not implemented).
 - `text-indent`: **Implemented** (inherited). A length or percentage (of the block container's
   content width), also in `calc()`; negative values are allowed. It indents the first line of each
   block container's inline formatting context only (not lines after a forced break), and is

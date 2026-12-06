@@ -335,7 +335,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         let (font, size) = self.font(run.item, style);
                         let width = match p.text.get(lo..hi) {
                             Some(slice) => {
-                                let spacing = style.letter_spacing;
+                                let spacing = (style.letter_spacing, style.word_spacing);
                                 non_negative(
                                     shape_spaced(self.engine.text, font, size, slice, spacing)
                                         .width,
@@ -347,7 +347,8 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         // opportunities between clusters, so the run's min-content contribution
                         // is its widest cluster; `break-word` does not count (CSS Text 3 §5.5).
                         let min = if run.wrap && run.overflow_wrap == OverflowWrap::Anywhere {
-                            let info = |_| (font, size, style.letter_spacing, None);
+                            let info =
+                                |_| (font, size, (style.letter_spacing, style.word_spacing), None);
                             cluster_widths(self.engine.text, p, lo..hi, info)
                                 .iter()
                                 .fold(0.0f32, |m, c| m.max(c.1))

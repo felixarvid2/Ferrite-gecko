@@ -1301,6 +1301,8 @@ pub struct ComputedStyle {
     pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
+    /// `word-spacing` in px, added to every word separator (inherited; `normal` is 0).
+    pub word_spacing: f32,
     /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
     pub border_spacing: (f32, f32),
     /// Inherited; applies to tables.
@@ -1503,6 +1505,7 @@ impl Default for ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
             border_spacing: (0.0, 0.0),
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
@@ -1607,6 +1610,7 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,

@@ -4065,6 +4065,90 @@ fn letter_spacing_per_run_and_in_intrinsic_width() {
 }
 
 #[test]
+fn word_spacing_widens_separators_only() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |s| s.word_spacing = 5.0));
+    // Collapsed whitespace is one space; the NBSP is a separator too.
+    d.text(p, "a   b\u{a0}c");
+    let t = d.layout();
+    let f = &get(&t, p).lines[0].fragments[0];
+    assert_eq!(f.width, 5.0 * 8.0 + 2.0 * 5.0);
+    let advances: Vec<f32> = f.glyphs.iter().map(|g| g.x_advance).collect();
+    assert_eq!(advances, [8.0, 13.0, 8.0, 13.0, 8.0]);
+    let sum: f32 = advances.iter().sum();
+    assert_eq!(sum, f.width, "painted advances agree with the width");
+}
+
+#[test]
+fn word_spacing_negative_and_with_letter_spacing() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let neg = d.el(body, "p", text_block(400.0, |s| s.word_spacing = -3.0));
+    d.text(neg, "a b c");
+    let both = d.el(
+        body,
+        "p",
+        text_block(400.0, |s| {
+            s.word_spacing = 4.0;
+            s.letter_spacing = 2.0;
+        }),
+    );
+    d.text(both, "a b");
+    let t = d.layout();
+    assert_eq!(get(&t, neg).lines[0].fragments[0].width, 40.0 - 6.0);
+    // 3 clusters * (8 + 2) plus 4 for the one space.
+    assert_eq!(get(&t, both).lines[0].fragments[0].width, 34.0);
+}
+
+#[test]
+fn word_spacing_changes_line_breaking_and_pre_keeps_every_space() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    // "ab cd" is 40px and fits in 40px; with 4px word spacing it is 44px.
+    let plain = d.el(body, "p", text_block(40.0, |_| {}));
+    d.text(plain, "ab cd");
+    let spaced = d.el(body, "p", text_block(40.0, |s| s.word_spacing = 4.0));
+    d.text(spaced, "ab cd");
+    let tight = d.el(body, "p", text_block(32.0, |s| s.word_spacing = -8.0));
+    d.text(tight, "ab cd");
+    let pre = d.el(
+        body,
+        "p",
+        text_block(400.0, |s| {
+            s.white_space = WhiteSpace::Pre;
+            s.word_spacing = 3.0;
+        }),
+    );
+    d.text(pre, "a  b");
+    let t = d.layout();
+    assert_eq!(line_texts(get(&t, plain)), ["ab cd"]);
+    assert_eq!(line_texts(get(&t, spaced)), ["ab", "cd"]);
+    // Negative spacing lets "ab cd" (40 - 8 = 32px) fit in 32px.
+    assert_eq!(line_texts(get(&t, tight)), ["ab cd"]);
+    assert_eq!(get(&t, pre).lines[0].fragments[0].width, 32.0 + 6.0);
+}
+
+#[test]
+fn word_spacing_in_intrinsic_widths() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let p = d.el(body, "p", text_block(400.0, |_| {}));
+    d.text(p, "ab");
+    let plain = d.el(p, "span", ib());
+    d.text(plain, "x y");
+    let wide = d.el(p, "span", ib_with(|s| s.word_spacing = 6.0));
+    d.text(wide, "x y");
+    let neg = d.el(p, "span", ib_with(|s| s.word_spacing = -4.0));
+    d.text(neg, "x y");
+    let t = d.layout();
+    let w = |n| find_any(get(&t, p), n).unwrap().dimensions.content.width;
+    assert_eq!(w(plain), 24.0);
+    assert_eq!(w(wide), 30.0);
+    assert_eq!(w(neg), 20.0);
+}
+
+#[test]
 fn text_indent_shifts_only_the_first_line() {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
@@ -5318,6 +5402,23 @@ mod justify {
         assert_eq!(advances, [10.0, 10.0, 20.0, 10.0, 10.0]);
         let sum: f32 = advances.iter().sum();
         assert_eq!(sum, f.width, "painted advances agree with the width");
+    }
+
+    #[test]
+    fn word_spacing_is_kept_and_justification_adds_on_top() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", jblock(60.0, |s| s.word_spacing = 4.0));
+        d.text(p, "ab cd ef");
+        let t = d.layout();
+        let pb = get(&t, p);
+        // "ab cd" = 40 + 4 = 44px; "ab cd ef" = 64 + 8 = 72px > 60.
+        assert_eq!(line_texts(pb), ["ab cd", "ef"]);
+        let f = &pb.lines[0].fragments[0];
+        assert_eq!(f.width, 60.0);
+        let advances: Vec<f32> = f.glyphs.iter().map(|g| g.x_advance).collect();
+        // The space: 8 + 4 word spacing + 16 justification.
+        assert_eq!(advances, [8.0, 8.0, 28.0, 8.0, 8.0]);
     }
 
     #[test]

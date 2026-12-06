@@ -103,6 +103,7 @@ pub(crate) enum Prop {
     OverflowY,
     TextTransform,
     LetterSpacing,
+    WordSpacing,
     TextIndent,
     Visibility,
     BoxShadow,
@@ -227,6 +228,7 @@ impl Prop {
                 | Prop::WhiteSpace
                 | Prop::TextTransform
                 | Prop::LetterSpacing
+                | Prop::WordSpacing
                 | Prop::TextIndent
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
@@ -618,6 +620,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
+        "word-spacing" => vec![Prop::WordSpacing],
         "border-spacing" => vec![Prop::BorderSpacing],
         "border-collapse" => vec![Prop::BorderCollapse],
         "caption-side" => vec![Prop::CaptionSide],
@@ -2500,6 +2503,17 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => parse_calc_lp(toks, false)?,
             };
             spec(out, Prop::LetterSpacing, Value::Lp(v));
+        }
+        "word-spacing" => {
+            // `normal` or a length (CSS Text 3 §8.1). Percentages (of the advance of U+0020)
+            // are not implemented, so they are invalid rather than silently ignored.
+            let v = match toks {
+                [t] if kw(t).as_deref() == Some("normal") => Lp::Len(Length::Px(0.0)),
+                [Token::Percentage(_)] => return None,
+                [_] => parse_lp(toks, true)?,
+                _ => parse_calc_lp(toks, false)?,
+            };
+            spec(out, Prop::WordSpacing, Value::Lp(v));
         }
         "border-spacing" => {
             // One or two non-negative lengths (CSS 2.1 §17.6.1); a single value is both axes.
