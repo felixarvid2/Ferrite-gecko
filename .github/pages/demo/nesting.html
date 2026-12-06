@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CSS Nesting, @scope and container units</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.menu{
+  display:flex;gap:8px;width:620px;padding:8px;background:#fff;border-radius:10px;
+  & a{padding:6px 12px;border-radius:6px;background:#a8dadc;color:#1d3557;text-decoration:none}
+  & a.active{background:#1d3557;color:#fff}
+  > .end{margin-left:auto;background:#f1a208}
+  @media (min-width: 600px){ border:2px solid #457b9d }
+  a + a{font-weight:bold}
+}
+.note{width:620px;padding:10px 14px;border-radius:10px;background:#fff;
+  p{margin:0 0 6px;color:#457b9d}
+  &.warn{background:#ffe8a3; p{color:#9a3412}}
+}
+@scope (.card) to (.slot){
+  :scope{display:block;width:280px;padding:10px;margin-bottom:8px;border-radius:10px;background:#fff;border:2px solid #2a9d8f}
+  p{margin:0 0 6px;color:#2a9d8f;font-weight:bold}
+}
+@scope (.theme-dark){ p{color:#e63946} }
+@scope (.theme-light){ p{color:#2a9d8f} }
+.cards{display:flex;gap:12px}
+.slot{padding:6px;border:1px dashed #9aa6b8;border-radius:6px}
+.cq{container-type:inline-size;background:#fff;border-radius:10px;padding:8px;margin-bottom:8px}
+.cq h3{margin:0;font-size:clamp(14px,6cqi,40px);color:#1d3557}
+.cq .bar{height:10px;width:50cqw;border-radius:5px;background:linear-gradient(90deg,#e63946,#457b9d)}
+</style></head><body>
+<h1>CSS Nesting, @scope and container units</h1>
+<p class="cap">Nested style rules with &amp;, @scope with donut limits and proximity, and cqi / cqw lengths, rendered by Lodestone.</p>
+<h2>CSS Nesting: one rule block styles the bar, its links and the last link</h2>
+<nav class="menu"><a href="#">Home</a><a class="active" href="#">Docs</a><a href="#">Blog</a><a class="end" href="#">Sign in</a></nav>
+<h2>Nested rules, &amp;.warn and declarations after nested rules</h2>
+<div class="note"><p>A plain note: the nested p rule colours this line blue.</p></div>
+<div class="note warn" style="margin-top:8px"><p>&amp;.warn adds a yellow background and a nested rule recolours this line.</p></div>
+<h2>@scope (.card) to (.slot): the slot is a donut hole; proximity picks the nearer theme</h2>
+<div class="cards">
+<div class="card"><p>Scoped: bold teal</p><div class="slot"><p>Inside the slot: not styled by the card scope</p></div></div>
+<div class="theme-light"><div class="theme-dark"><p>Dark theme is nearer: red</p></div></div>
+<div class="theme-dark"><div class="theme-light"><p>Light theme is nearer: teal</p></div></div>
+</div>
+<h2>Container query units: the heading is 6cqi and the bar 50cqw of its container</h2>
+<div class="cq" style="width:620px"><h3>Wide container</h3><div class="bar"></div></div>
+<div class="cq" style="width:300px"><h3>Narrow container</h3><div class="bar"></div></div>
+</body></html>
