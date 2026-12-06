@@ -579,3 +579,32 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   verified to do nothing when separated. Not done: `min-width` / `max-width` on cells,
   percentages on cells that span columns (act as `auto`), `visibility: collapse` on columns;
   row backgrounds cover the spacing inside the row.
+
+## CSS, layout and paint, part 5
+
+- [ ] `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
+  `text-decoration-thickness` (`auto`, `from-font`, lengths, percentages of 1em), plus the style
+  and thickness in the `text-decoration` shorthand. Today every style paints solid. Pixel tests per
+  style; cap the wavy segment count per decoration and document it in `docs/SECURITY_MODEL.md`.
+- [ ] `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
+  `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
+  values (invalid) and inheritance.
+- [ ] `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
+  (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
+  `text-align: justify` and `letter-spacing`.
+- [ ] `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
+  than `auto` even when `position: static` (CSS Flexbox §4.3, Grid §9.5). Pixel tests with
+  overlapping items, negative values and `order`.
+- [ ] `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
+  list markers; other properties are ignored as the spec lists. Tests for `outside` and `inside`
+  markers and `content: none`.
+- [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+  inline-level boxes only, the properties the spec allows), one generated inline box per block.
+  Tests with punctuation, `::before` content, nested blocks and an empty block.
+- [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
+  windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
+  WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
+  access). Round-trip tests per encoding and label alias tests.
+- [ ] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+  fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
+  the maximum and that percentages keep working.
