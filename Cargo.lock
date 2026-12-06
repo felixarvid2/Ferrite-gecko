@@ -1010,6 +1010,7 @@ dependencies = [
 name = "lode-shell"
 version = "0.1.0"
 dependencies = [
+ "lode-net",
  "lodestone",
  "softbuffer",
  "winit",

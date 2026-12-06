@@ -78,9 +78,13 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 ## Limitations
 
-- No networking. Only `about:blank`, `file:` URLs (off by default in the engine, enabled by the
-  shell) and HTML strings passed in by the embedder are loaded. `http`, `https`, `data` and other
-  schemes fail with `UnsupportedScheme`.
+- Networking is opt-in. By default only `about:blank`, `file:` URLs (off by default in the engine,
+  enabled by the shell) and HTML strings passed in by the embedder are loaded. `http(s)` documents
+  load when the embedder supplies a `Fetcher` (`ViewServices`; `lode-shell --allow-network` supplies
+  the built-in `HttpFetcher`): redirects are followed (20 hops, URL policy per hop), the type is
+  sniffed, `text/html` renders and `text/plain` renders as preformatted text. No cookies, cache or
+  proxy; HTTP/1.1 only. Without a fetcher `http(s)` fails with `UnsupportedScheme`; `data` and
+  other schemes fail the same way.
 - No JavaScript. There is no scripting engine. The HTML parser's scripting flag is an option
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
@@ -89,7 +93,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `pointer-events`, no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images and
-  external stylesheets are not loaded (no transport yet), and a broken image shows nothing (no alt
+  external stylesheets are not loaded (images are decoded synchronously while the page is built, which
+  must not block on the network; they arrive with the asynchronous subresource work, M3.6/M3.7), and a broken image shows nothing (no alt
   text). Not supported: `object-fit`, `object-position`, `srcset` / `<picture>`, animated GIFs
   (first frame only), background images (`url()`), `list-style-image`, `border-image` and `mask`
   image sources, SVG images.

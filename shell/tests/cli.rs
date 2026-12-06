@@ -118,3 +118,134 @@ fn bench_rejects_oversized_count() {
     let out = shell(&["--bench", "1000001"]);
     assert_eq!(out.status.code(), Some(1));
 }
+
+// ---- --allow-network (local sockets only) ----
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+/// Serves `connections` requests on a local port: `/old` redirects to `/new`, `/new` is an HTML
+/// page, `/plain` is `text/plain`. Returns the port and a handle that yields the request paths.
+fn serve(connections: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let mut paths = Vec::new();
+        for _ in 0..connections {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (status, headers, body) = match path.as_str() {
+                "/old" => ("302 Found", "Location: /new\r\n", ""),
+                "/new" => (
+                    "200 OK",
+                    "Content-Type: text/html\r\n",
+                    "<!DOCTYPE html><title>Over HTTP</title><p>hello</p>",
+                ),
+                "/plain" => (
+                    "200 OK",
+                    "Content-Type: text/plain\r\n",
+                    "<b>not markup</b>",
+                ),
+                _ => (
+                    "404 Not Found",
+                    "Content-Type: text/html\r\n",
+                    "<title>Gone</title>",
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            paths.push(path);
+        }
+        paths
+    });
+    (port, handle)
+}
+
+#[test]
+fn http_is_refused_without_allow_network() {
+    // The shell must not even try to connect, and it must say why.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = temp_png("nonet");
+    let url = format!("http://127.0.0.1:{port}/new");
+    let out = shell(&["--png", path.to_str().unwrap(), &url]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--allow-network"), "{err}");
+    assert!(!path.exists());
+    assert!(listener.accept().is_err(), "the shell connected anyway");
+}
+
+#[test]
+fn allow_network_loads_an_http_page_through_a_redirect() {
+    let (port, server) = serve(2);
+    let path = temp_png("net");
+    let out = shell(&[
+        "--allow-network",
+        "--events",
+        "--png",
+        path.to_str().unwrap(),
+        &format!("http://127.0.0.1:{port}/old"),
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(server.join().unwrap(), ["/old", "/new"]);
+    // The page URL is the final URL, and its title arrived.
+    let committed = err
+        .lines()
+        .find(|l| l.contains("UrlChanged"))
+        .unwrap_or_default();
+    assert!(
+        committed.contains("path: \"/new\"") && committed.contains(&port.to_string()),
+        "{err}"
+    );
+    assert!(err.contains("Over HTTP"), "{err}");
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(png_size(&bytes), (800, 600));
+}
+
+#[test]
+fn allow_network_renders_text_plain() {
+    let (port, server) = serve(1);
+    let path = temp_png("plain");
+    let out = shell(&[
+        "--allow-network",
+        "--png",
+        path.to_str().unwrap(),
+        &format!("http://127.0.0.1:{port}/plain"),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    server.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn allow_network_reports_a_refused_connection() {
+    // Bind and drop to get a port nothing listens on.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let path = temp_png("refused");
+    let out = shell(&[
+        "--allow-network",
+        "--png",
+        path.to_str().unwrap(),
+        &format!("http://127.0.0.1:{port}/"),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("failed to load"));
+}
