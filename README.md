@@ -29,7 +29,7 @@ Last updated: 2026-12-06
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (67 tests: 27 unit, 39 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 356 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, tables | **Implemented** (minimal scope; 536 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 536 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 291 tests) |
 | `lodestone` | Public embedding API | **Implemented** (minimal scope; 307 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
