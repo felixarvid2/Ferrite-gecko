@@ -981,3 +981,42 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   containment of flex and grid items and containers already followed from the empty intrinsic
   size and is now pinned by tests. Tests: `lode-css/tests/container_units.rs`,
   `crates/lodestone/tests/container_units.rs`.
+
+## CSS, layout and paint, part 11
+
+- [ ] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
+  `rem()`, `abs()`, `sign()` and the constants `e`, `pi`, `infinity`, `-infinity`, `NaN` inside
+  `calc()`, in every context that takes `calc()` today. Mixed units must resolve at the same stage
+  as the existing `calc()` (percentages at layout). Results that are NaN or infinite are clamped as
+  css-values-4 says (NaN becomes 0, infinity the largest value). Tests in lode-css for parsing and
+  evaluation, plus one layout test through `lodestone`.
+- [ ] `column-span: none | all` in multi-column layout: a spanning block splits the column
+  content into a part before and a part after it, each balanced on its own, and the spanner takes
+  the full width of the multicol container. Tests for heights and positions with one and two
+  spanners, and a spanner inside a nested block.
+- [ ] `line-break: auto | loose | normal | strict | anywhere`, inherited. `anywhere` allows a
+  break between any two grapheme clusters (even inside words, before punctuation), and is taken
+  into account by min-content sizing. The other keywords behave like `auto` (document this). Tests
+  for line counts with `anywhere` in a narrow box and its min-content width.
+- [ ] `overflow-clip-margin: <visual-box> || <length>` for `overflow: clip`: the clip rectangle
+  grows by the margin (border-radius grows with it). The margin is ignored for other `overflow`
+  values. Pixel tests.
+- [ ] `text-emphasis-style` (`none`, `filled | open` × `dot | circle | double-circle | triangle |
+  sesame`, or a `<string>`), `text-emphasis-color`, `text-emphasis-position` (`over | under` with
+  `right | left`) and the `text-emphasis` shorthand, inherited. Marks are drawn centred above or
+  below each typographic character (not spaces or control characters), and over marks raise the line
+  box as the spec says. Pixel tests for over and under marks.
+- [ ] `font-feature-settings` (`normal` or `"tag" <integer>|on|off` list, capped at 32
+  features), `font-variant-ligatures` and `font-variant-numeric`, passed to harfrust as OpenType
+  features. Values the bundled faces lack are accepted and have no effect, as in browsers. The
+  shaping cache key must include the features. Tests that `"liga" 0` / `no-common-ligatures`
+  changes the glyph count for a string that the bundled face ligates, if one does (otherwise test
+  the shaper input), and that `tabular-nums` changes advances when the face supports it.
+- [ ] `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces |
+  break-spaces` and the `white-space` shorthand's `<collapse> || <wrap-mode>` syntax, building on
+  `text-wrap-mode`. Tests for each keyword's collapsing and the shorthand in declaration order.
+- [ ] Missing `@media` features: `color`, `color-index`, `monochrome`, `color-gamut`,
+  `prefers-contrast`, `forced-colors`, `inverted-colors`, `dynamic-range` and `resolution` (with
+  `dpi`, `dpcm`, `dppx`, `x`, using the view's device pixel ratio), whichever are not supported
+  yet. The environment values are fixed and documented (a colour display, 8 bits per channel, srgb,
+  no forced colours). Tests in `lode-css/src/media.rs`.

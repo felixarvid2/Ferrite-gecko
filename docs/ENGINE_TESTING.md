@@ -4,33 +4,34 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2842 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2879 passed,
   0 failed, 0 ignored.
-  - lode-css 660 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
+  - lode-css 668 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
     `tests/border_image.rs`, 22 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
     `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12
     in `tests/counters.rs`, 217 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
     `tests/first_line.rs`, 6 in `tests/float.rs`, 4 in `tests/font_family_names.rs`, 7 in
     `tests/has.rs`, 3 in `tests/img_hints.rs`, 13 in `tests/layer.rs`, 20 in `tests/logical.rs`,
     8 in `tests/marker.rs`, 10 in `tests/multicol.rs`, 18 in `tests/nesting.rs`, 14 in
-    `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in `tests/scope.rs`), lode-dom 23,
-    lode-fuzz 22 (3 unit, 19 in `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1
-    html5lib conformance harness), lode-layout 819, lode-net 79 (0 unit, 8 in `tests/body.rs`, 9
-    in `tests/data_url.rs`, 6 in `tests/fetch.rs`, 5 in `tests/origin.rs`, 9 in
-    `tests/policy.rs`, 24 in `tests/redirect.rs`, 5 in `tests/referrer.rs`, 13 in
-    `tests/sniff.rs`), lode-image 11, lode-paint 373, lode-text 35, lode-shell 17 (10 unit, 7
-    CLI), lodestone 708 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in
-    `tests/aspect_ratio.rs`, 13 in `tests/background_layers.rs`, 13 in `tests/bidi.rs`, 10 in
-    `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in
-    `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in
-    `tests/complex_selectors.rs`, 16 in `tests/container_queries.rs`, 20 in
-    `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
-    `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
-    `tests/first_line.rs`, 5 in `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 7 in
-    `tests/font_synthesis.rs`, 3 in `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21
-    in `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in
-    `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 18 in
-    `tests/images.rs`, 8 in `tests/justify.rs`, 3 in `tests/layout_cache.rs`, 5 in
+    `tests/property_rule.rs`, 10 in `tests/pseudo.rs`, 24 in `tests/scope.rs`, 8 in
+    `tests/text_wrap.rs`), lode-dom 23, lode-fuzz 22 (3 unit, 19 in `tests/regressions.rs`),
+    lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance harness), lode-layout 819,
+    lode-net 79 (0 unit, 8 in `tests/body.rs`, 9 in `tests/data_url.rs`, 6 in `tests/fetch.rs`,
+    5 in `tests/origin.rs`, 9 in `tests/policy.rs`, 24 in `tests/redirect.rs`, 5 in
+    `tests/referrer.rs`, 13 in `tests/sniff.rs`), lode-image 11, lode-paint 373, lode-text 35,
+    lode-shell 17 (10 unit, 7 CLI), lodestone 737 (64 API tests, 6 in
+    `tests/absolute_position.rs`, 5 in `tests/aspect_ratio.rs`, 13 in
+    `tests/background_layers.rs`, 13 in `tests/bidi.rs`, 10 in `tests/blend_modes.rs`, 22 in
+    `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 9 in
+    `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in `tests/complex_selectors.rs`, 16
+    in `tests/container_queries.rs`, 20 in `tests/container_units.rs`, 5 in
+    `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in `tests/encoding.rs`, 16 in
+    `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in `tests/first_line.rs`, 5 in
+    `tests/float_lines.rs`, 2 in `tests/font_fallback.rs`, 7 in `tests/font_synthesis.rs`, 3 in
+    `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
+    `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
+    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 18 in `tests/images.rs`, 8 in
+    `tests/justify.rs`, 3 in `tests/layout_cache.rs`, 16 in `tests/line_clamp.rs`, 5 in
     `tests/list_inside.rs`, 6 in `tests/logical_properties.rs`, 11 in `tests/marker.rs`, 17 in
     `tests/mask.rs`, 11 in `tests/multicol.rs`, 3 in `tests/nesting.rs`, 11 in
     `tests/network_nav.rs`, 6 in `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in
@@ -41,9 +42,9 @@ Last updated: 2026-12-06
     `tests/tables.rs`, 12 in `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in
     `tests/tables_part3.rs`, 7 in `tests/text_decoration_style.rs`, 3 in
     `tests/text_overflow.rs`, 8 in `tests/text_shadow.rs`, 5 in
-    `tests/text_underline_offset.rs`, 18 in `tests/transforms.rs`, 7 in
-    `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 15 in `tests/z_index.rs`, and
-    1 reftest harness over 5 pages).
+    `tests/text_underline_offset.rs`, 13 in `tests/text_wrap.rs`, 18 in `tests/transforms.rs`, 7
+    in `tests/vertical_align.rs`, 11 in `tests/visibility_canvas.rs`, 15 in `tests/z_index.rs`,
+    and 1 reftest harness over 5 pages).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from

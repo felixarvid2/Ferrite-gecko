@@ -225,10 +225,22 @@ pub(crate) fn layout_inline<T: TextSystem>(
     if !balance {
         return lines;
     }
-    // Binary search for the narrowest line width that keeps the line count: `hi` always holds a
-    // width known to give `target` lines (the full width does), `lo` one that does not (or 0).
-    // A trial gives up as soon as it has more lines than the target, so each costs at most
-    // `target + 1` lines of text and the whole search `BALANCE_STEPS + 1` layouts.
+    balance_lines(&make, &paragraphs, lines, width)
+}
+
+/// `text-wrap: balance`: binary search for the narrowest line width that keeps the line count of
+/// `lines`, laid out at the full `width`. `hi` always holds a width known to give `target` lines
+/// (the full width does), `lo` one that does not (or 0). A trial gives up as soon as it has more
+/// lines than the target, so each costs at most `target + 1` lines of text and the whole search
+/// `BALANCE_STEPS + 1` layouts. Kept out of line: the trial context would otherwise grow the frame
+/// of [`layout_inline`], which is on the recursive path through atomic inlines.
+#[inline(never)]
+fn balance_lines<'a, T: TextSystem + 'a>(
+    make: &impl Fn(Vec<Option<Box<PlacedAtomic>>>, bool) -> InlineContext<'a, T>,
+    paragraphs: &[Paragraph],
+    lines: Vec<LineBox>,
+    width: f32,
+) -> Vec<LineBox> {
     let target = lines.len();
     let (mut lo, mut hi) = (0.0f32, width);
     let mut best = lines;
@@ -237,7 +249,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
         let mut trial = make(Vec::new(), false);
         trial.cap = Some(mid);
         trial.abort_after = target;
-        for p in &paragraphs {
+        for p in paragraphs {
             trial.layout_paragraph(p);
         }
         if trial.lines.len() == target {

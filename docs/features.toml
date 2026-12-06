@@ -382,11 +382,13 @@ demo = "text"
 name = "`text-wrap`, `text-wrap-mode`, `text-wrap-style`"
 status = "partial"
 note = "`text-wrap-mode: wrap | nowrap` (inherited; `white-space` sets it), `text-wrap-style: auto | balance` (inherited) and the `text-wrap` shorthand. `balance` evens out the lines of a block of 2 to 6 lines (the cap, as in Chrome) by bisection on the line width (12 steps; lines break at the narrowest width that keeps the line count and are aligned within the full width, also beside floats); longer blocks, justified text and blocks with atomic inlines wrap normally. `stable` and `pretty` are not supported (invalid)"
+demo = "wrapping"
 
 [[category.feature]]
 name = "`line-clamp`, `-webkit-line-clamp`"
 status = "partial"
 note = "`line-clamp: none | <integer>` on block containers and `-webkit-line-clamp` with `display: -webkit-box` + `-webkit-box-orient: vertical` (a `-webkit-box` lays out as a block; no legacy flex-like box layout): at most N lines counted over the block's own lines and its in-flow block descendants in document order, the content ends after line N (auto height; a specified height is kept), later boxes take no space, and line N ends in U+2026 (at the left end in a right-to-left block). Not supported: `line-clamp: auto`, the block-ellipsis and percentage forms, lines in tables, flex or grid items, inline-blocks and floats after the cut"
+demo = "wrapping"
 
 [[category.feature]]
 name = "`tab-size`"
