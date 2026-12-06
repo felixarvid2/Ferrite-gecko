@@ -744,3 +744,33 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   background; collapsed-border segments of collapsed tracks are not painted (no re-resolution,
   documented). A table that itself computes to `collapse` collapses nothing. Fuzz generator emits
   collapsed rows, groups, columns and cells. No new caps.
+
+## CSS, layout and paint, part 7
+
+- [ ] (claimed: claude) Colour functions, part 2: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`
+  (CSS Color 4 modern syntax, `none`, alpha) converted to sRGB, and `color-mix()` (CSS Color 5) in
+  the common spaces. Tests with known conversions, `none`, out-of-gamut and invalid forms.
+- [ ] (claimed: claude) `::first-line` on block containers with the allowed property subset, the
+  first line of a nested first block, and `::first-letter` inside it. Tests that only the first
+  line changes and that a larger first-line font moves the break.
+- [ ] (claimed: claude) Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
+  `column-gap`, `column-rule` and `column-fill`, with breaks between lines and blocks only
+  (monolithic boxes move whole) and capped overflow columns. Not `column-span` or `break-*`.
+- [ ] (claimed: claude) Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
+  Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR), `replacement` and `x-user-defined`, with tables
+  generated from `indexes.json`. Tests per encoding, malformed sequences and labels.
+- [ ] `place-items`, `place-content` and `place-self` shorthands (CSS Box Alignment 3) for flex
+  and grid, expanding to the existing `align-*` / `justify-*` longhands (one value sets both).
+  Tests for parsing, the one- and two-value forms, invalid values and a grid layout check.
+- [ ] Logical properties for `horizontal-tb` / `ltr` only: `margin-inline(-start/-end)`,
+  `margin-block(-start/-end)`, the same for `padding`, `inset-inline/-block(-start/-end)`, the
+  `inset` shorthand if missing, `inline-size` / `block-size` and their `min-` / `max-` forms,
+  mapped to the physical properties at cascade time in declaration order. Tests that a later
+  physical declaration wins over an earlier logical one and vice versa.
+- [ ] `-webkit-line-clamp` / `line-clamp` (with `display: -webkit-box` and
+  `-webkit-box-orient: vertical` for the prefixed form): the block shows at most N lines, its
+  height ends after line N and the last line ends in an ellipsis. Tests for heights, the ellipsis,
+  nested blocks and invalid values.
+- [ ] `text-wrap: wrap | nowrap | balance` (and `text-wrap-mode`), where `balance` evens out the
+  line lengths of blocks of up to a capped number of lines (document the cap). Tests that a
+  balanced paragraph keeps its line count and that its last line is not much shorter.
