@@ -1262,6 +1262,11 @@ fn compute_element(
         Act::Value(Value::Isolation(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
+    s.aspect_ratio = match act(cascaded, Prop::AspectRatio) {
+        Act::Inherit => parent.aspect_ratio,
+        Act::Value(Value::AspectRatio(r)) => *r,
+        Act::Initial | Act::Value(_) => None,
+    };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
         Act::Value(Value::Filter(list)) => {

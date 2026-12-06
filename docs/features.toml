@@ -372,6 +372,11 @@ status = "supported"
 note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated box is a stacking context (not a containing block) painted through an offscreen group that also isolates its descendants; a group past the layer limits is painted with normal blending"
 
 [[category.feature]]
+name = "`aspect-ratio`"
+status = "partial"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"

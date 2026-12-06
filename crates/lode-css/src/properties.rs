@@ -149,9 +149,10 @@ pub(crate) enum Prop {
     Filter,
     MixBlendMode,
     Isolation,
+    AspectRatio,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Isolation as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::AspectRatio as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -354,6 +355,8 @@ pub(crate) enum Value {
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
     Isolation(bool),
+    /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
+    AspectRatio(Option<f32>),
 }
 
 /// A specified grid track breadth.
@@ -584,6 +587,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "filter" => vec![Prop::Filter],
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
+        "aspect-ratio" => vec![Prop::AspectRatio],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1977,6 +1981,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::Isolation, Value::Isolation(v));
         }
+        "aspect-ratio" => spec(
+            out,
+            Prop::AspectRatio,
+            Value::AspectRatio(crate::aspect::parse_aspect_ratio(toks)?),
+        ),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));

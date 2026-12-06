@@ -16,6 +16,7 @@ use lode_text::{
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
+mod aspect;
 mod bfc;
 mod generated;
 mod grid_tests;
@@ -3332,6 +3333,14 @@ fn deeply_nested_inline_blocks_are_bounded() {
 /// Nests `MAX_DEPTH` boxes of `display` (each with a text sibling) and lays them out on a thread
 /// with a `stack` byte stack.
 fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result<()> {
+    layout_nested_on_stack_with(display, stack, None)
+}
+
+fn layout_nested_on_stack_with(
+    display: Display,
+    stack: usize,
+    aspect_ratio: Option<f32>,
+) -> std::thread::Result<()> {
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
@@ -3346,6 +3355,7 @@ fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result
                     ComputedStyle {
                         display,
                         padding: Edges::all(LP::Px(1.0)),
+                        aspect_ratio,
                         ..ComputedStyle::default()
                     },
                 );
@@ -3375,6 +3385,14 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         let kib = 2048;
         layout_nested_on_stack(display, kib * 1024)
             .unwrap_or_else(|_| panic!("{display:?} nesting overflowed a {kib} KiB stack"));
+    }
+}
+
+#[test]
+fn maximum_nesting_with_aspect_ratio_fits_in_a_two_mib_stack() {
+    for display in [Display::InlineBlock, Display::Block, Display::InlineFlex] {
+        layout_nested_on_stack_with(display, 2048 * 1024, Some(2.0))
+            .unwrap_or_else(|_| panic!("{display:?} with aspect-ratio overflowed 2 MiB"));
     }
 }
 

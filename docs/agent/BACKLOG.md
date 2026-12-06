@@ -436,8 +436,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   into a blurred alpha mask bounded by `MAX_SHADOW_PIXELS`. `text_shadow_bounds` (offset and blur reach)
   feeds the layer bounds and `DisplayIndex` culling. Not supported: shadows on `::first-letter`, shadow
   on synthetic italic (added by the italic task, if it lands first the shadow follows the upright glyphs).
-- [ ] (claimed: claude) `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
+- [x] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
   `auto && <ratio>`), with min/max clamping.
+  Done: `aspect-ratio: auto || <ratio>` in `lode-css` (`aspect.rs`; not inherited; negative, zero except
+  `0 / 0` (= `auto`), non-numbers and `calc()` invalid; clamped to 1e-6..1e6; `@supports` true). Layout
+  (`lode-layout/src/aspect.rs`, `block.rs`, `inline.rs`, `intrinsic.rs`) derives an auto height from the
+  used width and an `inline-block`'s auto width from a definite height, honours `box-sizing`, clamps with
+  min/max, and grows a ratio-height box to fit taller content (automatic minimum) unless `overflow-y` is not
+  `visible`, `min-height` is explicit, or `max-height` caps it. Simplified: transferred min/max implied, no
+  content-based minimum width, `auto && <ratio>` = `<ratio>` (no replaced elements); flex items, tables and
+  out-of-flow boxes ignore it.
 - [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.

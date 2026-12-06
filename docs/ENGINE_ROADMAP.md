@@ -560,6 +560,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   surface below with normal blending, so its content still shows but neither blends nor isolates; blending
   is done on premultiplied colour by tiny-skia; the page background is the backdrop of top-level groups
   (no separate canvas group). Hit testing is unaffected.
+- `aspect-ratio` (CSS Box Sizing 4 §7): **Implemented for block and `inline-block` boxes** (not inherited).
+  `auto`, `<ratio>` (`16 / 9`, `1.5`) and `auto && <ratio>` in either order; negative, zero (except the
+  degenerate `0 / 0`, which is `auto`), non-numeric and `calc()` parts are invalid, and the computed ratio is
+  clamped to 1e-6..1e6. `@supports (aspect-ratio: 1)` is true. With `height: auto` the height is
+  `width / ratio` (the width being definite, stretched or shrink-to-fit), clamped by `min-` / `max-height`;
+  an `inline-block` with `width: auto` and a definite (or definite percentage) height gets
+  `height * ratio`, clamped by `min-` / `max-width`, and that width also feeds shrink-to-fit
+  contributions; a block-level box keeps its stretched width. `box-sizing` selects the box the ratio applies
+  to. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
+  to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
+  **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
+  clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
+  width), there is no content-based minimum width, and `auto && <ratio>` behaves as `<ratio>` because no
+  replaced element has a natural ratio yet. Flex and grid items, tables, cells and out-of-flow boxes
+  ignore the property.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its

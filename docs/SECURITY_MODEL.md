@@ -132,6 +132,9 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `aspect-ratio`: the computed ratio is clamped to 1e-6..1e6 (`lode_css::MIN_ASPECT_RATIO` /
+    `MAX_ASPECT_RATIO`), so `1e30 / 1e-30` cannot overflow; layout does the arithmetic in f64 and
+    clamps every derived size to the coordinate limit; it adds no loops or recursion.
   - `filter`: at most 32 functions per value (more makes the declaration invalid); amounts are
     clamped finite (at most 1e6, and at most 1 for `grayscale`, `sepia`, `invert`, `opacity`);
     blur and drop-shadow deviations are capped at 100 px and drop-shadow offsets at 10 000 px; only
