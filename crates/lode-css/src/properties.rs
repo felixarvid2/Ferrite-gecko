@@ -388,7 +388,9 @@ pub(crate) enum Value {
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
     FontStyle(FontStyle),
-    FontFamily(GenericFamily),
+    /// The generic family the list resolves to, and the named (non-generic) families to try
+    /// first when the embedder has system fonts on, in order.
+    FontFamily(GenericFamily, Arc<[String]>),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
@@ -1361,7 +1363,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         line_height = parse_line_height(&toks[i + 1..lh_end])?;
         i = lh_end;
     }
-    let family = parse_font_family(&toks[i..])?;
+    let (family, names) = parse_font_family(&toks[i..])?;
     if toks[i..].is_empty() {
         return None;
     }
@@ -1386,7 +1388,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         }),
     );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
-    spec(out, Prop::FontFamily, Value::FontFamily(family));
+    spec(out, Prop::FontFamily, Value::FontFamily(family, names));
     Some(())
 }
 
@@ -1432,14 +1434,28 @@ const SERIF_FAMILIES: &[&str] = &[
     "source serif pro",
 ];
 
-fn parse_font_family(toks: &[Token]) -> Option<GenericFamily> {
+/// The most named families kept from one `font-family` list, and the longest name kept (bytes).
+/// The names only matter with system fonts, and bound what a hostile list can make us store.
+pub(crate) const MAX_FAMILY_NAMES: usize = 16;
+const MAX_FAMILY_NAME_LEN: usize = 128;
+
+/// The generic family a list resolves to (the first entry we can classify, as before), and the
+/// named families before the first generic keyword, in their original case.
+fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>)> {
     let mut found: Option<GenericFamily> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut generic_seen = false;
     for entry in toks.split(|t| matches!(t, Token::Comma)) {
+        let mut named: Option<String> = None;
         let family = match entry {
             [] => return None,
-            [Token::String(s)] => classify_named(&s.to_ascii_lowercase()),
+            [Token::String(s)] => {
+                named = Some(s.to_string());
+                classify_named(&s.to_ascii_lowercase())
+            }
             idents => {
                 let mut words = Vec::new();
+                let mut original = Vec::new();
                 for t in idents {
                     let w = ident(t)?;
                     if matches!(
@@ -1449,25 +1465,46 @@ fn parse_font_family(toks: &[Token]) -> Option<GenericFamily> {
                         return None;
                     }
                     words.push(w.to_ascii_lowercase());
+                    original.push(w.to_string());
                 }
                 if let [single] = words.as_slice() {
                     match single.as_str() {
-                        "serif" => Some(GenericFamily::Serif),
-                        "sans-serif" => Some(GenericFamily::SansSerif),
-                        "monospace" => Some(GenericFamily::Monospace),
-                        _ => classify_named(single),
+                        "serif" => {
+                            generic_seen = true;
+                            Some(GenericFamily::Serif)
+                        }
+                        "sans-serif" => {
+                            generic_seen = true;
+                            Some(GenericFamily::SansSerif)
+                        }
+                        "monospace" => {
+                            generic_seen = true;
+                            Some(GenericFamily::Monospace)
+                        }
+                        _ => {
+                            named = Some(original.join(" "));
+                            classify_named(single)
+                        }
                     }
                 } else {
+                    named = Some(original.join(" "));
                     classify_named(&words.join(" "))
                 }
             }
         };
+        if let Some(n) = named
+            && !generic_seen
+            && names.len() < MAX_FAMILY_NAMES
+            && n.len() <= MAX_FAMILY_NAME_LEN
+        {
+            names.push(n);
+        }
         if found.is_none() {
             found = family;
         }
     }
     // Lists with only unknown names fall back to the initial family.
-    Some(found.unwrap_or(GenericFamily::SansSerif))
+    Some((found.unwrap_or(GenericFamily::SansSerif), names.into()))
 }
 
 fn classify_named(name: &str) -> Option<GenericFamily> {
@@ -2856,11 +2893,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::FontStyle, Value::FontStyle(s));
         }
-        "font-family" => spec(
-            out,
-            Prop::FontFamily,
-            Value::FontFamily(parse_font_family(toks)?),
-        ),
+        "font-family" => spec(out, Prop::FontFamily, {
+            let (family, names) = parse_font_family(toks)?;
+            Value::FontFamily(family, names)
+        }),
         "line-height" => spec(
             out,
             Prop::LineHeight,

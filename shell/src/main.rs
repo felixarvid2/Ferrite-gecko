@@ -80,6 +80,7 @@ fn run(options: &Options) -> Result<(), String> {
     // Local test host: allow file: URLs (see module docs).
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
+        system_fonts: options.system_fonts,
         ..Default::default()
     });
     let config = ViewConfig {

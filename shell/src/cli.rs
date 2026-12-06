@@ -19,6 +19,8 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --window        Open a window (default when --png is not given)
   --events        Print view events to stderr
+  --system-fonts  Match font-family names against the system's fonts (output then
+                  depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
                   elements (default 10000, at most 1000000); needs no file
   --bench-iterations <n>
@@ -47,6 +49,8 @@ pub struct Options {
     pub scale: f32,
     pub full_page: bool,
     pub events: bool,
+    /// `--system-fonts`: also use the operating system's fonts.
+    pub system_fonts: bool,
     /// `--bench`: element count of the generated page.
     pub bench: Option<usize>,
     pub bench_iterations: usize,
@@ -77,6 +81,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut png = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
+    let mut system_fonts = false;
     let mut bench = None;
     let mut bench_iterations = None;
     let mut timings = None;
@@ -94,6 +99,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--system-fonts" => system_fonts = true,
             "--bench" => {
                 // The count is optional: only a purely numeric next argument is taken.
                 let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
@@ -205,6 +211,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         scale,
         full_page,
         events,
+        system_fonts,
         bench,
         bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
         timings,
@@ -241,6 +248,18 @@ mod tests {
         assert_eq!(o.width, 320);
         assert_eq!(o.height, 600);
         assert_eq!(o.png, Some(PathBuf::from("o.png")));
+    }
+
+    #[test]
+    fn system_fonts_flag_is_opt_in() {
+        let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.system_fonts);
+        let Command::Run(o) = parse(&args(&["--system-fonts", "a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(o.system_fonts);
     }
 
     #[test]

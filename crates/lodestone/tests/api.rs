@@ -53,6 +53,7 @@ fn file_engine(max: u64) -> Engine {
     Engine::new(EngineConfig {
         allow_file_urls: true,
         max_document_bytes: max,
+        ..EngineConfig::default()
     })
 }
 
