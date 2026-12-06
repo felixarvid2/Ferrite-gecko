@@ -1,4 +1,4 @@
-//! List markers (CSS Lists 3, CSS 2.1 §12.5), outside position only.
+//! List markers (CSS Lists 3, CSS 2.1 §12.5).
 //!
 //! - Ordinals are the value of the implicit `list-item` counter (see [`crate::counters`]): it is
 //!   reset by `ol`, `ul` and `menu` (or by `counter-reset: list-item`), incremented by every
@@ -17,7 +17,10 @@
 //! - The marker sits left of the content box, aligned to the baseline of the
 //!   first line box (also of a descendant block); without any line box it is
 //!   placed as if the box had one line at its top.
-//! - `list-style-position: inside` is not supported and laid out as `outside`.
+//! - `list-style-position: inside`: box generation puts the marker text (the ordinal, or the
+//!   glyph U+2022 / U+25E6 / U+25AA for bullets, plus a space) at the start of the first line
+//!   as generated inline text of the item (see `box_gen::insert_inside_marker`), so it takes part
+//!   in line breaking, `text-align` and `text-indent`, and hits the list item.
 
 use lode_css::{Color, ComputedStyle, Display, ListStyleType, StyledDocument};
 
