@@ -115,8 +115,14 @@ impl App {
         self.sync_events();
     }
 
-    fn scroll(&mut self, dy: f32) {
-        self.view.send_input(InputEvent::Wheel { delta_y: dy });
+    fn scroll(&mut self, dx: f32, dy: f32) {
+        let (x, y) = self.pointer;
+        self.view.send_input(InputEvent::WheelAt {
+            x,
+            y,
+            delta_x: dx,
+            delta_y: dy,
+        });
         self.sync_events();
     }
 
@@ -291,11 +297,13 @@ impl ApplicationHandler for App {
                     .gfx
                     .as_ref()
                     .map_or(1.0, |g| g.window.scale_factor() as f32);
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * LINE_PX,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / scale,
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (-x * LINE_PX, -y * LINE_PX),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        (-(p.x as f32) / scale, -(p.y as f32) / scale)
+                    }
                 };
-                self.scroll(dy);
+                self.scroll(dx, dy);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self

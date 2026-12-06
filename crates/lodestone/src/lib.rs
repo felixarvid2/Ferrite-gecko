@@ -62,6 +62,7 @@ mod fragment;
 mod images;
 mod keyboard;
 mod pointer;
+mod scroll;
 mod stylesheets;
 
 use std::collections::VecDeque;
@@ -600,8 +601,22 @@ pub enum ViewEvent {
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
-    /// Scroll by this many CSS pixels (positive = down).
+    /// Scroll the page (the viewport) by this many CSS pixels (positive = down), whatever is
+    /// under the pointer; scroll containers are not involved (see [`InputEvent::WheelAt`]).
     Wheel { delta_y: f32 },
+    /// A wheel or touchpad scroll at the viewport point `(x, y)` (CSS px, like pointer events)
+    /// by `delta_x` and `delta_y` CSS px (positive = right and down). Each axis scrolls the
+    /// innermost scroll container under the point whose `overflow` lets the user scroll it
+    /// (`auto` or `scroll`, not `hidden`) and that can still move in that direction, then its
+    /// ancestors (scroll chaining), and finally the page, which scrolls vertically only. A
+    /// point outside the viewport, or not finite, scrolls the page by `delta_y`; a non-finite
+    /// delta is ignored. See the `scroll` module documentation.
+    WheelAt {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    },
     /// The pointer moved: updates `:hover`, the cursor and the hovered link. A position outside
     /// the viewport, or not finite, counts as [`InputEvent::PointerLeave`].
     PointerMove { x: f32, y: f32 },
@@ -692,6 +707,11 @@ struct Page {
     /// list, index and hit map are rebuilt from [`lode_layout::apply_sticky`] when the scroll
     /// position changes, so painting and hit testing see the same geometry.
     has_sticky: bool,
+    /// The scroll containers of `layout` by element, see [`scroll`].
+    scrollers: std::collections::HashMap<lode_dom::NodeId, lode_layout::ScrollContainer>,
+    /// The scroll offset of each scrolled container (never zero, never past its maximum), kept
+    /// across restyles and relayouts and dropped with the page on navigation.
+    offsets: std::collections::HashMap<lode_dom::NodeId, (f32, f32)>,
     /// An author sheet has a rule that mentions `:hover` or `:active`: only then is the pointer's
     /// position stored in the document (and restyles the page).
     pointer_rules: bool,
@@ -708,17 +728,22 @@ impl Page {
     /// Rebuilds the display list, its index and the hit map for the viewport scrolled to
     /// `scroll_y`.
     fn rebuild_paint(&mut self, scroll_y: f32) {
+        // Scrolled containers first (their content moves), then the sticky boxes, whose
+        // scrollports are the (stationary) padding boxes.
+        let scrolled = (!self.offsets.is_empty())
+            .then(|| lode_layout::apply_scroll(&self.layout, &self.offsets));
+        let tree = scrolled.as_ref().unwrap_or(&self.layout);
         (self.display_list, self.hit_map) = if self.has_sticky {
             let at = lode_layout::Point {
                 x: 0.0,
                 y: scroll_y,
             };
             lode_paint::build_display_list_with_images(
-                &lode_layout::apply_sticky(&self.layout, at),
+                &lode_layout::apply_sticky(tree, at),
                 &self.images.backgrounds,
             )
         } else {
-            lode_paint::build_display_list_with_images(&self.layout, &self.images.backgrounds)
+            lode_paint::build_display_list_with_images(tree, &self.images.backgrounds)
         };
         self.display_index = lode_paint::DisplayIndex::build(&self.display_list);
     }
@@ -1226,7 +1251,7 @@ impl View {
                 None,
                 (&page.layout_cache, &page.images.by_node),
             );
-            page.has_sticky = lode_layout::has_sticky(&page.layout);
+            page.refresh_scroll();
             self.counters.restyles += 1;
             self.counters.relayouts += 1;
         }
@@ -1241,28 +1266,37 @@ impl View {
 
     pub fn send_input(&mut self, event: InputEvent) {
         match event {
-            InputEvent::Wheel { delta_y } => {
-                if !delta_y.is_finite() {
-                    return;
-                }
-                let before = self.scroll_y;
-                self.scroll_y += delta_y;
-                self.clamp_scroll();
-                if self.scroll_y != before {
-                    let scroll_y = self.scroll_y;
-                    if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
-                        page.rebuild_paint(scroll_y);
-                        self.counters.display_list_builds += 1;
-                    }
-                    self.invalidate_frame();
-                }
-            }
+            InputEvent::Wheel { delta_y } => self.scroll_page_by(delta_y),
+            InputEvent::WheelAt {
+                x,
+                y,
+                delta_x,
+                delta_y,
+            } => self.wheel_at(x, y, delta_x, delta_y),
             InputEvent::Key {
                 key,
                 modifiers,
                 pressed,
             } => self.key_input(key, modifiers, pressed),
             other => self.pointer_input(other),
+        }
+    }
+
+    /// Scrolls the page by `delta_y` (ignored unless finite), clamped to the document.
+    pub(crate) fn scroll_page_by(&mut self, delta_y: f32) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        let before = self.scroll_y;
+        self.scroll_y += delta_y;
+        self.clamp_scroll();
+        if self.scroll_y != before {
+            let scroll_y = self.scroll_y;
+            if let Some(page) = self.page.as_mut().filter(|p| p.has_sticky) {
+                page.rebuild_paint(scroll_y);
+                self.counters.display_list_builds += 1;
+            }
+            self.invalidate_frame();
         }
     }
 
@@ -1972,12 +2006,15 @@ impl View {
             display_index: lode_paint::DisplayIndex::default(),
             hit_map: lode_paint::HitMap::default(),
             has_sticky,
+            scrollers: Default::default(),
+            offsets: Default::default(),
             pointer_rules,
             dirty: DirtySet::default(),
             title,
             origin,
         };
         page.blocked_at_build = loaded.newly_blocked;
+        page.refresh_scroll();
         page.rebuild_paint(0.0);
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -2103,7 +2140,7 @@ impl View {
         }
         self.counters.relayouts += 1;
         images::load_backgrounds(&mut page.images, &page.layout);
-        page.has_sticky = lode_layout::has_sticky(&page.layout);
+        page.refresh_scroll();
         self.clamp_scroll();
         let scroll_y = self.scroll_y;
         if let Some(page) = self.page.as_mut() {

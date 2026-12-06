@@ -6,6 +6,9 @@
 //! - **Scrolling** (always, since no element takes text input yet): ArrowUp / ArrowDown move by
 //!   [`LINE_PX`] CSS px; PageDown, PageUp, Space and Shift+Space by the viewport height minus
 //!   10%; Home and End go to the top and bottom. The offset is clamped like wheel scrolling.
+//!   With a focused element inside a user-scrollable container (`overflow: auto | scroll`) the
+//!   innermost such container scrolls instead (page size from its height; chaining to the
+//!   ancestors and the page for the relative keys), see the `scroll` module.
 //! - **Focus**: `a[href]` and elements with a `tabindex` attribute holding an integer are
 //!   focusable by a pointer press (the nearest focusable ancestor-or-self of the target gets
 //!   focus, a press elsewhere clears it). Tab and Shift+Tab visit those whose `tabindex` is not
@@ -13,7 +16,7 @@
 //!   `tabindex` in tree order, wrapping around. Elements with `display: none`, a `visibility`
 //!   other than `visible` (on the element itself) or no box with an area are skipped. Tab from a
 //!   focused element that is not in that sequence (a negative `tabindex`) starts at the first
-//!   (Shift+Tab: last) element. Keyboard focus scrolls the element into view with the least
+//!   (Shift+Tab: last) element. Keyboard focus scrolls the element into view (through its scroll containers, then the page) with the least
 //!   movement and makes it match `:focus-visible`; pointer focus does not.
 //! - **Enter** on a focused `a[href]` activates it like a click (same followable schemes,
 //!   delegate and policy path; Ctrl or Meta gives [`crate::ViewEvent::OpenInNewViewRequested`]).
@@ -21,7 +24,7 @@
 //! The ring is the user-agent rule `:focus-visible { outline: 2px solid #1A73E8 }`. No
 //! `FocusChanged` event: the design does not name one; [`View::focused_id`] reports the state.
 //! Not done: text input, `accesskey`, `autofocus`, focus following a removed element, `tabindex`
-//! on scroll containers, arrow-key navigation between focusable elements.
+//! on scroll containers (as focus targets), arrow-key navigation between focusable elements.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,7 +32,7 @@ use lode_dom::{Document, NodeId};
 use lode_layout::{LayoutBox, Rect};
 
 use crate::pointer::{Modifiers, PointerButton};
-use crate::{InputEvent, Page, View};
+use crate::{Page, View};
 
 /// Distance of an arrow-key scroll, in CSS px.
 pub const LINE_PX: f32 = 40.0;
@@ -152,7 +155,7 @@ fn collect_rects(
 impl Page {
     /// The document-space union of the boxes, line fragments and text of each element of
     /// `wanted` (and of its descendants); elements without any are absent.
-    fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
+    pub(crate) fn element_rects(&self, wanted: &HashSet<NodeId>) -> HashMap<NodeId, Rect> {
         let mut out = HashMap::new();
         if let Some(root) = &self.layout.root {
             collect_rects(&self.document, wanted, &mut out, root);
@@ -206,22 +209,23 @@ impl View {
         if modifiers.ctrl || modifiers.alt || modifiers.meta {
             return;
         }
-        let page = self.viewport.css_size().height * 0.9;
+        if key == Key::Tab {
+            self.move_focus(!modifiers.shift);
+            return;
+        }
+        // Scroll keys act on the innermost scroll container around the focused element.
+        let chain = self.key_scroll_chain();
+        let page = self.key_page_px(&chain);
         match key {
-            Key::Tab => self.move_focus(!modifiers.shift),
-            Key::ArrowDown => self.scroll_keys(LINE_PX),
-            Key::ArrowUp => self.scroll_keys(-LINE_PX),
-            Key::PageDown => self.scroll_keys(page),
-            Key::PageUp => self.scroll_keys(-page),
-            Key::Space => self.scroll_keys(if modifiers.shift { -page } else { page }),
-            Key::Home => self.scroll_keys(-self.scroll_y),
-            Key::End => self.scroll_keys(self.document_height()),
+            Key::ArrowDown => self.key_scroll_by(&chain, LINE_PX),
+            Key::ArrowUp => self.key_scroll_by(&chain, -LINE_PX),
+            Key::PageDown => self.key_scroll_by(&chain, page),
+            Key::PageUp => self.key_scroll_by(&chain, -page),
+            Key::Space => self.key_scroll_by(&chain, if modifiers.shift { -page } else { page }),
+            Key::Home => self.key_scroll_edge(&chain, false),
+            Key::End => self.key_scroll_edge(&chain, true),
             _ => {}
         }
-    }
-
-    fn scroll_keys(&mut self, dy: f32) {
-        self.send_input(InputEvent::Wheel { delta_y: dy });
     }
 
     /// Enter on a focused `a[href]`: a click.
@@ -265,6 +269,7 @@ impl View {
         };
         let (node, rect) = seq[next];
         self.set_focus(Some(node), true);
+        let rect = self.reveal_in_containers(node, rect, false);
         self.scroll_into_view(rect);
     }
 
@@ -281,7 +286,7 @@ impl View {
             0.0
         };
         if dy != 0.0 {
-            self.scroll_keys(dy);
+            self.scroll_page_by(dy);
         }
     }
 

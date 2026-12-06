@@ -140,7 +140,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and `outline` are painted (also on rounded corners; `groove`/`ridge`/`inset`/`outset` borders
   are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, gradient `mask-image` masks, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
   padding box, with rounded corners) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradient backgrounds are supported, images are not. `overflow-x`/`-y`
-  clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
+  clip per axis; `scroll`/`auto` boxes scroll from the wheel and keys (no scrollbars are drawn), `hidden` by script only.
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
   html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
   in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other

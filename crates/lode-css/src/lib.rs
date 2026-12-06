@@ -964,8 +964,8 @@ pub enum OverflowClipBox {
 }
 
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
-/// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
-/// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
+/// `auto` are distinct computed values: the user can scroll both (no scrollbars are drawn),
+/// `hidden` only script can. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Overflow {
     #[default]

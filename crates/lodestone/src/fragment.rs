@@ -12,15 +12,17 @@
 //!   the same position. The target's position is the top of its border box; an element without
 //!   a box of its own (an empty inline `<a name>`, `display: none`) uses the first box or text
 //!   that follows it in tree order.
+//!   Scroll containers around the target scroll it to their top edge too (the page then scrolls
+//!   to where the target ended up); see the `scroll` module. Horizontal alignment is not done.
 //! - Every history entry remembers the scroll position it had when it was left; back and forward
 //!   restore it (clamped to the document), after the page was rebuilt or between fragment
 //!   entries. Reload and new navigations start at the top (or the fragment's target).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use lode_dom::NodeId;
-use lode_layout::LayoutBox;
+use lode_layout::{LayoutBox, Rect};
 
 use crate::{
     Encoding, HistoryEntry, LoadError, NavTarget, NavigationCause, NavigationDecision,
@@ -104,25 +106,27 @@ fn collect_positions(b: &LayoutBox, out: &mut HashMap<NodeId, f32>) {
     }
 }
 
-/// The scroll offset that puts the fragment's target at the top, `0` when it has none.
-fn fragment_y(page: &Page, fragment: &str) -> f32 {
+/// The node whose box a fragment names (the target, else the next node with a box in tree
+/// order) and its top in unscrolled layout coordinates; `None` for the top of the page (an
+/// empty fragment, `top`, a missing target). The node is `None` when nothing follows the target
+/// (the end of the document).
+fn fragment_target(page: &Page, fragment: &str) -> Option<(Option<NodeId>, f32)> {
     if fragment.is_empty() {
-        return 0.0;
+        return None;
     }
-    let Some(target) = indicated_element(page, fragment) else {
-        return 0.0; // `top` and a missing target
-    };
-    let Some(root) = page.layout.root.as_ref() else {
-        return 0.0;
-    };
+    let target = indicated_element(page, fragment)?;
+    let root = page.layout.root.as_ref()?;
     let mut positions = HashMap::new();
     collect_positions(root, &mut positions);
     let doc = &page.document;
-    doc.descendants(doc.root())
+    let found = doc
+        .descendants(doc.root())
         .skip_while(|&n| n != target)
-        .find_map(|n| positions.get(&n).copied())
-        .unwrap_or(page.layout.document_height)
-        .max(0.0)
+        .find_map(|n| positions.get(&n).map(|y| (n, *y)));
+    Some(match found {
+        Some((n, y)) => (Some(n), y.max(0.0)),
+        None => (None, page.layout.document_height.max(0.0)),
+    })
 }
 
 impl View {
@@ -180,10 +184,7 @@ impl View {
                 let mut entry = HistoryEntry::new(url.clone(), current.source.clone());
                 entry.doc = current.doc;
                 let replace = current.url == url;
-                let y = self
-                    .page
-                    .as_ref()
-                    .map_or(0.0, |p| fragment_y(p, url.fragment().unwrap_or("")));
+                let y = self.scroll_to_fragment(url.fragment().unwrap_or(""));
                 if replace {
                     self.history[cur] = entry;
                 } else {
@@ -229,12 +230,41 @@ impl View {
         }
     }
 
-    /// The scroll offset of the current page's URL fragment (`0` without one).
-    pub(crate) fn fragment_scroll_y(&self) -> f32 {
-        self.page
+    /// The scroll offset of the current page's URL fragment (`0` without one); scrolls the
+    /// target's scroll containers.
+    pub(crate) fn fragment_scroll_y(&mut self) -> f32 {
+        let fragment = self
+            .page
             .as_ref()
-            .and_then(|p| p.url.fragment().map(|f| fragment_y(p, f)))
-            .unwrap_or(0.0)
+            .and_then(|p| p.url.fragment().map(str::to_owned));
+        fragment.map_or(0.0, |f| self.scroll_to_fragment(&f))
+    }
+
+    /// Aligns the fragment's target to the top of each scroll container around it and returns
+    /// the page offset that does the same for the viewport (`0` for no target).
+    fn scroll_to_fragment(&mut self, fragment: &str) -> f32 {
+        let Some(page) = self.page.as_ref() else {
+            return 0.0;
+        };
+        let Some((node, y)) = fragment_target(page, fragment) else {
+            return 0.0;
+        };
+        let Some(node) = node else {
+            return y;
+        };
+        let mut wanted = HashSet::new();
+        wanted.insert(node);
+        let rect = page.element_rects(&wanted).get(&node).copied();
+        let rect = Rect {
+            y,
+            ..rect.unwrap_or(Rect {
+                x: 0.0,
+                y,
+                width: 0.0,
+                height: 0.0,
+            })
+        };
+        self.reveal_in_containers(node, rect, true).y.max(0.0)
     }
 
     /// Gives the current page an opaque origin (`load_html`, error pages).
