@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Typography and grid areas</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.card{background:#fff;border-radius:8px;padding:10px 14px;width:560px}
+.deco span{display:inline-block;margin:0 14px 6px 0;font-size:20px;text-decoration:underline #e63946;text-decoration-thickness:2px}
+.deco .solid{text-decoration-style:solid}.deco .double{text-decoration-style:double}.deco .dotted{text-decoration-style:dotted}
+.deco .dashed{text-decoration-style:dashed}.deco .wavy{text-decoration-style:wavy}
+.deco .off{text-underline-offset:8px}.deco .under{text-underline-position:under}
+p.drop::first-letter{font-size:40px;font-weight:bold;color:#e63946}
+p.drop{margin:0}
+ol.mk li::marker{color:#2a9d8f;font-weight:bold}
+ul.mk li::marker{content:"\2192  ";color:#e63946}
+ol.mk,ul.mk{margin:0;padding-left:28px}
+pre.tabs{margin:0;tab-size:4;background:#1d3557;color:#f1faee;padding:8px 10px;border-radius:6px;font-size:14px}
+pre.tabs.wide{tab-size:60px}
+.ws{word-spacing:12px}
+.hy{width:96px;hyphens:manual;background:#a8dadc;padding:4px 8px;border-radius:6px;display:inline-block;vertical-align:top;margin-right:12px}
+.hy.none{hyphens:none}
+.areas{display:grid;grid-template-columns:120px 1fr;grid-template-rows:36px 80px 32px;grid-template-areas:"head head" "nav main" "foot foot";gap:6px;width:560px}
+.areas div{border-radius:6px;color:#fff;padding:6px 10px}
+.h{grid-area:head;background:#1d3557}.n{grid-area:nav;background:#457b9d}.m{grid-area:main;background:#2a9d8f}.f{grid-area:foot;background:#e63946}
+.flow{display:grid;grid-template-columns:repeat(auto-fill,64px);grid-auto-flow:row dense;gap:6px;width:560px}
+.flow span{height:30px;border-radius:4px;background:#a8dadc}
+.flow .w{grid-column:span 2;background:#f1a208}
+.stack{display:flex;width:560px}
+.stack div{width:140px;height:60px;border-radius:8px;margin-right:-30px;color:#fff;text-align:center;line-height:60px;font-weight:bold}
+.z1{background:#1d3557;z-index:3}.z2{background:#457b9d;z-index:1}.z3{background:#2a9d8f;z-index:2}
+</style></head><body>
+<h1>Typography and grid areas</h1>
+<p class="cap">Text decoration styles, ::first-letter, ::marker, tab-size, word-spacing, soft hyphens, grid areas and z-index on flex items, rendered by Lodestone.</p>
+<h2>text-decoration-style, text-underline-offset and -position</h2>
+<div class="card deco"><span class="solid">solid</span><span class="double">double</span><span class="dotted">dotted</span><span class="dashed">dashed</span><span class="wavy">wavy</span><span class="off">offset 8px</span><span class="under">under gyp</span></div>
+<h2>::first-letter</h2>
+<div class="card"><p class="drop">“Lodestone lays out this paragraph itself: the opening quote and the first letter form one larger, red, bold inline box, and the rest of the line follows on its baseline.</p></div>
+<h2>::marker with colour, weight and content</h2>
+<div class="card"><ol class="mk"><li>Parse</li><li>Style</li><li>Lay out</li></ol><ul class="mk"><li>arrow markers from content</li><li>in red</li></ul></div>
+<h2>tab-size: 4 and tab-size: 60px</h2>
+<pre class="tabs">name	value	unit
+width	560	px</pre>
+<pre class="tabs wide" style="margin-top:6px">name	value	unit
+width	560	px</pre>
+<h2>word-spacing: 12px</h2>
+<div class="card"><p class="ws" style="margin:0">Every word separator gets twelve extra pixels.</p></div>
+<h2>Soft hyphens: hyphens: manual and none</h2>
+<div><span class="hy">An extra&shy;ordinarily in&shy;com&shy;pre&shy;hen&shy;sible word</span><span class="hy none">An extra&shy;ordinarily in&shy;com&shy;pre&shy;hen&shy;sible word</span></div>
+<h2>grid-template-areas</h2>
+<div class="areas"><div class="h">head</div><div class="n">nav</div><div class="m">main</div><div class="f">foot</div></div>
+<h2>repeat(auto-fill, 64px) with dense packing</h2>
+<div class="flow"><span></span><span class="w"></span><span></span><span class="w"></span><span class="w"></span><span></span><span></span><span class="w"></span><span></span></div>
+<h2>z-index on static flex items (3, 1, 2)</h2>
+<div class="stack"><div class="z1">z 3</div><div class="z2">z 1</div><div class="z3">z 2</div></div>
+</body></html>
