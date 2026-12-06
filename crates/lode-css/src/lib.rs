@@ -13,6 +13,7 @@ mod calc;
 mod cascade;
 mod clip_path;
 mod color4;
+mod container;
 mod content;
 mod counter_style;
 mod custom;
@@ -47,7 +48,7 @@ pub use counter_style::{
     builtin_rules as builtin_counter_style_rules,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
-pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
+pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
@@ -586,6 +587,45 @@ pub enum CaptionSide {
     #[default]
     Top,
     Bottom,
+}
+
+/// `container-type` (CSS Containment 3 §3). `inline-size` and `size` make the element a query
+/// container and apply size containment to that axis (layout ignores the contents when it
+/// sizes the box); `scroll-state` is not supported (the parser rejects it).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ContainerType {
+    #[default]
+    Normal,
+    InlineSize,
+    Size,
+}
+
+/// The content-box sizes of the query containers, by element, as laid out by a previous pass
+/// (see [`compute_styles_with_containers`]). An element that generated no box has no entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContainerSizes {
+    sizes: HashMap<NodeId, (f32, f32)>,
+}
+
+impl ContainerSizes {
+    pub fn new() -> ContainerSizes {
+        ContainerSizes::default()
+    }
+    /// Records the content-box `width` and `height` in px of the container `node`. Non-finite
+    /// or negative values count as 0.
+    pub fn insert(&mut self, node: NodeId, width: f32, height: f32) {
+        let clean = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+        self.sizes.insert(node, (clean(width), clean(height)));
+    }
+    pub fn get(&self, node: NodeId) -> Option<(f32, f32)> {
+        self.sizes.get(&node).copied()
+    }
+    pub fn len(&self) -> usize {
+        self.sizes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.sizes.is_empty()
+    }
 }
 
 /// `mix-blend-mode` (Compositing and Blending 1 §3.1): how an element's group is blended with
@@ -1702,6 +1742,10 @@ pub struct ComputedStyle {
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
     pub isolate: bool,
+    /// `container-type` (not inherited).
+    pub container_type: ContainerType,
+    /// `container-name`: the names of the container; empty for `none` (not inherited).
+    pub container_name: Vec<Arc<str>>,
     /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
     /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>`: the `auto`
     /// part only prefers a replaced element's natural ratio, and no replaced element has one yet.
@@ -1852,6 +1896,8 @@ impl Default for ComputedStyle {
             clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
+            container_type: ContainerType::Normal,
+            container_name: Vec::new(),
             mask: Vec::new(),
             aspect_ratio: None,
             content: None,
@@ -2225,16 +2271,30 @@ impl Stylesheet {
     }
     /// Whether each `@media` block applies at `viewport` (a block applies when its own query
     /// list and those of all enclosing blocks match). Parents precede their children, so one
-    /// pass suffices.
+    /// pass suffices. An `@container` block counts as applying when its enclosing blocks do:
+    /// its own condition depends on the element and is checked by the cascade.
     pub(crate) fn active_media(&self, viewport: Viewport) -> Vec<bool> {
         let mut active: Vec<bool> = Vec::with_capacity(self.media.len());
         for b in &self.media {
             let parent_ok = b
                 .parent
                 .is_none_or(|p| active.get(p).copied().unwrap_or(false));
-            active.push(parent_ok && b.list.matches(viewport));
+            active.push(
+                parent_ok
+                    && match &b.cond {
+                        parser::BlockCond::Media(l) => l.matches(viewport),
+                        parser::BlockCond::Container(_) => true,
+                    },
+            );
         }
         active
+    }
+    /// Whether the sheet has any `@container` rule (documents without one never need a second
+    /// style pass).
+    pub fn has_container_queries(&self) -> bool {
+        self.media
+            .iter()
+            .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
     }
     /// Number of `@counter-style` rules that were kept.
     pub fn counter_style_count(&self) -> usize {
@@ -2316,7 +2376,7 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// [`Viewport::default`]; use [`compute_styles_with_viewport`] to pass the real size (and
 /// recompute when it changes).
 pub fn compute_styles(doc: &Document, sheets: &[&Stylesheet]) -> StyledDocument {
-    cascade::run(doc, sheets, Viewport::default())
+    cascade::run(doc, sheets, Viewport::default(), &ContainerSizes::default())
 }
 
 /// [`compute_styles`] with the viewport that `vw`, `vh`, `vmin`, `vmax` and `@media` queries
@@ -2326,7 +2386,21 @@ pub fn compute_styles_with_viewport(
     sheets: &[&Stylesheet],
     viewport: Viewport,
 ) -> StyledDocument {
-    cascade::run(doc, sheets, viewport)
+    cascade::run(doc, sheets, viewport, &ContainerSizes::default())
+}
+
+/// [`compute_styles_with_viewport`] that also evaluates `@container` rules against `containers`,
+/// the content-box sizes of the query containers from a previous layout. An element whose
+/// nearest matching container has no recorded size (including every element in the first pass,
+/// with empty `containers`) matches no `@container` rule. The caller lays out, records the
+/// container sizes and calls this again until they stop changing (see `lodestone`).
+pub fn compute_styles_with_containers(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    viewport: Viewport,
+    containers: &ContainerSizes,
+) -> StyledDocument {
+    cascade::run(doc, sheets, viewport, containers)
 }
 
 /// The size in CSS px that viewport units resolve against. Non-finite or negative components

@@ -124,17 +124,16 @@ impl Engine {
         let parse = t.elapsed();
         let document = parsed.document;
 
-        let t = Instant::now();
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let styles =
-            lode_css::compute_styles_with_viewport(&document, &sheets, viewport.style_viewport());
-        let style = t.elapsed();
-
-        let t = Instant::now();
-        let layout = lode_layout::layout(&document, &styles, &self.fonts, viewport.css_size());
-        let layout_time = t.elapsed();
+        let (_styles, layout, style, layout_time) = style_and_layout(
+            &document,
+            &sheets,
+            &self.fonts,
+            viewport.style_viewport(),
+            viewport.css_size(),
+        );
 
         let t = Instant::now();
         // Sticky boxes are placed for the top of the page.
@@ -539,15 +538,11 @@ impl View {
             // Viewport units resolve against the new size, so styles are recomputed first.
             let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
             sheets.extend(page.author.iter());
-            page.styles = lode_css::compute_styles_with_viewport(
+            (page.styles, page.layout, _, _) = style_and_layout(
                 &page.document,
                 &sheets,
-                self.viewport.style_viewport(),
-            );
-            page.layout = lode_layout::layout(
-                &page.document,
-                &page.styles,
                 &self.fonts,
+                self.viewport.style_viewport(),
                 self.viewport.css_size(),
             );
             page.has_sticky = lode_layout::has_sticky(&page.layout);
@@ -819,13 +814,14 @@ impl View {
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let styles = lode_css::compute_styles_with_viewport(
+        let (styles, layout, _, _) = style_and_layout(
             &document,
             &sheets,
+            &self.fonts,
             self.viewport.style_viewport(),
+            self.viewport.css_size(),
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
-        let layout = lode_layout::layout(&document, &styles, &self.fonts, self.viewport.css_size());
         let has_sticky = lode_layout::has_sticky(&layout);
         let html_errors = parsed.errors.len();
         let mut page = Page {
@@ -846,6 +842,56 @@ impl View {
         };
         page.rebuild_paint(0.0);
         (page, html_errors, css_errors)
+    }
+}
+
+/// Most style + layout passes for one document with `@container` rules. Container queries need
+/// the container sizes, which only exist after layout, so the first pass runs with no sizes
+/// (every `@container` rule is false), and each further pass restyles with the container
+/// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
+/// changing; when they still change after the last pass (queries that resize their own
+/// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
+/// they are. A document without `@container` rules always takes exactly one pass.
+pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
+
+/// Computes styles and layout, repeating for container queries (see
+/// [`MAX_STYLE_LAYOUT_PASSES`]). Also returns the total style and layout times.
+fn style_and_layout(
+    document: &lode_dom::Document,
+    sheets: &[&lode_css::Stylesheet],
+    fonts: &FontContext,
+    viewport: lode_css::Viewport,
+    size: Size,
+) -> (
+    lode_css::StyledDocument,
+    lode_layout::LayoutTree,
+    std::time::Duration,
+    std::time::Duration,
+) {
+    use std::time::Instant;
+    let (mut style_time, mut layout_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let queries = sheets.iter().any(|s| s.has_container_queries());
+    let mut sizes = lode_css::ContainerSizes::new();
+    let mut pass = 0;
+    loop {
+        pass += 1;
+        let t = Instant::now();
+        let styles = lode_css::compute_styles_with_containers(document, sheets, viewport, &sizes);
+        style_time += t.elapsed();
+        let t = Instant::now();
+        let layout = lode_layout::layout(document, &styles, fonts, size);
+        layout_time += t.elapsed();
+        if !queries || pass >= MAX_STYLE_LAYOUT_PASSES {
+            return (styles, layout, style_time, layout_time);
+        }
+        let mut next = lode_css::ContainerSizes::new();
+        for (node, w, h) in lode_layout::container_sizes(&layout) {
+            next.insert(node, w, h);
+        }
+        if next == sizes {
+            return (styles, layout, style_time, layout_time);
+        }
+        sizes = next;
     }
 }
 

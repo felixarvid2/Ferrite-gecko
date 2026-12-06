@@ -1256,7 +1256,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             }
         };
         let (cursor, pending) = (st.cursor, st.pending);
+        // Size containment (`container-type: size`, CSS Containment 2 §3): an `auto` height
+        // ignores the contents, which overflow.
+        let contained = b.style.container_type == lode_css::ContainerType::Size;
         let (height, margin_out) = match g.specified_height {
+            None if contained => (g.clamp_h(0.0), CollapsedMargin::new(g.mb)),
             Some(hgt) => (
                 ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
                 CollapsedMargin::new(g.mb),

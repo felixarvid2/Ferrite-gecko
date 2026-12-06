@@ -2,8 +2,8 @@
 //!
 //! The parser is iterative: blocks are skipped with an explicit closer stack, and rule bodies
 //! are parsed as flat declaration lists (nested style rules are not supported), so arbitrarily
-//! deep `{[(` nesting cannot overflow the call stack. Only `@media`, `@supports` and `@layer`
-//! nest rule lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the three share one depth
+//! deep `{[(` nesting cannot overflow the call stack. Only `@media`, `@container`, `@supports` and
+//! `@layer` nest rule lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the three share one depth
 //! counter).
 
 use std::sync::Arc;
@@ -13,7 +13,9 @@ use crate::custom::{
     PendingValue, contains_var, is_custom_property_name, parse_custom_value, parse_template,
     trim_whitespace,
 };
-use crate::media::{MediaQueryList, parse_media_query_list};
+use crate::media::{
+    ContainerQuery, MediaQueryList, parse_container_prelude, parse_media_query_list,
+};
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
 use crate::selector::{Selector, parse_selector_list};
@@ -29,7 +31,7 @@ pub(crate) const MAX_SELECTORS_PER_SHEET: usize = 65_536;
 pub(crate) struct Rule {
     pub selectors: Vec<Selector>,
     pub declarations: Vec<Declaration>,
-    /// Innermost enclosing `@media` block (index into the sheet's media list).
+    /// Innermost enclosing `@media` or `@container` block (index into the sheet's media list).
     pub media: Option<usize>,
     /// Innermost enclosing `@layer` (index into the sheet's layer list); `None` is unlayered.
     pub layer: Option<usize>,
@@ -267,11 +269,22 @@ pub(crate) const MAX_MEDIA_DEPTH: usize = 16;
 /// `@media` blocks kept per stylesheet; later ones are dropped with one diagnostic.
 pub(crate) const MAX_MEDIA_BLOCKS: usize = 4096;
 
-/// A kept `@media` block: its query list and the enclosing block, if any.
+/// A kept `@media` or `@container` block: its condition and the enclosing block, if any.
+/// (Both share one list so that rules refer to the innermost block by one index and the
+/// nesting depth and count caps cover both.)
 #[derive(Clone, Debug)]
 pub(crate) struct MediaBlock {
     pub parent: Option<usize>,
-    pub list: MediaQueryList,
+    pub cond: BlockCond,
+}
+
+/// The condition of a [`MediaBlock`].
+#[derive(Clone, Debug)]
+pub(crate) enum BlockCond {
+    /// `@media`: static for a viewport.
+    Media(MediaQueryList),
+    /// `@container`: depends on the element's query container (see the cascade).
+    Container(ContainerQuery),
 }
 
 struct RuleParser<'a> {
@@ -304,6 +317,9 @@ impl RuleParser<'_> {
                 Token::Whitespace | Token::Cdo | Token::Cdc => i += 1,
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
                     i = self.parse_media(toks, i, depth, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("container") => {
+                    i = self.parse_container(toks, i, depth, parent);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("supports") => {
                     i = self.parse_supports(toks, i, depth, parent);
@@ -514,6 +530,11 @@ impl RuleParser<'_> {
             return (j + 1).min(toks.len());
         }
         let (end, closed) = skip_block(toks, j);
+        if self.in_container(parent) {
+            self.diags
+                .push("@counter-style inside @container dropped (not supported)".into());
+            return end;
+        }
         if self.counter_styles.len() >= MAX_COUNTER_STYLE_RULES {
             self.counter_styles_dropped += 1;
             return end;
@@ -644,7 +665,10 @@ impl RuleParser<'_> {
         }
         match parse_media_query_list(&toks[i + 1..j]) {
             Ok(list) => {
-                self.media.push(MediaBlock { parent, list });
+                self.media.push(MediaBlock {
+                    parent,
+                    cond: BlockCond::Media(list),
+                });
                 let id = self.media.len() - 1;
                 let body = &toks[j + 1..if closed { end - 1 } else { end }];
                 self.parse_list(body, depth + 1, Some(id));
@@ -653,9 +677,76 @@ impl RuleParser<'_> {
         }
         end
     }
+
+    /// Handles the `@container` at `toks[i]`; returns the index after it. Its rules are kept
+    /// with the block as their innermost group (see [`BlockCond::Container`]).
+    fn parse_container(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() {
+            self.diags
+                .push("@container rule without a block dropped (unexpected end of input)".into());
+            return toks.len();
+        }
+        if toks[j] == Token::Semicolon {
+            self.diags
+                .push("@container rule without a block dropped".into());
+            return j + 1;
+        }
+        let (end, closed) = skip_block(toks, j);
+        if depth >= MAX_MEDIA_DEPTH {
+            self.diags.push(format!(
+                "@container nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
+            ));
+            return end;
+        }
+        if self.media.len() >= MAX_MEDIA_BLOCKS {
+            self.media_dropped += 1;
+            return end;
+        }
+        match parse_container_prelude(&toks[i + 1..j]) {
+            Ok(q) => {
+                self.media.push(MediaBlock {
+                    parent,
+                    cond: BlockCond::Container(q),
+                });
+                let id = self.media.len() - 1;
+                let body = &toks[j + 1..if closed { end - 1 } else { end }];
+                self.parse_list(body, depth + 1, Some(id));
+            }
+            Err(e) => self.diags.push(e),
+        }
+        end
+    }
+
+    /// Whether `block` or one of its ancestors is an `@container`.
+    fn in_container(&self, mut block: Option<usize>) -> bool {
+        while let Some(b) = block {
+            let Some(mb) = self.media.get(b) else {
+                return false;
+            };
+            if matches!(mb.cond, BlockCond::Container(_)) {
+                return true;
+            }
+            block = mb.parent;
+        }
+        false
+    }
 }
 
-/// Parses a stylesheet body into rules and `@media` blocks, recording diagnostics for
+/// Parses a stylesheet body into rules and `@media` / `@container` blocks, recording diagnostics for
 /// everything dropped.
 pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules {
     let toks = tokenize(source);
@@ -685,7 +776,7 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
     }
     if p.media_dropped > 0 {
         p.diags.push(format!(
-            "{} @media rule(s) dropped: the stylesheet exceeds {MAX_MEDIA_BLOCKS} of them",
+            "{} @media or @container rule(s) dropped: the stylesheet exceeds {MAX_MEDIA_BLOCKS} of them",
             p.media_dropped
         ));
     }

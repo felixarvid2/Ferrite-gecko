@@ -373,6 +373,29 @@ pub(crate) fn layout_with<T: TextSystem>(
     }
 }
 
+/// The content-box size `(node, width, height)` of every query container (`container-type`
+/// other than `normal`) that generated a box, in tree order. Feed it to
+/// [`lode_css::ContainerSizes`] for the next style pass (CSS Containment 3 §5). Iterative.
+pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        if let Some(n) = b.node
+            && b.style.container_type != lode_css::ContainerType::Normal
+            && seen.insert(n)
+        {
+            let c = b.dimensions.content;
+            out.push((n, c.width, c.height));
+        }
+        for line in &b.lines {
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
 /// CSS Overflow 3 §3.3: the root's `overflow` (else, for an HTML root, the `<body>`'s) belongs
 /// to the viewport, which is the only thing that scrolls here, so the box that supplied it
 /// computes to `visible` in this tree and does not clip.

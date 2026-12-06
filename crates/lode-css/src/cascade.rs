@@ -1765,6 +1765,16 @@ fn compute_element(
         Act::Value(Value::Isolation(v)) => *v,
         Act::Initial | Act::Value(_) => false,
     };
+    s.container_type = match act(cascaded, Prop::ContainerType) {
+        Act::Inherit => parent.container_type,
+        Act::Value(Value::ContainerType(t)) => *t,
+        Act::Initial | Act::Value(_) => crate::ContainerType::Normal,
+    };
+    s.container_name = match act(cascaded, Prop::ContainerName) {
+        Act::Inherit => parent.container_name.clone(),
+        Act::Value(Value::ContainerName(n)) => n.clone(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    };
     s.aspect_ratio = match act(cascaded, Prop::AspectRatio) {
         Act::Inherit => parent.aspect_ratio,
         Act::Value(Value::AspectRatio(r)) => *r,
@@ -2125,8 +2135,13 @@ fn cascade_declarations(
     (cascaded, vars)
 }
 
-pub(crate) fn run(doc: &Document, sheets: &[&Stylesheet], vp: Viewport) -> StyledDocument {
-    run_with_budget(doc, sheets, vp).0
+pub(crate) fn run(
+    doc: &Document,
+    sheets: &[&Stylesheet],
+    vp: Viewport,
+    containers: &crate::ContainerSizes,
+) -> StyledDocument {
+    run_with_budget(doc, sheets, vp, containers).0
 }
 
 /// [`run`], also returning the custom property substitution counters (time and memory
@@ -2137,13 +2152,14 @@ pub(crate) fn run_with_stats(
     sheets: &[&Stylesheet],
     vp: Viewport,
 ) -> (StyledDocument, Budget) {
-    run_with_budget(doc, sheets, vp)
+    run_with_budget(doc, sheets, vp, &crate::ContainerSizes::default())
 }
 
 fn run_with_budget(
     doc: &Document,
     sheets: &[&Stylesheet],
     vp: Viewport,
+    containers: &crate::ContainerSizes,
 ) -> (StyledDocument, Budget) {
     let vp = Viewport {
         width: sane_extent(vp.width),
@@ -2159,6 +2175,7 @@ fn run_with_budget(
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();
     let mut rem = MEDIUM_FONT_SIZE;
+    let mut cq = crate::container::CqState::new(containers, sheets, doc.len());
 
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
@@ -2200,6 +2217,7 @@ fn run_with_budget(
             var_path.pop();
             fl_frames.pop();
         }
+        cq.enter(path.len());
         let parent_vars = var_path.last().unwrap_or(&no_vars);
         path.push(ElementInfo::new(doc, el, data, &sibling_index));
         let attr_decls = match data.attr("style") {
@@ -2207,7 +2225,8 @@ fn run_with_budget(
             None => Vec::new(),
         };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let matched = index.matching_rules(&path, &filter, &mut budget, None);
+        let mut matched = index.matching_rules(&path, &filter, &mut budget, None);
+        cq.filter(sheets, &mut matched, vp, rem);
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, &extras[p.index()]),
@@ -2242,14 +2261,17 @@ fn run_with_budget(
             }
             rem = style.font_size;
         }
+        // The element is a query container for its pseudo-elements and descendants.
+        cq.push(path.len() - 1, el, &style);
         // `::first-line` (CSS Pseudo-Elements 4 §2.1): only the properties that apply to it are
         // cascaded. A block container with rules starts a context; inline elements and the plain
         // blocks that continue the first line derive their first-line style from their parent's
         // (their own declarations win over what the first line gives them).
         let mut own_first_line = None;
         if index.has_first_line && is_block_container(style.display) {
-            let matched =
+            let mut matched =
                 index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::FirstLine));
+            cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _) = cascade_declarations(
                     sheets,
@@ -2323,7 +2345,8 @@ fn run_with_budget(
         }
         // Generated boxes: `::before` and `::after` inherit from this element's style.
         for which in [PseudoElement::Before, PseudoElement::After] {
-            let matched = index.matching_rules(&path, &filter, &mut budget, Some(which));
+            let mut matched = index.matching_rules(&path, &filter, &mut budget, Some(which));
+            cq.filter(sheets, &mut matched, vp, rem);
             if matched.is_empty() {
                 continue;
             }
@@ -2365,8 +2388,9 @@ fn run_with_budget(
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
         if style.display == Display::ListItem {
-            let matched =
+            let mut matched =
                 index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::Marker));
+            cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _) = cascade_declarations(
                     sheets,
@@ -2415,12 +2439,13 @@ fn run_with_budget(
                 | Display::TableCell
                 | Display::TableCaption
         ) {
-            let matched = index.matching_rules(
+            let mut matched = index.matching_rules(
                 &path,
                 &filter,
                 &mut budget,
                 Some(PseudoElement::FirstLetter),
             );
+            cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _) = cascade_declarations(
                     sheets,
