@@ -50,7 +50,8 @@
 //! unsupported.
 //!
 //! Pseudo-elements: `::before` and `::after` (and the legacy single-colon `:before` /
-//! `:after`), `::first-letter` (also the single-colon `:first-letter`) and `::marker` (double
+//! `:after`), `::first-letter` and `::first-line` (also the single-colon `:first-letter` /
+//! `:first-line`) and `::marker` (double
 //! colon only), only at the very end of a complex selector (so not inside `:not()`, `:is()` or
 //! `:where()`, not followed by a pseudo-class or a combinator). The selector then matches the
 //! generated box of the element its other parts select; see [`Selector::pseudo_element`].
@@ -440,6 +441,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
         "after" => Some((PseudoElement::After, len)),
         // CSS Pseudo 4 §2.2 keeps the single-colon form of `::first-letter` (it predates `::`).
         "first-letter" => Some((PseudoElement::FirstLetter, len)),
+        // `::first-line` (CSS Pseudo 4 §2.1) predates `::` as well.
+        "first-line" => Some((PseudoElement::FirstLine, len)),
         // The newer pseudo-elements have no legacy single-colon form.
         "marker" if len == 3 => Some((PseudoElement::Marker, len)),
         _ => None,
@@ -2379,6 +2382,11 @@ mod tests {
             pe("div > p.x::First-Letter"),
             Some(PseudoElement::FirstLetter)
         );
+        assert_eq!(pe("p::first-line"), Some(PseudoElement::FirstLine));
+        assert_eq!(pe("p:first-line"), Some(PseudoElement::FirstLine));
+        assert_eq!(pe("P:FIRST-LINE"), Some(PseudoElement::FirstLine));
+        assert_eq!(pe("::first-line"), Some(PseudoElement::FirstLine));
+        assert_eq!(pe("div > p.x::First-Line"), Some(PseudoElement::FirstLine));
         assert_eq!(pe("p"), None);
         // The rest of the selector is kept: `a ::before` is `a *::before`.
         assert_eq!(parse("a ::before").unwrap()[0].parts.len(), 2);
@@ -2397,7 +2405,6 @@ mod tests {
             "p::before.x",
             "p::before[a]",
             "p:before:after",
-            "p::first-line",
             "p::selection",
             "p:marker",
             "li::marker::before",
@@ -2425,6 +2432,24 @@ mod tests {
             "p::first-letter(1)",
             ":not(::first-letter)",
             ":is(p:first-letter)",
+            "p::first-line span",
+            "p::first-line > span",
+            "p::first-line + p",
+            "p::first-line:hover",
+            "p::first-line:first-child",
+            "p::first-line::before",
+            "p::first-line::first-letter",
+            "p::first-letter::first-line",
+            "p::first-line.x",
+            "p::first-line[a]",
+            "p:first-line:after",
+            "p::before::first-line",
+            "p:first-line b",
+            "p::first-lines",
+            "p::first-line(1)",
+            ":not(::first-line)",
+            ":is(p:first-line)",
+            ":where(p::first-line)",
             ":not(::before)",
             ":not(p::before)",
             ":is(p::after)",
@@ -2446,6 +2471,8 @@ mod tests {
         assert_eq!(spec("li::marker"), (0, 0, 2));
         assert_eq!(spec("p::first-letter"), (0, 0, 2));
         assert_eq!(spec(".a:first-letter"), (0, 1, 1));
+        assert_eq!(spec("p::first-line"), (0, 0, 2));
+        assert_eq!(spec(".a:first-line"), (0, 1, 1));
         assert_eq!(spec("#a li.b::marker"), (1, 1, 2));
     }
 

@@ -43,7 +43,7 @@
 //!   item or a block box, by its `display`. The DOM is untouched: generated text items carry
 //!   their string and the originating element as their node. The box of a block pseudo-element
 //!   has no node.
-//! - `::first-letter`: see [`crate::first_letter`].
+//! - `::first-letter`: see [`crate::first_letter`]; `::first-line`: see [`crate::first_line`].
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
@@ -81,6 +81,19 @@ pub(crate) struct BoxNode {
     /// Out-of-flow (`position: absolute | fixed`) child boxes, in tree order. They take no part
     /// in `content`, so normal flow and intrinsic sizing never see them.
     pub abs: Vec<AbsChild>,
+    /// `::first-line` (see [`crate::first_line`]): set on the block whose inline content holds the
+    /// first line of a block with `::first-line` rules.
+    pub first_line: Option<Box<FirstLine>>,
+}
+
+/// The first-line style of the block that holds the first line (see [`BoxNode::first_line`]).
+#[derive(Debug)]
+pub(crate) struct FirstLine {
+    /// The element whose `::first-line` applies (the box's element, or the one an anonymous box
+    /// is inside).
+    pub node: NodeId,
+    /// Its first-line style ([`StyledDocument::first_line`]): the first line's strut and background.
+    pub style: ComputedStyle,
 }
 
 /// What only some boxes have (see [`BoxNode::extra`]).
@@ -121,6 +134,9 @@ pub(crate) enum InlineItem {
         /// The text of generated content (`::before` / `::after`); `node` is then the
         /// originating element. `None`: the text of the DOM text node `node`.
         generated: Option<Arc<str>>,
+        /// The style the text has on the first line of a block with `::first-line` rules (the
+        /// same shape as `style`); `None` when the text is not in a first-line context.
+        first_line: Option<Box<ComputedStyle>>,
     },
     /// The start of an inline element with its own box (background, border, padding or margin).
     Open(Box<OpenItem>),
@@ -140,6 +156,8 @@ pub(crate) struct OpenItem {
     pub style: Box<ComputedStyle>,
     /// Product of the opacities of the element and the inline elements around it.
     pub alpha: f32,
+    /// The element's style on the first line of a block with `::first-line` rules.
+    pub first_line: Option<Box<ComputedStyle>>,
 }
 
 /// An `inline-block` in an inline item list.
@@ -208,6 +226,13 @@ impl Builder<'_> {
         )
     }
 
+    /// The first-line style of text directly inside `el`, for a text item with opacity `alpha`.
+    fn first_line_text(&self, el: NodeId, alpha: f32) -> Option<Box<ComputedStyle>> {
+        self.styles
+            .first_line(el)
+            .map(|f| boxed_text_style(f, alpha))
+    }
+
     fn block(&self, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         self.container(BoxKind::Block, el, style, depth)
     }
@@ -230,6 +255,7 @@ impl Builder<'_> {
         self.collect(el, style, 1.0, depth, &mut children);
         let (mut content, abs) = group(children, style, self.doc);
         crate::first_letter::apply(self.doc, self.styles, el, &mut content);
+        let first_line = crate::first_line::apply(self.doc, self.styles, el, &mut content);
         BoxNode {
             kind,
             node: Some(el),
@@ -237,6 +263,7 @@ impl Builder<'_> {
             content,
             extra: None,
             abs,
+            first_line,
         }
     }
 
@@ -257,6 +284,7 @@ impl Builder<'_> {
             order_table_children(&mut boxes);
         }
         let mut node = BoxNode {
+            first_line: None,
             kind,
             node: Some(el),
             style: boxed_clone(style),
@@ -317,6 +345,7 @@ impl Builder<'_> {
                         node: c,
                         style: boxed_text_style(style, 1.0),
                         generated: None,
+                        first_line: None,
                     }),
                     NodeData::Element(e) => {
                         let Some(cs) = self.styles.get(c) else {
@@ -346,6 +375,7 @@ impl Builder<'_> {
             self.counters.borrow_mut().exit_frame();
         }
         BoxNode {
+            first_line: None,
             kind,
             node: Some(el),
             style: boxed_clone(style),
@@ -502,6 +532,11 @@ impl Builder<'_> {
             node: el,
             style: boxed_text_style(ms.as_deref().unwrap_or(cs), 1.0),
             generated: Some(text),
+            first_line: if ms.is_none() {
+                self.first_line_text(el, 1.0)
+            } else {
+                None
+            },
         };
         insert_inside_marker(b, item);
     }
@@ -547,6 +582,7 @@ impl Builder<'_> {
                     node: c,
                     style: boxed_text_style(style, alpha),
                     generated: None,
+                    first_line: self.first_line_text(parent, alpha),
                 })),
                 NodeData::Element(e) => {
                     let Some(cs) = self.styles.get(c) else {
@@ -583,7 +619,12 @@ impl Builder<'_> {
                             let a = alpha * cs.opacity.clamp(0.0, 1.0);
                             let boxed = has_inline_box(cs);
                             if boxed {
-                                out.push(Child::Inline(open_item(c, cs, a)));
+                                out.push(Child::Inline(open_item(
+                                    c,
+                                    cs,
+                                    a,
+                                    self.styles.first_line(c),
+                                )));
                             }
                             self.collect(c, cs, a, depth + 1, out);
                             if boxed {
@@ -670,6 +711,10 @@ impl Builder<'_> {
                 node: el,
                 style: boxed_text_style(ps, opacity),
                 generated: Some(text.clone()),
+                first_line: self
+                    .styles
+                    .first_line_pseudo(el, which)
+                    .map(|f| boxed_text_style(f, opacity)),
             })]
         };
         match ps.display {
@@ -694,6 +739,7 @@ impl Builder<'_> {
                     style.display = Display::Block;
                 }
                 let b = BoxNode {
+                    first_line: None,
                     kind: BoxKind::Block,
                     node: None,
                     style,
@@ -711,6 +757,7 @@ impl Builder<'_> {
             Display::InlineBlock | Display::InlineTable => {
                 let (content, abs) = group(run(1.0), ps, self.doc);
                 let mut node = BoxNode {
+                    first_line: None,
                     kind: BoxKind::InlineBlock,
                     node: None,
                     style: boxed_clone(ps),
@@ -740,6 +787,7 @@ impl Builder<'_> {
                     .collect::<Vec<_>>();
                 flush_anonymous(&mut pending, &mut items, ps, self.doc);
                 let mut node = BoxNode {
+                    first_line: None,
                     kind: BoxKind::Block,
                     node: None,
                     style: boxed_clone(ps),
@@ -763,7 +811,12 @@ impl Builder<'_> {
                 let a = alpha * ps.opacity.clamp(0.0, 1.0);
                 let boxed = has_inline_box(ps);
                 if boxed {
-                    out.push(Child::Inline(open_item(el, ps, a)));
+                    out.push(Child::Inline(open_item(
+                        el,
+                        ps,
+                        a,
+                        self.styles.first_line_pseudo(el, which),
+                    )));
                 }
                 out.extend(run(a));
                 if boxed {
@@ -777,6 +830,7 @@ impl Builder<'_> {
 /// The box of the column element `el`: no content.
 fn column_leaf(el: NodeId, style: &ComputedStyle) -> BoxNode {
     BoxNode {
+        first_line: None,
         kind: BoxKind::Block,
         node: Some(el),
         style: boxed_clone(style),
@@ -817,11 +871,17 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
 /// The `Open` item of an inline element; out of line so the style copy stays off the
 /// recursive frames.
 #[inline(never)]
-pub(crate) fn open_item(node: NodeId, style: &ComputedStyle, alpha: f32) -> InlineItem {
+pub(crate) fn open_item(
+    node: NodeId,
+    style: &ComputedStyle,
+    alpha: f32,
+    first_line: Option<&ComputedStyle>,
+) -> InlineItem {
     InlineItem::Open(Box::new(OpenItem {
         node,
         style: boxed_clone(style),
         alpha,
+        first_line: first_line.map(boxed_clone),
     }))
 }
 
@@ -889,6 +949,7 @@ fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
                     blocks.insert(
                         0,
                         BoxNode {
+                            first_line: None,
                             kind: BoxKind::AnonymousBlock,
                             node: None,
                             style,
@@ -959,6 +1020,7 @@ fn group(
             return;
         }
         blocks.push(BoxNode {
+            first_line: None,
             kind: BoxKind::AnonymousBlock,
             node: None,
             style: boxed_anonymous(style),
@@ -1012,6 +1074,7 @@ fn flush_anonymous(
         return;
     }
     items.push(BoxNode {
+        first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
         style: boxed_inherit(style),
@@ -1027,6 +1090,7 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
             node,
             style,
             generated,
+            ..
         } => {
             style.white_space == WhiteSpace::Normal
                 && match (generated, doc.data(*node)) {
@@ -1078,6 +1142,7 @@ fn anonymous_table_box(
     let mut s = boxed_inherit(style);
     s.display = display;
     BoxNode {
+        first_line: None,
         kind: BoxKind::AnonymousBlock,
         node: None,
         style: s,

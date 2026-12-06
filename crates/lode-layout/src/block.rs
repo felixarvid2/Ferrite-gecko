@@ -1140,6 +1140,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.lines = layout_inline(
             items,
             style,
+            b.first_line.as_deref(),
             ellipsis,
             self,
             (g.h.content_x, start, g.h.width),

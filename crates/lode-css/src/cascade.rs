@@ -106,6 +106,9 @@ struct RuleIndex<'a> {
     after: Buckets<'a>,
     marker: Buckets<'a>,
     first_letter: Buckets<'a>,
+    first_line: Buckets<'a>,
+    /// Whether any `::first-line` rule is indexed (most documents have none).
+    has_first_line: bool,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
@@ -251,6 +254,8 @@ impl<'a> RuleIndex<'a> {
             after: Buckets::default(),
             marker: Buckets::default(),
             first_letter: Buckets::default(),
+            first_line: Buckets::default(),
+            has_first_line: false,
             layer_keys: layer_keys(sheets, viewport),
         };
         let mut indexed = 0usize;
@@ -285,6 +290,10 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::After) => &mut ix.after,
                         Some(PseudoElement::Marker) => &mut ix.marker,
                         Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
+                        Some(PseudoElement::FirstLine) => {
+                            ix.has_first_line = true;
+                            &mut ix.first_line
+                        }
                     };
                     buckets.insert(sel.rightmost(), e);
                 }
@@ -313,6 +322,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::After) => &self.after,
             Some(PseudoElement::Marker) => &self.marker,
             Some(PseudoElement::FirstLetter) => &self.first_letter,
+            Some(PseudoElement::FirstLine) => &self.first_line,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -1657,6 +1667,63 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 50] = [
     Prop::BorderBottomLeftRadius,
 ];
 
+/// The properties that apply to `::first-line` (CSS Pseudo-Elements 4 §2.1) among the supported
+/// ones: the font properties, `color`, `background-color`, `word-spacing`, `letter-spacing`,
+/// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
+/// other background properties and `vertical-align` are not supported on the first line
+/// (the first-line wrapper paints a background colour only), so they are ignored there.
+pub(crate) const FIRST_LINE_PROPS: [Prop; 17] = [
+    Prop::Color,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontVariantCaps,
+    Prop::FontFamily,
+    Prop::LineHeight,
+    Prop::TextTransform,
+    Prop::LetterSpacing,
+    Prop::WordSpacing,
+    Prop::TextShadow,
+    Prop::TextDecorationLine,
+    Prop::TextDecorationColor,
+    Prop::TextDecorationStyle,
+    Prop::TextDecorationThickness,
+    Prop::TextUnderlineOffset,
+    Prop::BackgroundColor,
+];
+
+/// Most first-line styles computed for the descendants of one block with `::first-line` rules
+/// (the elements of its subtree in tree order, the block itself included); later elements are
+/// styled as usual on the first line.
+const MAX_FIRST_LINE_PER_ROOT: usize = 1024;
+/// Most first-line styles computed in one document.
+const MAX_FIRST_LINE_TOTAL: usize = 16_384;
+
+/// The first-line context of an element: its first-line style (see
+/// [`StyledDocument::first_line`]) and what its descendants need to derive theirs.
+struct FirstLineFrame {
+    style: ComputedStyle,
+    extra: Extra,
+    /// The declared `::first-line` properties of the nearest block with rules; a block inside
+    /// it that continues the first line applies them to its own style.
+    decls: std::rc::Rc<[Option<DeclValue>; PROP_COUNT]>,
+    /// Index into the per-root counters.
+    root: usize,
+}
+
+/// Whether `d` is a block container that `::first-letter` and `::first-line` apply to.
+fn is_block_container(d: Display) -> bool {
+    matches!(
+        d,
+        Display::Block
+            | Display::ListItem
+            | Display::FlowRoot
+            | Display::InlineBlock
+            | Display::TableCell
+            | Display::TableCaption
+    )
+}
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 fn cascade_declarations(
@@ -1786,6 +1853,11 @@ fn run_with_budget(
     let mut var_path: Vec<VarMap> = Vec::new();
     let mut filter = AncestorFilter::default();
     let mut generated_bytes = 0usize;
+    // `::first-line` contexts, parallel to `path` (see `FirstLineFrame`), and the number of
+    // first-line styles made per root and in all.
+    let mut fl_frames: Vec<Option<FirstLineFrame>> = Vec::new();
+    let mut fl_used: Vec<usize> = Vec::new();
+    let mut fl_total = 0usize;
 
     // Iterative pre-order walk: parents are always computed before their children, and
     // arbitrarily deep trees cannot overflow the call stack.
@@ -1801,6 +1873,7 @@ fn run_with_budget(
                 filter.remove_all(&done.hashes);
             }
             var_path.pop();
+            fl_frames.pop();
         }
         let parent_vars = var_path.last().unwrap_or(&no_vars);
         path.push(ElementInfo::new(doc, el, data, &sibling_index));
@@ -1839,6 +1912,79 @@ fn run_with_budget(
             }
             rem = style.font_size;
         }
+        // `::first-line` (CSS Pseudo-Elements 4 §2.1): only the properties that apply to it are
+        // cascaded. A block container with rules starts a context; inline elements and the plain
+        // blocks that continue the first line derive their first-line style from their parent's
+        // (their own declarations win over what the first line gives them).
+        let mut own_first_line = None;
+        if index.has_first_line && is_block_container(style.display) {
+            let matched =
+                index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::FirstLine));
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    &[],
+                    &vars,
+                    &hasher,
+                    &mut var_budget,
+                );
+                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                for p in &FIRST_LINE_PROPS {
+                    allowed[*p as usize] = pc[*p as usize].take();
+                }
+                own_first_line = Some(allowed);
+            }
+        }
+        let parent_frame = fl_frames.last().and_then(|f| f.as_ref());
+        let mut is_first_line_root = false;
+        let frame = if let Some(allowed) = own_first_line {
+            if fl_total < MAX_FIRST_LINE_TOTAL {
+                fl_total += 1;
+                fl_used.push(1);
+                is_first_line_root = true;
+                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp);
+                Some(FirstLineFrame {
+                    style: fs,
+                    extra: fx,
+                    decls: std::rc::Rc::new(allowed),
+                    root: fl_used.len() - 1,
+                })
+            } else {
+                None
+            }
+        } else if let Some(pf) = parent_frame {
+            let inline = style.display == Display::Inline;
+            let block = style.display == Display::Block
+                && style.float == Float::None
+                && !matches!(style.position, Position::Absolute | Position::Fixed);
+            if (inline || block)
+                && fl_total < MAX_FIRST_LINE_TOTAL
+                && fl_used[pf.root] < MAX_FIRST_LINE_PER_ROOT
+            {
+                fl_total += 1;
+                fl_used[pf.root] += 1;
+                let (fs, fx) = if inline {
+                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp)
+                } else {
+                    compute_element(&pf.decls, &style, &extra, rem, vp)
+                };
+                Some(FirstLineFrame {
+                    style: fs,
+                    extra: fx,
+                    decls: pf.decls.clone(),
+                    root: pf.root,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(f) = &frame {
+            out.set_first_line(el, f.style.clone(), is_first_line_root);
+        }
         // Generated boxes: `::before` and `::after` inherit from this element's style.
         for which in [PseudoElement::Before, PseudoElement::After] {
             let matched = index.matching_rules(&path, &filter, &mut budget, Some(which));
@@ -1868,6 +2014,10 @@ fn run_with_budget(
                 continue;
             }
             generated_bytes += cost;
+            if let Some(f) = &frame {
+                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp);
+                out.set_first_line_pseudo(el, which, fps);
+            }
             out.set_pseudo(el, which, ps);
         }
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
@@ -1942,12 +2092,17 @@ fn run_with_budget(
                     }
                 }
                 let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
-                out.set_first_letter(el, ps, declared);
+                // On the first line the letter inherits from the first-line style.
+                let in_line = frame
+                    .as_ref()
+                    .map(|f| compute_element(&allowed, &f.style, &f.extra, rem, vp).0);
+                out.set_first_letter(el, ps, in_line, declared);
             }
         }
         extras[el.index()] = extra;
         out.set(el, style);
         var_path.push(vars);
+        fl_frames.push(frame);
         if let Some(me) = path.last() {
             filter.insert_all(&me.hashes);
         }

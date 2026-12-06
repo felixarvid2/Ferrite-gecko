@@ -26,7 +26,9 @@
 //!   text with the same node), wrapped in an `Open` / `Close` pair when the `::first-letter` style
 //!   has a box to paint (see `box_gen::has_inline_box`). Its style inherits from the innermost
 //!   inline element around the letter (the style of the text item), with the declared properties
-//!   of the rules on top (see `StyledDocument::first_letter_style`).
+//!   of the rules on top (see `StyledDocument::first_letter_style`). On the first line of a block
+//!   with `::first-line` rules the letter's first-line variant inherits from the text's first-line
+//!   style instead (`StyledDocument::first_letter_style_in_first_line`).
 
 use std::sync::Arc;
 
@@ -90,14 +92,15 @@ fn in_items(
     items: &mut Vec<InlineItem>,
 ) -> Outcome {
     for i in 0..items.len() {
-        let (node, style, generated) = match &items[i] {
+        let (node, style, generated, line_style) = match &items[i] {
             InlineItem::Open(_) | InlineItem::Close => continue,
             InlineItem::LineBreak | InlineItem::Atomic(_) => return Outcome::Stop,
             InlineItem::Text {
                 node,
                 style,
                 generated,
-            } => (*node, style, generated),
+                first_line,
+            } => (*node, style, generated, first_line),
         };
         let Some(text) = text_of(doc, node, generated) else {
             continue;
@@ -116,12 +119,18 @@ fn in_items(
         let mut letter = vec![(node, text[start..end].to_string())];
         let mut rest = None;
         let mut consumed = 1;
+        // On the first line of a block with `::first-line` rules the letter inherits from the
+        // first-line style of the text it is in.
+        let fl_in_line = line_style
+            .as_deref()
+            .and_then(|b| styles.first_letter_style_in_first_line(el, b));
         if only_punct {
             // Only leading punctuation in this item: the letter must start the very next one.
             let Some(InlineItem::Text {
                 node: n2,
                 style: s2,
                 generated: g2,
+                first_line: f2,
             }) = items.get(i + 1)
             else {
                 return Outcome::Stop;
@@ -134,11 +143,16 @@ fn in_items(
             };
             letter.push((*n2, t2[..e].to_string()));
             if e < t2.len() {
-                rest = Some((*n2, s2.clone(), t2[e..].to_string()));
+                rest = Some((*n2, s2.clone(), f2.clone(), t2[e..].to_string()));
             }
             consumed = 2;
         } else if end < text.len() {
-            rest = Some((node, style.clone(), text[end..].to_string()));
+            rest = Some((
+                node,
+                style.clone(),
+                line_style.clone(),
+                text[end..].to_string(),
+            ));
         }
         let mut out: Vec<InlineItem> = Vec::with_capacity(6);
         if start > 0 {
@@ -146,27 +160,30 @@ fn in_items(
                 node,
                 style: style.clone(),
                 generated: Some(text[..start].into()),
+                first_line: line_style.clone(),
             });
         }
         let boxed = has_inline_box(&fl);
         if boxed {
-            out.push(open_item(el, &fl, alpha));
+            out.push(open_item(el, &fl, alpha, fl_in_line.as_ref()));
         }
         for (n, t) in letter {
             out.push(InlineItem::Text {
                 node: n,
                 style: boxed_text_style(&fl, alpha),
                 generated: Some(t.into()),
+                first_line: fl_in_line.as_ref().map(|f| boxed_text_style(f, alpha)),
             });
         }
         if boxed {
             out.push(InlineItem::Close);
         }
-        if let Some((n, st, t)) = rest {
+        if let Some((n, st, fls, t)) = rest {
             out.push(InlineItem::Text {
                 node: n,
                 style: st,
                 generated: Some(t.into()),
+                first_line: fls,
             });
         }
         items.splice(i..i + consumed, out);
