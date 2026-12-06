@@ -1524,7 +1524,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
         });
         let style = ms.as_deref().unwrap_or(&b.style);
-        place_marker(self.text, b.node, style, spec, dims.content.x, baseline)
+        // The marker is on the inline-start side: the right of the content box when the item
+        // is right to left.
+        let rtl = b.style.direction == lode_css::Direction::Rtl;
+        let edge = if rtl {
+            dims.content.x + dims.content.width
+        } else {
+            dims.content.x
+        };
+        place_marker(
+            self.text,
+            b.node,
+            style,
+            spec,
+            (finite(edge), rtl),
+            baseline,
+        )
     }
 }
 

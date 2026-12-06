@@ -12,6 +12,12 @@ pub(crate) trait TextSystem {
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
+    /// Shapes one bidi run, right to left when `rtl` (glyphs in visual order). The default
+    /// ignores the direction (for text systems without bidi support).
+    fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
+        let _ = rtl;
+        self.shape(font, size_px, text)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
     /// Opportunities under `word-break: break-all` (letters and digits break like ideographs).
     fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
@@ -31,6 +37,9 @@ impl TextSystem for FontContext {
     }
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
         FontContext::shape(self, font, size_px, text)
+    }
+    fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
+        FontContext::shape_dir(self, font, size_px, text, rtl)
     }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
@@ -98,8 +107,9 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     size_px: f32,
     s: &str,
     spacing: (f32, f32),
+    rtl: bool,
 ) -> ShapedRun {
-    let mut run = text.shape(font, size_px, s);
+    let mut run = text.shape_dir(font, size_px, s, rtl);
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));
     if spacing == 0.0 && word == 0.0 {
         return run;

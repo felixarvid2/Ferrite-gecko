@@ -442,7 +442,37 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
   which now appears in Sans instead of tofu. There is no synthesized bold for serif and
-  monospace (they use the regular face), no bidi (LTR only) and no system fonts.
+  monospace (they use the regular face) and no system fonts.
+- Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
+  rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
+  plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
+  to `direction` and `unicode-bidi: isolate` in the UA sheet (`ltr`, `rtl`, case-insensitive);
+  `dir=auto` and `<bdi>` resolve the direction from the first strong character of their text
+  (`lode-css` `bidi.rs`; skips `script`, `style`, `textarea`, `bdi` and elements with their own
+  `dir`; none: ltr); `<bdo>` is `isolate-override`. Layout runs the algorithm per paragraph (text
+  between forced breaks) with the `unicode-bidi` crate: the paragraph level comes from the block's
+  `direction` (`unicode-bidi: plaintext` on the block: P2 / P3), inline elements with embed,
+  isolate, override and plaintext become LRE/RLE, LRI/RLI, LRO/RLO and FSI with their closers
+  (an override on a block wraps its content), atomic inlines are U+FFFC. Lines break in logical
+  order; each line's runs are then reordered (L2, with L1 for trailing white space); RTL runs
+  are shaped right to left (mirrored brackets, Arabic joining, L4) and cut at level changes. The
+  start and end edges of inline boxes (padding, border, margin, background) follow the visual
+  sides; an inline box split visually by reordering is painted as one rectangle over its extent.
+  `text-align` `start` / `end` / `match-parent` and `text-align-last` resolve against `direction`
+  at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
+  is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
+  side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
+  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  inserted formatting characters per paragraph, 4096 runs per reordered line (see
+  `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
+  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
+  modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
+  physical right end), justification across reordered runs is per run as on LTR lines, the
+  `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
+  a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
+  list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
+  the direction it had before the first-strong resolution.
+- No synthesized bold for the serif and mono families.
 - System font discovery: **Planned** (not in M1)
 
 ### Layout
@@ -495,7 +525,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   element (any element, not just `li`); only `color`, `font-*` and the `font` shorthand,
   `white-space`, `text-transform`, `letter-spacing`, `word-spacing`, `content` and custom properties apply (all
   others are ignored (`text-shadow` is only inherited from the item; `direction` and
-  `unicode-bidi` are not supported properties), inherited from the list item. `content`: `normal` keeps the
+  `unicode-bidi` do not apply to the marker itself), inherited from the list item. `content`: `normal` keeps the
   `list-style-type` marker, `none` removes the marker, strings, `counter()`, `counters()`,
   `attr()` and quotes replace its text as is (no added `". "`), also with `list-style-type: none`;
   evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
@@ -1076,7 +1106,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
   ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
   behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; only the end edge of a left-to-right line (no bidi, no `direction: rtl`);
+  text decoration; only the end edge of a left-to-right line (it is not bidi-aware: on an RTL line it truncates at the physical right end);
   clusters are the shaper's, so ligature parts may separate.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`

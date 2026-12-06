@@ -23,6 +23,7 @@ revised by adding a new entry that supersedes it; old entries are kept.
 | D12 | Process model: single process first, built for a sandboxed renderer | Accepted |
 | D13 | GPU rendering with wgpu, tiny-skia kept as reference | Accepted (extends D4) |
 | D14 | Ferrite integration as an opt-in engine, timed by the lead | Accepted |
+| D15 | `unicode-bidi` for UAX #9 | Accepted |
 
 ## D1: Separate repository, no Ferrite dependency
 
@@ -258,3 +259,19 @@ default and is never removed. JavaScript in Ferrite waits for the sandboxed rend
 **Consequences.** Ferrite users can try Lodestone early on static sites without risk to the
 default browser.
 
+## D15: unicode-bidi for UAX #9
+
+Date: 2026-12-06
+
+**Context.** Right-to-left text needs the Unicode Bidirectional Algorithm (UAX #9): explicit
+embeddings and isolates, weak and neutral type resolution, bracket pairing and the Unicode class
+tables.
+
+**Decision.** Use the `unicode-bidi` crate (0.3, `MIT OR Apache-2.0`, no required dependencies, with only
+its `std` and `hardcoded-data` features). Lodestone builds the
+crate's input (CSS `unicode-bidi` / `direction` become explicit formatting characters, CSS Writing
+Modes 3 §2.4) and does the visual reordering of runs (L2) itself. Reimplementing the class tables
+and the W, N and I rules was not worth the risk of subtle errors.
+
+**Consequences.** One small, widely used dependency (also in `lode-css` for the first strong
+character of `dir=auto`). The algorithm's embedding depth cap (125) comes with it.

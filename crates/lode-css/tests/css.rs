@@ -1559,11 +1559,11 @@ fn font_properties() {
     );
 
     assert_eq!(one("text-align: center").text_align, TextAlign::Center);
-    assert_eq!(one("text-align: end").text_align, TextAlign::Right);
-    assert_eq!(one("text-align: start").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: end").text_align, TextAlign::End);
+    assert_eq!(one("text-align: start").text_align, TextAlign::Start);
     assert_eq!(one("text-align: justify").text_align, TextAlign::Justify);
     // `match-parent` on a root-level element matches the initial value of the parent.
-    assert_eq!(one("text-align: match-parent").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: match-parent").text_align, TextAlign::Start);
     assert_eq!(
         one("text-align-last: auto").text_align_last,
         TextAlignLast::Auto
@@ -1574,11 +1574,11 @@ fn font_properties() {
     );
     assert_eq!(
         one("text-align-last: end").text_align_last,
-        TextAlignLast::Right
+        TextAlignLast::End
     );
     assert_eq!(
         one("text-align-last: start").text_align_last,
-        TextAlignLast::Left
+        TextAlignLast::Start
     );
     assert_eq!(
         one("text-align-last: center").text_align_last,
@@ -6504,10 +6504,10 @@ fn nested_align(outer: &str, mid: &str, inner: &str) -> ComputedStyle {
 
 #[test]
 fn text_align_match_parent_takes_the_parents_computed_value() {
-    // The parent's `end` / `start` are resolved (ltr only) to right / left.
+    // The parent's `end` / `start` stay symbolic (the directions are equal here).
     for (parent, want) in [
-        ("end", TextAlign::Right),
-        ("start", TextAlign::Left),
+        ("end", TextAlign::End),
+        ("start", TextAlign::Start),
         ("right", TextAlign::Right),
         ("center", TextAlign::Center),
         ("justify", TextAlign::Justify),
@@ -6521,13 +6521,13 @@ fn text_align_match_parent_takes_the_parents_computed_value() {
     }
     // Through a chain of match-parent and plain inheritance.
     let s = nested_align("text-align: end", "text-align: match-parent", "");
-    assert_eq!(s.text_align, TextAlign::Right);
+    assert_eq!(s.text_align, TextAlign::End);
     let s = nested_align(
         "text-align: end",
         "text-align: match-parent",
         "text-align: match-parent",
     );
-    assert_eq!(s.text_align, TextAlign::Right);
+    assert_eq!(s.text_align, TextAlign::End);
     let s = nested_align(
         "text-align: right",
         "",
@@ -6559,8 +6559,8 @@ fn text_align_justify_all_sets_both_text_align_and_last() {
 
 #[test]
 fn text_align_start_end_and_invalid_values() {
-    assert_eq!(one("text-align: start").text_align, TextAlign::Left);
-    assert_eq!(one("text-align: end").text_align, TextAlign::Right);
+    assert_eq!(one("text-align: start").text_align, TextAlign::Start);
+    assert_eq!(one("text-align: end").text_align, TextAlign::End);
     // Invalid values (including <string> alignment, which is not supported) drop the
     // declaration: the value stays the inherited one.
     for bad in [

@@ -14,3 +14,4 @@ workspace = true
 lode-dom.workspace = true
 lode-css.workspace = true
 lode-text.workspace = true
+unicode-bidi.workspace = true

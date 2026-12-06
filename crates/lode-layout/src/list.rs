@@ -172,7 +172,9 @@ pub(crate) fn format_ordinal(styles: &CounterStyles, ty: &ListStyleType, n: i32)
 }
 
 /// Positions the marker of a list item whose principal box has `style`, with
-/// its content box starting at `content_x` and the first line on `baseline`.
+/// its content box starting at `content_x` and the first line on `baseline`. With `rtl` the
+/// marker is on the right: `content_x` is then the right edge of the content box and the marker
+/// is placed outside it (a number is shaped left to right).
 /// Out of line to keep the frames of the recursive block layout small.
 #[inline(never)]
 pub(crate) fn place_marker<T: TextSystem>(
@@ -180,7 +182,7 @@ pub(crate) fn place_marker<T: TextSystem>(
     node: Option<NodeId>,
     style: &ComputedStyle,
     spec: &MarkerSpec,
-    content_x: f32,
+    (content_x, rtl): (f32, bool),
     baseline: f32,
 ) -> Option<ListMarker> {
     let size = font_size(style);
@@ -192,7 +194,11 @@ pub(crate) fn place_marker<T: TextSystem>(
             Some(ListMarker::Bullet {
                 shape: *shape,
                 rect: Rect {
-                    x: finite(content_x - gap - d),
+                    x: finite(if rtl {
+                        content_x + gap
+                    } else {
+                        content_x - gap - d
+                    }),
                     y: finite(cy - d / 2.0),
                     width: d,
                     height: d,
@@ -211,7 +217,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 font_size: size,
                 color: style.color,
                 origin: Point {
-                    x: finite(content_x - width),
+                    x: finite(if rtl { content_x } else { content_x - width }),
                     y: finite(baseline),
                 },
                 glyphs: shaped.glyphs,

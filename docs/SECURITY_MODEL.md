@@ -417,6 +417,18 @@ In place or being built:
   1.2). `maximum_nesting_fits_in_a_two_mib_stack` and the other deep-nesting tests lay out on a
   2 MiB thread; do not grow these frames without re-measuring.
 
+- Bidirectional text (`crates/lode-layout/src/bidi.rs`, UAX #9 through the `unicode-bidi` crate):
+  the embedding depth is 125 (UAX #9 `max_depth`, so levels never exceed 126); at most 4096
+  explicit formatting characters (`MAX_BIDI_CONTROLS`) are inserted per paragraph for
+  `unicode-bidi` elements, and elements past that behave like `unicode-bidi: normal`; a line of
+  more than 4096 runs (`MAX_BIDI_RUNS_PER_LINE`) is not reordered and stays in logical order; the
+  reordering (L2) is at most 126 linear passes over a line's runs; a paragraph of plain
+  left-to-right text skips the algorithm (every level 0). `dir=auto` / `<bdi>` resolution
+  (`crates/lode-css/src/bidi.rs`) spends at most 1 000 000 node visits per document
+  (`MAX_AUTO_DIR_VISITS`); after that such elements are `ltr`. Hostile tests: 20 000 nested embeds
+  and a 200 000 character mixed paragraph (`bidi.rs`), 5000 nested `<bdo>` / `<span dir>` and a
+  20 000 word mixed line (`crates/lodestone/tests/bidi.rs`).
+
 Known limits of these controls:
 
 - The display-list spatial index (`lode_paint::DisplayIndex`) takes O(items) memory: four 4-byte

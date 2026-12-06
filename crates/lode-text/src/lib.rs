@@ -7,7 +7,7 @@
 //! baseline at the glyph's pen position.
 //!
 //! Limitations (by design for now):
-//! - Text is shaped as left-to-right only; there is no bidi reordering.
+//! - Shaping takes one bidi run at a time (`shape_dir`); reordering is done by the layout.
 //! - Glyph fallback across the bundled faces (CSS Fonts 4 §5) is per grapheme cluster, see
 //!   [`FontContext::shape`] and [`FALLBACK_ORDER_NOTE`]; characters no bundled face has render
 //!   as the `.notdef` glyph of the selected face. DejaVu covers Latin, Greek, Cyrillic and
@@ -359,7 +359,7 @@ impl FontContext {
         }
     }
 
-    /// Shapes `text` (one line, no line breaking) at `size_px`. Left-to-right only.
+    /// Shapes `text` (one line, no line breaking) at `size_px`, left to right.
     ///
     /// Font fallback (CSS Fonts 4 §5): the text is cut into grapheme clusters (a base with its
     /// combining marks, a variation selector or a ZWJ sequence stays together) and each cluster
@@ -373,6 +373,14 @@ impl FontContext {
     /// with no further work. At most [`MAX_FALLBACK_RUNS`] runs are made; the rest of the text
     /// then uses `font`.
     pub fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun {
+        self.shape_dir(font, size_px, text, false)
+    }
+
+    /// Shapes `text` as [`FontContext::shape`] does, right to left when `rtl`: the glyphs come
+    /// in visual (left to right) order, so their clusters descend, and mirrored characters
+    /// (brackets) get their mirrored glyphs (UAX #9 L4). `text` must be one bidi run (one level).
+    /// With font fallback, the face sub-runs are placed right to left as well.
+    pub fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
         let empty = ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
@@ -387,12 +395,22 @@ impl FontContext {
         };
         if runs.len() <= 1 {
             let face = runs.first().map_or(font, |r| r.1);
-            return self.shape_with(face, size_px, text, 0);
+            return self.shape_with(face, size_px, text, 0, rtl);
+        }
+        let mut parts: Vec<ShapedRun> = runs
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, face))| {
+                let end = runs.get(i + 1).map_or(text.len(), |r| r.0);
+                self.shape_with(face, size_px, &text[start..end], start, rtl)
+            })
+            .collect();
+        if rtl {
+            // Visual order: the logically first sub-run ends up rightmost.
+            parts.reverse();
         }
         let mut out = empty;
-        for (i, &(start, face)) in runs.iter().enumerate() {
-            let end = runs.get(i + 1).map_or(text.len(), |r| r.0);
-            let part = self.shape_with(face, size_px, &text[start..end], start);
+        for part in parts {
             out.width += part.width;
             out.glyphs.extend(part.glyphs);
         }
@@ -448,8 +466,15 @@ impl FontContext {
         runs
     }
 
-    /// Shapes `text` with one face; clusters are offset by `base` bytes.
-    fn shape_with(&self, font: FontId, size_px: f32, text: &str, base: usize) -> ShapedRun {
+    /// Shapes `text` with one face, right to left when `rtl`; clusters are offset by `base` bytes.
+    fn shape_with(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        base: usize,
+        rtl: bool,
+    ) -> ShapedRun {
         let empty = ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
@@ -461,7 +486,11 @@ impl FontContext {
         let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        buffer.set_direction(harfrust::Direction::LeftToRight);
+        buffer.set_direction(if rtl {
+            harfrust::Direction::RightToLeft
+        } else {
+            harfrust::Direction::LeftToRight
+        });
         // Shaping runs in font units; advances and offsets are scaled below.
         let shaper_font = harfrust::ShaperFont::new(&face.font);
         if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
@@ -913,9 +942,26 @@ mod tests {
         );
         // Without fallback the requested face would give .notdef.
         assert_eq!(
-            ctx.shape_with(MONO_ID, 20.0, &c.to_string(), 0).glyphs[0].glyph_id,
+            ctx.shape_with(MONO_ID, 20.0, &c.to_string(), 0, false)
+                .glyphs[0]
+                .glyph_id,
             0
         );
+    }
+
+    #[test]
+    fn rtl_fallback_places_face_runs_right_to_left() {
+        let ctx = FontContext::with_bundled_fonts();
+        // "a", then Coptic Shei (Sans only), then "b": three face runs, laid out visually from
+        // the logical end, so the clusters descend and the faces mirror the LTR order.
+        let text = "a\u{3e2}b";
+        let run = ctx.shape_dir(MONO_ID, 20.0, text, true);
+        let fonts: Vec<FontId> = run.glyphs.iter().map(|g| g.font).collect();
+        assert_eq!(fonts, vec![MONO_ID, FontId(0), MONO_ID]);
+        let clusters: Vec<u32> = run.glyphs.iter().map(|g| g.cluster).collect();
+        assert_eq!(clusters, vec![3, 1, 0]);
+        let ltr = ctx.shape(MONO_ID, 20.0, text);
+        assert!((run.width - ltr.width).abs() < 1e-3);
     }
 
     #[test]
