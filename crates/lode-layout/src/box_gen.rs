@@ -862,6 +862,8 @@ pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
         // An embedding, isolate or override is a bidi boundary inside the paragraph.
         || s.unicode_bidi != lode_css::UnicodeBidi::Normal
         || !s.background_color.is_transparent()
+        // An outline is drawn around each line fragment of the element.
+        || s.outline_style != lode_css::BorderStyle::None
         || b.top > 0.0
         || b.right > 0.0
         || b.bottom > 0.0

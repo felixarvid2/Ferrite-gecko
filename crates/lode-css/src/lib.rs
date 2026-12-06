@@ -1604,6 +1604,13 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
+    /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
+    /// text whose family has no bold face.
+    pub font_synthesis_weight: bool,
+    /// Inherited. `font-synthesis-style: auto`: a synthetic oblique for `italic` / `oblique`.
+    pub font_synthesis_style: bool,
+    /// Inherited. `font-synthesis-small-caps: auto`: synthesized small capitals.
+    pub font_synthesis_small_caps: bool,
     /// Inherited.
     pub word_break: WordBreak,
     /// Inherited.
@@ -1849,6 +1856,9 @@ impl Default for ComputedStyle {
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
+            font_synthesis_weight: true,
+            font_synthesis_style: true,
+            font_synthesis_small_caps: true,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             hyphens: Hyphens::Manual,
@@ -1954,6 +1964,16 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// The shear of the synthetic oblique for this style: [`FontStyle::skew`], or 0 when
+    /// `font-synthesis-style` is `none`.
+    pub fn synthetic_skew(&self) -> f32 {
+        if self.font_synthesis_style {
+            self.font_style.skew()
+        } else {
+            0.0
+        }
+    }
+
     /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
     /// `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
@@ -1977,6 +1997,9 @@ impl ComputedStyle {
             visibility: parent.visibility,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
+            font_synthesis_weight: parent.font_synthesis_weight,
+            font_synthesis_style: parent.font_synthesis_style,
+            font_synthesis_small_caps: parent.font_synthesis_small_caps,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             hyphens: parent.hyphens,
@@ -2181,6 +2204,11 @@ impl StyledDocument {
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
+                Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
+                Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
+                Prop::FontSynthesisSmallCaps => {
+                    s.font_synthesis_small_caps = fl.font_synthesis_small_caps
+                }
                 Prop::LetterSpacing => s.letter_spacing = fl.letter_spacing,
                 Prop::WordSpacing => s.word_spacing = fl.word_spacing,
                 Prop::TextUnderlineOffset => s.text_underline_offset = fl.text_underline_offset,

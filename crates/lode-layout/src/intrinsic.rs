@@ -39,7 +39,7 @@ use crate::box_gen::{AtomicItem, BoxContent, BoxNode, InlineItem};
 use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
 };
-use crate::text_system::{MAX_COORD, TextSystem, finite, font_query, font_size, non_negative};
+use crate::text_system::{MAX_COORD, TextSystem, finite, font_size, non_negative, select_font};
 use crate::whitespace::{Paragraph, SMALL_CAPS_SCALE, process};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
@@ -334,10 +334,7 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         if let Some(Some(f)) = self.fonts.get(item) {
             return *f;
         }
-        let f = (
-            self.engine.text.select(&font_query(style)),
-            font_size(style),
-        );
+        let f = (select_font(self.engine.text, style), font_size(style));
         if let Some(slot) = self.fonts.get_mut(item) {
             *slot = Some(f);
         }

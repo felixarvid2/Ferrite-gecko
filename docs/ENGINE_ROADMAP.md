@@ -270,7 +270,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
   `ch` is the advance of "0" and `ex` the x-height of the bundled
   face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
-  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
   they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
@@ -404,7 +404,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   caseless letters keep the full size. The small and full size parts of a word are one text, so
   there is no break opportunity between them; widths (also min/max-content) use the small size.
   Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
-  small-cap glyphs, bold/italic synthesis adjustments, and an outside `::marker` (inside markers
+  small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
   applied after white-space processing and before shaping with Rust's full Unicode case mappings
@@ -459,8 +459,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
-  which now appears in Sans instead of tofu. There is no synthesized bold for serif and
-  monospace (they use the regular face) and no system fonts.
+  which now appears in Sans instead of tofu. Serif and monospace have no bold face: a bold
+  request gets a synthetic bold (see `font-synthesis`) and there are no system fonts.
 - Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
   rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
   plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
@@ -499,8 +499,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
   list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
   the direction it had before the first-strong resolution.
-- No synthesized bold for the serif and mono families.
-- System font discovery: **Planned** (not in M1)
+- Synthesized bold for the serif and mono families: **Implemented**. `FontContext::select_with`
+  returns `SYNTHETIC_BOLD_SERIF` / `SYNTHETIC_BOLD_MONO` (face ids 4 and 5 that share the regular
+  face's metrics, coverage and fallback) for `font-weight >= 600` when `font-synthesis-weight` is
+  `auto`; sans has a real bold face and never synthesizes. The outline grows by half of
+  `synthetic_bold_extra(size)` (Skia's fake bold: `size/24` up to 9px text, `size/32` from 36px) on
+  every side (FreeType-style bisector offset of every point, limited miter; holes shrink), shifted
+  right by that half, and every non-zero advance grows by the full amount, so layout and paint agree.
+  Glyphs taken from another face by fallback are not emboldened. `ex` / `ch` and the font metrics
+  are those of the regular face. Not done: emboldening glyphs from fallback faces, an optical
+  correction for very small sizes.
+- `font-synthesis` (CSS Fonts 4 §6.9): **Implemented** (partial; inherited). `none | [ weight || style
+  || small-caps ]` and the longhands `font-synthesis-weight`, `-style` and `-small-caps` (`auto |
+  none`) switch the synthetic bold, the synthetic oblique (`font-style: italic | oblique` then
+  draws upright) and the synthesized small capitals (the text then stays as it is). Invalid values
+  (`auto` in the shorthand, repeats, `none` with other keywords) are dropped. Not supported:
+  `font-synthesis-position` (invalid).- System font discovery: **Planned** (not in M1)
 
 ### Layout
 
@@ -876,10 +890,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
   after the box's own background, border, content and descendants (and outside its `overflow`
-  clip, inside its opacity layer), so it covers them. **Deviations:** always rectangular, also with
-  `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
-  it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
-  clipped by ancestors beyond their own `overflow` clips.
+  clip, inside its opacity layer), so it covers them. It follows `border-radius` (CSS UI 4): the
+  curve is the border edge grown by the offset, a rounded corner's radii become `radius + offset +
+  width` (clamped at 0 for a negative offset, a square corner stays square) and `solid`, `dashed`,
+  `dotted` and `double` run along it (the rounded border painter). An inline (non-atomic) element
+  gets one ring per line fragment, painted after the content of its line, with the element's
+  `border-radius` resolved against the fragment (inline backgrounds and borders stay unrounded);
+  at most `MAX_INLINE_OUTLINES` (4096) such rings per display list. **Deviations:** `hidden` and
+  `invert` are invalid; it follows the same style painting rules as borders (so `groove` etc.
+  are solid) and is not clipped by ancestors beyond their own `overflow` clips; a ring is not
+  merged across the fragments of a block inside an inline.
 - Colour functions beyond `rgb()`/`hsl()` (CSS Color 4/5): **Implemented** (partial). `hwb()`, `lab()`,
   `lch()`, `oklab()`, `oklch()` in the modern space-separated syntax (`none`, percentages with the
   spec's reference ranges, hue units deg/rad/grad/turn, `/ alpha`) and `color-mix(in <space>, ...)`

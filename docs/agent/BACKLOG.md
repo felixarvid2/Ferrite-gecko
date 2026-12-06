@@ -866,11 +866,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   pixel passes per frame, 4096 tiles per layer (over a cap the group paints nothing). Not done:
   `-webkit-mask-*`, `mask-type`, `mask-border-*`, masks on non-atomic inlines. Tests:
   `crates/lodestone/tests/mask.rs` (17), CSS and paint unit tests.
-- [ ] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
+- [x] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
   grown by `outline-offset`, incl. negative offsets) and outlines on inline elements (one ring per
   fragment). Today the outline is always rectangular and inline elements have none. Pixel tests.
-- [ ] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
+  Done: the ring is the border box grown by offset and width, drawn by the rounded border painter
+  (radius + offset + width, clamped at 0), all styles along the curve; inline elements get one
+  ring per line fragment (`MAX_INLINE_OUTLINES` 4096 per display list). Not done: inline
+  backgrounds and borders are still unrounded. Tests: `crates/lodestone/tests/outline_radius.rs`.
+- [x] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
   synthesized bold, oblique and small capitals. Tests that `font-synthesis: none` turns each off.
+  Done: the shorthand and the `-weight` / `-style` / `-small-caps` longhands (inherited) control
+  the synthetic oblique, small capitals and the new synthetic bold for the serif and monospace
+  faces (outline emboldening with widened advances). Not done: emboldening glyphs taken from a
+  fallback face. Tests: `crates/lode-css/tests/css.rs`, `crates/lodestone/tests/font_synthesis.rs`.
 
 ## CSS, layout and paint, part 9
 
