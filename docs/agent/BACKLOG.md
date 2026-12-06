@@ -761,9 +761,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) `::first-line` on block containers with the allowed property subset, the
   first line of a nested first block, and `::first-letter` inside it. Tests that only the first
   line changes and that a larger first-line font moves the break.
-- [ ] (claimed: claude) Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
+- [x] Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
   `column-gap`, `column-rule` and `column-fill`, with breaks between lines and blocks only
   (monolithic boxes move whole) and capped overflow columns. Not `column-span` or `break-*`.
+  Done: `crates/lode-layout/src/multicol.rs`: used count and width per Multicol §3.4; the content
+  is laid out once at the column width and cut between sibling blocks and between lines only
+  (tables, flex/grid, non-visible overflow, transformed boxes, floats, inline-blocks and inner
+  multicol move whole); balancing by a 40-step bisection, `column-fill: auto` with a height, overflow
+  columns to the inline end; sliced boxes (`box-decoration-break: slice`), truncated margins at
+  breaks, columns clip vertically, rules drawn by the border painter between columns with content;
+  hit testing follows the slices. Caps: 1000 columns (count and overflow), boxes nested deeper than
+  64 are not cut. Not supported: `column-span`, `break-*`, `orphans` / `widows`. Tests:
+  `lode-css/tests/multicol.rs`, `lode-layout` multicol tests, `crates/lodestone/tests/multicol.rs`.
 - [x] Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
   Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR), `replacement` and `x-user-defined`, with tables
   generated from `indexes.json`. Tests per encoding, malformed sequences and labels.
