@@ -39,7 +39,7 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
     FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
     GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, ObjectFit, Origin,
+    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
     Overflow, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument,
     Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
@@ -667,11 +667,21 @@ pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
         value,
         lo: pair(&lo),
         hi: pair(&hi),
+        nl: c.nl.as_deref().map(|n| Nl {
+            op: n.op,
+            k: clamp_length(n.k as f32),
+            a: linear(&n.a, ctx),
+            b: linear(&n.b, ctx),
+        }),
     };
-    let has_percent = value.percent != 0.0 || lo.iter().chain(&hi).any(|l| l.percent != 0.0);
+    let has_percent = value.percent != 0.0
+        || lo.iter().chain(&hi).any(|l| l.percent != 0.0)
+        || calc
+            .nl
+            .is_some_and(|n| n.a.percent != 0.0 || n.b.percent != 0.0);
     if !has_percent {
         Resolved::Px(calc.resolve(0.0))
-    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 {
+    } else if lo.is_empty() && hi.is_empty() && value.px == 0.0 && calc.nl.is_none() {
         Resolved::Percent(value.percent)
     } else {
         Resolved::Calc(calc)

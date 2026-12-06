@@ -4233,6 +4233,7 @@ fn text_indent_negative_and_percentage() {
                     percent: 5.0,
                 },
                 lo: [None, None],
+                nl: None,
                 hi: [None, None],
             });
         }),
