@@ -120,7 +120,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     inlines (see Layout); `inline-grid` computes as `inline`. `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
-    inherited) is computed.
+    inherited), `border-collapse: collapse | separate`, `caption-side: top | bottom` and
+    `empty-cells: show | hide` (all inherited) are computed. `border-style: hidden` is its own
+    value (no border, width 0; it wins conflicts in collapsed tables).
   - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
@@ -329,8 +331,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `top` / `bottom` box. Deviations: `sub` / `super` are fixed offsets of 0.2em / 0.34em of the
   parent's font size (no font subscript metrics), `middle` uses the x-height of the parent's font (its `ex`),
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
-  extra height from a `top` / `bottom` box is added below the baseline, and `vertical-align` has no
-  effect in table cells (cells are top aligned).
+  extra height from a `top` / `bottom` box is added below the baseline. In table cells
+  `vertical-align` aligns the cell's content (see Tables, part 2).
 - Not supported: floats.
 - Floats: **Planned**
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
@@ -372,34 +374,70 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
-- Tables, part 1 (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
+- Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
   table-cell | table-caption`; the UA style sheet styles `table`, `caption`, `thead`, `tbody`,
-  `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`. Anonymous table objects follow
-  §17.2.1 (all three stages: orphan cells and rows get anonymous rows, row groups and tables;
-  table-internal boxes under a non-table get an anonymous table; whitespace between table parts
-  generates nothing). Widths use the automatic table layout algorithm of §17.5.2.2: column
-  minimum / maximum from the cells, table width from `width` (never below the minimum) or
+  `tfoot`, `tr`, `td`, `th` (bold, centred), `col` and `colgroup`, and gives rows and row groups
+  `vertical-align: middle` that cells inherit (as in the HTML rendering section). Anonymous table
+  objects follow §17.2.1 (all three stages: orphan cells and rows get anonymous rows, row groups
+  and tables; table-internal boxes under a non-table get an anonymous table; whitespace between
+  table parts generates nothing). Widths use the automatic table layout algorithm of §17.5.2.2:
+  column minimum / maximum from the cells, table width from `width` (never below the minimum) or
   shrink-to-fit, extra width shared among the auto columns (the fixed ones when there are none)
   in proportion to their maximum widths, in-between widths in proportion to `max - min`. Cells
   are block formatting context roots, rows are as tall as their tallest cell (a cell, row or
   table `height` is a minimum; extra table height is shared among the rows), `border-spacing`
-  separates the cells and surrounds the grid, captions sit above the grid, and the first
-  `thead` / `tfoot` come first / last. Integration: stacking and `z-index`, `overflow` clips,
-  `position: relative | absolute` on tables, rows and cells, `::before` / `::after` (a generated
-  cell or caption is a table part, other generated tables / rows / groups are blocks), hit
-  testing, and intrinsic sizing (tables in `inline-block`, `inline-table`, flex items and
-  shrink-to-fit abspos boxes). Caps: 1000 cells per row and 65 534 rows per table (later ones
-  generate no layout box); a table counts towards `MAX_DEPTH`. Limits: the `colspan` and `rowspan`
-  attributes are ignored (every cell spans one row and one column), percentage cell widths act as
-  `auto`, `min-width` / `max-width` on cells and `<col>` / `<colgroup>` widths and backgrounds
-  have no effect (column elements generate no box), all cells are top aligned, borders and
-  padding on rows and row groups are ignored, a row group without rows generates no box, one box
-  carries the table's border and padding and also contains the captions (no table wrapper box),
-  a block-level table's `width` honours `box-sizing` (the UA style sheet sets `border-box` on
-  `table`), and anonymous tables inherit `border-spacing` from their parent. Part 2 covers
-  `colspan` / `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells and
-  `table-layout: fixed`.
+  separates the cells and surrounds the grid, and the first `thead` / `tfoot` come first / last.
+  Integration: stacking and `z-index`, `overflow` clips, `position: relative | absolute` on
+  tables, rows and cells, `::before` / `::after` (a generated cell or caption is a table part,
+  other generated tables / rows / groups are blocks), hit testing, and intrinsic sizing (tables
+  in `inline-block`, `inline-table`, flex items and shrink-to-fit abspos boxes).
+  - Part 2 (**Implemented**, with the limits below). `colspan` (1..=1000) and `rowspan`
+    (0..=65 534; 0 spans to the end of the row group, a `rowspan` never leaves its group; invalid
+    values are 1) on `td` / `th` place the cells in the slot grid of the HTML table processing
+    model (cells skip slots held by `rowspan` cells; overlapping cells are all laid out). A
+    spanning cell's minimum and maximum width are spread over the columns it spans (after the
+    single-column cells, narrow spans first): the missing width goes to the spanned columns in
+    proportion to their maximum widths (equally when those are 0), to the auto columns only unless
+    all are fixed; the `border-spacing` between spanned columns counts as part of the cell. A
+    cell taller than the rows it spans (and the spacing between them) adds the difference to
+    those rows in proportion to their heights (equally when 0), fewest rows first. A cell that
+    spans rows is a child of the last row it spans, so that it paints over the rows above.
+  - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
+    no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
+    removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
+    `ridge`, `outset`, `groove`, `inset`), then the origin (cell, row, row group, table), then
+    the cell to the left / above. Borders of rows, row groups and the table take part (at the
+    table's edges / their own edges). A cell gets the half of each line inside it (the later cell
+    `ceil(w / 2)`, the earlier one `floor(w / 2)`, so whole-pixel widths stay whole pixels; at the
+    table's outer edges the part outside spills into the margin without taking space) and its own
+    border is not painted: the table paints each run of equal segments along a grid line as one
+    box (so dashed, dotted and double lines are drawn by the normal border code), horizontal
+    lines over vertical ones, line ends reaching over the crossing line's half width. Limits:
+    `<col>` / `<colgroup>` borders (column elements generate no box); the table's `width` with
+    `box-sizing: content-box` does not add the outer halves of the border; corners take the
+    horizontal line's colour; the border box of the table is the grid (the half-borders are
+    inside the cells), so a table `border` does not add space around it.
+  - `caption-side: top | bottom` (inherited): bottom captions are laid out below the grid, inside
+    the table box (the table wrapper box is not modelled), after the extra table `height`.
+  - `vertical-align` in cells: `top`, `middle`, `bottom` and `baseline`; every other value acts as
+    `baseline`. Baseline cells of a row share a baseline (§17.5.3: the row is as tall as the
+    largest height above plus the largest below the shared baseline; a cell without a line box
+    uses the bottom of its content); a baseline-aligned cell that spans rows is aligned to the
+    top, and a cell's content moves within the cell box (which is stretched over its rows).
+  - `empty-cells: hide` (inherited): in the separated model an empty cell (no boxes, text,
+    atomic inlines or marker; collapsed white space is empty, `&nbsp;` is not) paints no
+    background, background image, border or shadow; it has no effect with `border-collapse:
+    collapse`.
+  - Caps: see SECURITY_MODEL.md (1000 columns, 65 534 rows, 262 144 slots; a table counts
+    towards `MAX_DEPTH`).
+  - Not supported (part 3): `table-layout: fixed`, percentage column widths (percentage cell
+    widths act as `auto`), `<col>` / `<colgroup>` widths, backgrounds and borders (column
+    elements generate no box), `min-width` / `max-width` on cells, borders and padding on rows
+    and row groups in the separated model (ignored), a row group without rows generates no box,
+    and the table wrapper box (one box carries the table's border and padding and also contains
+    the captions; anonymous tables inherit `border-spacing` and `border-collapse` from their
+    parent).
 - Replaced elements (images): **Planned**
 
 ### Paint

@@ -1,7 +1,7 @@
 //! The built-in user-agent stylesheet, modelled on the HTML standard's "Rendering" section.
 //!
 //! Limitations: no pseudo-classes, so links use `a[href]` instead of `:any-link`; `sub`/`sup`
-//! tables are styled without `border-collapse`, `caption-side` and `vertical-align`; `big`/`small` use `larger`/`smaller` (x1.2).
+//! the presentational table attributes (`border`, `cellpadding`, `valign`, ...) are not mapped; `big`/`small` use `larger`/`smaller` (x1.2).
 
 pub(crate) const UA_CSS: &str = r#"
 head, script, style, title, meta, link, base, template, noscript, [hidden] { display: none }
@@ -20,7 +20,8 @@ thead { display: table-header-group }
 tbody { display: table-row-group }
 tfoot { display: table-footer-group }
 tr { display: table-row }
-td, th { display: table-cell; padding: 1px }
+thead, tbody, tfoot, tr { vertical-align: middle }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit }
 th { font-weight: bold; text-align: center }
 q::before { content: open-quote }
 q::after { content: close-quote }

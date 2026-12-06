@@ -254,7 +254,7 @@ status = "planned"
 [[category.feature]]
 name = "`vertical-align`"
 status = "supported"
-note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; no table cells"
+note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, `bottom`, length and percentage on inline elements and inline-blocks; fixed 0.2em / 0.34em sub/super offsets; in table cells `top`, `middle`, `bottom`, `baseline` (other values act as baseline)"
 
 [[category.feature]]
 name = "Flexbox"
@@ -270,7 +270,7 @@ note = "`display: grid` computes as `block`"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `border-spacing`, captions on top, header / footer groups; no `colspan` / `rowspan`, `border-collapse`, `table-layout: fixed`, `vertical-align` in cells"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups; no `table-layout: fixed`, percentage column widths, `<col>` widths"
 demo = "tables"
 
 [[category]]

@@ -15,10 +15,11 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderStyle, BoxSizing, Display,
-    FlexDirection, FlexWrap, FontStyle, GenericFamily, JustifyContent, ListStylePosition,
-    ListStyleType, Overflow, OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine,
-    TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderCollapse, BorderStyle,
+    BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle, GenericFamily,
+    JustifyContent, ListStylePosition, ListStyleType, Overflow, OverflowWrap, Position, TextAlign,
+    TextAlignLast, TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -120,6 +121,9 @@ pub(crate) enum Prop {
     TextOverflow,
     TextShadow,
     BorderSpacing,
+    BorderCollapse,
+    CaptionSide,
+    EmptyCells,
     CounterReset,
     CounterIncrement,
     CounterSet,
@@ -207,6 +211,9 @@ impl Prop {
                 | Prop::OverflowWrap
                 | Prop::TextShadow
                 | Prop::BorderSpacing
+                | Prop::BorderCollapse
+                | Prop::CaptionSide
+                | Prop::EmptyCells
                 | Prop::Quotes
         )
     }
@@ -280,6 +287,9 @@ pub(crate) enum Value {
     /// are always unset).
     TextShadow(Vec<ShadowSpec>),
     WordBreak(WordBreak),
+    BorderCollapse(BorderCollapse),
+    CaptionSide(CaptionSide),
+    EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
@@ -485,6 +495,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-transform" => vec![Prop::TextTransform],
         "letter-spacing" => vec![Prop::LetterSpacing],
         "border-spacing" => vec![Prop::BorderSpacing],
+        "border-collapse" => vec![Prop::BorderCollapse],
+        "caption-side" => vec![Prop::CaptionSide],
+        "empty-cells" => vec![Prop::EmptyCells],
         "text-indent" => vec![Prop::TextIndent],
         "vertical-align" => vec![Prop::VerticalAlign],
         "word-break" => vec![Prop::WordBreak],
@@ -601,7 +614,8 @@ fn border_style_one(toks: &[Token]) -> Option<BorderStyle> {
         return None;
     };
     match kw(tok)?.as_str() {
-        "none" | "hidden" => Some(BorderStyle::None),
+        "none" => Some(BorderStyle::None),
+        "hidden" => Some(BorderStyle::Hidden),
         "solid" => Some(BorderStyle::Solid),
         "dashed" => Some(BorderStyle::Dashed),
         "dotted" => Some(BorderStyle::Dotted),
@@ -1778,6 +1792,30 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::BorderSpacing, Value::Spacing(h, v));
+        }
+        "border-collapse" => {
+            let v = match kw(one()?)?.as_str() {
+                "separate" => BorderCollapse::Separate,
+                "collapse" => BorderCollapse::Collapse,
+                _ => return None,
+            };
+            spec(out, Prop::BorderCollapse, Value::BorderCollapse(v));
+        }
+        "caption-side" => {
+            let v = match kw(one()?)?.as_str() {
+                "top" => CaptionSide::Top,
+                "bottom" => CaptionSide::Bottom,
+                _ => return None,
+            };
+            spec(out, Prop::CaptionSide, Value::CaptionSide(v));
+        }
+        "empty-cells" => {
+            let v = match kw(one()?)?.as_str() {
+                "show" => EmptyCells::Show,
+                "hide" => EmptyCells::Hide,
+                _ => return None,
+            };
+            spec(out, Prop::EmptyCells, Value::EmptyCells(v));
         }
         "word-break" => {
             let w = match kw(one()?)?.as_str() {

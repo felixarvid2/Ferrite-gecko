@@ -24,13 +24,13 @@ use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
-    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderStyle, BoxShadow, BoxSizing,
-    Calc, Color, ComputedStyle, CornerRadius, Display, Edges, FilterFunction, FlexBasis,
-    FlexDirection, FlexWrap, FontStyle, Gap, Gradient, GradientPoint, JustifyContent,
-    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
-    TextOverflow, TextShadow, TextTransform, TransformFunction, TransformOrigin, VerticalAlign,
-    Viewport, Visibility, WordBreak, accumulate_decorations,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderCollapse, BorderStyle,
+    BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges,
+    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap, Gradient,
+    GradientPoint, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear,
+    Origin, Overflow, OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet,
+    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TransformFunction,
+    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -665,6 +665,24 @@ fn compute_element(
         }
         Act::Value(_) => parent.border_spacing,
     };
+    s.border_collapse = match act(cascaded, Prop::BorderCollapse) {
+        Act::Inherit => parent.border_collapse,
+        Act::Initial => BorderCollapse::Separate,
+        Act::Value(Value::BorderCollapse(v)) => *v,
+        Act::Value(_) => parent.border_collapse,
+    };
+    s.caption_side = match act(cascaded, Prop::CaptionSide) {
+        Act::Inherit => parent.caption_side,
+        Act::Initial => CaptionSide::Top,
+        Act::Value(Value::CaptionSide(v)) => *v,
+        Act::Value(_) => parent.caption_side,
+    };
+    s.empty_cells = match act(cascaded, Prop::EmptyCells) {
+        Act::Inherit => parent.empty_cells,
+        Act::Initial => EmptyCells::Show,
+        Act::Value(Value::EmptyCells(v)) => *v,
+        Act::Value(_) => parent.empty_cells,
+    };
     s.text_indent = match act(cascaded, Prop::TextIndent) {
         Act::Inherit => parent.text_indent,
         Act::Initial => LengthPercentage::Px(0.0),
@@ -1041,7 +1059,7 @@ fn compute_element(
         };
         let raw = clamp_non_negative(raw);
         x.raw_border_width[i] = raw;
-        *pick(&mut s.border_width, side) = if style == BorderStyle::None { 0.0 } else { raw };
+        *pick(&mut s.border_width, side) = if style.paints() { raw } else { 0.0 };
         let bit = 1u8 << (i + 1);
         *pick(&mut s.border_color, side) = match act(cascaded, Prop::border_color(side)) {
             Act::Inherit => {

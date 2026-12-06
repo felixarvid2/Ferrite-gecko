@@ -42,7 +42,7 @@ use lode_dom::Document;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
-use crate::box_gen::{BoxContent, BoxNode};
+use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
 use crate::flex::FlexArea;
 use crate::inline::{layout_inline, vertical_metrics};
 use crate::intrinsic::Intrinsic;
@@ -1068,7 +1068,9 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         dims: &Dimensions,
         first_baseline: Option<f32>,
     ) -> Option<ListMarker> {
-        let spec = b.marker.as_ref()?;
+        let Some(BoxExtra::Marker(spec)) = b.extra.as_deref() else {
+            return None;
+        };
         let baseline = first_baseline.unwrap_or_else(|| {
             finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
         });

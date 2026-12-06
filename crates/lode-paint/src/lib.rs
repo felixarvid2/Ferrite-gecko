@@ -1160,7 +1160,7 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     }
     let w = b.style.border_width;
     let styles = b.style.border_style;
-    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
     if has_area
         && (solid(w.top, styles.top)
             || solid(w.right, styles.right)
@@ -1456,7 +1456,7 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     }
     let w = f.border;
     let styles = f.border_style;
-    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st != BorderStyle::None;
+    let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
     if solid(w.top, styles.top)
         || solid(w.right, styles.right)
         || solid(w.bottom, styles.bottom)
@@ -1786,7 +1786,7 @@ fn draw_border(
         ),
     ];
     let drawn = |width: f32, color: Color, style: BorderStyle| {
-        width > 0.0 && style != BorderStyle::None && !color.is_transparent()
+        width > 0.0 && style.paints() && !color.is_transparent()
     };
     // The ring between the outer rounded edge and the inner one (outer radii minus the border
     // widths), filled even-odd.

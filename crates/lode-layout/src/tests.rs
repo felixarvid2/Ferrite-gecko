@@ -19,6 +19,7 @@ use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 mod bfc;
 mod generated;
 mod table;
+mod table_part2;
 
 struct FakeText;
 

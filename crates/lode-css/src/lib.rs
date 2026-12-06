@@ -340,6 +340,9 @@ pub enum FlexBasis {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BorderStyle {
     None,
+    /// Like `none`, but in a collapsed table border it also suppresses every other border at
+    /// the same grid line (CSS 2.1 §17.6.2.1); elsewhere it paints nothing.
+    Hidden,
     Solid,
     Dashed,
     Dotted,
@@ -350,6 +353,37 @@ pub enum BorderStyle {
     Ridge,
     Inset,
     Outset,
+}
+
+impl BorderStyle {
+    /// Whether a border of this style paints (`none` and `hidden` do not).
+    pub fn paints(self) -> bool {
+        !matches!(self, BorderStyle::None | BorderStyle::Hidden)
+    }
+}
+
+/// `border-collapse` (CSS 2.1 §17.6).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum BorderCollapse {
+    #[default]
+    Separate,
+    Collapse,
+}
+
+/// `caption-side` (CSS 2.1 §17.4.1): `top` and `bottom` only.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum CaptionSide {
+    #[default]
+    Top,
+    Bottom,
+}
+
+/// `empty-cells` (CSS 2.1 §17.6.1.1).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum EmptyCells {
+    #[default]
+    Show,
+    Hide,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -941,6 +975,12 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
     pub border_spacing: (f32, f32),
+    /// Inherited; applies to tables.
+    pub border_collapse: BorderCollapse,
+    /// Inherited; applies to table captions.
+    pub caption_side: CaptionSide,
+    /// Inherited; applies to table cells.
+    pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
     /// negative.
     pub text_indent: LengthPercentage,
@@ -1094,6 +1134,9 @@ impl Default for ComputedStyle {
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
             border_spacing: (0.0, 0.0),
+            border_collapse: BorderCollapse::Separate,
+            caption_side: CaptionSide::Top,
+            empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,
             list_style_type: ListStyleType::Disc,
@@ -1175,6 +1218,9 @@ impl ComputedStyle {
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
             border_spacing: parent.border_spacing,
+            border_collapse: parent.border_collapse,
+            caption_side: parent.caption_side,
+            empty_cells: parent.empty_cells,
             text_indent: parent.text_indent,
             list_style_type: parent.list_style_type,
             list_style_position: parent.list_style_position,

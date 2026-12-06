@@ -65,11 +65,19 @@ In place or being built:
     box laid out plus about one per four glyphs), because each re-layout costs the item's whole
     subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
     `inline-flex` boxes and inline-blocks measure each subtree once.
-  - Tables: at most 1000 cells per row (`lode_layout::table::MAX_TABLE_COLUMNS`) and 65 534 rows
-    per table (`MAX_TABLE_ROWS`); further cells and rows generate no layout box. A table's
+  - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
+    cells taken from one row, and the cap of `colspan`) and 65 534 rows per table
+    (`MAX_TABLE_ROWS`, also the cap of `rowspan`); further cells and rows generate no layout box.
+    The grid is at most 262 144 slots (`MAX_TABLE_SLOTS`, columns x rows): rows beyond
+    `MAX_TABLE_SLOTS / columns` generate no box, and a cell whose `colspan` x `rowspan` would take
+    the summed area of the table's cells over that total generates no box, so spanning and
+    overlapping cells cost at most 262 144 slot visits (width and height distribution, the
+    collapsed border resolution and its line segments are all bounded by it). `rowspan` never
+    leaves its row group. Collapsed borders add one line box per run of equal border segments
+    along a grid line (at most two per slot). A table's
     column metrics are measured once (cached by box address), so nested tables cannot make
-    intrinsic sizing exponential; each cell is laid out once (cells are stretched to the row's
-    height afterwards, never laid out again). Table, row group, row and cell elements count
+    intrinsic sizing exponential; each cell is laid out once (cells are stretched to the rows they span and moved
+    afterwards, never laid out again). Table, row group, row and cell elements count
     towards `MAX_DEPTH` like any element, and anonymous wrappers add no depth. Spacing, widths
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.

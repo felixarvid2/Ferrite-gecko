@@ -189,3 +189,270 @@ fn hostile_tables_do_not_hang_or_panic() {
     let v = view(&nested, 200, 100);
     let _ = v.render();
 }
+
+// ------------------------------------------------------------------------ part 2
+
+#[test]
+fn colspan_and_rowspan_cells_paint_over_the_slots_they_span() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tr><td colspan=2 style='background:red'></td><td rowspan=2 style='background:green'></td></tr>\
+             <tr><td style='background:blue'></td><td></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    // The first cell is as wide as the two columns under it, the last as tall as both rows.
+    assert_eq!(px(&f, 5, 10), RED);
+    assert_eq!(px(&f, 95, 10), RED);
+    assert_eq!(px(&f, 5, 30), BLUE);
+    assert_eq!(px(&f, 55, 30), WHITE);
+    assert_eq!(px(&f, 105, 10), GREEN);
+    assert_eq!(px(&f, 105, 35), GREEN);
+    assert_eq!(px(&f, 105, 41), WHITE);
+}
+
+#[test]
+fn a_rowspan_cell_paints_over_the_background_of_the_next_row() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tr><td rowspan=2 style='background:red'></td><td style='background:blue'></td></tr>\
+             <tr style='background:green'><td></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 10, 30), RED, "the cell, not the row background");
+    assert_eq!(px(&f, 60, 30), GREEN, "the row behind the next cell");
+    assert_eq!(px(&f, 60, 10), BLUE);
+}
+
+#[test]
+fn invalid_and_huge_span_attributes_render() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tr><td colspan=0 style='background:red'></td>\
+             <td colspan=abc rowspan=-3 style='background:blue'></td>\
+             <td colspan=99999999999999999999 rowspan=99999999999 style='background:green'></td></tr>\
+             <tr><td></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 25, 10), RED);
+    assert_eq!(px(&f, 75, 10), BLUE);
+    assert_eq!(px(&f, 125, 10), GREEN);
+    // The huge rowspan stops at the end of the row group.
+    assert_eq!(px(&f, 125, 35), GREEN);
+    assert_eq!(px(&f, 125, 41), WHITE);
+}
+
+const COLLAPSED: &str = "<style>table{border-collapse:collapse;border-spacing:9px}\
+    td{border:2px solid red}</style>";
+
+#[test]
+fn collapsed_borders_are_painted_on_the_grid_lines() {
+    let v = view(
+        &format!("{BASE}{COLLAPSED}<table><tr><td></td><td></td></tr></table>"),
+        300,
+        100,
+    );
+    let f = v.render();
+    // Cells are 50px wide plus half of the 2px lines on each side; the spacing is ignored.
+    // The middle line is x 51..53, the left one x -1..1, the right one x 103..105.
+    assert_eq!(px(&f, 0, 10), RED);
+    assert_eq!(px(&f, 1, 10), WHITE);
+    assert_eq!(px(&f, 50, 10), WHITE);
+    assert_eq!(px(&f, 51, 10), RED);
+    assert_eq!(px(&f, 52, 10), RED);
+    assert_eq!(px(&f, 53, 10), WHITE);
+    assert_eq!(px(&f, 103, 10), RED);
+    assert_eq!(px(&f, 104, 10), RED);
+    assert_eq!(px(&f, 105, 10), WHITE);
+    // The top line is y -1..1, the bottom one y 21..23 (a cell is 20px tall plus 1px each side).
+    assert_eq!(px(&f, 20, 0), RED);
+    assert_eq!(px(&f, 20, 2), WHITE);
+    assert_eq!(px(&f, 20, 21), RED);
+    assert_eq!(px(&f, 20, 22), RED);
+    assert_eq!(px(&f, 20, 23), WHITE);
+    // The corner is filled.
+    assert_eq!(px(&f, 52, 22), RED);
+}
+
+#[test]
+fn the_wider_collapsed_border_wins_and_hidden_removes_it() {
+    let v = view(
+        &format!(
+            "{BASE}{COLLAPSED}<table><tr>\
+             <td style='border-right:6px solid blue'></td><td></td></tr></table>\
+             <table style='margin-top:40px'><tr>\
+             <td style='border-right:hidden'></td><td></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    // Table 1: the 6px blue line beats the 2px red one, centred on x 54 (the first cell is
+    // 1px + 50px + 3px wide): x 51..57.
+    assert_eq!(px(&f, 50, 10), WHITE);
+    assert_eq!(px(&f, 51, 10), BLUE);
+    assert_eq!(px(&f, 56, 10), BLUE);
+    assert_eq!(px(&f, 57, 10), WHITE);
+    assert_eq!(px(&f, 0, 10), RED, "the outer lines stay red");
+    // Table 2 starts below the first (22px tall + 40px margin): no line between its cells.
+    assert_eq!(px(&f, 0, 70), RED);
+    assert_eq!(px(&f, 51, 70), WHITE);
+    assert_eq!(px(&f, 52, 70), WHITE);
+}
+
+#[test]
+fn the_collapsed_table_border_is_half_outside_the_table() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-collapse:collapse;margin:10px;border:4px solid blue}}\
+             </style><table><tr><td></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    // The cell starts at x 10; the 4px line is centred on it: x 8..12.
+    assert_eq!(px(&f, 7, 20), WHITE);
+    assert_eq!(px(&f, 8, 20), BLUE);
+    assert_eq!(px(&f, 11, 20), BLUE);
+    assert_eq!(px(&f, 12, 20), WHITE);
+    assert_eq!(px(&f, 20, 9), BLUE);
+    assert_eq!(px(&f, 20, 7), WHITE);
+}
+
+#[test]
+fn caption_side_bottom_puts_the_caption_below_the_grid() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}caption{{caption-side:bottom;height:20px;background:red}}\
+             </style><table><caption></caption><tr><td style='background:blue'></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 10, 10), BLUE);
+    assert_eq!(px(&f, 10, 30), RED);
+    assert_eq!(px(&f, 10, 41), WHITE);
+}
+
+#[test]
+fn cells_align_their_content_with_vertical_align() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}\
+             td div{{height:10px;background:green}}</style><table><tr>\
+             <td style='height:60px'></td>\
+             <td><div></div></td>\
+             <td style='vertical-align:top'><div></div></td>\
+             <td style='vertical-align:bottom'><div></div></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    // The UA style sheet centres the cells of a row by default.
+    assert_eq!(px(&f, 75, 24), WHITE);
+    assert_eq!(px(&f, 75, 26), GREEN);
+    assert_eq!(px(&f, 75, 34), GREEN);
+    assert_eq!(px(&f, 75, 36), WHITE);
+    assert_eq!(px(&f, 125, 2), GREEN);
+    assert_eq!(px(&f, 125, 12), WHITE);
+    assert_eq!(px(&f, 175, 48), WHITE);
+    assert_eq!(px(&f, 175, 52), GREEN);
+    assert_eq!(px(&f, 175, 58), GREEN);
+}
+
+#[test]
+fn empty_cells_hide_skips_the_background_of_empty_cells() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0;empty-cells:hide}}</style><table><tr>\
+             <td style='background:red'></td><td style='background:red'>&nbsp;</td>\
+             <td style='background:red;empty-cells:show'></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let f = v.render();
+    assert_eq!(px(&f, 25, 10), WHITE, "empty: not painted");
+    assert_eq!(px(&f, 75, 10), RED, "a no-break space is content");
+    assert_eq!(px(&f, 125, 10), RED);
+}
+
+#[test]
+fn hit_testing_follows_spans_and_collapsed_borders() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table id=t>\
+             <tr id=r1><td id=a rowspan=2></td><td id=b></td></tr>\
+             <tr id=r2><td id=c></td></tr>\
+             <tr id=r3><td id=w colspan=2></td></tr></table>"
+        ),
+        300,
+        100,
+    );
+    let hit = |x: f32, y: f32| v.hit_test(x, y).map(|r| r.id.unwrap_or(r.tag));
+    assert_eq!(hit(10.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(
+        hit(10.0, 30.0).as_deref(),
+        Some("a"),
+        "second row of the span"
+    );
+    assert_eq!(hit(60.0, 10.0).as_deref(), Some("b"));
+    assert_eq!(hit(60.0, 30.0).as_deref(), Some("c"));
+    assert_eq!(hit(90.0, 50.0).as_deref(), Some("w"));
+    let v = view(
+        &format!("{BASE}{COLLAPSED}<table id=t><tr><td id=a></td><td id=b></td></tr></table>"),
+        300,
+        100,
+    );
+    let hit = |x: f32, y: f32| v.hit_test(x, y).map(|r| r.id.unwrap_or(r.tag));
+    // The border lines are not boxes of their own: a point on one hits the cell it is in.
+    assert_eq!(hit(51.0, 10.0).as_deref(), Some("a"));
+    assert_eq!(hit(52.0, 10.0).as_deref(), Some("b"));
+    assert_eq!(hit(60.0, 10.0).as_deref(), Some("b"));
+}
+
+#[test]
+fn a_positioned_spanning_cell_with_z_index_and_hostile_spans_render() {
+    let v = view(
+        &format!(
+            "{BASE}<style>table{{border-spacing:0}}</style><table>\
+             <tr><td rowspan=2 style='background:red;position:relative;top:10px;z-index:1'></td>\
+             <td style='background:blue'></td></tr>\
+             <tr><td style='background:green'></td></tr></table>"
+        ),
+        200,
+        100,
+    );
+    let f = v.render();
+    // The red cell (40px tall, moved down by 10px) covers y 10..50.
+    assert_eq!(px(&f, 10, 5), WHITE);
+    assert_eq!(px(&f, 10, 45), RED);
+    assert_eq!(px(&f, 60, 10), BLUE);
+    assert_eq!(px(&f, 60, 30), GREEN);
+    // A table of rows with spans and collapsed borders, up to the caps, renders.
+    let mut html = String::from(
+        "<!DOCTYPE html><style>table{border-collapse:collapse}td{border:1px solid red}</style><table>",
+    );
+    for _ in 0..200 {
+        html.push_str(
+            "<tr><td rowspan=0 colspan=1000>a</td><td rowspan=3>b</td><td colspan=2>c</td></tr>",
+        );
+    }
+    html.push_str("</table>");
+    let v = view(&html, 200, 100);
+    let _ = v.render();
+}

@@ -2925,7 +2925,7 @@ fn border_styles_keep_their_keyword() {
         ("inset", BorderStyle::Inset),
         ("outset", BorderStyle::Outset),
         ("none", BorderStyle::None),
-        ("hidden", BorderStyle::None),
+        ("hidden", BorderStyle::Hidden),
     ] {
         assert_eq!(
             one(&format!("border-style: {kw}")).border_style,
@@ -4380,6 +4380,84 @@ fn border_spacing_takes_one_or_two_non_negative_lengths_and_inherits() {
         "inherited"
     );
     assert_eq!(st.get(p).unwrap().border_spacing, (7.0, 9.0));
+}
+
+#[test]
+fn table_properties_parse_inherit_and_reject_other_values() {
+    let collapse = |v: &str| one(&format!("border-collapse: {v}")).border_collapse;
+    assert_eq!(collapse("collapse"), BorderCollapse::Collapse);
+    assert_eq!(collapse("SEPARATE"), BorderCollapse::Separate);
+    // Invalid values are dropped (the initial value stays).
+    for bad in [
+        "inherit-ish",
+        "none",
+        "collapse separate",
+        "1px",
+        "initial2",
+    ] {
+        assert_eq!(collapse(bad), BorderCollapse::Separate, "{bad}");
+    }
+    let side = |v: &str| one(&format!("caption-side: {v}")).caption_side;
+    assert_eq!(side("bottom"), CaptionSide::Bottom);
+    assert_eq!(side("top"), CaptionSide::Top);
+    for bad in ["left", "right", "top-outside", "bottom top"] {
+        assert_eq!(side(bad), CaptionSide::Top, "{bad}");
+    }
+    let empty = |v: &str| one(&format!("empty-cells: {v}")).empty_cells;
+    assert_eq!(empty("hide"), EmptyCells::Hide);
+    assert_eq!(empty("show"), EmptyCells::Show);
+    for bad in ["none", "collapse", "hide show", "0"] {
+        assert_eq!(empty(bad), EmptyCells::Show, "{bad}");
+    }
+    // All three are inherited.
+    let (mut d, _, _, body) = skeleton(
+        "div { border-collapse: collapse; caption-side: bottom; empty-cells: hide } \
+         p { border-collapse: inherit } i { border-collapse: separate; caption-side: initial }",
+    );
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let i = el(&mut d, div, "i", &[]);
+    let st = styled(&d);
+    let s = st.get(span).unwrap();
+    assert_eq!(s.border_collapse, BorderCollapse::Collapse);
+    assert_eq!(s.caption_side, CaptionSide::Bottom);
+    assert_eq!(s.empty_cells, EmptyCells::Hide);
+    assert_eq!(st.get(p).unwrap().border_collapse, BorderCollapse::Collapse);
+    let i = st.get(i).unwrap();
+    assert_eq!(i.border_collapse, BorderCollapse::Separate);
+    assert_eq!(i.caption_side, CaptionSide::Top);
+    assert_eq!(i.empty_cells, EmptyCells::Hide);
+}
+
+#[test]
+fn hidden_borders_have_no_width_but_keep_their_style() {
+    let s = one("border: 5px hidden red; border-left: 3px solid blue");
+    assert_eq!(s.border_style.top, BorderStyle::Hidden);
+    assert_eq!(s.border_width.top, 0.0);
+    assert_eq!(s.border_style.left, BorderStyle::Solid);
+    assert_eq!(s.border_width.left, 3.0);
+    assert!(!BorderStyle::Hidden.paints() && !BorderStyle::None.paints());
+    assert!(BorderStyle::Double.paints());
+    // `outline-style: hidden` stays invalid.
+    assert_eq!(
+        one("outline: 3px solid red; outline-style: hidden").outline_style,
+        BorderStyle::Solid
+    );
+}
+
+#[test]
+fn ua_stylesheet_aligns_table_cells_in_the_middle_by_default() {
+    let (mut d, _, _, body) = skeleton("");
+    let table = el(&mut d, body, "table", &[]);
+    let tbody = el(&mut d, table, "tbody", &[]);
+    let tr = el(&mut d, tbody, "tr", &[]);
+    let td = el(&mut d, tr, "td", &[]);
+    let th = el(&mut d, tr, "th", &[("style", "vertical-align: top")]);
+    let st = styled(&d);
+    assert_eq!(st.get(tr).unwrap().vertical_align, VerticalAlign::Middle);
+    assert_eq!(st.get(td).unwrap().vertical_align, VerticalAlign::Middle);
+    assert_eq!(st.get(th).unwrap().vertical_align, VerticalAlign::Top);
 }
 
 #[test]
