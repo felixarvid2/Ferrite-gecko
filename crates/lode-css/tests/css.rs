@@ -2440,7 +2440,7 @@ fn list_style_of(css: &str) -> (ListStyleType, ListStylePosition) {
     let li = el(&mut d, html, "li", &[]);
     let st = only(&d, &format!("li {{ {css} }}"));
     let s = st.get(li).unwrap();
-    (s.list_style_type, s.list_style_position)
+    (s.list_style_type.clone(), s.list_style_position)
 }
 
 #[test]
@@ -2466,9 +2466,31 @@ fn list_style_type_keywords() {
             "{kw}"
         );
     }
-    // Unsupported keywords and strings drop the declaration: the initial value stays.
-    assert_eq!(list_style_of("list-style-type: armenian").0, Disc);
-    assert_eq!(list_style_of("list-style-type: 'x'").0, Disc);
+    // Other counter styles (predefined or the author's) are kept by name, strings as is.
+    assert_eq!(
+        list_style_of("list-style-type: Armenian").0,
+        Named("armenian".into())
+    );
+    assert_eq!(
+        list_style_of("list-style-type: MyStyle").0,
+        Named("MyStyle".into())
+    );
+    assert_eq!(list_style_of("list-style-type: 'x'").0, Str("x".into()));
+    // Invalid values drop the declaration: the initial value stays.
+    for bad in [
+        "1x",
+        "inherit inherit",
+        "default",
+        "'a' 'b'",
+        "url(a.png)",
+        "2",
+    ] {
+        assert_eq!(
+            list_style_of(&format!("list-style-type: {bad}")).0,
+            Disc,
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -2548,7 +2570,7 @@ fn ua_list_styles_by_nesting() {
     let oli = el(&mut d, ol, "li", &[]);
     let oul = el(&mut d, oli, "ul", &[]);
     let st = compute_styles(&d, &[user_agent_stylesheet()]);
-    let ty = |n| st.get(n).unwrap().list_style_type;
+    let ty = |n| st.get(n).unwrap().list_style_type.clone();
     assert_eq!(ty(li1), ListStyleType::Disc);
     assert_eq!(ty(ul2), ListStyleType::Circle);
     assert_eq!(ty(li2), ListStyleType::Circle);

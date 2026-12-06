@@ -11,9 +11,9 @@
 //!   `display: list-item` that is a generated `::before` / `::after` increments it but has no
 //!   marker. `::marker` styles its colour and font (see `box_gen::marker_for`).
 //! - Bullets (`disc`, `circle`, `square`) are shapes sized from the principal
-//!   box's font; numbers are text `"N. "` in that font and colour. Alphabetic
-//!   styles cover 1.. (`a`..`z`, `aa`, ...), roman numerals 1..=3999; outside
-//!   those ranges the number is written in decimal.
+//!   box's font; every other counter style is text (`"N. "` for numbering styles) in that font
+//!   and colour, formatted by `lode_css::CounterStyles` (predefined and `@counter-style`
+//!   styles, a string value as is); a value outside a style's range uses its fallback (decimal).
 //! - The marker sits left of the content box, aligned to the baseline of the
 //!   first line box (also of a descendant block); without any line box it is
 //!   placed as if the box had one line at its top.
@@ -22,7 +22,7 @@
 //!   as generated inline text of the item (see `box_gen::insert_inside_marker`), so it takes part
 //!   in line breaking, `text-align` and `text-indent`, and hits the list item.
 
-use lode_css::{Color, ComputedStyle, Display, ListStyleType, StyledDocument};
+use lode_css::{Color, ComputedStyle, CounterStyles, Display, ListStyleType, StyledDocument};
 
 use crate::counters::ListInfo;
 use lode_dom::{Document, NodeData, NodeId};
@@ -62,13 +62,17 @@ pub(crate) enum MarkerSpec {
 }
 
 /// The marker of a list item with ordinal `n`; `None` for `list-style-type: none`.
-pub(crate) fn marker_spec(ty: ListStyleType, n: i32) -> Option<MarkerSpec> {
+pub(crate) fn marker_spec(
+    styles: &CounterStyles,
+    ty: &ListStyleType,
+    n: i32,
+) -> Option<MarkerSpec> {
     Some(match ty {
         ListStyleType::None => return None,
         ListStyleType::Disc => MarkerSpec::Bullet(BulletShape::Disc),
         ListStyleType::Circle => MarkerSpec::Bullet(BulletShape::Circle),
         ListStyleType::Square => MarkerSpec::Bullet(BulletShape::Square),
-        _ => MarkerSpec::Text(format_ordinal(ty, n)),
+        _ => MarkerSpec::Text(format_ordinal(styles, ty, n)),
     })
 }
 
@@ -160,78 +164,11 @@ pub(crate) fn parse_html_int(s: &str) -> Option<i32> {
     Some(i32::try_from(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0))
 }
 
-/// The marker text of a numbering style, including the `". "` suffix.
-pub(crate) fn format_ordinal(ty: ListStyleType, n: i32) -> String {
-    format!("{}. ", format_counter(ty, n))
-}
-
-/// A counter value in a counter style (`counter()`, markers): the bullet styles give their
-/// bullet character, `none` the empty string, the numbering styles the number (decimal outside
-/// the range of an alphabetic or roman style).
-pub(crate) fn format_counter(ty: ListStyleType, n: i32) -> String {
-    match ty {
-        ListStyleType::None => String::new(),
-        ListStyleType::Disc => "\u{2022}".into(),
-        ListStyleType::Circle => "\u{25E6}".into(),
-        ListStyleType::Square => "\u{25AA}".into(),
-        ListStyleType::DecimalLeadingZero => {
-            let m = n.unsigned_abs();
-            let sign = if n < 0 { "-" } else { "" };
-            format!("{sign}{m:02}")
-        }
-        ListStyleType::LowerAlpha => alpha(n, b'a').unwrap_or_else(|| n.to_string()),
-        ListStyleType::UpperAlpha => alpha(n, b'A').unwrap_or_else(|| n.to_string()),
-        ListStyleType::LowerRoman => roman(n).map_or_else(|| n.to_string(), |r| r.to_lowercase()),
-        ListStyleType::UpperRoman => roman(n).unwrap_or_else(|| n.to_string()),
-        ListStyleType::Decimal => n.to_string(),
-    }
-}
-
-/// Bijective base 26 (`a`..`z`, `aa`, `ab`, ...) for `n >= 1`.
-fn alpha(n: i32, first: u8) -> Option<String> {
-    if n < 1 {
-        return None;
-    }
-    let mut n = n.unsigned_abs();
-    let mut out = Vec::new();
-    while n > 0 {
-        n -= 1;
-        out.push(first + u8::try_from(n % 26).unwrap_or(0));
-        n /= 26;
-    }
-    out.reverse();
-    String::from_utf8(out).ok()
-}
-
-/// Upper-case roman numerals for `1..=3999`.
-fn roman(n: i32) -> Option<String> {
-    if !(1..=3999).contains(&n) {
-        return None;
-    }
-    const TABLE: [(i32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut n = n;
-    let mut out = String::new();
-    for (v, s) in TABLE {
-        while n >= v {
-            out.push_str(s);
-            n -= v;
-        }
-    }
-    Some(out)
+/// The marker text of a counter style: its `prefix`, the representation of `n` and its `suffix`
+/// (`". "` for most styles, `" "` for the symbolic bullets), see [`CounterStyles::marker_text`].
+/// A string value is the text as is.
+pub(crate) fn format_ordinal(styles: &CounterStyles, ty: &ListStyleType, n: i32) -> String {
+    styles.marker_text(ty, n)
 }
 
 /// Positions the marker of a list item whose principal box has `style`, with
@@ -293,6 +230,15 @@ pub(crate) fn place_marker<T: TextSystem>(
 mod tests {
     use super::*;
     use crate::counters::Counters;
+
+    // The predefined counter styles only (no author rules).
+    fn format_ordinal(ty: ListStyleType, n: i32) -> String {
+        super::format_ordinal(&CounterStyles::default(), &ty, n)
+    }
+
+    fn marker_spec(ty: ListStyleType, n: i32) -> Option<MarkerSpec> {
+        super::marker_spec(&CounterStyles::default(), &ty, n)
+    }
 
     /// The `list-item` counter of one `ol` as a sequence of its items' ordinals.
     struct ListCounter(Counters);

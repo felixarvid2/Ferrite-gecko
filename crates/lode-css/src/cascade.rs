@@ -887,10 +887,10 @@ fn compute_element(
         Act::Value(_) => VerticalAlign::Baseline,
     };
     s.list_style_type = match act(cascaded, Prop::ListStyleType) {
-        Act::Inherit => parent.list_style_type,
+        Act::Inherit => parent.list_style_type.clone(),
         Act::Initial => ComputedStyle::default().list_style_type,
-        Act::Value(Value::ListStyleType(v)) => *v,
-        Act::Value(_) => parent.list_style_type,
+        Act::Value(Value::ListStyleType(v)) => v.clone(),
+        Act::Value(_) => parent.list_style_type.clone(),
     };
     s.list_style_position = match act(cascaded, Prop::ListStylePosition) {
         Act::Inherit => parent.list_style_position,
@@ -1866,6 +1866,7 @@ fn run_with_budget(
         height: sane_extent(vp.height),
     };
     let mut out = StyledDocument::new(doc.len());
+    out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
     let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);

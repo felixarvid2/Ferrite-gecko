@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::counter_style::{MAX_COUNTER_STYLE_RULES, SheetCounterStyle, parse_counter_style_rule};
 use crate::custom::{
     PendingValue, contains_var, is_custom_property_name, parse_custom_value, parse_template,
     trim_whitespace,
@@ -63,6 +64,7 @@ pub(crate) struct ParsedRules {
     pub media: Vec<MediaBlock>,
     pub layers: Vec<LayerNode>,
     pub layer_events: Vec<LayerEvent>,
+    pub counter_styles: Vec<SheetCounterStyle>,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -277,6 +279,8 @@ struct RuleParser<'a> {
     layer_events: Vec<LayerEvent>,
     layer_rules: usize,
     layer_rules_dropped: usize,
+    counter_styles: Vec<SheetCounterStyle>,
+    counter_styles_dropped: usize,
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
     selector_count: usize,
@@ -302,6 +306,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("layer") => {
                     i = self.parse_layer(toks, i, depth, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("counter-style") => {
+                    i = self.parse_counter_style(toks, i, parent);
                 }
                 Token::AtKeyword(name) => {
                     self.diags
@@ -484,6 +491,36 @@ impl RuleParser<'_> {
         end
     }
 
+    /// Handles the `@counter-style` at `toks[i]`; returns the index after it.
+    fn parse_counter_style(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() || toks[j] == Token::Semicolon {
+            self.diags
+                .push("@counter-style rule without a block dropped".into());
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        if self.counter_styles.len() >= MAX_COUNTER_STYLE_RULES {
+            self.counter_styles_dropped += 1;
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        if let Some(rule) = parse_counter_style_rule(&toks[i + 1..j], body, self.diags) {
+            self.counter_styles.push(SheetCounterStyle {
+                rule,
+                media: parent,
+            });
+        }
+        end
+    }
+
     /// Handles the `@supports` at `toks[i]`; returns the index after it. The condition is
     /// static, so a true one parses its rules into the enclosing list (same `parent`, source
     /// order, normal cascade) and a false one skips the block.
@@ -591,6 +628,8 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         layer_events: Vec::new(),
         layer_rules: 0,
         layer_rules_dropped: 0,
+        counter_styles: Vec::new(),
+        counter_styles_dropped: 0,
         layer: None,
         selector_count: 0,
         over_budget: 0,
@@ -616,7 +655,14 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
             p.layer_rules_dropped
         ));
     }
+    if p.counter_styles_dropped > 0 {
+        p.diags.push(format!(
+            "{} @counter-style rule(s) dropped: the stylesheet exceeds {MAX_COUNTER_STYLE_RULES} of them",
+            p.counter_styles_dropped
+        ));
+    }
     ParsedRules {
+        counter_styles: p.counter_styles,
         rules: p.rules,
         media: p.media,
         layers: p.layers,

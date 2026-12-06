@@ -13,6 +13,7 @@ mod cascade;
 mod clip_path;
 mod color4;
 mod content;
+mod counter_style;
 mod custom;
 mod filter;
 mod gradient;
@@ -35,6 +36,12 @@ pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
     MAX_QUOTE_PAIRS, Quotes,
+};
+pub use counter_style::{
+    CounterStyleRule, CounterStyles, MAX_COUNTER_STYLE_RULES, MAX_COUNTER_STYLES_TOTAL,
+    MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS,
+    MAX_SYMBOL_BYTES, System as CounterSystem, builtin_names as builtin_counter_style_names,
+    builtin_rules as builtin_counter_style_rules,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
@@ -936,8 +943,12 @@ impl WhiteSpace {
     }
 }
 
-/// `list-style-type` (CSS Lists 3 §3.1): the predefined counter styles that are supported.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// `list-style-type` (CSS Lists 3 §3.1): `none`, a counter style by name or a string. The
+/// named variants are the predefined styles the engine knows by name (`lower-latin` is
+/// `LowerAlpha`); any other counter style (predefined ones such as `lower-greek` and the
+/// author's `@counter-style` rules) is `Named`, resolved when the marker or `counter()` is
+/// formatted (see [`CounterStyles`]; an unknown name renders as `decimal`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListStyleType {
     None,
     Disc,
@@ -949,6 +960,29 @@ pub enum ListStyleType {
     UpperAlpha,
     LowerRoman,
     UpperRoman,
+    /// Any other counter style name (canonical case, see `counter_style::canonical_name`).
+    Named(Arc<str>),
+    /// A string: the marker text as is.
+    Str(Arc<str>),
+}
+
+impl ListStyleType {
+    /// The counter style this value names (`None` for `none` and strings).
+    pub fn counter_style_name(&self) -> Option<&str> {
+        Some(match self {
+            ListStyleType::None | ListStyleType::Str(_) => return None,
+            ListStyleType::Disc => "disc",
+            ListStyleType::Circle => "circle",
+            ListStyleType::Square => "square",
+            ListStyleType::Decimal => "decimal",
+            ListStyleType::DecimalLeadingZero => "decimal-leading-zero",
+            ListStyleType::LowerAlpha => "lower-alpha",
+            ListStyleType::UpperAlpha => "upper-alpha",
+            ListStyleType::LowerRoman => "lower-roman",
+            ListStyleType::UpperRoman => "upper-roman",
+            ListStyleType::Named(n) => n,
+        })
+    }
 }
 
 /// `list-style-position`. Both values are parsed and computed, but layout only
@@ -1751,7 +1785,7 @@ impl ComputedStyle {
             caption_side: parent.caption_side,
             empty_cells: parent.empty_cells,
             text_indent: parent.text_indent,
-            list_style_type: parent.list_style_type,
+            list_style_type: parent.list_style_type.clone(),
             list_style_position: parent.list_style_position,
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
@@ -1786,6 +1820,8 @@ pub struct StyledDocument {
     /// The first-line styles of `::before` / `::after` boxes (see
     /// [`StyledDocument::first_line_pseudo`]).
     first_line_pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+    /// The counter styles of the document (`@counter-style` rules over the predefined ones).
+    counter_styles: Arc<CounterStyles>,
 }
 
 /// The `::first-letter` style of one element: computed against the element, computed against
@@ -1830,7 +1866,16 @@ impl StyledDocument {
             first_line: HashMap::new(),
             first_line_roots: std::collections::HashSet::new(),
             first_line_pseudo: HashMap::new(),
+            counter_styles: Arc::new(CounterStyles::default()),
         }
+    }
+    /// The counter styles in effect: the document's `@counter-style` rules, then the predefined
+    /// styles.
+    pub fn counter_styles(&self) -> &Arc<CounterStyles> {
+        &self.counter_styles
+    }
+    pub(crate) fn set_counter_styles(&mut self, styles: CounterStyles) {
+        self.counter_styles = Arc::new(styles);
     }
     pub(crate) fn set_first_letter(
         &mut self,
@@ -2035,6 +2080,8 @@ pub struct Stylesheet {
     pub(crate) layers: Vec<parser::LayerNode>,
     /// Layer occurrences in source order (they establish the layer order).
     pub(crate) layer_events: Vec<parser::LayerEvent>,
+    /// The `@counter-style` rules in source order.
+    pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -2046,6 +2093,7 @@ impl Default for Stylesheet {
             media: Vec::new(),
             layers: Vec::new(),
             layer_events: Vec::new(),
+            counter_styles: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -2071,6 +2119,10 @@ impl Stylesheet {
             active.push(parent_ok && b.list.matches(viewport));
         }
         active
+    }
+    /// Number of `@counter-style` rules that were kept.
+    pub fn counter_style_count(&self) -> usize {
+        self.counter_styles.len()
     }
     /// Number of style rules that were kept (including those inside `@media`, whether or not
     /// their query currently matches).
@@ -2113,6 +2165,7 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         media: parsed.media,
         layers: parsed.layers,
         layer_events: parsed.layer_events,
+        counter_styles: parsed.counter_styles,
         diagnostics,
     }
 }

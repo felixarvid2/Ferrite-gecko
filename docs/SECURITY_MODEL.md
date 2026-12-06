@@ -302,6 +302,22 @@ In place or being built:
   looked up in a hash map by name (O(1) per operation) and removed in creation order when their
   frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
   the depth limit are not visited and generate no counters.
+- Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
+  (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
+  document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per
+  rule (`MAX_COUNTER_SYMBOLS`), 64 bytes per symbol (`MAX_SYMBOL_BYTES`), 16 `range` pairs
+  (`MAX_RANGES`) and a `pad` of at most 64 (`MAX_PAD`); a descriptor over a cap is invalid and
+  dropped (the rule is dropped when that leaves it without symbols). `extends` chains and
+  `fallback` chains are followed at most 16 steps (`MAX_EXTENDS_DEPTH`); cycles are detected by
+  rule identity and extend `decimal`, so resolution is O(16) per use. An additive or symbolic
+  representation has at most 512 symbols (`MAX_REPRESENTATION_SYMBOLS`; the additive count is
+  computed arithmetically, never by looping on the value): a huge value such as 2^31 - 1 is out of
+  the style's reach and uses the fallback (ending in decimal). Numeric and alphabetic output is
+  at most 32 symbols for an `i32`. `range` limits apply before the algorithm; a value outside
+  every range uses the fallback. A representation is at most 512 x 64 bytes plus 64 x 64 bytes of
+  padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
+  budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
+  ever requested.
 - Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides
