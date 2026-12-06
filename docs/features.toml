@@ -208,7 +208,7 @@ demo = "boxmodel"
 [[category.feature]]
 name = "`display: flow-root` and block formatting contexts"
 status = "partial"
-note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through. No floats yet, so a BFC does not contain or avoid floats; no `contain` trigger (`transform` and `filter` correctly do not establish one)"
+note = "`flow-root`, `overflow` other than `visible`/`clip`, `inline-block`, flex items and containers, table cells, and out-of-flow boxes establish a BFC: their margins do not collapse with their children's and they are not collapsed through, an auto height includes the floats they contain, and in flow they are narrowed beside the floats of the surrounding context (or moved below them); no `contain` trigger (`transform` and `filter` correctly do not establish one)"
 
 [[category.feature]]
 name = "Margin, padding, border widths"
@@ -286,8 +286,8 @@ demo = "layout"
 
 [[category.feature]]
 name = "Floats and `clear`"
-status = "partial"
-note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block formatting context (then in flow); floats establish a block formatting context and paint in tree order. `clear: none | left | right | both` (not inherited; inline-start/inline-end invalid) moves a block-level box or float so its top border edge is below the floats it clears, its top margin still collapsing above the clearance, which counts in the parent's height. Lines are shortened around floats (also in nested blocks that do not establish a BFC; a word that does not fit moves the line below the float), a BFC box in flow is narrowed beside floats or moved below them, `clear` sees an ancestor's floats; no float containment (a parent's height does not include its floats), and text after a float in the same paragraph starts a new line"
+status = "supported"
+note = "`float: left | right | none` (not inherited; inline-start/inline-end invalid) for block boxes, blockifying display; placed at the flow position against the left/right content edge with the shrink-to-fit width and below the floats it does not fit beside, taking no flow space or parent height and adding nothing to intrinsic widths; at most 128 floats per block formatting context (then in flow); floats establish a block formatting context and paint in tree order. `clear: none | left | right | both` (not inherited; inline-start/inline-end invalid) moves a block-level box or float so its top border edge is below the floats it clears, its top margin still collapsing above the clearance, which counts in the parent's height. Lines are shortened around floats (also in nested blocks that do not establish a BFC; a word that does not fit moves the line below the float), a BFC box in flow is narrowed beside floats or moved below them, `clear` sees an ancestor's floats, and a BFC's auto height includes its floats unless it is definite or size-contained (`min-height`/`max-height` clamp it). Deviations: only block-level block boxes float (a floated flex container, grid or table is laid out in flow), and text after a float in the same paragraph starts a new line"
 demo = "floats"
 
 [[category.feature]]

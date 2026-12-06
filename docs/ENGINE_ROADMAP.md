@@ -542,9 +542,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the root) do not collapse margins with their in-flow children and are never collapsed
   through. Floats themselves establish one (`float` other than `none` in
   `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). A BFC box in flow
-  avoids the floats beside it (see Floats below) but does not contain them (float containment is
-  part 2b of the floats work); `contain`
-  does not exist yet. `transform` and `filter` do not establish one (they make a stacking
+  avoids the floats beside it (see Floats below) and is as tall as the floats it establishes
+  (§10.6.7) unless its height is definite or size-contained; `contain` does not exist yet.
+  `transform` and `filter` do not establish one (they make a stacking
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
   (minimal scope).
@@ -684,8 +684,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Partial**
-  (parts 1a, 1b and 2a; part 2b adds float containment).
+- Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Supported**.
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
@@ -723,9 +722,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (not ones starting lower in the box) are avoided by such a box, and percentage margins resolve
   against the narrowed width; text after a float in the same paragraph starts a new line (box
   generation splits the paragraph into anonymous blocks around the float); only
-  block-level block boxes float (a floated flex container, grid or table is laid out in flow);
-  float containment is not implemented (part 2b).
-- Not supported: float containment, `float` drop caps.
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow).
+  A box that establishes a block formatting context is as tall as the floats laid out in its own
+  flow (CSS 2.1 §10.6.7): an auto content height grows to the bottom margin edge of the lowest
+  one, unless it has a definite height or size containment (the floats then overflow it), and
+  `min-height` / `max-height` clamp the grown height (§10.7).
+- Not supported: `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively
@@ -1183,8 +1185,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
-  `visible` and `clip` establishes a block formatting context (children's margins stay inside; there are
-  no floats to contain), so `hidden` and `clip` also differ there;
+  `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
+  floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin` is not supported.
 - `text-overflow: clip | ellipsis` (CSS Overflow 3 §5.1): **Implemented** for the end of a line in a
   block with `overflow-x` other than `visible` (also in the anonymous blocks of such a block). Not
