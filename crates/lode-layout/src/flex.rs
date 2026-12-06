@@ -66,7 +66,10 @@
 //!   [`MAX_FLEX_RELAYOUTS`] and by the work they cost ([`MAX_FLEX_RELAYOUT_WORK`]); once either
 //!   is spent, the first layout is kept and only the box's content
 //!   height is set to the final size (descendants with percentage heights or flex factors do not
-//!   see it).
+//!   see it). The auto-height measures of flex and grid items are memoized per layout pass
+//!   ([`BlockLayout::measure_auto`]), so a container that is laid out again does not lay its
+//!   items out again only to measure them: nested stretched items cost each level about two
+//!   layouts, not one per ancestor.
 //! - Baseline alignment applies in rows only (a column falls back to `flex-start`); an item
 //!   without a baseline of its own uses the bottom of its border box. `last baseline` does not
 //!   exist.
@@ -130,9 +133,6 @@ struct Axis {
 
 /// An item laid out with its margin box's top left corner at (0, 0) and auto margins 0.
 pub(crate) struct Measured<'b> {
-    /// The content width and forced content height this layout was made with.
-    pub width: f32,
-    pub height: Option<f32>,
     pub layout: LayoutBox,
     /// First baseline relative to the margin box's top edge.
     pub baseline: Option<f32>,
@@ -140,6 +140,22 @@ pub(crate) struct Measured<'b> {
     /// item's current place).
     pub abs: Vec<PendingAbs<'b>>,
 }
+
+/// What a container needs from the auto-height layout of an item (see
+/// [`BlockLayout::measure_auto`]).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ItemSize {
+    /// The content height of the layout.
+    pub height: f32,
+    /// Its first baseline relative to the margin box's top edge.
+    pub baseline: Option<f32>,
+    /// The bottom of its border box relative to the margin box's top edge (not made finite).
+    pub border_bottom: f32,
+}
+
+/// An item's box address, content width, containing block width and containing block height
+/// (bit patterns): the inputs of an auto-height [`BlockLayout::measure_item`].
+pub(crate) type ItemSizeKey = (usize, u32, u32, Option<u32>);
 
 /// Logical margins (main-start, main-end, cross-start, cross-end); `None` is `auto`.
 #[derive(Copy, Clone)]
@@ -171,6 +187,11 @@ struct Item<'a> {
     natural: Option<f32>,
     /// The item's content min-/max-content widths, once measured.
     intrinsic: Option<Intrinsic>,
+    /// The content width the item was measured at (auto height) and what that layout gave.
+    measured_width: f32,
+    size: Option<ItemSize>,
+    /// That layout, unless it was measured earlier in the pass (see
+    /// [`BlockLayout::measure_auto`]).
     measured: Option<Box<Measured<'a>>>,
 }
 
@@ -295,13 +316,10 @@ struct Placement {
 /// An item's first baseline measured from the top of its margin box (the bottom of its border
 /// box when it has none).
 fn baseline_offset(it: &Item) -> f32 {
-    let Some(m) = it.measured.as_deref() else {
+    let Some(s) = it.size else {
         return 0.0;
     };
-    m.baseline.unwrap_or_else(|| {
-        let bb = m.layout.dimensions.border_box();
-        finite(bb.y + bb.height)
-    })
+    s.baseline.unwrap_or_else(|| finite(s.border_bottom))
 }
 
 fn aligns_baseline(axis: Axis, it: &Item) -> bool {
@@ -604,16 +622,67 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             Flow::Flex { width, height },
         );
         Box::new(Measured {
-            width,
-            height,
             layout: r.layout,
             baseline: r.first_baseline.map(finite),
             abs: r.abs,
         })
     }
 
+    /// Measures `node` laid out as an item at content width `width` with an auto height
+    /// ([`Self::measure_item`] with no forced height), memoized per layout pass by the box and
+    /// the sizes. Returns the layout too when it was made now; on a memo hit there is none, and
+    /// the caller lays the item out when it places it (as it would after a re-layout anyway).
+    ///
+    /// Without it, a stretched item whose final height differs from its measured one is laid
+    /// out again, and that layout measures the item's own items once more at the same sizes: a
+    /// chain of nested grid or flex items with stretched heights lays out each subtree once per
+    /// ancestor (quadratic in the nesting depth). With it every level is measured once and laid
+    /// out once more at most.
+    #[inline(never)]
+    pub(crate) fn measure_auto<'b>(
+        &self,
+        node: &'b BoxNode,
+        width: f32,
+        cbw: f32,
+        cb_height: Option<f32>,
+    ) -> (ItemSize, Option<Box<Measured<'b>>>) {
+        // With an auto height, the containing block's height reaches the layout only through a
+        // percentage `min-height` / `max-height` of the item itself (see `geometry`: its own
+        // percentage `height` is not used, and its children's percentages resolve against its
+        // indefinite height), so it is left out of the key otherwise. A container laid out
+        // again at a definite height then still finds its items' measures.
+        let st = &node.style;
+        let pct = |v: LengthPercentageAuto| {
+            matches!(
+                v,
+                LengthPercentageAuto::Percent(_) | LengthPercentageAuto::Calc(_)
+            )
+        };
+        let uses_cb_height = pct(st.min_height) || pct(st.max_height);
+        let key = (
+            std::ptr::from_ref(node) as usize,
+            width.to_bits(),
+            cbw.to_bits(),
+            cb_height.filter(|_| uses_cb_height).map(f32::to_bits),
+        );
+        if let Some(s) = self.item_sizes.borrow().get(&key) {
+            return (*s, None);
+        }
+        let m = self.measure_item(node, width, None, cbw, cb_height);
+        let bb = m.layout.dimensions.border_box();
+        let size = ItemSize {
+            height: m.layout.dimensions.content.height,
+            baseline: m.baseline,
+            border_bottom: bb.y + bb.height,
+        };
+        self.item_sizes.borrow_mut().insert(key, size);
+        (size, Some(m))
+    }
+
     /// The item's final layout: the measured one when it already has the used size, else a
-    /// new one (see [`MAX_FLEX_RELAYOUTS`] and [`MAX_FLEX_RELAYOUT_WORK`]).
+    /// new one (see [`MAX_FLEX_RELAYOUTS`] and [`MAX_FLEX_RELAYOUT_WORK`]). The decision uses
+    /// the measured size, so an item whose measured layout was not kept (see
+    /// [`Self::measure_auto`]) is laid out once, not first at its measured size again.
     #[inline(never)]
     fn final_item<'b>(
         &self,
@@ -622,28 +691,36 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         cbw: f32,
         cb_height: Option<f32>,
     ) -> Box<Measured<'b>> {
-        let mut m = match it.measured.take() {
-            Some(m) => m,
-            None => self.measure_item(it.node, p.width, None, cbw, cb_height),
+        let size = match it.size {
+            Some(s) => s,
+            None => {
+                let (s, m) = self.measure_auto(it.node, p.width, cbw, cb_height);
+                it.measured_width = p.width;
+                it.measured = m;
+                s
+            }
         };
-        let natural = m.layout.dimensions.content.height;
-        let width_differs = (m.width - p.width).abs() > 0.01;
-        let height_differs = p
-            .forced
-            .is_some_and(|h| m.height != p.forced && (natural - h).abs() > 0.01);
+        let width_differs = (it.measured_width - p.width).abs() > 0.01;
+        let height_differs = p.forced.is_some_and(|h| (size.height - h).abs() > 0.01);
         if width_differs || height_differs {
             let budget = self.flex_budget.get();
             let work = self.flex_relayout_work.get();
             if budget > 0 && work > 0 {
                 self.flex_budget.set(budget - 1);
                 let before = self.block_layouts.get();
-                m = self.measure_item(it.node, p.width, p.forced, cbw, cb_height);
+                let m = self.measure_item(it.node, p.width, p.forced, cbw, cb_height);
                 let spent = self.block_layouts.get().saturating_sub(before);
                 self.flex_relayout_work
                     .set(self.flex_relayout_work.get().saturating_sub(spent));
-            } else if let (true, Some(h)) = (height_differs, p.forced) {
-                m.layout.dimensions.content.height = non_negative(h);
+                return m;
             }
+        }
+        let mut m = match it.measured.take() {
+            Some(m) => m,
+            None => self.measure_item(it.node, it.measured_width, None, cbw, cb_height),
+        };
+        if let (true, Some(h)) = (height_differs, p.forced) {
+            m.layout.dimensions.content.height = non_negative(h);
         }
         m
     }
@@ -690,9 +767,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !axis.row {
             // The content height of a column item is the layout of it at its cross size.
             for it in &mut items {
-                let m = self.measure_item(it.node, it.cross, None, cbw, area.height);
-                it.natural = Some(non_negative(m.layout.dimensions.content.height));
-                it.measured = Some(m);
+                let (size, m) = self.measure_auto(it.node, it.cross, cbw, area.height);
+                it.natural = Some(non_negative(size.height));
+                it.measured_width = it.cross;
+                it.size = Some(size);
+                it.measured = m;
             }
         }
         for it in &mut items {
@@ -726,9 +805,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
         if axis.row {
             for it in &mut items {
-                let m = self.measure_item(it.node, it.target, None, cbw, area.height);
-                it.cross = non_negative(m.layout.dimensions.content.height);
-                it.measured = Some(m);
+                let (size, m) = self.measure_auto(it.node, it.target, cbw, area.height);
+                it.cross = non_negative(size.height);
+                it.measured_width = it.target;
+                it.size = Some(size);
+                it.measured = m;
             }
         }
 
@@ -883,6 +964,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             cross,
             natural: None,
             intrinsic,
+            measured_width: 0.0,
+            size: None,
             measured: None,
         }
     }

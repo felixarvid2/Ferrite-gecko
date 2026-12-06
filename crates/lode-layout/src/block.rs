@@ -560,6 +560,13 @@ pub(crate) struct BlockLayout<'a, T> {
     /// is measured once per layout, not once per ancestor that measures it.
     pub intrinsics:
         std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
+    /// What the auto-height layouts of flex and grid items measured, by box address and the
+    /// sizes they were laid out at ([`Self::measure_auto`]), so that a container laid out again
+    /// (for example with a stretched height) does not lay its items' subtrees out again only to
+    /// measure them.
+    pub item_sizes: std::cell::RefCell<
+        std::collections::HashMap<crate::flex::ItemSizeKey, crate::flex::ItemSize>,
+    >,
     /// Column metrics of the tables measured so far, by box address (see [`crate::table`]).
     pub table_cache:
         std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<TableMetrics>>>,
