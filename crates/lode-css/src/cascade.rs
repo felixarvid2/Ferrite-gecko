@@ -10,7 +10,10 @@ use std::sync::Arc;
 use crate::border_image::{SpecOutset, SpecWidth};
 use crate::calc::{Lin, SCalc};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
-use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
+use crate::custom::{
+    Budget, CustomValue, PendingCache, RegCtx, compute_element_vars, reset_non_inherited,
+    resolve_pending,
+};
 use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
@@ -18,6 +21,7 @@ use crate::properties::{
     LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
     ThicknessValue, Value,
 };
+use crate::registered::Registry;
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
 };
@@ -577,7 +581,7 @@ fn get<T: Copy>(e: &Edges<T>, s: Side) -> T {
 }
 
 /// A `calc()` with units resolved.
-enum Resolved {
+pub(crate) enum Resolved {
     Px(f32),
     Percent(f32),
     Calc(Calc),
@@ -614,7 +618,7 @@ fn reduce(items: &[Lin], ctx: &Ctx, keep_small: bool) -> Vec<Linear> {
     kept
 }
 
-fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
+pub(crate) fn resolve_calc(c: &SCalc, ctx: &Ctx) -> Resolved {
     let lo = reduce(&c.lo, ctx, false);
     let hi = reduce(&c.hi, ctx, true);
     let value = linear(&c.value, ctx);
@@ -912,6 +916,29 @@ fn lighter(w: u16) -> u16 {
     }
 }
 
+/// A specified `font-size` in px, before clamping, given the parent's.
+fn font_size_value(v: &FontSizeValue, parent_size: f32, parent_ctx: &Ctx) -> f32 {
+    match v {
+        FontSizeValue::Length(l) => l.resolve(parent_ctx),
+        FontSizeValue::Calc(c) => calc_px(c, parent_ctx, parent_size),
+        FontSizeValue::Percent(p) => p / 100.0 * parent_size,
+        FontSizeValue::Absolute(px) => *px,
+        FontSizeValue::Smaller => parent_size / 1.2,
+        FontSizeValue::Larger => parent_size * 1.2,
+    }
+}
+
+/// What the custom properties of an element resolve against: the parent's, the
+/// registrations, the style of the parent and the root font size and viewport.
+struct VarEnv<'a> {
+    /// The computed custom properties of the parent.
+    vars: &'a VarMap,
+    reg: &'a Registry,
+    parent: &'a ComputedStyle,
+    rem: f32,
+    vp: Viewport,
+}
+
 /// Computes the style of one element from its cascaded declarations and its parent's style.
 fn compute_element(
     cascaded: &[Option<DeclValue>; PROP_COUNT],
@@ -934,14 +961,7 @@ fn compute_element(
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
-        Act::Value(Value::FontSize(v)) => match v {
-            FontSizeValue::Length(l) => l.resolve(&parent_ctx),
-            FontSizeValue::Calc(c) => calc_px(c, &parent_ctx, parent.font_size),
-            FontSizeValue::Percent(p) => p / 100.0 * parent.font_size,
-            FontSizeValue::Absolute(px) => *px,
-            FontSizeValue::Smaller => parent.font_size / 1.2,
-            FontSizeValue::Larger => parent.font_size * 1.2,
-        },
+        Act::Value(Value::FontSize(v)) => font_size_value(v, parent.font_size, &parent_ctx),
         Act::Value(_) => parent.font_size,
     };
     let fs = clamp_font_size(fs);
@@ -2000,7 +2020,7 @@ fn cascade_declarations(
     matched: &[(usize, usize, Specificity)],
     layer_keys: &LayerKeys,
     attr_decls: &[Declaration],
-    parent_vars: &VarMap,
+    env: &VarEnv<'_>,
     hasher: &RandomState,
     var_budget: &mut Budget,
 ) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
@@ -2038,10 +2058,43 @@ fn cascade_declarations(
             DeclKind::Custom(name, v) => custom.push((name, v)),
         }
     }
-    let vars = if custom.is_empty() {
+    // Registered properties (`@property`): non-inheriting ones start from their initial value,
+    // and declared values are computed against the element's own font size.
+    let parent_vars = env.vars;
+    let mut rc = RegCtx {
+        reg: env.reg,
+        ctx: None,
+    };
+    let base = if env.reg.non_inheriting().is_empty() {
         parent_vars.clone()
     } else {
-        compute_element_vars(parent_vars, &custom, hasher, var_budget)
+        var_budget.start_element();
+        reset_non_inherited(parent_vars, &rc, hasher, var_budget)
+    };
+    let vars = if custom.is_empty() {
+        base
+    } else {
+        if !env.reg.is_empty() {
+            let p = env.parent;
+            let parent_ctx =
+                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight);
+            // A `font-size` set with `var()` is not known yet: its em is the parent's.
+            let fs = match winners[Prop::FontSize as usize] {
+                Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
+                    clamp_font_size(font_size_value(v, p.font_size, &parent_ctx))
+                }
+                Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
+                _ => p.font_size,
+            };
+            rc.ctx = Some(Ctx::with_font(
+                fs,
+                env.rem,
+                env.vp,
+                p.font_family,
+                p.font_weight,
+            ));
+        }
+        compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
     };
     let mut cascaded: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
     let mut pending_cache: PendingCache = Vec::new();
@@ -2061,6 +2114,7 @@ fn cascade_declarations(
                     *p,
                     pending,
                     &vars,
+                    &rc,
                     hasher,
                     var_budget,
                     &mut pending_cache,
@@ -2097,6 +2151,7 @@ fn run_with_budget(
     };
     let mut out = StyledDocument::new(doc.len());
     out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));
+    let registry = Registry::from_sheets(sheets, vp);
     let mut extras: Vec<Extra> = vec![Extra::default(); doc.len()];
     let index = RuleIndex::build(sheets, vp);
     let sibling_index = SiblingIndex::build(doc);
@@ -2153,16 +2208,6 @@ fn run_with_budget(
         };
         // (level, specificity, sheet, rule, declaration index) -> declaration
         let matched = index.matching_rules(&path, &filter, &mut budget, None);
-        let (cascaded, vars) = cascade_declarations(
-            sheets,
-            &matched,
-            &index.layer_keys,
-            &attr_decls,
-            parent_vars,
-            &hasher,
-            &mut var_budget,
-        );
-
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
                 Some(ps) => (ps, &extras[p.index()]),
@@ -2170,6 +2215,21 @@ fn run_with_budget(
             },
             _ => (&default_style, &default_extra),
         };
+        let (cascaded, vars) = cascade_declarations(
+            sheets,
+            &matched,
+            &index.layer_keys,
+            &attr_decls,
+            &VarEnv {
+                vars: parent_vars,
+                reg: &registry,
+                parent,
+                rem,
+                vp,
+            },
+            &hasher,
+            &mut var_budget,
+        );
         let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
         if Some(el) == root_el {
             match style.display {
@@ -2196,7 +2256,13 @@ fn run_with_budget(
                     &matched,
                     &index.layer_keys,
                     &[],
-                    &vars,
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                    },
                     &hasher,
                     &mut var_budget,
                 );
@@ -2266,7 +2332,13 @@ fn run_with_budget(
                 &matched,
                 &index.layer_keys,
                 &[],
-                &vars,
+                &VarEnv {
+                    vars: &vars,
+                    reg: &registry,
+                    parent: &style,
+                    rem,
+                    vp,
+                },
                 &hasher,
                 &mut var_budget,
             );
@@ -2301,7 +2373,13 @@ fn run_with_budget(
                     &matched,
                     &index.layer_keys,
                     &[],
-                    &vars,
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                    },
                     &hasher,
                     &mut var_budget,
                 );
@@ -2349,7 +2427,13 @@ fn run_with_budget(
                     &matched,
                     &index.layer_keys,
                     &[],
-                    &vars,
+                    &VarEnv {
+                        vars: &vars,
+                        reg: &registry,
+                        parent: &style,
+                        rem,
+                        vp,
+                    },
                     &hasher,
                     &mut var_budget,
                 );

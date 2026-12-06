@@ -264,7 +264,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
   act as `unset`. The security caps are listed in [SECURITY_MODEL.md](SECURITY_MODEL.md).
-- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
+- `@property`: **Implemented** (Properties and Values API 1 §2 and §3, no script). `syntax` is `*` or
+  `|`-separated `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`,
+  `<angle>` and `<custom-ident>` with `+` and `#`; any other syntax string, a missing `syntax` or
+  `inherits`, a missing `initial-value` (unless `*`) and a non-absolute or `var()` initial value make
+  the rule invalid. Unset properties take the initial value (found by `var()`), `inherits: false`
+  resets children to it, declared values are computed (lengths in px, colours resolved) before they
+  are inherited, and a value that does not match is invalid at computed-value time (`unset`). The
+  last rule wins, also inside `@media` and `@supports`. Not supported: `CSS.registerProperty`,
+  keyword and other syntax components, `calc()` in percentage, angle and integer values, and a
+  `font-size` set with `var()` for the `em` of registered values on the same element. Caps: 256
+  rules per stylesheet and per document, 256-byte syntax, 1024-token initial value
+  ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
   `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
@@ -323,7 +334,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `@property`, `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
+- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
   `<link rel=stylesheet>`.
 - Further selectors and properties: **Planned**
 

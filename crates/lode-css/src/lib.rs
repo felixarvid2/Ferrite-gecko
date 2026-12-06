@@ -22,6 +22,7 @@ mod mask;
 mod media;
 mod parser;
 mod properties;
+mod registered;
 mod selector;
 mod supports;
 mod tokenizer;
@@ -47,6 +48,7 @@ pub use counter_style::{
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTENT_BYTES};
+pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
 
 use std::collections::HashMap;
@@ -2193,6 +2195,8 @@ pub struct Stylesheet {
     pub(crate) layer_events: Vec<parser::LayerEvent>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
+    /// The valid `@property` rules in source order.
+    pub(crate) properties: Vec<registered::SheetProperty>,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -2205,6 +2209,7 @@ impl Default for Stylesheet {
             layers: Vec::new(),
             layer_events: Vec::new(),
             counter_styles: Vec::new(),
+            properties: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -2234,6 +2239,10 @@ impl Stylesheet {
     /// Number of `@counter-style` rules that were kept.
     pub fn counter_style_count(&self) -> usize {
         self.counter_styles.len()
+    }
+    /// Number of valid `@property` rules that were kept.
+    pub fn property_rule_count(&self) -> usize {
+        self.properties.len()
     }
     /// Number of style rules that were kept (including those inside `@media`, whether or not
     /// their query currently matches).
@@ -2277,6 +2286,7 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         layers: parsed.layers,
         layer_events: parsed.layer_events,
         counter_styles: parsed.counter_styles,
+        properties: parsed.properties,
         diagnostics,
     }
 }

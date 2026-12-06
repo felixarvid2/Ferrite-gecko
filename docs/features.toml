@@ -126,6 +126,11 @@ note = "Fallbacks, cycle detection, `var()` in calc and shorthands; bounded expa
 demo = "variables"
 
 [[category.feature]]
+name = "`@property`"
+status = "supported"
+note = "Registered custom properties: `syntax` (`*`, or `<length>`, `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`, `<custom-ident>` with `+`, `#` and `|`; any other syntax string makes the rule invalid), `inherits`, `initial-value` (must be computationally independent); unset properties take the initial value, `inherits: false` resets children, values are computed (em to px, colours resolved) before inheritance and a value that does not match behaves as `unset`; last rule wins, also inside `@media` / `@supports`; no `CSS.registerProperty`, no keyword syntax components, no `calc()` in percentage, angle and integer values; 256 rules per stylesheet, 256 per document"
+
+[[category.feature]]
 name = "`calc()`, `min()`, `max()`, `clamp()`"
 status = "partial"
 note = "Lengths, percentages and numbers in sizes, margins, padding, borders, font-size, line-height, radius; no constants or calc in non-length properties"
@@ -170,7 +175,7 @@ note = "Named, anonymous, nested and dotted layers with Cascade 5 order (`!impor
 demo = "layout"
 
 [[category.feature]]
-name = "`@font-face`, `@property`, `@container`"
+name = "`@font-face`, `@container`"
 status = "unsupported"
 
 [[category]]
