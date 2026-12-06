@@ -55,7 +55,7 @@ fn complex_arguments_select_and_style() {
             ".x :is(.a p){background:#f00}\
              p:not(section p){background:#00f}\
              :is(ul > li):where(.c ~ li){background:#008000}\
-             :is(:focus, .nope .z){background:#f00}\
+             :is(:visited, .nope .z){background:#f00}\
              .z:is(:unknown){background:#f00}",
         ),
         100,
@@ -66,7 +66,7 @@ fn complex_arguments_select_and_style() {
     assert_eq!(stripe(&f, 2), WHITE, "li.c has no .c before it");
     assert_eq!(stripe(&f, 3), GREEN);
     assert_eq!(stripe(&f, 4), GREEN);
-    // `:is(:focus, .nope .z)` keeps only the second argument, which does not match.
+    // `:is(:visited, .nope .z)` keeps only the second argument, which does not match.
     assert_eq!(stripe(&f, 7), WHITE);
 }
 
@@ -91,8 +91,8 @@ fn complex_argument_specificity_decides_the_cascade() {
 fn invalid_not_arguments_drop_the_rule_and_nested_is_works() {
     let f = render(
         &page(
-            // Unforgiving: the `:focus` makes the whole rule invalid, so the div stays white.
-            ".z:not(.x .y, :focus){background:#f00}\
+            // Unforgiving: the `:visited` makes the whole rule invalid, so the div stays white.
+            ".z:not(.x .y, :visited){background:#f00}\
              p:is(:is(div section) p, :is(ul li) p){background:#00f}",
         ),
         100,

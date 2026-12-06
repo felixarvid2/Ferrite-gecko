@@ -2697,8 +2697,23 @@ pub fn parse_stylesheet_gated(
     origin: Origin,
     gates: &[MediaCondition],
 ) -> Stylesheet {
+    parse_stylesheet_with_base(source, origin, gates, None)
+}
+
+/// [`parse_stylesheet_gated`] that resolves every `url()` of the sheet against `base` while
+/// parsing, so [`ComputedStyle::background_urls`] holds absolute URLs for it. `base` is the
+/// sheet's own URL for an external sheet and the document base URL for a `<style>` element. The
+/// `@import` hrefs written as strings are left as written (the loader resolves them against
+/// the sheet's URL). With `None` URLs stay as written. A `url()` that only appears after
+/// `var()` substitution is not resolved here.
+pub fn parse_stylesheet_with_base(
+    source: &str,
+    origin: Origin,
+    gates: &[MediaCondition],
+    base: Option<&url::Url>,
+) -> Stylesheet {
     let mut diagnostics = Vec::new();
-    let parsed = parser::parse_rules(source, &mut diagnostics, gates);
+    let parsed = parser::parse_rules(source, &mut diagnostics, gates, base);
     Stylesheet {
         origin,
         rules: parsed.rules,
@@ -2763,7 +2778,20 @@ pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
 /// stylesheet). It is the loader's job to check `rel`, `media` and the rest.
 pub fn author_stylesheets_with(
     doc: &Document,
+    link: impl FnMut(NodeId) -> Vec<Stylesheet>,
+) -> Vec<Stylesheet> {
+    author_stylesheets_with_base(doc, None, link, |_| Vec::new())
+}
+
+/// [`author_stylesheets_with`] where the `url()`s of `<style>` elements resolve against `base`
+/// (the document base URL, see [`parse_stylesheet_with_base`]) and `style_imports` gets each
+/// parsed `<style>` sheet and returns the sheets its `@import` rules load; they are placed
+/// before the `<style>` sheet itself, as for a linked sheet.
+pub fn author_stylesheets_with_base(
+    doc: &Document,
+    base: Option<&url::Url>,
     mut link: impl FnMut(NodeId) -> Vec<Stylesheet>,
+    mut style_imports: impl FnMut(&Stylesheet) -> Vec<Stylesheet>,
 ) -> Vec<Stylesheet> {
     let mut out = Vec::new();
     for n in doc.descendants(doc.root()) {
@@ -2771,7 +2799,9 @@ pub fn author_stylesheets_with(
             continue;
         }
         if doc.is_element(n, "style") {
-            let mut sheet = parse_stylesheet(&doc.text_content(n), Origin::Author);
+            let mut sheet =
+                parse_stylesheet_with_base(&doc.text_content(n), Origin::Author, &[], base);
+            out.extend(style_imports(&sheet));
             // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
             sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
             out.push(sheet);

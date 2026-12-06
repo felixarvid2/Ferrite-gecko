@@ -49,6 +49,7 @@ h1, h2, h3, h4, h5, h6 { font-weight: bold }
 b, strong { font-weight: bolder }
 i, em, cite, var, dfn { font-style: italic }
 a[href] { color: #0000EE; text-decoration: underline; cursor: pointer }
+:focus-visible { outline: 2px solid #1A73E8; outline-offset: 1px }
 u, ins { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 

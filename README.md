@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3024 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3095 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -73,7 +73,7 @@ cargo run -p lode-shell -- tests/fixtures/hello.html --png out.png
 ```
 
 `--window` shows the page in a window (winit and softbuffer). It was checked to start under Xvfb
-with a screenshot of the rendered page. Keyboard and wheel handling in the window has not been
+with a screenshot of the rendered page. Wheel handling in the window has not been
 exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 
 ## Limitations
@@ -89,15 +89,15 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   (`ParserOptions::scripting`), off by default; when set, `noscript` contents are raw text.
 - No sandbox. The engine runs in a single process.
 - Loads are synchronous. Input: wheel scrolling and pointer events (hover, `:hover` / `:active`,
-  cursor, link clicks, new-view requests); there is no keyboard input or focus and no event
-  dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
+  cursor, link clicks, new-view requests); keyboard scrolling, Tab / Shift+Tab focus over links and `tabindex` elements with
+  `:focus` / `:focus-visible` / `:focus-within` and a focus ring, and Enter on a focused link; there is no text input
+  and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
-  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are
-  not loaded (images are decoded synchronously while the page is built, which must not block on the
-  network), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
+  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
+  asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
-  text). Not supported: `srcset` / `<picture>`, animated GIFs
+  text). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
@@ -110,7 +110,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:link` and `:any-link` are supported. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,

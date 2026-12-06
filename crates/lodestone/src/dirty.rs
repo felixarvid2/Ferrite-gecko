@@ -102,6 +102,12 @@ impl DirtySet {
         }
     }
 
+    /// Requests a layout pass (no restyle) although no mutation happened, for an image that
+    /// arrived: the page's [`crate::images`] map changed under the existing styles.
+    pub(crate) fn relayout(&mut self, doc: &Document) {
+        self.mark(doc, doc.root(), LAYOUT_SELF);
+    }
+
     fn everything(&mut self) {
         self.everything = true;
         self.sheets = true;
@@ -198,10 +204,13 @@ fn connected(doc: &Document, node: NodeId) -> bool {
 }
 
 fn is_sheet_source(doc: &Document, node: NodeId) -> bool {
-    doc.get(node).is_some() && (doc.is_element(node, "style") || doc.is_element(node, "link"))
+    doc.get(node).is_some()
+        && (doc.is_element(node, "style")
+            || doc.is_element(node, "link")
+            || doc.is_element(node, "base"))
 }
 
-/// Whether `node` or one of its descendants is a `<style>` or `<link>`.
+/// Whether `node` or one of its descendants is a `<style>`, `<link>` or `<base>`.
 fn contains_sheet_source(doc: &Document, node: NodeId) -> bool {
     doc.get(node).is_some()
         && (is_sheet_source(doc, node) || doc.descendants(node).any(|n| is_sheet_source(doc, n)))

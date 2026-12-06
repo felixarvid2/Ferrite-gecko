@@ -1,6 +1,6 @@
 # Phase 6 design: networking, navigation, input, hit testing
 
-Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 to M3.4 are **implemented**, M3.5 partly (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
+Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 to M3.4 are **implemented**, M3.5 (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
 `lode-layout`, `lode-paint` and `lode-css` need the architect's agreement.
 
 ## Decisions
@@ -261,7 +261,7 @@ or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decomp
 ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
-| M3.5 | History scroll restore, fragments, error pages, `load_html` origin. **Partly done:** the built-in error page only (below); the rest is open | Fragment nav does not fetch; back restores scroll; error-page reload retries |
+| M3.5 | **Done**: History scroll restore, fragments, error pages, `load_html` origin (as wired: below) | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | **Done** (with deviations below). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
 
 **M3.6 as built** (`crates/lodestone/src/stylesheets.rs`; `lode_css::author_stylesheets_with`, `parse_stylesheet_gated`,
@@ -278,15 +278,15 @@ the fetcher answers in. (2) The "up to 2 s" render block is a 2 s budget for all
 import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
 skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
 reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
-cache). (7) No `<base href>`. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
+cache). (7) `<base href>` is honoured (first `<base href>` in tree order; a `data:` / `javascript:` or unparsable value falls back to the document URL); `url()` in a sheet resolves against the sheet's own URL, in `<style>` against the base; `@import` in `<style>` elements is loaded too. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
 type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
 HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
 separately from images.
 
-| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
+| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. **Part 2 done:** `http(s)` images and `background-image` fetched on the worker pool through the view's `Fetcher` and decoded on the worker, relayout on arrival (`pump`), at most 6 fetches in flight per view, cancelled by a new navigation or `stop()`, `ResourcePolicy` asked per hop, `LoadFinished` waits for pending images, `View::pending_subresources()`; tests in `crates/lodestone/tests/http_images.rs`. Background images from `data:`/`file:` came earlier. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
 | M3.8 | **Done**: inline hit testing and `pointer-events`. Built on the paint-order `HitMap` (per-line text and inline-box fragments between the display list's clips) instead of a layout-tree `hit_test` with `InlineFragment` / `LayoutBox.overflow`: clips, transforms, rounded corners and z-order were already exact there. `TextFragment` and `InlineBoxFragment` gain `hittable`. `HitTestResult` gains `text` and `link`. | Links, nested spans, multi-line links, overflowing children, `pointer-events`, scroll |
 | M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
-| M3.10 | Focus, Enter, scroll keys, ring | Tab order and wraparound; ring reftest |
+| M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
 | M3.11 | Bin index, raster timing | Identical pixels with/without index (random lists); timing recorded |
 | M3.12 | Security review; fuzz `data:`, sniffer, image decode, redirects; docs | Fuzz runs recorded; SECURITY_MODEL updated |
 
@@ -314,9 +314,33 @@ separately from images.
   navigation other than `Aborted`, `Denied` or an invalid URL commits a built-in page (title
   "Page failed to load", the failed URL and the error text, escaped; no subresources, no script)
   after `LoadFailed`, with the failed URL as page URL and no `LoadFinished`. The history entry
-  keeps the real URL as a normal URL entry, so reload retries it and back/forward work. Not done:
-  `View::load_error_page` for an embedder-supplied page, an opaque origin for it, scroll
-  restore, fragment navigation, `load_html` origin.
+  keeps the real URL as a normal URL entry, so reload retries it and back/forward work.
+
+**M3.5 as wired** (`crates/lodestone/src/fragment.rs`; tests in `crates/lodestone/tests/fragments.rs`):
+- `HistoryEntry` gains `doc` (entries that differ only in the fragment share a document number;
+  a re-fetch gives all entries of the old number the new one) and `scroll` (saved when the entry
+  is left, in `commit_page` and on same-document navigation).
+- **Fragments:** `run_pending_navigations` first tries `try_same_document`: a `Push` (cause
+  `Embedder` or `LinkClick`, source URL, URL has a fragment, equal to the page URL except the
+  fragment) or a `BackForward` traverse to an entry with the same `doc`. The delegate is asked
+  (deny: `LoadFailed { Denied }`); then the entry is pushed (an identical URL replaces the
+  current entry instead), `Page.url` changes, the view scrolls and `UrlChanged { nav }` is the
+  only navigation event (plus `FrameInvalidated` if the scroll moved). Nothing is rebuilt
+  (`debug_counters` unchanged). The new entry keeps the source of the current one, so a
+  `load_html` document stays a string document. Target: `id` as written, then percent-decoded,
+  then the first `a[name]`; empty, `top` and missing scroll to the top (the spec does nothing for
+  a missing target; here loading and clicking agree). Position: top of the border box, or of the
+  next box or text in tree order for an element without one.
+- **Scroll restore:** `record_history` sets the scroll after every commit: back/forward restore
+  `entry.scroll` (clamped), other navigations and reload use the fragment target or 0. Reload does
+  not keep its old position (the design is silent; it matches the earlier behaviour).
+- **`load_html` origin:** `View::document_origin()` is opaque for `load_html` documents and error
+  pages, else `Origin::of(url)`. Reported only: stylesheets and images still use the document URL
+  as initiator, so no policy outcome changed; `file:` access is still `allow_file_urls` plus the
+  delegate. No `load_html_with` / `DocumentOrigin::FromBaseUrl` yet.
+- **`View::load_error_page(html, failed_url)`:** commits at once (any `LoadMode`; no delegate
+  call, in-flight loads are cancelled), pushes an entry for `failed_url` with source URL (reload
+  and back/forward fetch the real URL), opaque origin, `UrlChanged` without `LoadFinished`.
 
 **M3.4 as wired:** `lode-shell --allow-network` (off by default) builds a
 `lode_net::HttpFetcher` and passes it as `ViewServices::fetcher`. The shell depends on `lode-net`
@@ -329,11 +353,7 @@ waker posts a winit user event so the event loop pumps when a worker's result is
 (`shell/tests/cli.rs`) run the binary against a local `TcpListener` server (redirect, `text/plain`,
 refused connection).
 
-**Images over `http(s)`: still missing.** `crates/lodestone/src/images.rs` decodes during the page
-build, on the embedder thread; calling the fetcher there would block `pump()` for up to the 120 s
-limit per image. It needs the asynchronous subresource work (M3.6/M3.7 part 2: fetch on the pool,
-decode, relayout on arrival, with the mixed-content upgrade of decision 4 already in
-`check_request`).
+**Images over `http(s)`:** done in M3.7 part 2, see the M3.7 row and `crates/lodestone/src/images.rs`.
 
 ## 8. Ferrite integration needs (phase 8, only with approval)
 

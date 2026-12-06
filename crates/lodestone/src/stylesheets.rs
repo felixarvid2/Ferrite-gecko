@@ -93,7 +93,11 @@ pub(crate) struct SheetCache {
 
 /// What the loader may use, borrowed from the view.
 pub(crate) struct SheetServices<'a> {
+    /// The document's URL: the initiator of requests (policy, mixed content, `file:` rule).
     pub document_url: &'a Url,
+    /// The document base URL (`<base href>`, see `crate::base_url`): what `<link href>`, the
+    /// `@import` of `<style>` elements and the `url()` of `<style>` elements resolve against.
+    pub base_url: &'a Url,
     pub allow_file: bool,
     pub fetcher: Option<&'a Arc<dyn Fetcher>>,
     pub policy: Option<&'a Arc<dyn ResourcePolicy>>,
@@ -123,14 +127,23 @@ fn author_sheets_within(
     cache: &mut SheetCache,
     timeout: Duration,
 ) -> PageSheets {
-    let mut loader = Loader {
+    let loader = Loader {
         services,
         cache,
         deadline: Instant::now() + timeout,
         stats: StylesheetStats::default(),
         newly_blocked: Vec::new(),
     };
-    let sheets = lode_css::author_stylesheets_with(document, |node| loader.link(document, node));
+    let base = services.base_url;
+    // The loader is used by both callbacks, one after the other, never at the same time.
+    let loader = std::cell::RefCell::new(loader);
+    let sheets = lode_css::author_stylesheets_with_base(
+        document,
+        Some(base),
+        |node| loader.borrow_mut().link(document, node),
+        |sheet| loader.borrow_mut().style_imports(sheet),
+    );
+    let mut loader = loader.into_inner();
     loader.stats.bytes = loader.cache.bytes;
     PageSheets {
         sheets,
@@ -188,7 +201,7 @@ impl Loader<'_, '_> {
         }
         let Some(url) = el
             .attr("href")
-            .and_then(|h| resolve(self.services.document_url, h))
+            .and_then(|h| resolve(self.services.base_url, h))
         else {
             return Vec::new();
         };
@@ -196,6 +209,21 @@ impl Loader<'_, '_> {
         let gates = vec![MediaCondition::parse(el.attr("media").unwrap_or(""))];
         let mut out = Vec::new();
         self.load_sheet(&url, &gates, 0, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// The sheets the `@import` rules of a `<style>` sheet load, resolved against the document
+    /// base URL; the imports are level 1 of the import tree (the `<style>` is level 0).
+    fn style_imports(&mut self, sheet: &Stylesheet) -> Vec<Stylesheet> {
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        for import in sheet.imports() {
+            let Some(target) = resolve(self.services.base_url, &import.href) else {
+                continue;
+            };
+            let gates = [import.media.clone()];
+            self.load_sheet(&target, &gates, 1, &mut stack, &mut out);
+        }
         out
     }
 
@@ -226,7 +254,8 @@ impl Loader<'_, '_> {
             }
         };
         self.stats.applied += 1;
-        let sheet = lode_css::parse_stylesheet_gated(&text, Origin::Author, gates);
+        // `url()` in the sheet resolves against the sheet's own URL.
+        let sheet = lode_css::parse_stylesheet_with_base(&text, Origin::Author, gates, Some(url));
         stack.push(url.clone());
         for import in sheet.imports() {
             let Some(target) = resolve(url, &import.href) else {
@@ -425,6 +454,7 @@ mod tests {
         let fetcher: Arc<dyn Fetcher> = Arc::new(Slow(Duration::from_millis(150)));
         let services = SheetServices {
             document_url: &doc_url,
+            base_url: &doc_url,
             allow_file: false,
             fetcher: Some(&fetcher),
             policy: None,

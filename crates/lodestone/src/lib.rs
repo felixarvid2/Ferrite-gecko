@@ -53,11 +53,14 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). Not yet: keyboard input and event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links). Not yet: event dispatch, text input, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
+mod base_url;
+mod fragment;
 mod images;
+mod keyboard;
 mod pointer;
 mod stylesheets;
 
@@ -81,6 +84,7 @@ use lode_layout::Size;
 use lode_text::FontContext;
 
 pub use images::ImageStats;
+pub use keyboard::Key;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
@@ -171,6 +175,7 @@ impl Engine {
             viewport: config.sanitized(),
             history: Vec::new(),
             history_index: None,
+            next_document: 1,
             page: None,
             scroll_y: 0.0,
             events: VecDeque::new(),
@@ -180,6 +185,7 @@ impl Engine {
             net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
             inflight: None,
             frame_wanted: false,
+            load_finished_waiting: None,
             counters: DebugCounters::default(),
             pointer: pointer::PointerState::default(),
             _not_send: PhantomData,
@@ -589,7 +595,7 @@ pub enum ViewEvent {
 
 /// Input events. Pointer positions are CSS pixels relative to the top-left of the viewport (the
 /// space of [`View::hit_test`]; the scroll offset is added by the view). See the `pointer`
-/// module documentation for what they cause. Keyboard input is not handled yet.
+/// module documentation for what they cause; keyboard input is described in the `keyboard` module.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
@@ -613,6 +619,13 @@ pub enum InputEvent {
         y: f32,
         button: PointerButton,
         modifiers: Modifiers,
+    },
+    /// A key went down (`pressed`) or up: scrolling keys, Tab focus navigation and Enter on a
+    /// focused link; see the `keyboard` module documentation. Releases are ignored.
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+        pressed: bool,
     },
 }
 
@@ -644,6 +657,9 @@ impl Frame {
 /// A loaded page: the full pipeline output.
 struct Page {
     url: Url,
+    /// The document base URL (see [`base_url`]): what relative links, images and sheets resolve
+    /// against.
+    base: Url,
     html: Rc<str>,
     /// The encoding the source was decoded with.
     encoding: Encoding,
@@ -682,6 +698,9 @@ struct Page {
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
     title: Option<String>,
+    /// The document's origin: that of its URL, but opaque for HTML given to
+    /// [`View::load_html`] and for error pages (see [`View::document_origin`]).
+    origin: Origin,
 }
 
 impl Page {
@@ -875,6 +894,23 @@ enum Source {
 struct HistoryEntry {
     url: Url,
     source: Source,
+    /// The document this entry shows: entries that only differ in their fragment share it, and
+    /// traversing between them does not rebuild the page (see the `fragment` module).
+    doc: u64,
+    /// The scroll position when the entry was left, restored by back and forward.
+    scroll: f32,
+}
+
+impl HistoryEntry {
+    /// A not yet committed entry; `record_history` assigns its document.
+    fn new(url: Url, source: Source) -> HistoryEntry {
+        HistoryEntry {
+            url,
+            source,
+            doc: 0,
+            scroll: 0.0,
+        }
+    }
 }
 
 /// When a queued navigation runs, see [`View::set_load_mode`].
@@ -984,6 +1020,8 @@ pub struct View {
     viewport: ViewConfig,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
+    /// Source of `HistoryEntry::doc` numbers.
+    next_document: u64,
     page: Option<Page>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
@@ -997,6 +1035,9 @@ pub struct View {
     inflight: Option<InFlight>,
     /// The output changed since the last `render()`.
     frame_wanted: bool,
+    /// `LoadFinished` of the committed page, held back while its `http(s)` images are pending
+    /// (see [`View::pending_subresources`]).
+    load_finished_waiting: Option<(NavigationId, Url)>,
     counters: DebugCounters,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
@@ -1030,10 +1071,7 @@ impl View {
     /// reported as `LoadFailed` with [`LoadError::InvalidUrl`] when the request runs.
     pub fn load_url(&mut self, url: &str) -> NavigationId {
         let target = match Url::parse(url) {
-            Ok(u) => NavTarget::Push(HistoryEntry {
-                url: u,
-                source: Source::Url,
-            }),
+            Ok(u) => NavTarget::Push(HistoryEntry::new(u, Source::Url)),
             Err(e) => NavTarget::Invalid {
                 url: url.to_string(),
                 error: LoadError::InvalidUrl(e.to_string()),
@@ -1045,10 +1083,7 @@ impl View {
     /// Loads `html` as a document whose URL is `base_url`. Returns the request's id; see
     /// [`LoadMode`].
     pub fn load_html(&mut self, html: &str, base_url: Url) -> NavigationId {
-        let entry = HistoryEntry {
-            url: base_url,
-            source: Source::Html(Rc::from(html)),
-        };
+        let entry = HistoryEntry::new(base_url, Source::Html(Rc::from(html)));
         self.request(NavigationCause::Embedder, NavTarget::Push(entry))
     }
 
@@ -1061,21 +1096,25 @@ impl View {
             .is_some_and(|i| i + 1 < self.history.len())
     }
 
-    /// Goes back one entry; `None` if there is none. Like reload and forward, the page is
-    /// rebuilt and the scroll position resets to the top (it is not restored). The target is
-    /// chosen when this is called, from the entries committed so far.
+    /// Goes back one entry; `None` if there is none. The entry's page is fetched and rebuilt
+    /// again (no cache), unless it only differs from the current one in its fragment (then
+    /// nothing is rebuilt and only the scroll changes); the scroll position the entry had when it
+    /// was left is restored. The target is chosen when this is called, from the entries committed
+    /// so far.
     pub fn go_back(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i > 0)?;
         Some(self.request_traverse(i - 1, NavigationCause::BackForward))
     }
 
-    /// Goes forward one entry; `None` if there is none. The scroll position resets to the top.
+    /// Goes forward one entry; `None` if there is none. Like [`View::go_back`] it restores the
+    /// entry's scroll position.
     pub fn go_forward(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i + 1 < self.history.len())?;
         Some(self.request_traverse(i + 1, NavigationCause::BackForward))
     }
 
-    /// Reloads the current entry (`None` without one); the scroll position resets to the top.
+    /// Reloads the current entry (`None` without one); the page is rebuilt and the scroll position
+    /// is the top, or the URL's fragment target (not the position before the reload).
     pub fn reload(&mut self) -> Option<NavigationId> {
         let i = self.history_index?;
         Some(self.request_traverse(i, NavigationCause::Reload))
@@ -1088,6 +1127,12 @@ impl View {
     /// navigation is waiting. (Subresources do not exist yet.)
     pub fn stop(&mut self) {
         self.abort_inflight();
+        // The document's pending images are given up and stay broken; the load counts as
+        // finished (`LoadFinished` is queued if it was waiting for them).
+        if let Some(page) = &mut self.page {
+            page.images.cancel_pending();
+        }
+        self.release_load_finished();
         for stale in std::mem::take(&mut self.pending) {
             self.events.push_back(ViewEvent::LoadFailed {
                 nav: stale.id,
@@ -1122,6 +1167,7 @@ impl View {
         let _ = now;
         self.net.hub.rearm();
         self.apply_net_results();
+        self.apply_image_results();
         self.run_pending_navigations();
         self.flush_rendering(true);
         PumpStatus {
@@ -1210,6 +1256,11 @@ impl View {
                     self.invalidate_frame();
                 }
             }
+            InputEvent::Key {
+                key,
+                modifiers,
+                pressed,
+            } => self.key_input(key, modifiers, pressed),
             other => self.pointer_input(other),
         }
     }
@@ -1376,6 +1427,14 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// How many `http(s)` image URLs of the current page are still being fetched or wait for a
+    /// free fetch slot (0 without a page). Those images are broken until `pump()` applies them.
+    /// `LoadFinished` is queued once this reaches 0, so an embedder or test that pumps until it is
+    /// 0 knows the images have settled (arrived, failed or were blocked).
+    pub fn pending_subresources(&self) -> usize {
+        self.page.as_ref().map_or(0, |p| p.images.pending())
+    }
+
     /// What loading the current page's external stylesheets (`<link rel=stylesheet>` and
     /// `@import`) did (all zero without a page).
     pub fn stylesheet_stats(&self) -> StylesheetStats {
@@ -1440,10 +1499,55 @@ impl View {
                 NavTarget::Invalid { .. } => continue,
             };
             match outcome {
-                LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                 LoadOutcome::InFlight(_) => {}
             }
+        }
+    }
+
+    /// Applies the image results workers queued: a new image lays the page out again (the next
+    /// `flush_rendering` does it and invalidates the frame); results of an earlier page are
+    /// ignored. Queues `ResourceBlocked` for blocked images and the held `LoadFinished` once
+    /// nothing is pending.
+    fn apply_image_results(&mut self) {
+        let mut arrived = false;
+        while let Some(result) = self.net.try_recv_image() {
+            if let Some(page) = &mut self.page {
+                arrived |= page.images.apply(result);
+            }
+        }
+        if arrived && let Some(page) = &mut self.page {
+            page.dirty.relayout(&page.document);
+        }
+        self.queue_blocked_images();
+        if self.pending_subresources() == 0 {
+            self.release_load_finished();
+        }
+    }
+
+    /// Queues `LoadFinished` if it was held back for images.
+    fn release_load_finished(&mut self) {
+        if let Some((nav, url)) = self.load_finished_waiting.take() {
+            self.events.push_back(ViewEvent::LoadFinished { nav, url });
+        }
+    }
+
+    /// Queues `ResourceBlocked` for each image the resource policy blocked since the last call.
+    fn queue_blocked_images(&mut self) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let (nav, blocked) = (page.nav, page.images.take_blocked());
+        let Some(nav) = nav else {
+            return;
+        };
+        for url in blocked {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Image,
+            });
         }
     }
 
@@ -1456,25 +1560,49 @@ impl View {
 
     /// Adds the committed navigation to the session history. `final_url` is the URL the page was
     /// committed under when redirects changed it: the entry stores that, not the requested URL.
-    fn record_history(&mut self, target: NavTarget, final_url: Option<Url>) {
-        match target {
+    ///
+    /// Also sets the scroll position of the committed page: back and forward restore the entry's
+    /// saved one, anything else starts at the top or at the URL's fragment target.
+    fn record_history(
+        &mut self,
+        target: NavTarget,
+        final_url: Option<Url>,
+        cause: Option<NavigationCause>,
+    ) {
+        let doc = self.next_document;
+        self.next_document += 1;
+        let restore = match target {
             NavTarget::Push(mut entry) => {
                 if let Some(url) = final_url {
                     entry.url = url;
                 }
+                entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
                 self.history.push(entry);
                 self.history_index = Some(next);
+                None
             }
             NavTarget::Traverse { index, .. } => {
-                if let (Some(url), Some(entry)) = (final_url, self.history.get_mut(index)) {
-                    entry.url = url;
+                let index = index.min(self.history.len().saturating_sub(1));
+                if let Some(entry) = self.history.get_mut(index) {
+                    if let Some(url) = final_url {
+                        entry.url = url;
+                    }
+                    // The page was rebuilt: its same-document entries now share the new one.
+                    let old = entry.doc;
+                    for e in self.history.iter_mut().filter(|e| e.doc == old) {
+                        e.doc = doc;
+                    }
                 }
-                self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
+                self.history_index = Some(index);
+                (cause == Some(NavigationCause::BackForward))
+                    .then(|| self.history.get(index).map_or(0.0, |e| e.scroll))
             }
-            NavTarget::Invalid { .. } => {}
-        }
+            NavTarget::Invalid { .. } => return,
+        };
+        let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
+        self.set_scroll(y);
     }
 
     fn request_traverse(&mut self, index: usize, cause: NavigationCause) -> NavigationId {
@@ -1519,11 +1647,16 @@ impl View {
                 });
             }
             target @ (NavTarget::Push(_) | NavTarget::Traverse { .. }) => {
+                if self.try_same_document(id, cause, &target) {
+                    return;
+                }
                 let (NavTarget::Push(entry) | NavTarget::Traverse { entry, .. }) = &target else {
                     return;
                 };
                 match self.load_entry(id, entry, cause) {
-                    LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                    LoadOutcome::Committed(url) => {
+                        self.record_history(target, Some(url), Some(cause));
+                    }
                     LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                     LoadOutcome::InFlight(cancel) => {
                         self.inflight = Some(InFlight {
@@ -1639,6 +1772,9 @@ impl View {
             html
         };
         self.commit_load(nav, url.clone(), html, encoding);
+        if matches!(entry.source, Source::Html(_)) {
+            self.mark_opaque();
+        }
         LoadOutcome::Committed(url)
     }
 
@@ -1691,7 +1827,8 @@ impl View {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
             self.commit_page(nav, page_url, Rc::from(html), Encoding::Utf8, false);
-            self.record_history(target, None);
+            self.mark_opaque();
+            self.record_history(target, None, None);
         }
     }
 
@@ -1712,6 +1849,7 @@ impl View {
         finished: bool,
     ) {
         let old_title = self.title();
+        self.save_scroll();
         let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         page.nav = Some(nav);
         let blocked = std::mem::take(&mut page.blocked_at_build);
@@ -1732,6 +1870,7 @@ impl View {
             self.events.push_back(ViewEvent::TitleChanged { title });
         }
         self.queue_blocked(nav, blocked);
+        self.queue_blocked_images();
         if html_errors > 0 || css_errors > 0 {
             self.events.push_back(ViewEvent::Diagnostics {
                 html_errors,
@@ -1739,8 +1878,16 @@ impl View {
             });
         }
         self.invalidate_frame();
+        // A load held back for the previous page's images never finishes.
+        self.load_finished_waiting = None;
         if finished {
-            self.events.push_back(ViewEvent::LoadFinished { nav, url });
+            // `LoadFinished` waits for the page's pending `http(s)` images, as the design says:
+            // `apply_image_results` queues it once they arrived, failed or were blocked.
+            if self.pending_subresources() > 0 {
+                self.load_finished_waiting = Some((nav, url));
+            } else {
+                self.events.push_back(ViewEvent::LoadFinished { nav, url });
+            }
         }
     }
 
@@ -1761,11 +1908,13 @@ impl View {
         let mut document = parsed.document;
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
+        let base = base_url::document_base(&document, &url);
         let mut sheet_cache = stylesheets::SheetCache::default();
         let loaded = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
                 document_url: &url,
+                base_url: &base,
                 allow_file: self.engine_config.allow_file_urls,
                 fetcher: self.net.fetcher.as_ref(),
                 policy: self.net.policy.as_ref(),
@@ -1775,7 +1924,13 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let mut images = images::load(&document, &url, self.engine_config.allow_file_urls);
+        let mut images = images::load(
+            &document,
+            &url,
+            &base,
+            self.engine_config.allow_file_urls,
+            Some(self.net.image_net()),
+        );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
@@ -1793,8 +1948,10 @@ impl View {
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
+        let origin = Origin::of(&url);
         let mut page = Page {
             url,
+            base,
             html,
             encoding,
             document,
@@ -1817,6 +1974,7 @@ impl View {
             pointer_rules,
             dirty: DirtySet::default(),
             title,
+            origin,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.rebuild_paint(0.0);
@@ -1838,15 +1996,32 @@ impl View {
     /// stale one can never be used; only the entries of nodes whose text changed are dropped,
     /// to free their memory.
     fn flush_rendering(&mut self, notify: bool) {
+        self.flush_rendering_inner(notify);
+        // Images the update looked up may have been blocked by the resource policy.
+        self.queue_blocked_images();
+    }
+
+    fn flush_rendering_inner(&mut self, notify: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
         if page.document.has_pending_mutations() {
             let batch = page.document.take_mutations();
             page.dirty.absorb(&page.document, &batch);
+            // A `<base>` that changed re-resolves images, sheets (dirtied with the `<base>`
+            // mutation itself) and links.
+            let mut base_changed = false;
+            if base_url::affects(&batch) {
+                let base = base_url::document_base(&page.document, &page.url);
+                if base != page.base {
+                    page.images.set_base(&base);
+                    page.base = base;
+                    base_changed = true;
+                }
+            }
             // An inserted or removed subtree or a changed `src` may change which images the
             // page shows; the layout that follows is already requested by the dirty bits.
-            if images::affects(&batch) {
+            if base_changed || images::affects(&batch) {
                 page.images.sync(&page.document);
             }
             let title = page.document.title();
@@ -1865,6 +2040,7 @@ impl View {
                 &page.document,
                 &stylesheets::SheetServices {
                     document_url: &page.url,
+                    base_url: &page.base,
                     allow_file: self.engine_config.allow_file_urls,
                     fetcher: self.net.fetcher.as_ref(),
                     policy: self.net.policy.as_ref(),

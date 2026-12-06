@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3024 passed, 0
-  failed, 0 ignored. Per crate: lode-css 681, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 819, lode-net 98, lode-image 11, lode-paint 375, lode-text 35, lodestone 843,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3095 passed, 0
+  failed, 0 ignored. Per crate: lode-css 683, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 826, lode-net 98, lode-image 11, lode-paint 375, lode-text 35, lodestone 905,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -20,7 +20,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`; M3.7 part 2 done: asynchronous `http(s)` images, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -154,13 +154,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
-  - `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
+  - `:focus`, `:focus-visible` and `:focus-within` read the focused element the document keeps
+    (see keyboard input below). `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
     keeps that state in the document and a change goes through the mutation log like a DOM edit,
     so it restyles through the dirty-tracking path; a document whose author sheets mention neither
     is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`; no
     history, so no `:visited`). Each counts `(0,1,0)`. **Implemented**.
   - Not supported: other
-    pseudo-classes (`:focus`, `:visited`, `:checked`, ...) and pseudo-elements besides the two below.
+    pseudo-classes (`:visited`, `:target`, `:checked`, ...) and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
     no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
@@ -450,7 +451,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
   fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
   embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
-  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); no `<base href>`; no
+  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); `<base href>` is honoured
+  (see the pointer entry: first `<base href>`, `data:` / `javascript:` / unparsable bases fall back to the document
+  URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
+  `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
+  document base) because the sheet parser makes it absolute (`parse_stylesheet_with_base`); a `url()` produced by
+  `var()` substitution is not resolved that way; a redirected sheet resolves against its requested URL; no
   `@import layer()` / `supports()`; no `<link>` `integrity` / `crossorigin` / `blocking`; no alternate style sets.
 - Further selectors and properties: **Planned**
 
@@ -930,7 +936,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
-- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7 without network loading); other
+- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous); other
   replaced elements (`video`, `canvas`, `iframe`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1292,12 +1298,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - `Engine`, `View`, `load_url`, `load_html`, `resize`, `render`, `drain_events`: **Implemented**
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
-- Session history (back, forward, reload): **Implemented**. Back, forward and reload reset the
-  scroll position to the top.
+- Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
+  position; back and forward restore it (after the re-fetched page is laid out, or between
+  fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
+  `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
+  that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to
+  the top), and emits `UrlChanged` only: no fetch, no rebuild, no `NavigationStarted` or
+  `LoadFinished`. A fresh load scrolls to its fragment. Limits: an element without a box (empty
+  inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
+  than the viewport are not scrolled.
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
-- Window mode in the shell (winit and softbuffer): **Implemented**; keyboard and wheel handling
+- Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
+  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling
   not exercised.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
@@ -1318,9 +1333,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and release on different links, or the secondary button, does nothing. Only `http`, `https` and
   `file` links are followed; `javascript:`, `data:` (D10), `about:` and other schemes are ignored
   (no click, no hovered link). The window shell sets the window cursor and navigates on click.
-  Not done: keyboard input, focus and Tab (M3.10), `target` names other than `_blank`, `<base>`,
+  Keyboard (M3.10, `crates/lodestone/src/keyboard.rs`, `InputEvent::Key`): ArrowUp/Down scroll 40 CSS px,
+  PageUp/PageDown/Space/Shift+Space a viewport minus 10%, Home/End the ends (clamped). Focus: `a[href]` and
+  elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
+  `tabindex` first, then 0 and links in tree order, wrapping, skipping `display: none`, non-visible
+  `visibility` and box-less elements, and scroll the element into view. A press focuses the nearest
+  focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline: 2px solid
+  #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
+  `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
+  `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
   drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
+  `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
+  in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
+  scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
+  `<a href>` (hover and click, fragment-only hrefs included), `<img src>`, `<link href>` and `<style>` `@import` /
+  `url()` and `style=""` `url()` use it; the document URL stays the initiator for policy and mixed-content checks.
+  A mutation that changes the base re-resolves everything in the next rendering update.
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
   M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
@@ -1338,15 +1367,29 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
   (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
-  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images.
+  images: see part 2b below.
+  Part 2b, `http(s)` images: **Implemented**. Images and background images that need the network
+  are fetched on the engine's worker pool through the view's `Fetcher` (redirects through
+  `fetch_with_redirects`, mixed content upgraded to https, the embedder `ResourcePolicy` asked for
+  the URL and every hop, `ResourceBlocked` events with destination `Image`) and decoded on the
+  worker. Until `View::pump` applies the result the image is broken (specified size only); an
+  arrival relayouts the page and invalidates the frame. One fetch per URL, at most 6 in flight per
+  view (the pool has 4 threads), the rest queued; the page caps and the 16 MiB per image limit
+  apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
+  per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
+  blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
+  broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
+  `Content-Type` check (the type is sniffed), `<link>` sheets are still fetched synchronously.
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
   in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,
   indexed like `background_layers`). After the cascade the page build collects the `url()`s of the
   layout tree's boxes and loads them through the same loader, policy, limits and per-page resource
   map as `<img>` (one decode per URL, also when an `<img>` uses it); they are re-collected after
-  each restyle. A URL is resolved against the document URL (there is no per-sheet base URL yet, so a
-  `url()` in an external sheet is relative to the document; this changes when per-sheet bases exist).
+  each restyle. A `url()` in an external sheet is resolved against that sheet's URL, one in an imported sheet against the
+  imported sheet's URL and one in a `<style>` element against the document base URL, all while the sheet is parsed
+  (so `ComputedStyle::background_urls` holds absolute URLs for them); a relative one from a `style` attribute is
+  resolved against the document base URL when it is loaded.
   Painting (`DisplayItem::BackgroundImage`): `background-size` `auto | cover | contain | <length-percentage>{1,2}`
   with the image's intrinsic size (1 image px = 1 CSS px) and ratio, `background-position`,
   `background-repeat` (`repeat`, `no-repeat`, `repeat-x/-y`, `space`, `round`), `background-origin`,
@@ -1378,8 +1421,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
   (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
   URL and reason escaped as text, no subresources); reload retries the real URL. Still missing from
-  M3.5: scroll restore on back/forward, fragment navigation without a fetch, `load_error_page`
-  for embedder-supplied pages, opaque `load_html` origin. `http(s)` `<img>` is not loaded:
+  M3.5 (now done, see "Embedding and shell"): scroll restore on back/forward, fragment navigation
+  without a fetch, `View::load_error_page` for embedder-supplied pages, `View::document_origin`
+  (opaque for `load_html`; reported only, not yet enforced). `http(s)` `<img>` is not loaded:
   images are decoded synchronously during the page build and the fetcher must not block there.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
   applied to document navigation and `<img>` requests. TLS verification: **Implemented** in

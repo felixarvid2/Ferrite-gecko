@@ -272,8 +272,8 @@ pub enum Mutation {
     Attribute { node: NodeId, name: String },
     /// The character data of the text or comment node `node` changed.
     Text { node: NodeId },
-    /// The interaction state of the element `node` (`:hover` or `:active`, see
-    /// [`Document::set_hover`]) changed.
+    /// The interaction state of the element `node` (`:hover`, `:active` or the focus pseudo-classes,
+    /// see [`Document::set_hover`], [`Document::set_focus`]) changed.
     State { node: NodeId },
     /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
     /// Moving a node produces one record for the old parent and one for the new one.
@@ -313,6 +313,10 @@ pub struct Document {
     hover: Option<NodeId>,
     /// The innermost element being pressed; it and its ancestors match `:active`.
     active: Option<NodeId>,
+    /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
+    focus: Option<NodeId>,
+    /// Focus came from the keyboard, so the focused element matches `:focus-visible`.
+    focus_visible: bool,
 }
 
 impl Default for Document {
@@ -329,6 +333,8 @@ impl Document {
             log: MutationLog::default(),
             hover: None,
             active: None,
+            focus: None,
+            focus_visible: false,
         }
     }
 
@@ -407,6 +413,35 @@ impl Document {
     pub fn set_active(&mut self, node: Option<NodeId>) -> bool {
         let old = std::mem::replace(&mut self.active, node);
         self.log_state_change(old, node)
+    }
+
+    /// The focused element (`:focus`; it and its ancestors match `:focus-within`).
+    pub fn focus(&self) -> Option<NodeId> {
+        self.focus
+    }
+
+    /// Whether the focused element matches `:focus-visible` (focus moved by the keyboard).
+    pub fn focus_visible(&self) -> bool {
+        self.focus_visible
+    }
+
+    /// Sets the focused element and whether it shows focus (`:focus-visible`). Returns whether
+    /// anything changed; the elements whose `:focus`, `:focus-visible` or `:focus-within` state
+    /// changed are logged as [`Mutation::State`].
+    pub fn set_focus(&mut self, node: Option<NodeId>, visible: bool) -> bool {
+        let visible = visible && node.is_some();
+        let old = std::mem::replace(&mut self.focus, node);
+        let old_visible = std::mem::replace(&mut self.focus_visible, visible);
+        if self.log_state_change(old, node) {
+            return true;
+        }
+        if old_visible != visible
+            && let Some(n) = node
+        {
+            self.record(Mutation::State { node: n });
+            return true;
+        }
+        false
     }
 
     /// Whether `node` is `target` or one of its ancestors (the `:hover` / `:active` rule).
