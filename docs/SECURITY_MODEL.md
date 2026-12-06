@@ -613,6 +613,7 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Document body | 16 MiB (`MAX_DOCUMENT_BYTES`) |
 | Stylesheet body | 4 MiB (`MAX_STYLESHEET_BYTES`) |
 | Encoded image body | 16 MiB each (`MAX_IMAGE_BYTES`) |
+| Encoded web font body / all web fonts of a page | 16 MiB (`MAX_FONT_BYTES`) / 64 MiB (`MAX_FONTS_TOTAL_BYTES`) |
 | Subresource bytes per document / requests per document | 128 MiB / 1024 |
 | Concurrent fetches | 6 per view |
 | Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
@@ -622,6 +623,21 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
+
+Web fonts (`@font-face`, `lodestone::fonts`, `lode_css::font_face`, `lode_text::web`) add these caps: at most 256
+`@font-face` rules per stylesheet (`MAX_FONT_FACE_RULES`) and 256 declared per page (`MAX_DECLARED_FACES`; later ones are
+ignored), 16 `src` entries per rule and 256 `unicode-range` ranges (a longer list makes that descriptor invalid), family
+and `local()` names up to 256 bytes, at most 1024 source attempts per page (`MAX_SUBRESOURCE_REQUESTS`), 6 font
+fetches in flight, 16 MiB per font body and 64 MiB of font data per page, at most 256 registered faces per page
+(`MAX_WEB_FACES`), and for WOFF 1.0 at most 64 tables and 64 MiB decoded (`MAX_WEB_FONT_BYTES`, `MAX_WOFF_TABLES`; each
+table is inflated under its declared size plus one byte, so a compression bomb stops at the declared limits and a
+mismatch is an error). A face is fetched only when a computed style names its family, so declaring many faces costs
+nothing until they are used. Fonts are parsed lazily by skrifa; one it rejects, or without a usable character map or
+metrics, fails the load and the next `src` entry is tried. The parse of a fetched font runs on a worker thread. Fonts
+follow the image policy except mixed content: an `http:` font on an `https:` page is blocked (not upgraded); `file:`
+fonts need a `file:` document and `EngineConfig::allow_file_urls`; the resource policy sees destination `Font`. A page's
+faces live in its own `FontContext` fork and never reach another page or view. WOFF2 is not decoded (no Brotli
+transform code runs on page data).
 
 External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
 imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet

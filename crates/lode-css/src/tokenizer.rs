@@ -75,6 +75,10 @@ fn is_non_printable(c: char) -> bool {
 struct Tokenizer {
     c: Vec<char>,
     i: usize,
+    /// Inside the value of a `unicode-range` declaration: `U+0025-00FF` is one token there (an
+    /// [`Token::Ident`] holding the whole text), and an ordinary sequence of tokens elsewhere
+    /// (`u+b` is a selector).
+    unicode_range: bool,
 }
 
 impl Tokenizer {
@@ -354,9 +358,50 @@ impl Tokenizer {
         Token::Ident(name)
     }
 
+    /// A `<urange>` (CSS Syntax 3 §7): `U+` and up to six hex digits or `?`, or two hex numbers
+    /// of up to six digits around `-`. Returns it as an identifier holding the source text.
+    fn consume_unicode_range(&mut self) -> Token {
+        let mut text = String::new();
+        text.extend(self.c[self.i..self.i + 2].iter());
+        self.i += 2;
+        let mut digits = 0;
+        let mut question = false;
+        while digits < 6 {
+            match self.at(0) {
+                Some(c) if c.is_ascii_hexdigit() && !question => {}
+                Some('?') => question = true,
+                _ => break,
+            }
+            text.extend(self.at(0));
+            self.i += 1;
+            digits += 1;
+        }
+        if !question && self.at(0) == Some('-') && self.at(1).is_some_and(|c| c.is_ascii_hexdigit())
+        {
+            text.push('-');
+            self.i += 1;
+            let mut digits = 0;
+            while digits < 6 && self.at(0).is_some_and(|c| c.is_ascii_hexdigit()) {
+                text.extend(self.at(0));
+                self.i += 1;
+                digits += 1;
+            }
+        }
+        Token::Ident(text)
+    }
+
     fn next_token(&mut self) -> Option<Token> {
         self.consume_comments();
         let c = self.at(0)?;
+        if self.unicode_range
+            && matches!(c, 'u' | 'U')
+            && self.at(1) == Some('+')
+            && self
+                .at(2)
+                .is_some_and(|h| h.is_ascii_hexdigit() || h == '?')
+        {
+            return Some(self.consume_unicode_range());
+        }
         let simple = |s: &mut Self, t: Token| {
             s.i += 1;
             Some(t)
@@ -449,9 +494,15 @@ pub(crate) fn tokenize(input: &str) -> Vec<Token> {
     let mut t = Tokenizer {
         c: preprocess(input),
         i: 0,
+        unicode_range: false,
     };
     let mut out = Vec::new();
     while let Some(tok) = t.next_token() {
+        match &tok {
+            Token::Ident(n) if n.eq_ignore_ascii_case("unicode-range") => t.unicode_range = true,
+            Token::Semicolon | Token::LBrace | Token::RBrace => t.unicode_range = false,
+            _ => {}
+        }
         out.push(tok);
     }
     out

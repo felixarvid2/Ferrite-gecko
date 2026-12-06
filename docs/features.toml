@@ -183,7 +183,8 @@ demo = "nesting"
 
 [[category.feature]]
 name = "`@font-face`"
-status = "unsupported"
+status = "partial"
+note = "Rules in `@media` / `@supports` / `@layer` with `font-family`, `src` (`url()` with `format()` / `tech()`; `local()` is parsed and skipped), `font-weight` and `font-style` ranges, `unicode-range` and `font-display` (parsed; text always uses the fallback until the face arrives, then the page is laid out again); TrueType, OpenType and WOFF 1.0 from `data:`, `file:` and `http(s)` (async), fetched only when a style uses the family; matching follows CSS Fonts 4 within a family; no WOFF2, font collections, `local()`, variable axes, `font-stretch` matching, metric overrides or synthetic bold/italic; caps: 256 rules per sheet and per page, 16 sources, 256 ranges, 16 MiB per font, 64 MiB per page, 256 faces"
 
 [[category.feature]]
 name = "CSS Nesting"
@@ -345,7 +346,7 @@ demo = "text"
 [[category.feature]]
 name = "System fonts (opt-in)"
 status = "partial"
-note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes, `@font-face` or synthetic bold; output then depends on the machine"
+note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes or synthetic bold (`@font-face` is separate); output then depends on the machine"
 
 [[category.feature]]
 name = "Font fallback across the bundled faces"

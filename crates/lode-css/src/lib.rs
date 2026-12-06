@@ -20,6 +20,7 @@ mod counter_style;
 mod custom;
 mod emphasis;
 mod filter;
+mod font_face;
 mod font_features;
 mod gradient;
 mod logical;
@@ -57,6 +58,10 @@ pub use emphasis::{
     EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
+pub use font_face::{
+    FontDisplay, FontFaceRule, FontFaceStyle, FontSource, MAX_FONT_FACE_RULES,
+    MAX_FONT_FACE_SOURCES, MAX_FONT_NAME_BYTES, MAX_UNICODE_RANGES,
+};
 pub use font_features::{
     FontFeatureSetting, FontVariantLigatures, FontVariantNumeric, MAX_FONT_FEATURES, NumericFigure,
     NumericFraction, NumericSpacing,
@@ -2488,6 +2493,25 @@ impl StyledDocument {
             counter_styles: Arc::new(CounterStyles::default()),
         }
     }
+    /// The lowercase `font-family` names (the named families before the first generic keyword)
+    /// that some computed style of the document uses, pseudo-element styles included. The loader
+    /// of `@font-face` fetches a face only when its family is in this set.
+    pub fn used_font_families(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let mut add = |s: &ComputedStyle| {
+            for n in s.font_family_names.iter() {
+                if out.len() < 4096 {
+                    out.insert(n.to_ascii_lowercase());
+                }
+            }
+        };
+        self.styles.iter().flatten().for_each(&mut add);
+        self.pseudo.values().for_each(&mut add);
+        self.first_letter.values().for_each(|e| add(&e.style));
+        self.first_line.values().for_each(&mut add);
+        self.first_line_pseudo.values().for_each(&mut add);
+        out
+    }
     /// The counter styles in effect: the document's `@counter-style` rules, then the predefined
     /// styles.
     pub fn counter_styles(&self) -> &Arc<CounterStyles> {
@@ -2720,6 +2744,8 @@ pub struct Stylesheet {
     pub(crate) scope_owner: Option<lode_dom::NodeId>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
+    /// The valid `@font-face` rules in source order.
+    pub(crate) font_faces: Vec<font_face::SheetFontFace>,
     /// The valid `@property` rules in source order.
     pub(crate) properties: Vec<registered::SheetProperty>,
     /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
@@ -2753,6 +2779,7 @@ impl Default for Stylesheet {
             scopes: Vec::new(),
             scope_owner: None,
             counter_styles: Vec::new(),
+            font_faces: Vec::new(),
             properties: Vec::new(),
             cq_units: false,
             imports: Vec::new(),
@@ -2810,6 +2837,27 @@ impl Stylesheet {
     pub fn counter_style_count(&self) -> usize {
         self.counter_styles.len()
     }
+    /// Number of valid `@font-face` rules that were kept (whether or not their `@media`
+    /// condition currently matches).
+    pub fn font_face_count(&self) -> usize {
+        self.font_faces.len()
+    }
+    /// The `@font-face` rules that apply at `viewport` (those inside an `@media` block that does
+    /// not match are left out), in source order.
+    pub fn font_faces(&self, viewport: Viewport) -> Vec<&FontFaceRule> {
+        if self.font_faces.is_empty() {
+            return Vec::new();
+        }
+        let active = self.active_media(viewport);
+        self.font_faces
+            .iter()
+            .filter(|f| {
+                f.media
+                    .is_none_or(|m| active.get(m).copied().unwrap_or(false))
+            })
+            .map(|f| &f.rule)
+            .collect()
+    }
     /// Number of valid `@property` rules that were kept.
     pub fn property_rule_count(&self) -> usize {
         self.properties.len()
@@ -2864,8 +2912,8 @@ pub use parser::{ImportRule, MAX_IMPORTS_PER_SHEET};
 ///
 /// `@media` rules (see the `media` module for the supported subset) are kept and evaluated
 /// by [`compute_styles_with_viewport`]. `@import` rules before all other rules are recorded
-/// ([`Stylesheet::imports`]) but not loaded; other at-rules (`@font-face`, ...) are consumed
-/// correctly but skipped.
+/// ([`Stylesheet::imports`]) but not loaded; `@font-face` rules are kept ([`Stylesheet::font_faces`]); other
+/// at-rules are consumed correctly but skipped.
 pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
     parse_stylesheet_gated(source, origin, &[])
 }
@@ -2903,6 +2951,7 @@ pub fn parse_stylesheet_with_base(
         scopes: parsed.scopes,
         scope_owner: None,
         counter_styles: parsed.counter_styles,
+        font_faces: parsed.font_faces,
         properties: parsed.properties,
         cq_units: mentions_cq_units(source),
         imports: parsed.imports,

@@ -14,6 +14,7 @@ use crate::custom::{
     PendingValue, contains_var, is_custom_property_name, parse_custom_value, parse_template,
     trim_whitespace,
 };
+use crate::font_face::{MAX_FONT_FACE_RULES, SheetFontFace, parse_font_face_rule};
 use crate::media::{
     ContainerQuery, MediaQueryList, parse_container_prelude, parse_media_query_list,
 };
@@ -97,6 +98,7 @@ pub(crate) struct ParsedRules {
     pub layer_events: Vec<LayerEvent>,
     pub scopes: Vec<ScopeBlock>,
     pub counter_styles: Vec<SheetCounterStyle>,
+    pub font_faces: Vec<SheetFontFace>,
     pub properties: Vec<SheetProperty>,
     pub imports: Vec<ImportRule>,
 }
@@ -148,7 +150,7 @@ pub(crate) fn skip_block(toks: &[Token], i: usize) -> (usize, bool) {
     (toks.len(), false)
 }
 
-fn opens_block(t: &Token) -> bool {
+pub(crate) fn opens_block(t: &Token) -> bool {
     matches!(
         t,
         Token::LBrace | Token::LParen | Token::LBracket | Token::Function(_)
@@ -400,6 +402,8 @@ struct RuleParser<'a> {
     layer_rules_dropped: usize,
     counter_styles: Vec<SheetCounterStyle>,
     counter_styles_dropped: usize,
+    font_faces: Vec<SheetFontFace>,
+    font_faces_dropped: usize,
     properties: Vec<SheetProperty>,
     properties_dropped: usize,
     /// The next `parse_list` call is the sheet's top level (where `@import` may appear).
@@ -474,6 +478,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("counter-style") => {
                     i = self.parse_counter_style(toks, i, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("font-face") => {
+                    i = self.parse_font_face(toks, i, parent);
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("property") => {
                     i = self.parse_property(toks, i, parent);
@@ -948,6 +955,41 @@ impl RuleParser<'_> {
         end
     }
 
+    /// Handles the `@font-face` at `toks[i]`; returns the index after it.
+    fn parse_font_face(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() || toks[j] == Token::Semicolon {
+            self.diags
+                .push("@font-face rule without a block dropped".into());
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        if self.in_container(parent) {
+            self.diags
+                .push("@font-face inside @container dropped (not supported)".into());
+            return end;
+        }
+        if self.font_faces.len() >= MAX_FONT_FACE_RULES {
+            self.font_faces_dropped += 1;
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        if let Some(rule) = parse_font_face_rule(&toks[i + 1..j], body, self.diags) {
+            self.font_faces.push(SheetFontFace {
+                rule,
+                media: parent,
+            });
+        }
+        end
+    }
+
     /// Handles the `@property` at `toks[i]`; returns the index after it.
     fn parse_property(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
         let mut j = i + 1;
@@ -1256,6 +1298,8 @@ pub(crate) fn parse_rules(
         layer_rules_dropped: 0,
         counter_styles: Vec::new(),
         counter_styles_dropped: 0,
+        font_faces: Vec::new(),
+        font_faces_dropped: 0,
         properties: Vec::new(),
         properties_dropped: 0,
         at_top: true,
@@ -1317,6 +1361,12 @@ pub(crate) fn parse_rules(
             p.counter_styles_dropped
         ));
     }
+    if p.font_faces_dropped > 0 {
+        p.diags.push(format!(
+            "{} @font-face rule(s) dropped: the stylesheet exceeds {MAX_FONT_FACE_RULES} of them",
+            p.font_faces_dropped
+        ));
+    }
     if p.properties_dropped > 0 {
         p.diags.push(format!(
             "{} @property rule(s) dropped: the stylesheet exceeds {MAX_PROPERTY_RULES} of them",
@@ -1326,6 +1376,7 @@ pub(crate) fn parse_rules(
     ParsedRules {
         imports: p.imports,
         counter_styles: p.counter_styles,
+        font_faces: p.font_faces,
         properties: p.properties,
         rules: p.rules,
         media: p.media,
