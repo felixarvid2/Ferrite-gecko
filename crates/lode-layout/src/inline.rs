@@ -1390,7 +1390,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }) else {
             return;
         };
-        let font = self.text.select(&font_query(style));
+        let font = select_font(self.text, style);
         let size = font_size(style);
         let run = self.text.shape(font, size, "\u{2026}");
         let budget = finite(left + non_negative(finite(run.width))).min(limit) - FIT_EPSILON;
