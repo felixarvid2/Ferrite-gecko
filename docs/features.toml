@@ -334,7 +334,7 @@ demo = "text"
 [[category.feature]]
 name = "Font fallback across the bundled faces"
 status = "partial"
-note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu; no system fonts, no bold synthesis for serif and monospace"
+note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu; no system fonts"
 demo = "text"
 
 [[category.feature]]
@@ -342,6 +342,12 @@ name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-heigh
 status = "supported"
 note = "Families map to serif, sans-serif and monospace"
 demo = "text"
+
+[[category.feature]]
+name = "Synthesized bold (serif and monospace) and `font-synthesis`"
+status = "supported"
+note = "Serif and monospace have no bold face: `font-weight >= 600` outlines grow by about size/24 (size/32 from 36px) and advances widen by the same amount; `font-synthesis: none | weight || style || small-caps` and the three longhands switch the synthetic bold, oblique and small capitals; `font-synthesis-position` is invalid"
+demo = "typography"
 
 [[category.feature]]
 name = "Italic and system fonts"
@@ -491,7 +497,7 @@ note = "Root (or body) background-color fills the whole frame at any scroll posi
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
 status = "supported"
-note = "Rectangular even with border-radius; not painted for inline elements"
+note = "Follows border-radius (curve grown by the offset, clamped at 0 when negative; solid, dashed, dotted and double along it); inline elements get one ring per line fragment (at most 4096 per display list)"
 
 [[category.feature]]
 name = "`box-shadow` (outer, inset, blur, spread, several layers)"

@@ -295,7 +295,14 @@ In place or being built:
   round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
   most four coverage masks at a time, each the size of the target pixmap (the viewport or the
   clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
-  one display item per box with a bounded extent.
+  one display item per box with a bounded extent. The outline rings of inline elements (one per
+  line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
+  fragments get no outline. The fragments themselves are bounded by the line count.
+- Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
+  outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
+  cached like any glyph path; the added advance is a constant fraction of the font size, so no
+  size beyond the existing font-size limits is reachable. Non-finite or negative sizes give no
+  growth.
 - `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
   the rest dropped at parse time); the blur radius is capped at 100 CSS px
   (`lode_paint::MAX_SHADOW_BLUR`, larger values paint as 100, and the display-list extent uses the

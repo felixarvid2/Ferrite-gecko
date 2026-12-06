@@ -92,7 +92,7 @@ use crate::block::{
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
+    MAX_COORD, TextSystem, finite, font_size, non_negative, select_font, shape_spaced,
 };
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
@@ -270,7 +270,7 @@ fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
 
 pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
     let size = font_size(style);
-    let font = text.select(&font_query(style));
+    let font = select_font(text, style);
     let m = text.metrics(font, size);
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);
@@ -1075,7 +1075,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let has_border = [bw.top, bw.right, bw.bottom, bw.left]
             .iter()
             .any(|w| *w > 0.0);
-        if s.background_color.is_transparent() && !has_border {
+        let outline = inline_outline(s);
+        if s.background_color.is_transparent() && !has_border && outline.is_none() {
             return None;
         }
         let f = vertical_metrics(self.text, s);
@@ -1116,6 +1117,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
+            outline,
         })
     }
 
@@ -1276,7 +1278,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }) else {
             return;
         };
-        let font = self.text.select(&font_query(style));
+        let font = select_font(self.text, style);
         let size = font_size(style);
         let run = self.text.shape(font, size, "\u{2026}");
         let budget = finite(limit - non_negative(finite(run.width))).max(left) + FIT_EPSILON;
@@ -1347,7 +1349,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             shadows: style.text_shadow.clone(),
             opacity: 1.0,
             visible: style.visibility == lode_css::Visibility::Visible,
-            skew: style.font_style.skew(),
+            skew: style.synthetic_skew(),
         });
     }
 
@@ -1584,7 +1586,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 shadows: style.text_shadow.clone(),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
-                skew: style.font_style.skew(),
+                skew: style.synthetic_skew(),
             });
             pen = finite(pen + width);
         }
@@ -1665,6 +1667,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     border_style: fl.style.border_style,
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
+                    outline: None,
                 },
             );
         }
@@ -1693,6 +1696,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.y = finite(self.y + height);
         carried
     }
+}
+
+/// The outline an inline element paints around each fragment, if it has a visible one.
+fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
+    let w = s.outline_width;
+    (s.outline_style != lode_css::BorderStyle::None
+        && w.is_finite()
+        && w > 0.0
+        && s.outline_offset.is_finite()
+        && !s.outline_color.is_transparent())
+    .then_some(crate::InlineOutline {
+        width: w,
+        offset: s.outline_offset,
+        style: s.outline_style,
+        color: s.outline_color,
+        radius: s.border_radius,
+    })
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
