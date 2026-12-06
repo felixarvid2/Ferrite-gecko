@@ -5,8 +5,8 @@
 
 use lode_css::{
     BoxSizing, Color, ComputedStyle, Display, Edges, LengthPercentage as LP,
-    LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TextAlign,
-    TextAlignLast, TextTransform, WhiteSpace,
+    LengthPercentageAuto as LPA, LineHeight, Overflow, Position, StyledDocument, TabSize,
+    TextAlign, TextAlignLast, TextTransform, WhiteSpace,
 };
 use lode_dom::{Document, NodeId};
 use lode_text::{
@@ -910,7 +910,7 @@ fn pre_preserves_spaces_and_newlines_without_wrapping() {
     d.text(pre, "a  b c d e f\n\n\tx\n");
     let t = d.layout();
     let pb = get(&t, pre);
-    assert_eq!(line_texts(pb), ["a  b c d e f", "", "        x"]);
+    assert_eq!(line_texts(pb), ["a  b c d e f", "", "\tx"]);
     assert_eq!(
         pb.lines[0].fragments[0].width, 96.0,
         "no wrapping, overflows"
@@ -4603,14 +4603,212 @@ mod white_space_values {
 
     #[test]
     fn pre_wrap_tabs_use_tab_stops() {
+        // The text keeps its tab characters; the width is up to the next stop (8 spaces = 64 px).
         assert_eq!(
             lines_of(WhiteSpace::PreWrap, 800.0, "a\tb\n1234567\tc"),
-            ["a       b", "1234567 c"]
+            ["a\tb", "1234567\tc"]
         );
         assert_eq!(
-            lines_of(WhiteSpace::BreakSpaces, 800.0, "a\tb"),
-            ["a       b"]
+            tab_line_widths(WhiteSpace::PreWrap, 800.0, "a\tb\n1234567\tc", |_| {}),
+            [72.0, 72.0]
         );
+        assert_eq!(
+            tab_line_widths(WhiteSpace::BreakSpaces, 800.0, "a\tb", |_| {}),
+            [72.0]
+        );
+    }
+
+    /// The width of the first fragment of each line, in a `<p>` of `width` px whose style is
+    /// adjusted by `f`. Fake metrics: every character is 8 px wide at 16px, a tab included.
+    fn tab_line_widths(
+        ws: WhiteSpace,
+        width: f32,
+        text: &str,
+        f: impl FnOnce(&mut ComputedStyle),
+    ) -> Vec<f32> {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let mut style = ws_block(ws, width, TextAlign::Left);
+        f(&mut style);
+        let p = d.el(body, "p", style);
+        d.text(p, text);
+        let t = d.layout();
+        get(&t, p)
+            .lines
+            .iter()
+            .map(|l| l.fragments.iter().map(|f| f.width).sum())
+            .collect()
+    }
+
+    #[test]
+    fn tab_size_integer_counts_space_advances() {
+        for ws in [
+            WhiteSpace::Pre,
+            WhiteSpace::PreWrap,
+            WhiteSpace::BreakSpaces,
+        ] {
+            let w = |n: f32, text: &str| {
+                tab_line_widths(ws, 800.0, text, |s| s.tab_size = TabSize::Count(n))
+            };
+            // 4 spaces = 32 px per stop: "a" (8) + tab to 32 + "b" (8).
+            assert_eq!(w(4.0, "a\tb"), [40.0], "{ws:?}");
+            // On a stop the tab is a whole stop wide.
+            assert_eq!(w(4.0, "abcd\tx"), [32.0 + 32.0 + 8.0], "{ws:?}");
+            assert_eq!(w(1.0, "ab\tc"), [16.0 + 8.0 + 8.0], "{ws:?}");
+            // Several tabs.
+            assert_eq!(w(2.0, "\t\tx"), [16.0 + 16.0 + 8.0], "{ws:?}");
+            // Fractional counts are allowed (CSS Text 3 takes a number).
+            assert_eq!(w(2.5, "a\tb"), [20.0 + 8.0], "{ws:?}");
+        }
+    }
+
+    #[test]
+    fn tab_size_zero_has_no_width() {
+        for s in [TabSize::Count(0.0), TabSize::Length(0.0)] {
+            assert_eq!(
+                tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |st| st.tab_size = s),
+                [16.0],
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_size_length_is_used_directly() {
+        let w = |l: f32, text: &str| {
+            tab_line_widths(WhiteSpace::Pre, 800.0, text, |s| {
+                s.tab_size = TabSize::Length(l);
+            })
+        };
+        // Stops every 20 px: "a" is 8 px, the tab runs to 20.
+        assert_eq!(w(20.0, "a\tb"), [28.0]);
+        // "1234567" is 56 px; the next stop is 60.
+        assert_eq!(w(20.0, "1234567\tc"), [68.0]);
+        // Independent of the font size.
+        let big = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |s| {
+            s.tab_size = TabSize::Length(20.0);
+            s.font_size = 32.0;
+        });
+        assert_eq!(big, [16.0 + 4.0 + 16.0]);
+    }
+
+    #[test]
+    fn tab_size_count_scales_with_font_size_and_letter_spacing() {
+        // 32px font: a space is 16 px, so 2 spaces = 32 px per stop; "a" is 16 px.
+        let big = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |s| {
+            s.tab_size = TabSize::Count(2.0);
+            s.font_size = 32.0;
+        });
+        assert_eq!(big, [32.0 + 16.0]);
+        // Letter spacing 2 px: a space is 10 px, so 2 spaces = 20 px per stop; "a" is 10 px.
+        let spaced = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |s| {
+            s.tab_size = TabSize::Count(2.0);
+            s.letter_spacing = 2.0;
+        });
+        assert_eq!(spaced, [20.0 + 10.0]);
+    }
+
+    #[test]
+    fn tab_size_follows_the_element_holding_the_tab() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(body, "p", ws_block(WhiteSpace::Pre, 800.0, TextAlign::Left));
+        d.text(p, "a\tb ");
+        let span = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                white_space: WhiteSpace::Pre,
+                tab_size: TabSize::Count(2.0),
+                ..ComputedStyle::default()
+            },
+        );
+        d.text(span, "c\td");
+        let t = d.layout();
+        let total: f32 = get(&t, p).lines[0].fragments.iter().map(|f| f.width).sum();
+        // "a" + tab to 64 + "b " (16) = 80; "c" (8) at 80 + tab to the next multiple of 16
+        // (96) + "d" (8) = 24 more.
+        assert_eq!(total, 80.0 + 24.0);
+    }
+
+    #[test]
+    fn tab_text_indent_counts_towards_tab_stops() {
+        let w = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |s| {
+            s.tab_size = TabSize::Count(4.0);
+            s.text_indent = LP::Px(8.0);
+        });
+        // Starts 8 px in: "a" ends at 16, the tab runs to 32, "b" 8.
+        assert_eq!(w, [(32.0 - 8.0) + 8.0]);
+    }
+
+    #[test]
+    fn tab_that_wraps_is_measured_from_the_new_line() {
+        // "aaa " fits, then "\tb" does not fit after it (at 32 px the tab would be 32 px wide)
+        // and moves to the next line, where the tab is a whole 64 px stop.
+        let w = tab_line_widths(WhiteSpace::PreWrap, 60.0, "aaa \tb", |_| {});
+        assert_eq!(w, [32.0, 72.0]);
+    }
+
+    #[test]
+    fn trailing_tab_hangs_in_pre_wrap() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = d.el(
+            body,
+            "p",
+            ws_block(WhiteSpace::PreWrap, 40.0, TextAlign::Right),
+        );
+        d.text(p, "ab\t");
+        let t = d.layout();
+        let l = &get(&t, p).lines[0];
+        // "ab" is 16 px; the hanging tab takes no part in alignment: right-aligned at 40 - 16.
+        assert_eq!(l.fragments[0].text, "ab\t");
+        assert!(approx(l.fragments[0].origin.x, 24.0));
+    }
+
+    #[test]
+    fn huge_tab_size_stays_finite() {
+        for s in [
+            TabSize::Length(1e30),
+            TabSize::Length(f32::MAX),
+            TabSize::Length(f32::INFINITY),
+            TabSize::Count(1e30),
+            TabSize::Count(f32::NAN),
+        ] {
+            let w = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb\tc", |st| st.tab_size = s);
+            assert!(w[0].is_finite() && w[0] <= 2.1e7, "{s:?}: {w:?}");
+        }
+        // A 1e7 stop: "a" then the tab to 1e7, "b" then the tab to 2e7, "c".
+        let w = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb\tc", |st| {
+            st.tab_size = TabSize::Length(1e7);
+        });
+        assert!(approx(w[0] / 1e7, 2.0), "{w:?}");
+        // Many tabs cost one division each.
+        let many = "\t".repeat(50_000);
+        let w = tab_line_widths(WhiteSpace::Pre, 800.0, &many, |st| {
+            st.tab_size = TabSize::Length(3.0);
+        });
+        assert!(approx(w[0], 150_000.0), "{w:?}");
+    }
+
+    #[test]
+    fn tab_widens_inline_block_max_content() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let p = para(&mut d, body, None);
+        let b = d.el(
+            p,
+            "span",
+            ComputedStyle {
+                white_space: WhiteSpace::Pre,
+                tab_size: TabSize::Length(30.0),
+                ..ib()
+            },
+        );
+        d.text(b, "a\tb");
+        let t = d.layout();
+        // "a" 8 + tab to 30 + "b" 8.
+        assert_eq!(get_any(&t, b).dimensions.content.width, 38.0);
     }
 
     #[test]

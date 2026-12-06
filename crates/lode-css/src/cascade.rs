@@ -31,10 +31,10 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TemplateExtra,
-    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
-    accumulate_decorations,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform,
+    TrackBreadth, TrackSize, TransformFunction, TransformOrigin, VerticalAlign, Viewport,
+    Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -784,6 +784,16 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.letter_spacing,
+    };
+    s.tab_size = match act(cascaded, Prop::TabSize) {
+        Act::Inherit => parent.tab_size,
+        Act::Initial => TabSize::Count(8.0),
+        Act::Value(Value::Number(n)) => TabSize::Count(clamp_non_negative(*n)),
+        Act::Value(Value::Lp(Lp::Len(l))) => TabSize::Length(clamp_non_negative(l.resolve(&ctx))),
+        Act::Value(Value::Lp(Lp::Calc(c))) => {
+            TabSize::Length(clamp_non_negative(calc_px(c, &ctx, 0.0)))
+        }
+        Act::Value(_) => parent.tab_size,
     };
     s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
         Act::Inherit => parent.border_spacing,

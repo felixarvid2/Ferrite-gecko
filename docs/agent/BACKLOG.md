@@ -586,9 +586,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `text-decoration-thickness` (`auto`, `from-font`, lengths, percentages of 1em), plus the style
   and thickness in the `text-decoration` shorthand. Today every style paints solid. Pixel tests per
   style; cap the wavy segment count per decoration and document it in `docs/SECURITY_MODEL.md`.
-- [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
+- [x] `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
   `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
   values (invalid) and inheritance.
+  Done: `ComputedStyle::tab_size: TabSize { Count, Length }` (inherited, initial 8; `<number>` per
+  CSS Text 3, so fractions work; calc supported; clamped to 1e7). Tabs are no longer expanded to
+  spaces in `whitespace.rs`; `inline.rs` `TabContext` makes each tab its own piece with the width
+  to the next stop (O(1) via remainder), re-shaping a segment that wraps; `intrinsic.rs` uses
+  `tabbed_width`. Limits: no `word-spacing` yet, emergency `overflow-wrap` breaks approximate tab
+  widths. Cap documented in `docs/SECURITY_MODEL.md`.
 - [ ] (claimed: claude) `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
   (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
   `text-align: justify` and `letter-spacing`.

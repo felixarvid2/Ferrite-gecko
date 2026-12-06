@@ -152,14 +152,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
-    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
+    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
     cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size` is not
-    supported.
+    unconditional (spec: conditional).
+  - `tab-size` (CSS Text 3 §4.2; `<number>` or `<length>`, non-negative, inherited, initial 8)
+    applies to every mode that preserves tabs (`pre`, `pre-wrap`, `break-spaces`). A tab stays a
+    tab character in the text and is laid out as a piece of its own: a number is that many
+    advances of U+0020 including `letter-spacing` (fractions allowed), a length is used as is, and
+    `0` gives tabs no width; stops are measured from the content edge, the first line's
+    `text-indent` counting, and a segment that wraps to a new line is shaped again from the new
+    origin. Also used for inline-block intrinsic widths. Negative values, percentages and `auto`
+    are invalid; computed values are clamped to 1e7. Limits: `word-spacing` does not exist yet, so it
+    is not added to the space advance; `overflow-wrap` emergency breaks measure a tab as the
+    font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
+    measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
     `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
     `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
