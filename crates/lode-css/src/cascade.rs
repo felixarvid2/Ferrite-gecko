@@ -31,10 +31,11 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout, TemplateExtra,
-    TextDecoration, TextDecorationLine, TextDecorationStyle, TextDecorationThickness, TextOverflow,
-    TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
-    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
+    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 

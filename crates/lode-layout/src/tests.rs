@@ -4795,6 +4795,17 @@ mod white_space_values {
     }
 
     #[test]
+    fn tab_size_count_includes_word_spacing() {
+        // Word spacing 4 px: a space is 12 px, so 2 spaces = 24 px per stop; "a" (8 px, not a
+        // word separator) ends at 8, the tab runs to 24 and "b" adds 8.
+        let spaced = tab_line_widths(WhiteSpace::Pre, 800.0, "a\tb", |s| {
+            s.tab_size = TabSize::Count(2.0);
+            s.word_spacing = 4.0;
+        });
+        assert_eq!(spaced, [24.0 + 8.0]);
+    }
+
+    #[test]
     fn tab_size_follows_the_element_holding_the_tab() {
         let mut d = Doc::new();
         let (_, body) = d.html_body();
