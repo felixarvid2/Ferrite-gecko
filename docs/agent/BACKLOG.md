@@ -764,9 +764,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] (claimed: claude) Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
   `column-gap`, `column-rule` and `column-fill`, with breaks between lines and blocks only
   (monolithic boxes move whole) and capped overflow columns. Not `column-span` or `break-*`.
-- [ ] (claimed: claude) Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
+- [x] Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
   Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR), `replacement` and `x-user-defined`, with tables
   generated from `indexes.json`. Tests per encoding, malformed sequences and labels.
+  Done: `crates/lode-html/src/multi_byte.rs` follows the WHATWG decoder algorithms (gb18030, GBK
+  via gb18030, Big5 incl. the two-code-point pointers and astral code points, EUC-JP incl. jis0212,
+  Shift_JIS incl. the PUA range, EUC-KR, the ISO-2022-JP state machine, `replacement`,
+  `x-user-defined`); tables and labels generated from `indexes.json` / `encodings.json` by
+  `crates/lode-html/tools/gen_multi_byte.py` into `src/multi_byte_tables.rs`; a meta
+  `x-user-defined` becomes windows-1252. Tests: hand-checked index entries, malformed and truncated
+  input with the resume point, every label of the standard, exhaustive 1-2 byte inputs, a 1 MiB
+  linearity check, prescan and an API test; the fuzz `decode` target reaches every decoder. Not
+  done: encoders, HTTP charsets, re-decoding after a late meta, a locale default. No new caps.
 - [ ] `place-items`, `place-content` and `place-self` shorthands (CSS Box Alignment 3) for flex
   and grid, expanding to the existing `align-*` / `justify-*` longhands (one value sets both).
   Tests for parsing, the one- and two-value forms, invalid values and a grid layout check.
