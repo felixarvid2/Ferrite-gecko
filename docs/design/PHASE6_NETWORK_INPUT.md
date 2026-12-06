@@ -262,7 +262,27 @@ ureq's own features (ureq has no deflate); decoding is streaming, so the caller'
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
 | M3.5 | History scroll restore, fragments, error pages, `load_html` origin. **Partly done:** the built-in error page only (below); the rest is open | Fragment nav does not fetch; back restores scroll; error-page reload retries |
-| M3.6 | Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
+| M3.6 | **Done** (with deviations below). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
+
+**M3.6 as built** (`crates/lodestone/src/stylesheets.rs`; `lode_css::author_stylesheets_with`, `parse_stylesheet_gated`,
+`Stylesheet::imports`). `<link rel=stylesheet href>` and `@import` load from `data:`, `file:` and the view's `Fetcher`
+(through `fetch_with_redirects`, destination `Style`, `Accept: text/css,*/*;q=0.1`); the URL policy, then `ResourcePolicy`
+(also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked { nav, url, destination }` (once per URL
+and page, after `TitleChanged` and before `Diagnostics`). **Deviations:** (1) loading is synchronous inside the page build,
+not asynchronous with restyle on arrival, so there is no arrival order to test: the `SheetSource` slot idea reduces to
+loading in document order, and the "reversed arrival" test checks that the cascade follows document order whatever order
+the fetcher answers in. (2) The "up to 2 s" render block is a 2 s budget for all network fetches of one page build
+(`BLOCKING_TIMEOUT`, a fetch gets the time that is left); a sheet that is late fails and is never applied later. (3)
+`ResourcePolicy` runs on the embedder thread (the fetch runs there too), not on a worker. (4) `@import` is supported
+(the design said no): at the top, `@charset` allowed first, optional media list; `layer()` and `supports()` drop the
+import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
+skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
+reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
+cache). (7) No `<base href>`. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
+type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
+HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
+separately from images.
+
 | M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
 | M3.8 | `InlineFragment`, `overflow`, `hit_test` | Links, nested spans, multi-line links, overflowing children |
 | M3.9 | Pointer input, cursor/hover, activation, new-view requests | Click → `LinkClick`; down/up on different links; Ctrl-click |

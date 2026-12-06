@@ -98,6 +98,17 @@ pub(crate) struct ParsedRules {
     pub scopes: Vec<ScopeBlock>,
     pub counter_styles: Vec<SheetCounterStyle>,
     pub properties: Vec<SheetProperty>,
+    pub imports: Vec<ImportRule>,
+}
+
+/// Most `@import` rules kept per stylesheet (later ones are dropped with a diagnostic).
+pub const MAX_IMPORTS_PER_SHEET: usize = 256;
+
+/// An `@import` at the top of a stylesheet: the (unresolved) URL and the media condition.
+#[derive(Clone, Debug)]
+pub struct ImportRule {
+    pub href: String,
+    pub media: crate::MediaCondition,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -391,6 +402,9 @@ struct RuleParser<'a> {
     counter_styles_dropped: usize,
     properties: Vec<SheetProperty>,
     properties_dropped: usize,
+    /// The next `parse_list` call is the sheet's top level (where `@import` may appear).
+    at_top: bool,
+    imports: Vec<ImportRule>,
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
     selector_count: usize,
@@ -416,10 +430,33 @@ impl RuleParser<'_> {
             self.nested_body(toks, depth, parent, None);
             return;
         }
+        let top = std::mem::take(&mut self.at_top);
+        // `@import` is only valid before every rule other than `@charset` (and `@import`).
+        let mut imports_ok = top;
         let mut i = 0;
         while i < toks.len() {
+            if !matches!(&toks[i], Token::Whitespace | Token::Cdo | Token::Cdc)
+                && !matches!(&toks[i], Token::AtKeyword(n)
+                    if n.eq_ignore_ascii_case("import") || n.eq_ignore_ascii_case("charset"))
+            {
+                imports_ok = false;
+            }
             match &toks[i] {
                 Token::Whitespace | Token::Cdo | Token::Cdc => i += 1,
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("charset") => {
+                    // The encoding is decided by the loader; the rule itself has no effect.
+                    i = skip_at_rule(toks, i);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
+                    let end = skip_at_rule(toks, i);
+                    if imports_ok {
+                        self.parse_import(&toks[i + 1..end]);
+                    } else {
+                        self.diags
+                            .push("@import ignored: it must come before all other rules".into());
+                    }
+                    i = end;
+                }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("media") => {
                     i = self.parse_media(toks, i, depth, parent);
                 }
@@ -1040,6 +1077,56 @@ impl RuleParser<'_> {
         end
     }
 
+    /// `body` is what follows `@import` up to and including the `;`: `<url> [<media list>]`.
+    /// `layer(...)` and `supports(...)` are not supported and drop the rule.
+    fn parse_import(&mut self, body: &[Token]) {
+        let mut body: Vec<Token> = body.to_vec();
+        if body.last() == Some(&Token::Semicolon) {
+            body.pop();
+        }
+        let mut i = 0;
+        while body.get(i) == Some(&Token::Whitespace) {
+            i += 1;
+        }
+        let (href, rest) = match (body.get(i), body.get(i + 1), body.get(i + 2)) {
+            (Some(Token::Url(u) | Token::String(u)), _, _) => (u.clone(), i + 1),
+            (Some(Token::Function(f)), Some(Token::String(u)), Some(Token::RParen))
+                if f.eq_ignore_ascii_case("url") =>
+            {
+                (u.clone(), i + 3)
+            }
+            _ => {
+                self.diags
+                    .push("@import dropped: it must start with a URL or a string".into());
+                return;
+            }
+        };
+        let rest = &body[rest.min(body.len())..];
+        if rest.iter().any(|t| {
+            matches!(t, Token::LBrace)
+                || matches!(t, Token::Function(f)
+                    if f.eq_ignore_ascii_case("layer") || f.eq_ignore_ascii_case("supports"))
+                || matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case("layer"))
+        }) {
+            self.diags
+                .push("@import dropped: layer() and supports() are not supported".into());
+            return;
+        }
+        if self.imports.len() >= MAX_IMPORTS_PER_SHEET {
+            self.diags.push(format!(
+                "@import dropped: more than {MAX_IMPORTS_PER_SHEET} in one stylesheet"
+            ));
+            return;
+        }
+        match parse_media_query_list(rest) {
+            Ok(list) => self.imports.push(ImportRule {
+                href,
+                media: crate::MediaCondition(list),
+            }),
+            Err(e) => self.diags.push(e),
+        }
+    }
+
     /// Handles the `@container` at `toks[i]`; returns the index after it. Its rules are kept
     /// with the block as their innermost group (see [`BlockCond::Container`]).
     fn parse_container(
@@ -1110,7 +1197,11 @@ impl RuleParser<'_> {
 
 /// Parses a stylesheet body into rules and `@media` / `@container` blocks, recording diagnostics for
 /// everything dropped.
-pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules {
+pub(crate) fn parse_rules(
+    source: &str,
+    diags: &mut Vec<String>,
+    gates: &[crate::MediaCondition],
+) -> ParsedRules {
     let toks = tokenize(source);
     let mut p = RuleParser {
         rules: Vec::new(),
@@ -1126,6 +1217,8 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         counter_styles_dropped: 0,
         properties: Vec::new(),
         properties_dropped: 0,
+        at_top: true,
+        imports: Vec::new(),
         layer: None,
         selector_count: 0,
         nesting_nodes: 0,
@@ -1135,7 +1228,18 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         media_dropped: 0,
         diags,
     };
-    p.parse_list(&toks, 0, None);
+    // Each non-trivial gate is a root `@media` block around the whole sheet (the sheet behaves
+    // as if wrapped in `@media <gate> { ... }`), so its rules, layers and scopes need no
+    // special case.
+    let mut root = None;
+    for g in gates.iter().filter(|g| !g.0.is_empty()) {
+        p.media.push(MediaBlock {
+            parent: root,
+            cond: BlockCond::Media(g.0.clone()),
+        });
+        root = Some(p.media.len() - 1);
+    }
+    p.parse_list(&toks, 0, root);
     if p.over_budget > 0 {
         p.diags.push(format!(
             "{} rule(s) dropped: the stylesheet exceeds {MAX_SELECTORS_PER_SHEET} selectors",
@@ -1179,6 +1283,7 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         ));
     }
     ParsedRules {
+        imports: p.imports,
         counter_styles: p.counter_styles,
         properties: p.properties,
         rules: p.rules,
@@ -1294,7 +1399,7 @@ mod tests {
 
     fn parse(css: &str) -> (ParsedRules, Vec<String>) {
         let mut diags = Vec::new();
-        let r = parse_rules(css, &mut diags);
+        let r = parse_rules(css, &mut diags, &[]);
         (r, diags)
     }
 

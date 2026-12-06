@@ -111,8 +111,8 @@ status = "supported"
 
 [[category.feature]]
 name = "`<link rel=stylesheet>` and `@import`"
-status = "unsupported"
-note = "No networking yet (phase 6)"
+status = "partial"
+note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. Loading is synchronous in the page build (2 s budget for network sheets), not asynchronous; no `<base href>`, no `@import layer()` / `supports()`, UTF-8 only"
 
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"

@@ -68,7 +68,8 @@ fn unknown_at_rules_and_blocks_are_skipped() {
                @font-face { font-family: x; } @charset \"utf-8\"; p { color: blue }";
     let s = author(css);
     assert_eq!(s.rule_count(), 1);
-    assert_eq!(s.diagnostics().len(), 4);
+    // `@import` (valid here, recorded) and `@charset` (no effect) are no longer "unsupported".
+    assert_eq!(s.diagnostics().len(), 2);
     let (mut d, _, _, body) = skeleton("");
     let p = el(&mut d, body, "p", &[]);
     assert_eq!(only(&d, css).get(p).unwrap().color, Color::rgb(0, 0, 255));
@@ -6702,4 +6703,88 @@ fn font_synthesis_is_inherited() {
     assert_eq!(synthesis(st.get(reset).unwrap()), (true, true, true));
     assert_eq!(synthesis(st.get(own).unwrap()), (true, true, false));
     assert_eq!(synthesis(st.get(inherit).unwrap()), (true, false, false));
+}
+
+// ---------- @import and sheet gates ----------
+
+#[test]
+fn imports_are_recorded_in_order_with_their_media() {
+    let s = author(
+        "@charset \"utf-8\"; @import url(a.css); @import 'b.css' screen and (min-width: 10px);\n\
+         @import url(d.css) layer(x); @import supports(display:grid) \"e.css\";\n\
+         @import ; p { color: red } @import url(late.css);",
+    );
+    let hrefs: Vec<&str> = s.imports().iter().map(|i| i.href.as_str()).collect();
+    assert_eq!(hrefs, ["a.css", "b.css"]);
+    assert_eq!(s.rule_count(), 1);
+    // layer(), supports(), a missing URL and a late @import are diagnostics.
+    assert!(s.diagnostics().len() >= 4, "{:?}", s.diagnostics());
+}
+
+#[test]
+fn imports_are_capped_per_sheet() {
+    let css = "@import 'a.css';".repeat(MAX_IMPORTS_PER_SHEET + 5);
+    let s = author(&css);
+    assert_eq!(s.imports().len(), MAX_IMPORTS_PER_SHEET);
+}
+
+#[test]
+fn gated_sheet_applies_only_while_every_gate_matches() {
+    let gated = |gates: &[&str], w: f32| {
+        let gates: Vec<MediaCondition> = gates.iter().map(|g| MediaCondition::parse(g)).collect();
+        let s = parse_stylesheet_gated(
+            "p { color: rgb(255, 0, 0) } @media (max-width: 500px) { p { color: blue } }",
+            Origin::Author,
+            &gates,
+        );
+        let mut d = Document::new();
+        let root = d.root();
+        let p = el(&mut d, root, "p", &[]);
+        compute_styles_with_viewport(&d, &[&s], vp(w, 100.0))
+            .get(p)
+            .unwrap()
+            .color
+    };
+    let red = Color::rgb(255, 0, 0);
+    let blue = Color::rgb(0, 0, 255);
+    let initial = Color::rgb(0, 0, 0);
+    assert_eq!(gated(&[], 400.0), blue);
+    assert_eq!(gated(&[""], 400.0), blue);
+    assert_eq!(gated(&["(min-width: 300px)"], 400.0), blue);
+    assert_eq!(gated(&["(min-width: 300px)"], 200.0), initial);
+    assert_eq!(gated(&["(min-width: 300px)"], 800.0), red);
+    // Two gates: both must match.
+    assert_eq!(
+        gated(&["(min-width: 300px)", "(max-width: 600px)"], 400.0),
+        blue
+    );
+    assert_eq!(
+        gated(&["(min-width: 300px)", "(max-width: 600px)"], 800.0),
+        initial
+    );
+    // Garbage and `not all` never match.
+    assert_eq!(gated(&["("], 400.0), initial);
+    assert_eq!(gated(&["not all"], 400.0), initial);
+}
+
+#[test]
+fn author_stylesheets_with_visits_links_in_tree_order() {
+    let mut d = Document::new();
+    let root = d.root();
+    let html = el(&mut d, root, "html", &[]);
+    let s1 = el(&mut d, html, "style", &[]);
+    d.append_text(s1, "a{}");
+    let l = el(&mut d, html, "link", &[]);
+    let s2 = el(&mut d, html, "style", &[]);
+    d.append_text(s2, "b{} c{}");
+    let mut seen = Vec::new();
+    let sheets = author_stylesheets_with(&d, |n| {
+        seen.push(n);
+        vec![author("x{} y{} z{}")]
+    });
+    assert_eq!(seen, [l]);
+    let counts: Vec<usize> = sheets.iter().map(Stylesheet::rule_count).collect();
+    assert_eq!(counts, [1, 3, 2]);
+    // Without a callback links add nothing.
+    assert_eq!(author_stylesheets(&d).len(), 2);
 }
