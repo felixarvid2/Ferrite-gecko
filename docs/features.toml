@@ -577,11 +577,17 @@ status = "supported"
 [[category.feature]]
 name = "History: back, forward, reload"
 status = "supported"
+note = "Each entry remembers its scroll position; back and forward restore it (re-fetched pages after layout, fragment entries without a rebuild); reload starts at the top or the fragment target; no bfcache or HTTP cache"
 
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "partial"
 note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); no subresources over the network (images, stylesheets), no cookies, cache or proxy"
+
+[[category.feature]]
+name = "Fragment navigation and error pages"
+status = "supported"
+note = "A URL that only changes the fragment (link click, load_url, back/forward) is same-document: no fetch or rebuild, UrlChanged only, scrolls to the id (percent-decoded), else a[name]; empty, top and missing go to the top; a fresh load scrolls to its fragment. View::load_error_page for embedder pages; load_html documents have an opaque document_origin (reported, not yet enforced); elements without a box scroll to the next box, only the viewport scrolls"
 
 [[category.feature]]
 name = "Hit testing"
@@ -591,7 +597,7 @@ note = "View::hit_test: topmost element by paint order, inline elements and link
 [[category.feature]]
 name = "Mouse and keyboard input, event dispatch, links"
 status = "partial"
-note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, fragment-only navigation, <base>, target names other than _blank, drag, touch, selection, scripts"
+note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, <base>, target names other than _blank, drag, touch, selection, scripts"
 
 [[category.feature]]
 name = "`cursor` and `pointer-events`"

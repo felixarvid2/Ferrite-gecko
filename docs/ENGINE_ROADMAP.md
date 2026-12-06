@@ -1291,8 +1291,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 - `Engine`, `View`, `load_url`, `load_html`, `resize`, `render`, `drain_events`: **Implemented**
   (minimal scope; see [ENGINE_ARCHITECTURE.md](ENGINE_ARCHITECTURE.md))
-- Session history (back, forward, reload): **Implemented**. Back, forward and reload reset the
-  scroll position to the top.
+- Session history (back, forward, reload): **Implemented**. Each entry remembers its scroll
+  position; back and forward restore it (after the re-fetched page is laid out, or between
+  fragment entries). Reload and new navigations start at the top or the URL fragment's target.
+- Fragment navigation (M3.5): **Implemented**. A URL that only changes the fragment (link click,
+  `load_url`, back/forward between such entries) pushes an entry, scrolls to the element with
+  that `id`, else the first `<a name>` (percent-decoded; empty, `top` and a missing target go to
+  the top), and emits `UrlChanged` only: no fetch, no rebuild, no `NavigationStarted` or
+  `LoadFinished`. A fresh load scrolls to its fragment. Limits: an element without a box (empty
+  inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
+  than the viewport are not scrolled.
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
@@ -1386,8 +1394,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
   (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
   URL and reason escaped as text, no subresources); reload retries the real URL. Still missing from
-  M3.5: scroll restore on back/forward, fragment navigation without a fetch, `load_error_page`
-  for embedder-supplied pages, opaque `load_html` origin. `http(s)` `<img>` is not loaded:
+  M3.5 (now done, see "Embedding and shell"): scroll restore on back/forward, fragment navigation
+  without a fetch, `View::load_error_page` for embedder-supplied pages, `View::document_origin`
+  (opaque for `load_html`; reported only, not yet enforced). `http(s)` `<img>` is not loaded:
   images are decoded synchronously during the page build and the fetcher must not block there.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
   applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
