@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1881 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1930 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -29,9 +29,9 @@ Last updated: 2026-12-06
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (79 tests: 39 unit, 39 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 407 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 629 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 654 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 383 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 407 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
@@ -105,10 +105,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
-  row / column and `dense` auto-placement and `justify-content` / `align-content` (no baseline alignment, subgrid or `grid` shorthands). Tables support `table-layout: fixed`, percentage column
+  row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; no `last baseline`, subgrid or `grid` shorthands). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
-  `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells and `empty-cells`
-  (no table wrapper box, no `min-width` / `max-width` on cells).
+  `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`
+  and `min-width` / `max-width` on cells and columns (no table wrapper box).
   Flexbox supports `flex-wrap`, `order` and `gap` (baseline alignment in rows only).
   `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font

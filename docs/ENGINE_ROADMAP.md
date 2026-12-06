@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1881 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1930 passed,
   0 failed, 0 ignored. Per crate: lode-css 407, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 629, lode-paint 329, lode-text 13, lodestone 383, lode-shell 13.
+  lode-layout 654, lode-paint 329, lode-text 13, lodestone 407, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -131,7 +131,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::first-line`, `::first-letter`, `::selection` and
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
+    line in an inline box (leading and trailing punctuation included, preceding white space skipped,
+    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
+    items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
+    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
+    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
+    and fullwidth forms is not recognised. Not supported: `::first-line`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -440,7 +446,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `align-items/self`, `order`. Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`, no `grid` /
+  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no `grid` /
   `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
@@ -544,7 +550,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       column > column group > table).
     - Caps: see SECURITY_MODEL.md (`<col span>` counts towards the 1000 columns; column and
       column group backgrounds are at most 10 000 boxes per table).
-    - Not supported: `min-width` / `max-width` on cells and columns, `visibility: collapse` on
+    - `min-width` / `max-width` on cells, `<col>` and `<colgroup>` (px lengths): in the automatic
+      algorithm a minimum raises the minimum and maximum width of the column, a maximum caps the
+      maximum width but never below the minimum (the minimum wins); in `table-layout: fixed` they
+      clamp the widths taken from the `<col>`s and the first row. Percentages and intrinsic
+      keywords there act as `auto` (`width: <percentage>` works as before). Extra table width can
+      still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
+      first-row cell is ignored in the fixed algorithm.
+    - Not supported: `visibility: collapse` on
       columns, the percentage-of-table-border-box nuances above, a row group without rows
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
@@ -589,7 +602,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
   at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
   painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
-  **Deviations:** the box blur is an approximation; `::first-line` / `::first-letter` do not exist
+  **Deviations:** the box blur is an approximation; `::first-line` does not exist
   here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at

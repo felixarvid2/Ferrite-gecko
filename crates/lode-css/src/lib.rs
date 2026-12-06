@@ -28,6 +28,7 @@ mod values;
 mod var_tests;
 mod varmap;
 
+use crate::properties::Prop;
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
@@ -1656,6 +1657,9 @@ pub struct StyledDocument {
     /// Styles of generated boxes by `(element index, which)`; only pseudo-elements that
     /// generate a box (`content` is a string and `display` is not `none`) are present.
     pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+    /// `::first-letter` styles by element index: the style computed against the element, and the
+    /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
+    first_letter: HashMap<usize, (ComputedStyle, Vec<Prop>)>,
 }
 
 /// The supported pseudo-elements: generated content before or after an element's children
@@ -1672,6 +1676,10 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
+    /// The first letter of the first formatted line of a block container (CSS Pseudo-Elements 4
+    /// §2.2). Its style only has the properties that apply to it (see
+    /// [`StyledDocument::first_letter_style`], which is how layout reads it).
+    FirstLetter,
 }
 
 impl StyledDocument {
@@ -1679,7 +1687,106 @@ impl StyledDocument {
         StyledDocument {
             styles: vec![None; node_count],
             pseudo: HashMap::new(),
+            first_letter: HashMap::new(),
         }
+    }
+    pub(crate) fn set_first_letter(
+        &mut self,
+        id: NodeId,
+        style: ComputedStyle,
+        declared: Vec<Prop>,
+    ) {
+        self.first_letter.insert(id.index(), (style, declared));
+    }
+    /// Whether a `::first-letter` rule matched the block container `id`.
+    pub fn has_first_letter(&self, id: NodeId) -> bool {
+        self.first_letter.contains_key(&id.index())
+    }
+    /// The style of the `::first-letter` box of the block container `id` for a letter whose
+    /// innermost inline ancestor has the inherited style `base` (the style of the text item;
+    /// its `opacity` is not used). The box inherits from that ancestor: `base` with the declared
+    /// properties of the `::first-letter` rules on top. `None` when no rule matched. `display` is
+    /// `inline`; text decorations of `base` stay, the declared ones are added.
+    pub fn first_letter_style(&self, id: NodeId, base: &ComputedStyle) -> Option<ComputedStyle> {
+        let (fl, declared) = self.first_letter.get(&id.index())?;
+        let mut s = ComputedStyle::inherit_from(base);
+        let mut decoration = false;
+        let mut background = false;
+        for p in declared {
+            match p {
+                Prop::Color => s.color = fl.color,
+                Prop::FontSize => s.font_size = fl.font_size,
+                Prop::FontWeight => s.font_weight = fl.font_weight,
+                Prop::FontStyle => s.font_style = fl.font_style,
+                Prop::FontFamily => s.font_family = fl.font_family,
+                Prop::LineHeight => s.line_height = fl.line_height,
+                Prop::TextTransform => s.text_transform = fl.text_transform,
+                Prop::LetterSpacing => s.letter_spacing = fl.letter_spacing,
+                Prop::WordSpacing => s.word_spacing = fl.word_spacing,
+                Prop::TextShadow => s.text_shadow = fl.text_shadow.clone(),
+                Prop::VerticalAlign => s.vertical_align = fl.vertical_align,
+                Prop::TextDecorationLine
+                | Prop::TextDecorationColor
+                | Prop::TextDecorationStyle
+                | Prop::TextDecorationThickness => decoration = true,
+                Prop::BackgroundColor
+                | Prop::BackgroundImage
+                | Prop::BackgroundSize
+                | Prop::BackgroundRepeat
+                | Prop::BackgroundOrigin
+                | Prop::BackgroundClip
+                | Prop::BackgroundPositionX
+                | Prop::BackgroundPositionY => background = true,
+                Prop::MarginTop => s.margin.top = fl.margin.top,
+                Prop::MarginRight => s.margin.right = fl.margin.right,
+                Prop::MarginBottom => s.margin.bottom = fl.margin.bottom,
+                Prop::MarginLeft => s.margin.left = fl.margin.left,
+                Prop::PaddingTop => s.padding.top = fl.padding.top,
+                Prop::PaddingRight => s.padding.right = fl.padding.right,
+                Prop::PaddingBottom => s.padding.bottom = fl.padding.bottom,
+                Prop::PaddingLeft => s.padding.left = fl.padding.left,
+                Prop::BorderTopWidth => s.border_width.top = fl.border_width.top,
+                Prop::BorderRightWidth => s.border_width.right = fl.border_width.right,
+                Prop::BorderBottomWidth => s.border_width.bottom = fl.border_width.bottom,
+                Prop::BorderLeftWidth => s.border_width.left = fl.border_width.left,
+                Prop::BorderTopStyle => s.border_style.top = fl.border_style.top,
+                Prop::BorderRightStyle => s.border_style.right = fl.border_style.right,
+                Prop::BorderBottomStyle => s.border_style.bottom = fl.border_style.bottom,
+                Prop::BorderLeftStyle => s.border_style.left = fl.border_style.left,
+                Prop::BorderTopColor => s.border_color.top = fl.border_color.top,
+                Prop::BorderRightColor => s.border_color.right = fl.border_color.right,
+                Prop::BorderBottomColor => s.border_color.bottom = fl.border_color.bottom,
+                Prop::BorderLeftColor => s.border_color.left = fl.border_color.left,
+                Prop::BorderTopLeftRadius => s.border_radius.top_left = fl.border_radius.top_left,
+                Prop::BorderTopRightRadius => {
+                    s.border_radius.top_right = fl.border_radius.top_right
+                }
+                Prop::BorderBottomRightRadius => {
+                    s.border_radius.bottom_right = fl.border_radius.bottom_right
+                }
+                Prop::BorderBottomLeftRadius => {
+                    s.border_radius.bottom_left = fl.border_radius.bottom_left
+                }
+                _ => {}
+            }
+        }
+        if background {
+            s.background_color = fl.background_color;
+            s.background_image = fl.background_image.clone();
+            s.background_layers = fl.background_layers.clone();
+            s.background_color_clip = fl.background_color_clip;
+        }
+        if decoration {
+            s.text_decoration_line = fl.text_decoration_line;
+            s.text_decoration_color = fl.text_decoration_color;
+            s.text_decoration_style = fl.text_decoration_style;
+            s.text_decoration_thickness = fl.text_decoration_thickness;
+            // The decorations of the block come first in `fl`: keep the letter's own.
+            let inherited = self.get(id).map_or(0, |b| b.text_decorations.len());
+            s.text_decorations
+                .extend(fl.text_decorations.iter().skip(inherited).cloned());
+        }
+        Some(s)
     }
     /// The style of the generated box of `which` on element `id`, if it generates one.
     pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {

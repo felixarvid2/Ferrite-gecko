@@ -40,8 +40,14 @@
 //!   are invalid at parse time. `flex-start` / `flex-end` act as `start` / `end`. `center` and
 //!   `end` overflow on the start side ("unsafe"); `space-between` with one track and every
 //!   `space-*` value without positive free space behave as `start`.
-//! - Baseline alignment (`align-items: baseline`) is not implemented: it behaves as `start`.
-//!   `justify-items` / `justify-self` do not accept it. `flex-start` / `flex-end` act as `start`
+//! - Baseline alignment: `align-items` / `align-self: baseline` (`first baseline`) forms one
+//!   first-baseline sharing group per start row. Items spanning rows join the group of their
+//!   start row; items with an auto block margin are not members. Each member is shifted down by
+//!   (largest baseline offset in the group minus its own); an item without a baseline uses the
+//!   bottom of its border box. The shift is added to the item's row contributions (all four), so
+//!   the row grows by it, but the group's extra space is not modelled as a separate §11.5 pass.
+//!   `last baseline` is invalid at parse time. `justify-items` / `justify-self` do not accept
+//!   `baseline` (it would need vertical writing modes). `flex-start` / `flex-end` act as `start`
 //!   / `end`. Overflowing items are aligned "unsafe" (they may overflow on the start side).
 //! - `grid-template` / `grid` shorthands, `fit-content()`, subgrid and masonry are invalid at
 //!   parse time, so they never reach layout. The tracks of an auto repeat (and every other
@@ -1572,6 +1578,10 @@ struct GItem<'b> {
     width: f32,
     /// A percentage `height` / `min-height` / `max-height`: it needs its area's height.
     pct_height: bool,
+    /// The baseline offset from the top of the margin box when the item takes part in its start
+    /// row's first-baseline sharing group, and the shift (from the area's top) that lines it up.
+    base: Option<f32>,
+    shift: f32,
     measured: Option<Box<Measured<'b>>>,
 }
 
@@ -1911,6 +1921,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             align: st.align_self.unwrap_or(cs.align_items),
             width: 0.0,
             pct_height: is_pct(st.height) || is_pct(st.min_height) || is_pct(st.max_height),
+            base: None,
+            shift: 0.0,
             measured: None,
         }
     }
@@ -1924,7 +1936,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             let m = self.measure_item(it.node, it.width, None, area_w, None);
             let natural = non_negative(m.layout.dimensions.content.height);
             it.row = row_contribution(&it.node.style, natural, it.pv, it.margin_sum(0, 2));
+            // First-baseline sharing (Box Alignment 3 §9.3): an item with `align-self: baseline`
+            // and no auto block margins joins the group of its start row. Without a baseline of
+            // its own it uses the bottom of its border box (as flex items do).
+            if it.align == AlignItems::Baseline
+                && it.margins[0].is_some()
+                && it.margins[2].is_some()
+            {
+                let bb = m.layout.dimensions.border_box();
+                it.base = Some(m.baseline.map_or_else(|| finite(bb.y + bb.height), finite));
+            }
             it.measured = Some(m);
+        }
+        // The largest baseline offset per start row; every member is shifted down to it, and its
+        // row contribution grows by that shift so the row is tall enough (§11.5 "baseline-shared").
+        let rows = items.iter().map(|i| i.area.row + 1).max().unwrap_or(0);
+        let mut group = vec![0.0f32; rows];
+        for it in items.iter() {
+            if let Some(b) = it.base {
+                group[it.area.row] = group[it.area.row].max(b);
+            }
+        }
+        for it in items.iter_mut() {
+            if let Some(b) = it.base {
+                it.shift = non_negative(group[it.area.row] - b);
+                it.row.min_content = finite(it.row.min_content + it.shift);
+                it.row.max_content = finite(it.row.max_content + it.shift);
+                it.row.minimum_auto = finite(it.row.minimum_auto + it.shift);
+                it.row.minimum_other = finite(it.row.minimum_other + it.shift);
+            }
         }
     }
 
@@ -1955,12 +1995,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 .as_ref()
                 .map_or(0.0, |m| non_negative(m.layout.dimensions.content.height));
             let content_h = forced.unwrap_or(natural);
-            let (oy, mt, mb) = align_axis(
+            let (mut oy, mt, mb) = align_axis(
                 it.align,
                 ah - (content_h + it.pv + it.margin_sum(0, 2)),
                 it.margins[0],
                 it.margins[2],
             );
+            if it.base.is_some() {
+                oy = it.shift;
+            }
             let mut m = self.grid_final_item(it, forced, aw, ah);
             let margin = crate::EdgeSizes {
                 top: mt,

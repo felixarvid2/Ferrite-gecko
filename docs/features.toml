@@ -87,9 +87,9 @@ status = "unsupported"
 note = "No input handling yet"
 
 [[category.feature]]
-name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
+name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); no `::first-line`, `::first-letter`"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); no `::first-line`"
 
 [[category]]
 name = "CSS cascade and values"
@@ -265,13 +265,13 @@ demo = "layout"
 [[category.feature]]
 name = "Grid"
 status = "partial"
-note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or baseline alignment (acts as start)"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift)"
 demo = "grid"
 
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); no table wrapper box, no `min-width` / `max-width` on cells"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); no table wrapper box"
 demo = "tables"
 
 [[category]]

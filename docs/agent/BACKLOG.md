@@ -423,9 +423,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
   side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
   expanded names; see SECURITY_MODEL.md.
-- [ ] (claimed: claude) Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
-  `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
-  `start`.
+- [x] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+  `justify-*` where it applies, first-baseline sharing groups per row). Done: `align-items` /
+  `align-self: baseline` (`first baseline`) forms one first-baseline sharing group per start row;
+  spanning items join the group of their start row; items with an auto top or bottom margin are
+  not members. Members are shifted down by (largest baseline offset - own offset) using the flex
+  baseline rules (own first baseline, else the bottom of the border box); the shift is added to
+  the item's row contributions so the row grows and nothing is clipped (not a separate §11.5
+  pass). Linear in items, no new caps. Not done: `last baseline` (invalid at parse time) and
+  `justify-*: baseline` (needs vertical writing modes; invalid for `justify-items` / `-self`).
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |
@@ -627,13 +633,57 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
   `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
   `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
-- [ ] (claimed: claude) `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+- [x] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
   inline-level boxes only, the properties the spec allows), one generated inline box per block.
   Tests with punctuation, `::before` content, nested blocks and an empty block.
+  Done: `::first-letter` and the legacy `:first-letter` parse (last in the selector, specificity of a
+  type selector); the cascade computes it for block containers with only the properties that apply
+  (font, color, line-height, text-transform, letter/word-spacing, text-decoration, text-shadow,
+  vertical-align, background, margin, padding, border, border-radius; others ignored) and
+  `StyledDocument::first_letter_style` re-bases the inherited ones on the innermost inline ancestor
+  of the letter. `lode-layout/src/first_letter.rs` splits the first text of the first line (white
+  space skipped, Ps/Pe/Pi/Pf/Po before and after the letter included, `::before` text counts,
+  entering plain block children and anonymous blocks) into its own item, bracketed by `Open` /
+  `Close` when the style paints a box. Not entered: inline-blocks, tables, flex/grid, list items,
+  `flow-root`, forced breaks. Not supported: `float` / `initial-letter` drop caps; the punctuation
+  table covers ASCII, Latin-1, General Punctuation, CJK and fullwidth forms only; the letter unit must
+  lie in one text item (except leading punctuation alone at the end of one); `em` lengths in the
+  `::first-letter` rule resolve against the block's font, not the inline ancestor's. No new caps.
+  Tests: selector unit tests, `first_letter.rs` unit tests, `crates/lodestone/tests/first_letter.rs`.
 - [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
   windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
   WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
   access). Round-trip tests per encoding and label alias tests.
-- [ ] (claimed: claude) Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+- [x] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
   fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
-  the maximum and that percentages keep working.
+  the maximum and that percentages keep working. Done: px (and constant `calc()`) limits, in
+  `box-sizing` terms, on cells and `<col>` / `<colgroup>`. Auto algorithm: a minimum raises the
+  cell's / column's minimum and maximum contribution, a maximum caps the maximum contribution but
+  never below the minimum, the minimum wins; spanning cells contribute their clamped bounds. Fixed
+  algorithm: the widths taken from the `<col>`s and the first row are clamped (minimum wins).
+  Percentages and intrinsic keywords in `min-` / `max-width` act as `auto` (documented choice);
+  `width: <percentage>` keeps working. Not done: extra table width can still stretch an auto column
+  past its `max-width`, a first-row `auto`-width cell's `min-width` is ignored in the fixed
+  algorithm. No new caps.
+
+## CSS, layout and paint, part 6
+
+- [ ] (claimed: claude) Soft hyphens and `hyphens: none | manual` (CSS Text 3 §5.4): U+00AD is a break opportunity
+  under `manual` (the initial value) that shows a hyphen glyph only when the line breaks there,
+  and is never a break opportunity under `none`; it is invisible otherwise and adds no width.
+  `hyphens: auto` stays invalid (no dictionaries). Tests for both values, intrinsic widths, `pre`
+  and the hyphen glyph in the painted line.
+- [ ] `font-variant-caps: normal | small-caps | all-small-caps` and the `small-caps` value in the
+  `font` / `font-variant` shorthands, synthesized by uppercasing lowercase letters at 0.7em when the
+  font has no `smcp` feature. Tests for widths, mixed-case text, `text-transform` interaction and
+  invalid values.
+- [ ] (claimed: claude) `text-underline-offset` (`auto`, lengths, percentages of 1em) and
+  `text-underline-position: auto | under`. Pixel tests that the underline moves and that
+  overlines and line-throughs do not.
+- [ ] `:has()` with relative selectors (`:has(> p)`, `:has(+ x)`, `:has(~ x)`, descendants), with a
+  documented cap on matching work per element (and invalidation is not an issue: styles are
+  computed once). Nested `:has()` is invalid as the spec says. Tests for each combinator,
+  specificity, and a hostile deep tree within the cap.
+- [ ] `visibility: collapse` on table rows, row groups, columns and column groups (CSS 2.1
+  §17.5.5): the row or column takes no space but still counts for column widths and spanning
+  cells are clipped. Tests through layout and pixels.

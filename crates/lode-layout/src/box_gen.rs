@@ -43,6 +43,7 @@
 //!   item or a block box, by its `display`. The DOM is untouched: generated text items carry
 //!   their string and the originating element as their node. The box of a block pseudo-element
 //!   has no node.
+//! - `::first-letter`: see [`crate::first_letter`].
 //! - Element nesting deeper than [`MAX_DEPTH`] is not descended into, which keeps
 //!   the recursive passes within a small, fixed stack budget.
 
@@ -227,7 +228,8 @@ impl Builder<'_> {
         }
         let mut children = Vec::new();
         self.collect(el, style, 1.0, depth, &mut children);
-        let (content, abs) = group(children, style, self.doc);
+        let (mut content, abs) = group(children, style, self.doc);
+        crate::first_letter::apply(self.doc, self.styles, el, &mut content);
         BoxNode {
             kind,
             node: Some(el),
@@ -793,7 +795,7 @@ fn is_column(display: Display) -> bool {
 /// border, takes horizontal space with padding or margin (vertical padding and margin alone
 /// have no effect on an inline box), or has a `vertical-align` other than `baseline` (the
 /// content in it is shifted relative to the element's baseline).
-fn has_inline_box(s: &ComputedStyle) -> bool {
+pub(crate) fn has_inline_box(s: &ComputedStyle) -> bool {
     let zero_lp = |v: LengthPercentage| matches!(v, LengthPercentage::Px(p) if p == 0.0);
     let zero_m = |v: LengthPercentageAuto| {
         matches!(v, LengthPercentageAuto::Auto)
@@ -815,7 +817,7 @@ fn has_inline_box(s: &ComputedStyle) -> bool {
 /// The `Open` item of an inline element; out of line so the style copy stays off the
 /// recursive frames.
 #[inline(never)]
-fn open_item(node: NodeId, style: &ComputedStyle, alpha: f32) -> InlineItem {
+pub(crate) fn open_item(node: NodeId, style: &ComputedStyle, alpha: f32) -> InlineItem {
     InlineItem::Open(Box::new(OpenItem {
         node,
         style: boxed_clone(style),
@@ -848,7 +850,7 @@ fn boxed_inherit(style: &ComputedStyle) -> Box<ComputedStyle> {
 
 /// The style of a text item: inherited from its element, with the accumulated inline opacity.
 #[inline(never)]
-fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> Box<ComputedStyle> {
+pub(crate) fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> Box<ComputedStyle> {
     let mut s = boxed_inherit(style);
     s.opacity = alpha;
     s

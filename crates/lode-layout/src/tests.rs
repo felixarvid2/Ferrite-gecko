@@ -19,10 +19,12 @@ use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 mod aspect;
 mod bfc;
 mod generated;
+mod grid_baseline;
 mod grid_part2;
 mod grid_tests;
 mod size_keywords;
 mod table;
+mod table_minmax;
 mod table_part2;
 mod table_part3;
 
