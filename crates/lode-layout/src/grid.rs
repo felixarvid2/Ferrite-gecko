@@ -35,6 +35,13 @@
 //!    and `stretch` stretch the `auto` tracks instead (§11.8). §6 alignment inside the grid
 //!    area, then the item gets its final layout.
 //!
+//! `direction: rtl` (horizontal writing mode only): everything is laid out in logical order from
+//! the inline-start edge, then each item's area is mirrored within the content box when it is
+//! placed ([`BlockLayout::grid_place_pass`]). Column line 1 is the rightmost line, so explicit
+//! placement, `grid-template-areas`, `grid-auto-flow` and the track list run right to left;
+//! `justify-content` / `justify-items` / `justify-self` `start` / `end` and an item's start
+//! margin mirror with it. Cost: one subtraction per item.
+//!
 //! Deviations (each deliberate and bounded):
 //! - `justify-content` / `align-content`: `left` / `right` and the `safe` / `unsafe` keywords
 //!   are invalid at parse time. `flex-start` / `flex-end` act as `start` / `end`. `center` and
@@ -1821,7 +1828,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (&col_sizes, &col_pos),
             (&row_sizes, &row_pos),
             area,
-            child_cb,
+            (child_cb, cs.direction == lode_css::Direction::Rtl),
         );
         out
     }
@@ -1985,18 +1992,27 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         (col_sizes, col_pos): (&[f32], &[f32]),
         (row_sizes, row_pos): (&[f32], &[f32]),
         area: FlexArea,
-        child_cb: ContainingBlock,
+        (child_cb, rtl): (ContainingBlock, bool),
     ) {
         let mut first: Option<((usize, usize), f32)> = None;
         for it in items.iter_mut() {
             let (cx, aw) = extent(col_sizes, col_pos, it.area.col, it.area.cols);
             let (ry, ah) = extent(row_sizes, row_pos, it.area.row, it.area.rows);
-            let (ox, ml, mr) = align_axis(
+            // Columns are laid out from the inline-start edge; in an `rtl` grid that is the
+            // right one, so the item's start margin is its right margin and its place is
+            // mirrored below.
+            let (m_start, m_end) = if rtl {
+                (it.margins[1], it.margins[3])
+            } else {
+                (it.margins[3], it.margins[1])
+            };
+            let (ox, ms, me) = align_axis(
                 it.justify,
                 aw - (it.width + it.ph + it.margin_sum(1, 3)),
-                it.margins[3],
-                it.margins[1],
+                m_start,
+                m_end,
             );
+            let (ml, mr) = if rtl { (me, ms) } else { (ms, me) };
             let forced = stretched_height(it, ah);
             let content_h = forced.unwrap_or(it.natural);
             let (mut oy, mt, mb) = align_axis(
@@ -2015,7 +2031,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 bottom: mb,
                 left: ml,
             };
-            let (x, y) = (finite(area.x + cx + ox), finite(area.y + ry + oy));
+            let x = if rtl {
+                let outer = it.width + it.ph + ml + mr;
+                finite(area.x + area.width - (cx + ox + outer))
+            } else {
+                finite(area.x + cx + ox)
+            };
+            let y = finite(area.y + ry + oy);
             let old = m.layout.dimensions.margin;
             let (dx, dy) = (x + margin.left - old.left, y + margin.top - old.top);
             translate(&mut m.layout, dx, dy);

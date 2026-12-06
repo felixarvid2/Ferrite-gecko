@@ -281,7 +281,7 @@ demo = "effects"
 [[category.feature]]
 name = "`text-overflow`: `clip`, `ellipsis`"
 status = "partial"
-note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); no two-value syntax or `<string>`, no ellipsis decoration, left-to-right only"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"
 demo = "layout"
 
 [[category.feature]]
@@ -298,13 +298,13 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right"
 demo = "layout"
 
 [[category.feature]]
 name = "Grid"
 status = "partial"
-note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift)"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift); `direction: rtl` numbers column lines from the right"
 demo = "grid"
 
 [[category.feature]]
@@ -322,7 +322,7 @@ demo = "columns"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); no table wrapper box"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; no table wrapper box"
 demo = "tables"
 
 [[category]]
@@ -417,7 +417,8 @@ demo = "typography"
 [[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
-note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end. Not in flex, grid and tables; no vertical text"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
+demo = "bidi"
 
 [[category]]
 name = "Painting"
