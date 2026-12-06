@@ -18,6 +18,7 @@ mod container;
 mod content;
 mod counter_style;
 mod custom;
+mod emphasis;
 mod filter;
 mod font_features;
 mod gradient;
@@ -51,6 +52,9 @@ pub use counter_style::{
     MAX_COUNTER_SYMBOLS, MAX_EXTENDS_DEPTH, MAX_PAD, MAX_RANGES, MAX_REPRESENTATION_SYMBOLS,
     MAX_SYMBOL_BYTES, System as CounterSystem, builtin_names as builtin_counter_style_names,
     builtin_rules as builtin_counter_style_rules,
+};
+pub use emphasis::{
+    EmphasisShape, MAX_EMPHASIS_MARK_CHARS, TextEmphasisPosition, TextEmphasisStyle,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
 pub use font_features::{
@@ -2011,6 +2015,12 @@ pub struct ComputedStyle {
     pub text_underline_offset: TextUnderlineOffset,
     /// `text-underline-position` (inherited).
     pub text_underline_position: TextUnderlinePosition,
+    /// Inherited. `text-emphasis-style`.
+    pub text_emphasis_style: TextEmphasisStyle,
+    /// Inherited. `text-emphasis-color`; `None` is `currentcolor` (the element's own `color`).
+    pub text_emphasis_color: Option<Color>,
+    /// Inherited. `text-emphasis-position`.
+    pub text_emphasis_position: TextEmphasisPosition,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -2246,6 +2256,9 @@ impl Default for ComputedStyle {
             text_decoration_thickness: TextDecorationThickness::Auto,
             text_underline_offset: TextUnderlineOffset::Auto,
             text_underline_position: TextUnderlinePosition::Auto,
+            text_emphasis_style: TextEmphasisStyle::None,
+            text_emphasis_color: None,
+            text_emphasis_position: TextEmphasisPosition::default(),
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
@@ -2393,6 +2406,9 @@ impl ComputedStyle {
             quotes: parent.quotes.clone(),
             text_decorations: parent.text_decorations.clone(),
             text_shadow: parent.text_shadow.clone(),
+            text_emphasis_style: parent.text_emphasis_style.clone(),
+            text_emphasis_color: parent.text_emphasis_color,
+            text_emphasis_position: parent.text_emphasis_position,
             ..ComputedStyle::default()
         }
     }

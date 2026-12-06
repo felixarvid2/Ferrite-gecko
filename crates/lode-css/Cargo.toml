@@ -13,4 +13,5 @@ workspace = true
 [dependencies]
 lode-dom.workspace = true
 unicode-bidi.workspace = true
+unicode-segmentation.workspace = true
 url.workspace = true
