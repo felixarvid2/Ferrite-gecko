@@ -9,7 +9,7 @@
 //!   O(children).
 //!   Not unified: the `list-item` counter ignores `list-style-position` and a
 //!   `display: list-item` that is a generated `::before` / `::after` increments it but has no
-//!   marker.
+//!   marker. `::marker` styles its colour and font (see `box_gen::marker_for`).
 //! - Bullets (`disc`, `circle`, `square`) are shapes sized from the principal
 //!   box's font; numbers are text `"N. "` in that font and colour. Alphabetic
 //!   styles cover 1.. (`a`..`z`, `aa`, ...), roman numerals 1..=3999; outside

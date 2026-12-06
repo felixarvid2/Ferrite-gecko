@@ -96,10 +96,11 @@ struct Entry {
 /// Every selector is in exactly one bucket.
 struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
-    /// Selectors without a pseudo-element, and those ending in `::before` / `::after`.
+    /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
     normal: Buckets<'a>,
     before: Buckets<'a>,
     after: Buckets<'a>,
+    marker: Buckets<'a>,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
@@ -243,6 +244,7 @@ impl<'a> RuleIndex<'a> {
             normal: Buckets::default(),
             before: Buckets::default(),
             after: Buckets::default(),
+            marker: Buckets::default(),
             layer_keys: layer_keys(sheets, viewport),
         };
         let mut indexed = 0usize;
@@ -275,6 +277,7 @@ impl<'a> RuleIndex<'a> {
                         None => &mut ix.normal,
                         Some(PseudoElement::Before) => &mut ix.before,
                         Some(PseudoElement::After) => &mut ix.after,
+                        Some(PseudoElement::Marker) => &mut ix.marker,
                     };
                     buckets.insert(sel.rightmost(), e);
                 }
@@ -301,6 +304,7 @@ impl<'a> RuleIndex<'a> {
             None => &self.normal,
             Some(PseudoElement::Before) => &self.before,
             Some(PseudoElement::After) => &self.after,
+            Some(PseudoElement::Marker) => &self.marker,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -1511,6 +1515,31 @@ pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
 /// [`MAX_GENERATED_BYTES`].
 const DYNAMIC_ITEM_COST: usize = 32;
 
+/// The charge of one `content` item against [`MAX_GENERATED_BYTES`]: static text by its
+/// length, every computed item (counter, attribute, quote) a flat amount, as its text is only
+/// known at box generation.
+fn content_cost(i: &crate::ContentItem) -> usize {
+    match i {
+        crate::ContentItem::Text(t) => t.len(),
+        _ => DYNAMIC_ITEM_COST,
+    }
+}
+
+/// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
+/// the supported ones. `word-spacing`, `direction`, `unicode-bidi` and `text-combine-upright`
+/// are not supported properties. Custom properties always apply.
+const MARKER_PROPS: [Prop; 9] = [
+    Prop::Color,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontFamily,
+    Prop::WhiteSpace,
+    Prop::TextTransform,
+    Prop::LetterSpacing,
+    Prop::Content,
+];
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 fn cascade_declarations(
@@ -1706,16 +1735,13 @@ fn run_with_budget(
                 &mut var_budget,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
-            let Some(items) = &ps.content else { continue };
+            // `content: none` (an empty list) generates no box either.
+            let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
+                continue;
+            };
             // Static text counts by its length; every computed item (counter, attribute,
             // quote) is charged a flat amount, as its text is only known at box generation.
-            let cost: usize = items
-                .iter()
-                .map(|i| match i {
-                    crate::ContentItem::Text(t) => t.len(),
-                    _ => DYNAMIC_ITEM_COST,
-                })
-                .sum();
+            let cost: usize = items.iter().map(content_cost).sum();
             if ps.display == Display::None
                 || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
@@ -1723,6 +1749,41 @@ fn run_with_budget(
             }
             generated_bytes += cost;
             out.set_pseudo(el, which, ps);
+        }
+        // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
+        // `::marker` are cascaded; it inherits from the list item.
+        if style.display == Display::ListItem {
+            let matched =
+                index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::Marker));
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    &[],
+                    &vars,
+                    &hasher,
+                    &mut var_budget,
+                );
+                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                for p in MARKER_PROPS {
+                    allowed[p as usize] = pc[p as usize].take();
+                }
+                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let cost: usize = ps
+                    .content
+                    .iter()
+                    .flat_map(|i| i.iter())
+                    .map(content_cost)
+                    .sum();
+                if generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
+                    // Over the document cap: the marker falls back to its default content.
+                    ps.content = None;
+                } else {
+                    generated_bytes += cost;
+                }
+                out.set_pseudo(el, PseudoElement::Marker, ps);
+            }
         }
         extras[el.index()] = extra;
         out.set(el, style);

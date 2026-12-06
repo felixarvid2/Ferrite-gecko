@@ -609,9 +609,18 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   items); `order` is already applied in the layout tree. Hit testing shares the display list so it
   agrees. Pixel tests (negative margins, same grid cell, negative/positive z, `order`, non-item
   static box ignores z-index) and hit tests. No new caps.
-- [ ] (claimed: claude) `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
+- [x] `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
   list markers; other properties are ignored as the spec lists. Tests for `outside` and `inside`
   markers and `content: none`.
+  Done: `PseudoElement::Marker` (selector `::marker`, double colon only; `:marker`, `::marker::before`
+  and pseudo-classes on it are invalid), cascaded for `display: list-item` elements with only
+  `color`, `font-*`, `white-space`, `text-transform`, `letter-spacing`, `content` and custom
+  properties (`cascade::MARKER_PROPS`). `content: none` now computes to an empty list (no box for
+  `::before` / `::after`, no marker for `::marker`); `box_gen::marker_for` renders string and
+  counter content at the item, before its children. Outside markers honour colour and font only
+  (no `white-space` / `text-transform` / `letter-spacing`); `word-spacing`, `direction` and
+  `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
+  `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
 - [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
   inline-level boxes only, the properties the spec allows), one generated inline box per block.
   Tests with punctuation, `::before` content, nested blocks and an empty block.

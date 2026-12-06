@@ -131,7 +131,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::first-line`, `::first-letter`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -304,6 +304,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
   by `::before` / `::after` increments the counter but has no marker.
+  `::marker` (CSS Pseudo 4 §4.4, CSS Lists 3 §3.1): **Implemented** (partial). `li::marker` /
+  `::marker` (double colon only, last in the selector) match the marker of a `display: list-item`
+  element (any element, not just `li`); only `color`, `font-*` and the `font` shorthand,
+  `white-space`, `text-transform`, `letter-spacing`, `content` and custom properties apply (all
+  others are ignored (`text-shadow` is only inherited from the item; `word-spacing`, `direction` and
+  `unicode-bidi` are not supported properties), inherited from the list item. `content`: `normal` keeps the
+  `list-style-type` marker, `none` removes the marker, strings, `counter()`, `counters()`,
+  `attr()` and quotes replace its text as is (no added `". "`), also with `list-style-type: none`;
+  evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
+  marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
+  and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
+  `font-size`; `::marker` has no pseudo-classes and no box properties.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
   `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
   64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /

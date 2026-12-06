@@ -237,7 +237,12 @@ In place or being built:
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
   generate no box), so text layout stays linear in the input however many elements a page
   styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
-  match per element and pseudo-element, charged to the same match budget.
+  match per element and pseudo-element, charged to the same match budget. `::marker` adds no new
+  cap: its `content` is the same value (64 items, 64 KiB per string, counters and `attr()` as
+  above), it is only cascaded for `display: list-item` elements (one more selector match each,
+  charged to the match budget), its content is charged to the same 4 MiB `MAX_GENERATED_BYTES`
+  budget (past it the marker keeps the default `list-style-type` marker) and only the allowed
+  properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
 - Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
   tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
   `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,

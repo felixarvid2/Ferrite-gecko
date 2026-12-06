@@ -85,8 +85,9 @@ pub(crate) struct BoxNode {
 /// What only some boxes have (see [`BoxNode::extra`]).
 #[derive(Debug)]
 pub(crate) enum BoxExtra {
-    /// The marker of a `list-item`.
-    Marker(MarkerSpec),
+    /// The marker of a `list-item`, with the style of its `::marker` when a rule matched it
+    /// (the item's own style otherwise).
+    Marker(MarkerSpec, Option<Box<ComputedStyle>>),
     /// The resolved borders of a `border-collapse: collapse` table (see [`crate::table_grid`]).
     Collapsed(crate::table_grid::CollapsedBorders),
 }
@@ -426,23 +427,65 @@ impl Builder<'_> {
             | Display::TableCaption => Display::Block,
             d => d,
         };
+        let marker = (cs.display == Display::ListItem)
+            .then(|| self.marker_for(c, cs, ordinal))
+            .flatten();
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
         if cs.display == Display::ListItem {
-            self.attach_marker(&mut b, c, cs, ordinal);
+            self.attach_marker(&mut b, c, cs, marker);
         }
         b
+    }
+
+    /// What marker the list item `el` (style `cs`, counter value `ordinal`) gets, and the style
+    /// of its `::marker` if a rule matched it. `content` of `::marker` (CSS Lists 3 §3.1): `none`
+    /// is no marker, a string / `counter()` / `counters()` / `attr()` / quotes list is the marker
+    /// text as is, `normal` is the marker of `list-style-type`. Evaluated at the list item, before
+    /// its children, so counters see the item's own counter properties but not its descendants'.
+    #[inline(never)]
+    fn marker_for(
+        &self,
+        el: NodeId,
+        cs: &ComputedStyle,
+        ordinal: i32,
+    ) -> Option<(MarkerSpec, Option<Box<ComputedStyle>>)> {
+        let Some(ms) = self.styles.pseudo(el, PseudoElement::Marker) else {
+            return marker_spec(cs.list_style_type, ordinal).map(|s| (s, None));
+        };
+        let spec = match ms.content.as_ref() {
+            None => marker_spec(cs.list_style_type, ordinal)?,
+            Some(items) if items.is_empty() => return None,
+            Some(items) => {
+                let element = self.doc.element(el);
+                let text = self
+                    .counters
+                    .borrow_mut()
+                    .render(items, &ms.quotes, |n| element.and_then(|e| e.attr(n)));
+                if text.is_empty() {
+                    return None;
+                }
+                MarkerSpec::Text(text)
+            }
+        };
+        Some((spec, Some(boxed_clone(ms))))
     }
 
     /// Gives the list item `b` (element `el`, style `cs`) its marker: an outside marker is
     /// positioned at layout time (`extra`); an inside one becomes text at the start of the
     /// first line (see [`insert_inside_marker`]).
     #[inline(never)]
-    fn attach_marker(&self, b: &mut BoxNode, el: NodeId, cs: &ComputedStyle, ordinal: i32) {
-        let Some(spec) = marker_spec(cs.list_style_type, ordinal) else {
+    fn attach_marker(
+        &self,
+        b: &mut BoxNode,
+        el: NodeId,
+        cs: &ComputedStyle,
+        marker: Option<(MarkerSpec, Option<Box<ComputedStyle>>)>,
+    ) {
+        let Some((spec, ms)) = marker else {
             return;
         };
         if cs.list_style_position == ListStylePosition::Outside {
-            b.extra = Some(Box::new(BoxExtra::Marker(spec)));
+            b.extra = Some(Box::new(BoxExtra::Marker(spec, ms)));
             return;
         }
         // CSS Lists 3 §3.1: the marker string and a space. Bullets are the glyphs of the
@@ -455,7 +498,7 @@ impl Builder<'_> {
         };
         let item = InlineItem::Text {
             node: el,
-            style: boxed_text_style(cs, 1.0),
+            style: boxed_text_style(ms.as_deref().unwrap_or(cs), 1.0),
             generated: Some(text),
         };
         insert_inside_marker(b, item);
@@ -522,8 +565,9 @@ impl Builder<'_> {
                             });
                         }
                         Display::ListItem => {
+                            let marker = self.marker_for(c, cs, ordinal);
                             let mut b = self.block(c, cs, depth + 1);
-                            self.attach_marker(&mut b, c, cs, ordinal);
+                            self.attach_marker(&mut b, c, cs, marker);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {

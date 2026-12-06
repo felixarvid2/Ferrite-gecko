@@ -1453,8 +1453,9 @@ pub struct ComputedStyle {
     /// Clamped to [`MIN_ASPECT_RATIO`]..=[`MAX_ASPECT_RATIO`].
     pub aspect_ratio: Option<f32>,
     /// `content` (not inherited): the items of the generated content of a `::before` /
-    /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
-    /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
+    /// `::after` / `::marker`, `None` for `normal` and `Some` of an empty list for `none` (which
+    /// generates no box). Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
+    /// on elements it is computed but has no effect.
     pub content: Option<Arc<[ContentItem]>>,
     /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
     /// order by box generation, which evaluates counters in document order.
@@ -1643,12 +1644,20 @@ pub struct StyledDocument {
     pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
 }
 
-/// The supported pseudo-elements (CSS Pseudo-Elements 4 §3.1): generated content before or
-/// after an element's children.
+/// The supported pseudo-elements: generated content before or after an element's children
+/// (CSS Pseudo-Elements 4 §3.1) and the marker box of a list item (CSS Lists 3 §3.1).
+///
+/// The style of a `Marker` only has the properties that apply to `::marker` (CSS Pseudo-Elements
+/// 4 §4.4: `color`, the font properties, `white-space`, `text-transform`, `letter-spacing`,
+/// `content` and custom properties, inherited from the list item); all others are ignored.
+/// Unlike `Before` / `After` it is present whenever a `::marker` rule matches a `list-item`
+/// element, and `content` is `None` for `normal` (the marker of `list-style-type`) and
+/// `Some` of an empty list for `none` (no marker).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
 }
 
 impl StyledDocument {
