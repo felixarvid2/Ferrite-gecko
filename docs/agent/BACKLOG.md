@@ -834,13 +834,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `direction` (ltr and rtl), resolved in the cascade in declaration order; the block axis and the
   sizes are rewritten at parse time (`horizontal-tb` only). The UA list padding is now
   `padding-inline-start`. No new caps.
-- [ ] `-webkit-line-clamp` / `line-clamp` (with `display: -webkit-box` and
+- [x] `-webkit-line-clamp` / `line-clamp` (with `display: -webkit-box` and
   `-webkit-box-orient: vertical` for the prefixed form): the block shows at most N lines, its
   height ends after line N and the last line ends in an ellipsis. Tests for heights, the ellipsis,
   nested blocks and invalid values.
-- [ ] `text-wrap: wrap | nowrap | balance` (and `text-wrap-mode`), where `balance` evens out the
+  Done: `none | <integer>`, N lines counted across nested in-flow blocks in document order, content
+  ends after line N, later boxes dropped, the last line ends in a forced "…" (`ellipsis.rs`, shared
+  with `text-overflow`; left end in rtl). The prefixed form needs `display: -webkit-box` (parsed as
+  `block`) plus `-webkit-box-orient: vertical`. Tests: `lode-css/tests/text_wrap.rs`,
+  `lodestone/tests/line_clamp.rs`. Not done: `auto`, block-ellipsis forms, tables, flex and grid
+  items, floats after the cut. Cap: `MAX_LINE_CLAMP` = 1 000 000.
+- [x] `text-wrap: wrap | nowrap | balance` (and `text-wrap-mode`), where `balance` evens out the
   line lengths of blocks of up to a capped number of lines (document the cap). Tests that a
   balanced paragraph keeps its line count and that its last line is not much shorter.
+  Done: `text-wrap-mode` and `text-wrap-style` plus the shorthand; `white-space` sets
+  `text-wrap-mode`, which alone decides wrapping. `balance` handles 2–6 lines by 12-step bisection,
+  aligned in the full width, also beside floats; skipped for justify and atomic inlines. `pretty`
+  and `stable` are invalid. Caps: 6 lines, 12 steps. Tests: `lodestone/tests/text_wrap.rs`.
 
 ## CSS, layout and paint, part 8
 
