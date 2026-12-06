@@ -15,5 +15,6 @@ lode-layout.workspace = true
 lode-css.workspace = true
 lode-dom.workspace = true
 lode-text.workspace = true
+lode-image.workspace = true
 tiny-skia.workspace = true
 png.workspace = true

@@ -42,6 +42,8 @@
 //! fail with [`LoadError::UnsupportedScheme`]), event dispatch, pointer and keyboard input,
 //! JavaScript, subresources (images, external stylesheets).
 
+mod images;
+
 use std::collections::VecDeque;
 use std::fmt;
 use std::marker::PhantomData;
@@ -55,6 +57,7 @@ use dirty::DirtySet;
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use images::ImageStats;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
 pub use url::Url;
@@ -176,7 +179,10 @@ impl Engine {
             viewport.style_viewport(),
             viewport.css_size(),
             None,
-            &lode_layout::LayoutCache::new(),
+            (
+                &lode_layout::LayoutCache::new(),
+                &lode_layout::ImageMap::new(),
+            ),
         );
 
         let t = Instant::now();
@@ -280,7 +286,7 @@ impl Engine {
                 config.style_viewport(),
                 config.css_size(),
                 Some(&mut stages),
-                &cache,
+                (&cache, &lode_layout::ImageMap::new()),
             );
             let t = Instant::now();
             let (list, _hits) = lode_paint::build_display_list_with_hits(&layout);
@@ -535,6 +541,8 @@ struct Page {
     author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
+    /// The decoded images of the page's `<img>` elements (see [`images`]).
+    images: images::PageImages,
     /// Shaped text kept across relayouts of this document (a resize); dropped with the page, so
     /// a rebuild starts empty.
     layout_cache: lode_layout::LayoutCache,
@@ -987,7 +995,7 @@ impl View {
                 self.viewport.style_viewport(),
                 self.viewport.css_size(),
                 None,
-                &page.layout_cache,
+                (&page.layout_cache, &page.images.by_node),
             );
             page.has_sticky = lode_layout::has_sticky(&page.layout);
             self.counters.restyles += 1;
@@ -1161,6 +1169,16 @@ impl View {
         }
     }
 
+    /// What loading the current page's `<img>` images did (all zero without a page): how many
+    /// elements, distinct URLs, successful decodes and failures, and the decoded bytes held. A
+    /// URL used by several `<img>` elements counts once.
+    pub fn image_stats(&self) -> ImageStats {
+        self.page
+            .as_ref()
+            .map(|p| p.images.stats)
+            .unwrap_or_default()
+    }
+
     /// The source of the current document, if any (for view-source style tooling).
     pub fn html_source(&self) -> Option<&str> {
         self.page.as_ref().map(|p| &*p.html)
@@ -1332,6 +1350,7 @@ impl View {
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
+        let images = images::load(&document, &url, self.engine_config.allow_file_urls);
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
@@ -1341,7 +1360,7 @@ impl View {
             self.viewport.style_viewport(),
             self.viewport.css_size(),
             None,
-            &layout_cache,
+            (&layout_cache, &images.by_node),
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
@@ -1355,6 +1374,7 @@ impl View {
             author,
             styles,
             layout,
+            images,
             layout_cache,
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
@@ -1418,17 +1438,19 @@ impl View {
                 self.viewport.style_viewport(),
                 self.viewport.css_size(),
                 None,
-                &page.layout_cache,
+                (&page.layout_cache, &page.images.by_node),
             );
             self.counters.restyles += 1;
         } else {
-            page.layout = lode_layout::layout_cached(
+            page.layout = lode_layout::layout_with_images(
                 &page.document,
                 &page.styles,
                 &self.fonts,
                 self.viewport.css_size(),
-                &page.layout_cache,
-            );
+                Some(&page.layout_cache),
+                &page.images.by_node,
+            )
+            .0;
         }
         self.counters.relayouts += 1;
         page.has_sticky = lode_layout::has_sticky(&page.layout);
@@ -1464,7 +1486,7 @@ fn style_and_layout(
     viewport: lode_css::Viewport,
     size: Size,
     mut stages: Option<&mut lode_layout::LayoutTimings>,
-    cache: &lode_layout::LayoutCache,
+    (cache, images): (&lode_layout::LayoutCache, &lode_layout::ImageMap),
 ) -> (
     lode_css::StyledDocument,
     lode_layout::LayoutTree,
@@ -1482,15 +1504,11 @@ fn style_and_layout(
         let styles = lode_css::compute_styles_with_containers(document, sheets, viewport, &sizes);
         style_time += t.elapsed();
         let t = Instant::now();
-        let layout = match stages.as_deref_mut() {
-            Some(acc) => {
-                let (layout, timings) =
-                    lode_layout::layout_timed(document, &styles, fonts, size, Some(cache));
-                acc.accumulate(&timings);
-                layout
-            }
-            None => lode_layout::layout_cached(document, &styles, fonts, size, cache),
-        };
+        let (layout, timings) =
+            lode_layout::layout_with_images(document, &styles, fonts, size, Some(cache), images);
+        if let Some(acc) = stages.as_deref_mut() {
+            acc.accumulate(&timings);
+        }
         layout_time += t.elapsed();
         if !queries || pass >= MAX_STYLE_LAYOUT_PASSES {
             return (styles, layout, style_time, layout_time);

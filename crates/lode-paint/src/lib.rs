@@ -61,6 +61,7 @@ mod border_image;
 mod clip_path;
 mod filter;
 mod gradient;
+mod image;
 mod mask;
 pub mod transform;
 
@@ -363,6 +364,15 @@ pub enum DisplayItem {
         shape: GradientShape,
         gradient_repeat: bool,
         stops: Vec<ColorStop>,
+    },
+    /// A replaced element's image (`<img>`), drawn into `rect` (the element's content box, in
+    /// document px) stretched to fill it, with bilinear filtering and the box's opacity. `radii`
+    /// round the corners the way the box's `border-radius` rounds its content edge (zero for
+    /// square corners). See the `image` module.
+    Image {
+        rect: Rect,
+        image: std::sync::Arc<lode_image::DecodedImage>,
+        radii: CornerRadii,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
     /// inside `rect`) or a filled square.
@@ -1474,6 +1484,30 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
             },
             Extent::of_rect(rect),
         );
+    }
+    // A replaced element's image fills the content box, above the background and border.
+    if visible
+        && let Some(lode_layout::ReplacedContent {
+            image: Some(image), ..
+        }) = &b.replaced
+    {
+        let content = b.dimensions.content;
+        if content.width > 0.0 && content.height > 0.0 {
+            // The border-radius clips the content at the padding edge minus the padding: the
+            // rounded content edge.
+            let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
+                .inset(b.dimensions.border)
+                .inset(b.dimensions.padding)
+                .scaled_to_fit(content.width, content.height);
+            out.push(
+                DisplayItem::Image {
+                    rect: content,
+                    image: std::sync::Arc::clone(image),
+                    radii,
+                },
+                Extent::of_rect(content),
+            );
+        }
     }
     // The outline paints after everything else of the box (own content and descendants),
     // outside its overflow clip; it follows the rounded border edge.
@@ -4752,6 +4786,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
         | DisplayItem::BorderImage { rect, .. }
+        | DisplayItem::Image { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -5300,6 +5335,21 @@ fn rasterize_inner(
                     fonts,
                 );
             }
+            DisplayItem::Image { rect, image, radii } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => image::draw(target, ts, *rect, image, radii, flat),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        image::draw(pm, ts, *rect, image, radii, flat);
+                    }),
+                }
+            }
             DisplayItem::Bullet { shape, rect, color } => {
                 let color = fade(*color, flat);
                 if color.is_transparent()
@@ -5658,6 +5708,7 @@ mod tests {
             children: vec![],
             lines: vec![],
             marker: None,
+            replaced: None,
         }
     }
 
@@ -5759,6 +5810,7 @@ mod tests {
                 DisplayItem::PopClipPath => "popclippath".into(),
                 DisplayItem::PushMask { .. } => "pushmask".into(),
                 DisplayItem::PopMask => "popmask".into(),
+                DisplayItem::Image { .. } => "image".into(),
             })
             .collect();
         assert_eq!(
@@ -9282,6 +9334,8 @@ mod filter_tests;
 
 #[cfg(test)]
 mod blend_tests;
+#[cfg(test)]
+mod image_tests;
 
 #[cfg(test)]
 mod shadow_tests;

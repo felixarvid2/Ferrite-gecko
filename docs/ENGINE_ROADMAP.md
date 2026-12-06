@@ -19,7 +19,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; no engine wiring (M3.2) and no shell `--allow-network` yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.7 part 1 done: `<img>` from `data:` and `file:`; no engine wiring of the transport (M3.2) and no shell `--allow-network` yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -908,11 +908,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
-- Replaced elements (images): **Planned**
+- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7 without network loading); other
+  replaced elements (`video`, `canvas`, `iframe`, `svg`) are **Planned**.
+  - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
+    `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
+    atomic-inline path of the inline formatting context), a block with `display: block` (auto
+    margins centre it), also a float, a flex or grid item or an out-of-flow box.
+  - Size: CSS 2.2 §10.3.2 / §10.6.2 with the natural size of the decoded image in CSS px, the
+    ratio from `aspect-ratio` or the image, `min-*` / `max-*` (the §10.4 table keeps the
+    proportions when `width` and `height` are both `auto`) and `box-sizing`. The `width` and
+    `height` attributes are presentational hints (author level, specificity 0, below every author
+    rule; numbers and percentages, no `border`, `align`, `hspace` or `vspace`).
+  - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
+    natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
+    rendered; there is no broken-image icon.
+  - Not supported: `object-fit` and `object-position` (the image is stretched to the content box),
+    `image-rendering`, `srcset`, `sizes`, `<picture>`, `loading`, `usemap`, EXIF-independent
+    `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
+    ...) on an image, background images (part 2).
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs. **Implemented** (minimal scope). No images (only gradient backgrounds). Text is rendered without
+- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear, no mip-mapping, so a large photo shrunk a lot looks aliased; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -1236,6 +1253,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Later phases
 
+- Images (phase 6, M3.7 part 1): **Implemented** without a network. `lode-image` decodes PNG, JPEG,
+  GIF (first frame) and WebP under limits (16384 px per side, 2^25 px, 16 MiB encoded, checked from
+  the header before allocating); `lodestone` loads `<img src>` from `data:` URLs and from `file:`
+  URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
+  (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
+  URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
+  images are not loaded until the transport is wired into `View` (M3.2) and show as broken images. Part 2:
+  background images (`url()` in `background-image`, with size / position / repeat), asynchronous
+  loading with relayout on arrival, `object-fit`.
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
   `MockFetcher`. M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL

@@ -28,6 +28,7 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-css` | CSS Syntax 3 tokenizer and parser, selector subset, cascade, inheritance, computed values. Includes the UA stylesheet. | **Implemented** (minimal scope) |
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
+| `lode-image` | Bounded image decoding (PNG, JPEG, GIF first frame, WebP) to premultiplied RGBA8 with `image` 0.25 (no default features, D10); size limits checked from the header before allocating. | **Implemented** (phase 6 M3.7 part 1) |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
 | `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Depends on `url` only; not wired into `lodestone` yet (M3.2). | **Implemented** (M3.1) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
@@ -55,10 +56,11 @@ HTML text
 - `lode-dom` <- `lode-html`
 - `lode-dom` <- `lode-css`
 - `lode-text` (standalone)
-- `lode-dom`, `lode-css`, `lode-text` <- `lode-layout`
-- `lode-layout`, `lode-css`, `lode-text` <- `lode-paint`
+- `image` <- `lode-image`
+- `lode-dom`, `lode-css`, `lode-text`, `lode-image` <- `lode-layout`
+- `lode-layout`, `lode-css`, `lode-text`, `lode-image` <- `lode-paint`
 - `lode-net` (depends on `url` only; standalone)
-- all engine crates <- `lodestone` (`lode-net` is used for the `file:` loader today)
+- all engine crates <- `lodestone` (`lode-net` supplies the `file:` loader, the `data:` decoder and the URL policy for images; `lode-image` the decoder)
 - `lodestone` <- `lode-shell`
 
 Internal types (DOM, style and layout structures) are not part of the public API. The public

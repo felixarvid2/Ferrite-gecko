@@ -20,6 +20,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("pipeline", fuzz_pipeline),
     ("decode", fuzz_decode),
     ("data_url", fuzz_data_url),
+    ("image_decode", fuzz_image_decode),
 ];
 
 /// Looks a target up by name.
@@ -87,6 +88,34 @@ pub fn fuzz_data_url(data: &[u8]) {
         }
     }
     let _ = parse_mime_type(&text);
+}
+
+/// Image decoding (PNG, JPEG, GIF, WebP) under small limits, so that an input with a huge
+/// declared size is rejected from its header and the run stays cheap: success gives a bitmap of
+/// exactly the probed size within the limits, with premultiplied pixels (no channel above alpha).
+pub fn fuzz_image_decode(data: &[u8]) {
+    let limits = lode_image::ImageLimits {
+        max_encoded_bytes: 1 << 20,
+        max_side: 2048,
+        max_pixels: 1 << 18,
+        max_alloc: 64 << 20,
+    };
+    let probed = lode_image::probe(data, &limits);
+    if let Ok(img) = lode_image::decode(data, &limits) {
+        assert!(img.width() <= limits.max_side && img.height() <= limits.max_side);
+        assert!(u64::from(img.width()) * u64::from(img.height()) <= limits.max_pixels);
+        assert_eq!(img.rgba().len() as u64, img.byte_len());
+        assert_eq!(
+            img.byte_len(),
+            u64::from(img.width()) * u64::from(img.height()) * 4
+        );
+        assert_eq!(probed, Ok((img.width(), img.height())));
+        assert!(
+            img.rgba()
+                .chunks_exact(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
+    }
 }
 
 pub fn fuzz_css(data: &[u8]) {

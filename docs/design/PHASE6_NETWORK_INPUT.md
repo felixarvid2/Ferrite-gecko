@@ -264,7 +264,7 @@ decoded bytes. Tests use local `TcpListener` servers, including a TLS server wit
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
 | M3.5 | History scroll restore, fragments, error pages, `load_html` origin | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
-| M3.7 | Images, limits, replaced inline layout, `Image` item (M3.7b block images) | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
+| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
 | M3.8 | `InlineFragment`, `overflow`, `hit_test` | Links, nested spans, multi-line links, overflowing children |
 | M3.9 | Pointer input, cursor/hover, activation, new-view requests | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | Focus, Enter, scroll keys, ring | Tab order and wraparound; ring reftest |
