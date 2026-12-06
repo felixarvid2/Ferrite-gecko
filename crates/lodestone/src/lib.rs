@@ -412,6 +412,7 @@ impl ViewConfig {
         lode_css::Viewport {
             width: size.width,
             height: size.height,
+            device_pixel_ratio: self.scale_factor,
         }
     }
 

@@ -2848,11 +2848,13 @@ pub fn compute_styles_with_containers(
 }
 
 /// The size in CSS px that viewport units resolve against. Non-finite or negative components
-/// count as 0.
+/// count as 0. `device_pixel_ratio` (device pixels per CSS px, 1 by default) is what the
+/// `resolution` media feature measures; a non-finite or non-positive value counts as 1.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Viewport {
     pub width: f32,
     pub height: f32,
+    pub device_pixel_ratio: f32,
 }
 
 impl Default for Viewport {
@@ -2861,6 +2863,7 @@ impl Default for Viewport {
         Viewport {
             width: 800.0,
             height: 600.0,
+            device_pixel_ratio: 1.0,
         }
     }
 }

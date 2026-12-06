@@ -5,7 +5,12 @@
 //! name is false too). Supported features: `width`, `height` and `aspect-ratio` (plain,
 //! `min-`/`max-` and range syntax), `orientation`, `prefers-color-scheme` (the environment is
 //! `light`), `prefers-reduced-motion` (`no-preference`), `hover`/`any-hover` (`hover`) and
-//! `pointer`/`any-pointer` (`fine`). Conditions combine with `and`, `or`, `not` and
+//! `pointer`/`any-pointer` (`fine`), `prefers-contrast` (`no-preference`), `forced-colors`
+//! (`none`), `inverted-colors` (`none`), `dynamic-range` / `video-dynamic-range` (`standard`),
+//! `color-gamut` (`srgb`), `color` (8 bits per channel), `color-index` (0), `monochrome` (0;
+//! the three of them plain, `min-`/`max-` and range syntax with an `<integer>`) and
+//! `resolution` (the view's device pixel ratio; `dpi`, `dpcm`, `dppx`, `x` and `infinite`,
+//! plain, `min-`/`max-` and range syntax). Conditions combine with `and`, `or`, `not` and
 //! parentheses. Anything else (unknown features, bad values, malformed queries) evaluates
 //! to false, as the specification requires.
 //!
@@ -87,6 +92,16 @@ enum Feature {
     AnyPointer,
     ColorScheme,
     ReducedMotion,
+    Contrast,
+    ForcedColors,
+    InvertedColors,
+    DynamicRange,
+    VideoDynamicRange,
+    ColorGamut,
+    Color,
+    ColorIndex,
+    Monochrome,
+    Resolution,
 }
 
 impl Feature {
@@ -104,6 +119,16 @@ impl Feature {
             "any-pointer" => Feature::AnyPointer,
             "prefers-color-scheme" => Feature::ColorScheme,
             "prefers-reduced-motion" => Feature::ReducedMotion,
+            "prefers-contrast" => Feature::Contrast,
+            "forced-colors" => Feature::ForcedColors,
+            "inverted-colors" => Feature::InvertedColors,
+            "dynamic-range" => Feature::DynamicRange,
+            "video-dynamic-range" => Feature::VideoDynamicRange,
+            "color-gamut" => Feature::ColorGamut,
+            "color" => Feature::Color,
+            "color-index" => Feature::ColorIndex,
+            "monochrome" => Feature::Monochrome,
+            "resolution" => Feature::Resolution,
             _ => return None,
         })
     }
@@ -115,6 +140,22 @@ impl Feature {
                 | Feature::InlineSize
                 | Feature::BlockSize
                 | Feature::AspectRatio
+                | Feature::Color
+                | Feature::ColorIndex
+                | Feature::Monochrome
+                | Feature::Resolution
+        )
+    }
+    /// Features that exist only for `@media` (the display, not a container).
+    fn viewport_only(self) -> bool {
+        !matches!(
+            self,
+            Feature::Width
+                | Feature::Height
+                | Feature::InlineSize
+                | Feature::BlockSize
+                | Feature::AspectRatio
+                | Feature::Orientation
         )
     }
     /// The accepted keywords of a discrete feature.
@@ -125,6 +166,11 @@ impl Feature {
             Feature::Pointer | Feature::AnyPointer => &["none", "coarse", "fine"],
             Feature::ColorScheme => &["light", "dark"],
             Feature::ReducedMotion => &["no-preference", "reduce"],
+            Feature::Contrast => &["no-preference", "more", "less", "custom"],
+            Feature::ForcedColors => &["none", "active"],
+            Feature::InvertedColors => &["none", "inverted"],
+            Feature::DynamicRange | Feature::VideoDynamicRange => &["standard", "high"],
+            Feature::ColorGamut => &["srgb", "p3", "rec2020"],
             _ => &[],
         }
     }
@@ -135,12 +181,34 @@ impl Feature {
             Feature::Hover | Feature::AnyHover => "hover",
             Feature::Pointer | Feature::AnyPointer => "fine",
             Feature::ColorScheme => "light",
+            Feature::ForcedColors | Feature::InvertedColors => "none",
+            Feature::DynamicRange | Feature::VideoDynamicRange => "standard",
+            Feature::ColorGamut => "srgb",
             _ => "no-preference",
+        }
+    }
+    /// The environment's value of a numeric feature: bits per colour channel, colour table
+    /// entries, bits per pixel of a monochrome display (a colour display: 0) and the
+    /// resolution in dppx.
+    fn number(self, vp: Viewport) -> f64 {
+        match self {
+            Feature::Color => 8.0,
+            Feature::Resolution => dppx(vp),
+            _ => 0.0,
         }
     }
     /// Whether the feature is true in the boolean context `(feature)`.
     fn boolean(self, env: Env) -> Tri {
         match self {
+            _ if self.viewport_only() && matches!(env, Env::Container(_)) => Tri::Unknown,
+            Feature::Color | Feature::ColorIndex | Feature::Monochrome | Feature::Resolution => {
+                match env {
+                    Env::Viewport(vp) => Tri::of(self.number(vp) != 0.0),
+                    Env::Container(_) => Tri::Unknown,
+                }
+            }
+            // `no-preference` is the "off" value of these.
+            Feature::Contrast => Tri::False,
             Feature::Width | Feature::Height | Feature::InlineSize | Feature::BlockSize => {
                 env.size(self).map_or(Tri::Unknown, |s| Tri::of(s > 0.0))
             }
@@ -158,6 +226,12 @@ impl Feature {
             },
         }
     }
+}
+
+/// The device pixel ratio of the view in dppx (a non-finite or non-positive one counts as 1).
+fn dppx(vp: Viewport) -> f64 {
+    let r = f64::from(vp.device_pixel_ratio);
+    if r.is_finite() && r > 0.0 { r } else { 1.0 }
 }
 
 fn orientation(w: f32, h: f32) -> &'static str {
@@ -243,6 +317,10 @@ impl Cmp {
 enum Operand {
     Dim(Length),
     Ratio(f64, f64),
+    /// A non-negative `<integer>` (`color`, `color-index`, `monochrome`).
+    Int(f64),
+    /// A `<resolution>` in dppx; `infinite` is positive infinity.
+    Res(f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,6 +381,16 @@ fn eval_compare(f: Feature, op: Cmp, o: Operand, env: Env) -> Tri {
             }
             Tri::of(op.holds(w * d, n * h))
         }
+        (Feature::Color | Feature::ColorIndex | Feature::Monochrome, Operand::Int(n)) => {
+            match env {
+                Env::Viewport(vp) => Tri::of(op.holds(f.number(vp), n)),
+                Env::Container(_) => Tri::Unknown,
+            }
+        }
+        (Feature::Resolution, Operand::Res(r)) => match env {
+            Env::Viewport(vp) => Tri::of(op.holds(dppx(vp), r)),
+            Env::Container(_) => Tri::Unknown,
+        },
         _ => Tri::Unknown,
     }
 }
@@ -611,6 +699,27 @@ fn parse_operand(feature: Feature, t: &[Token]) -> Option<Operand> {
                 _ => None,
             }
         }
+        Feature::Color | Feature::ColorIndex | Feature::Monochrome => match t {
+            [Token::Number { value, is_int }] if *is_int && *value >= 0.0 => {
+                Some(Operand::Int(*value))
+            }
+            _ => None,
+        },
+        Feature::Resolution => match t {
+            [Token::Ident(k)] if k.eq_ignore_ascii_case("infinite") => {
+                Some(Operand::Res(f64::INFINITY))
+            }
+            [Token::Dimension { value, unit, .. }] if *value >= 0.0 && value.is_finite() => {
+                let per = match unit.to_ascii_lowercase().as_str() {
+                    "dppx" | "x" => 1.0,
+                    "dpi" => 1.0 / 96.0,
+                    "dpcm" => 2.54 / 96.0,
+                    _ => return None,
+                };
+                Some(Operand::Res(*value * per))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -722,6 +831,7 @@ mod tests {
         Viewport {
             width: w,
             height: h,
+            device_pixel_ratio: 1.0,
         }
     }
 
@@ -787,7 +897,7 @@ mod tests {
         assert!(!m("(400px < 500px)", d()));
         assert!(!m("(width >=)", d()));
         assert!(!m("(width = = 5px)", d()));
-        assert!(!m("(color > 1)", d()));
+        assert!(!m("(grid > 1)", d()));
     }
 
     #[test]
@@ -824,6 +934,176 @@ mod tests {
         assert!(m("(hover)", d()));
         assert!(m("(prefers-color-scheme)", d()));
         assert!(!m("(prefers-reduced-motion)", d()));
+    }
+
+    fn at(scale: f32) -> Viewport {
+        Viewport {
+            device_pixel_ratio: scale,
+            ..d()
+        }
+    }
+
+    #[test]
+    fn color_features() {
+        // boolean context, plain, min/max and range syntax
+        assert!(m("(color)", d()));
+        assert!(m("(color: 8)", d()));
+        assert!(!m("(color: 10)", d()));
+        assert!(m("(min-color: 8)", d()));
+        assert!(m("(min-color: 1)", d()));
+        assert!(!m("(min-color: 9)", d()));
+        assert!(m("(max-color: 8)", d()));
+        assert!(!m("(max-color: 7)", d()));
+        assert!(m("(color >= 8)", d()));
+        assert!(m("(color > 7)", d()));
+        assert!(!m("(color > 8)", d()));
+        assert!(m("(4 <= color <= 8)", d()));
+        assert!(!m("(color < 8)", d()));
+        assert!(m("not (color: 0)", d()));
+        // monochrome and color-index: a colour display with no colour table
+        assert!(!m("(monochrome)", d()));
+        assert!(m("(monochrome: 0)", d()));
+        assert!(!m("(min-monochrome: 1)", d()));
+        assert!(m("(max-monochrome: 0)", d()));
+        assert!(m("(monochrome <= 0)", d()));
+        assert!(!m("(color-index)", d()));
+        assert!(m("(color-index: 0)", d()));
+        assert!(!m("(min-color-index: 1)", d()));
+        assert!(m("(color-index = 0)", d()));
+        assert!(m("not (color-index)", d()));
+        // invalid values make the query false, also when negated
+        for bad in [
+            "(color: 8.5)",
+            "(color: -1)",
+            "(color: 8px)",
+            "(color: red)",
+            "(min-color: )",
+            "(monochrome: 1.5)",
+            "(color-index: bogus)",
+        ] {
+            assert!(!m(bad, d()), "{bad}");
+            assert!(!m(&format!("not {bad}"), d()), "not {bad}");
+        }
+    }
+
+    #[test]
+    fn color_gamut_and_dynamic_range() {
+        assert!(m("(color-gamut)", d()));
+        assert!(m("(color-gamut: srgb)", d()));
+        assert!(m("(COLOR-GAMUT: SRGB)", d()));
+        assert!(!m("(color-gamut: p3)", d()));
+        assert!(!m("(color-gamut: rec2020)", d()));
+        assert!(m("not (color-gamut: p3)", d()));
+        assert!(!m("(color-gamut: wide)", d()));
+        assert!(!m("(min-color-gamut: srgb)", d()));
+        assert!(m("(dynamic-range)", d()));
+        assert!(m("(dynamic-range: standard)", d()));
+        assert!(!m("(dynamic-range: high)", d()));
+        assert!(!m("(dynamic-range: hdr)", d()));
+        assert!(m("(video-dynamic-range)", d()));
+        assert!(m("(video-dynamic-range: standard)", d()));
+        assert!(!m("(video-dynamic-range: high)", d()));
+        assert!(!m("(max-dynamic-range: standard)", d()));
+        assert!(!m("(dynamic-range > 1)", d()));
+    }
+
+    #[test]
+    fn contrast_forced_colors_inverted_colors() {
+        assert!(!m("(prefers-contrast)", d()));
+        assert!(m("(prefers-contrast: no-preference)", d()));
+        assert!(!m("(prefers-contrast: more)", d()));
+        assert!(!m("(prefers-contrast: less)", d()));
+        assert!(!m("(prefers-contrast: custom)", d()));
+        assert!(m("not (prefers-contrast: more)", d()));
+        assert!(!m("(prefers-contrast: high)", d()));
+        assert!(!m("not (prefers-contrast: high)", d()));
+        assert!(!m("(forced-colors)", d()));
+        assert!(m("(forced-colors: none)", d()));
+        assert!(!m("(forced-colors: active)", d()));
+        assert!(m("not (forced-colors: active)", d()));
+        assert!(!m("(forced-colors: on)", d()));
+        assert!(!m("(inverted-colors)", d()));
+        assert!(m("(inverted-colors: none)", d()));
+        assert!(!m("(inverted-colors: inverted)", d()));
+        assert!(m("not (inverted-colors: inverted)", d()));
+        assert!(!m("(inverted-colors: yes)", d()));
+        assert!(!m("(min-forced-colors: none)", d()));
+    }
+
+    #[test]
+    fn resolution() {
+        assert!(m("(resolution)", d()));
+        assert!(m("(resolution: 1dppx)", d()));
+        assert!(m("(resolution: 1x)", d()));
+        assert!(m("(resolution: 96dpi)", d()));
+        assert!(m("(resolution: 1X)", d()));
+        assert!(!m("(resolution: 2dppx)", d()));
+        assert!(m("(min-resolution: 96dpi)", d()));
+        assert!(!m("(min-resolution: 97dpi)", d()));
+        assert!(m("(max-resolution: 1dppx)", d()));
+        assert!(!m("(max-resolution: 95dpi)", d()));
+        assert!(m(
+            "(min-resolution: 1dppx) and (max-resolution: 1.5dppx)",
+            d()
+        ));
+        // units: 2dppx = 192dpi = 75.5906dpcm
+        assert!(m("(resolution: 192dpi)", at(2.0)));
+        assert!(m("(resolution: 2x)", at(2.0)));
+        assert!(m("(resolution >= 75dpcm)", at(2.0)));
+        assert!(!m("(resolution >= 76dpcm)", at(2.0)));
+        assert!(m("(resolution: 1.5dppx)", at(1.5)));
+        assert!(m("(min-resolution: 2dppx)", at(2.0)));
+        assert!(!m("(min-resolution: 2dppx)", at(1.0)));
+        // range syntax
+        assert!(m("(resolution >= 2dppx)", at(2.0)));
+        assert!(m("(resolution >= 2dppx)", at(3.0)));
+        assert!(!m("(resolution >= 2dppx)", d()));
+        assert!(m("(resolution < 2dppx)", d()));
+        assert!(!m("(resolution > 2dppx)", at(2.0)));
+        assert!(m("(1dppx <= resolution <= 2dppx)", at(1.5)));
+        assert!(!m("(1dppx < resolution < 2dppx)", at(2.0)));
+        assert!(m("(2dppx > resolution)", d()));
+        // infinite
+        assert!(m("(resolution < infinite)", at(8.0)));
+        assert!(!m("(resolution: infinite)", at(8.0)));
+        assert!(!m("(min-resolution: infinite)", at(8.0)));
+        assert!(m("(max-resolution: infinite)", at(8.0)));
+        assert!(m("(resolution <= INFINITE)", d()));
+        // an unusable ratio counts as 1
+        assert!(m("(resolution: 1dppx)", at(0.0)));
+        assert!(m("(resolution: 1dppx)", at(f32::NAN)));
+        // invalid values
+        for bad in [
+            "(resolution: 2)",
+            "(resolution: 2px)",
+            "(resolution: -1dppx)",
+            "(resolution: fast)",
+            "(resolution: 1dppx 2dppx)",
+            "(resolution >= 2)",
+            "(resolution >=)",
+            "(min-resolution: )",
+        ] {
+            assert!(!m(bad, at(2.0)), "{bad}");
+            assert!(!m(&format!("not {bad}"), at(2.0)), "not {bad}");
+        }
+    }
+
+    #[test]
+    fn display_features_are_unknown_in_containers() {
+        let e = cenv(Some(400.0), Some(200.0));
+        for q in [
+            "(color)",
+            "(color: 8)",
+            "(resolution >= 1dppx)",
+            "(monochrome)",
+            "(prefers-contrast: no-preference)",
+            "(forced-colors: none)",
+            "(color-gamut: srgb)",
+            "(dynamic-range: standard)",
+            "not (color: 8)",
+        ] {
+            assert!(!c(q, e), "{q}");
+        }
     }
 
     #[test]
@@ -864,7 +1144,7 @@ mod tests {
 
     #[test]
     fn unknown_features_are_false_even_when_negated() {
-        assert!(!m("(color)", d()));
+        assert!(!m("(grid)", d()));
         assert!(!m("(foo: bar)", d()));
         assert!(!m("not (foo: bar)", d()));
         assert!(!m("screen and (foo: bar)", d()));

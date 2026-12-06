@@ -16,7 +16,15 @@ fn at(decl: &str, width: f32, height: f32) -> ComputedStyle {
     let html = add(&mut d, root, "html", vec![]);
     let body = add(&mut d, html, "body", vec![]);
     let div = add(&mut d, body, "div", vec![Attribute::new("style", decl)]);
-    let st = compute_styles_with_viewport(&d, &[], Viewport { width, height });
+    let st = compute_styles_with_viewport(
+        &d,
+        &[],
+        Viewport {
+            width,
+            height,
+            device_pixel_ratio: 1.0,
+        },
+    );
     st.get(div).unwrap().clone()
 }
 
@@ -70,6 +78,7 @@ fn default_compute_styles_uses_the_default_viewport() {
     let vp = Viewport {
         width: 200.0,
         height: 100.0,
+        device_pixel_ratio: 1.0,
     };
     let st = compute_styles_with_viewport(&d, &[], vp);
     assert_eq!(st.get(div).unwrap().width, px(100.0));
@@ -171,6 +180,7 @@ fn ch_and_ex_in_font_size_use_the_parents_font() {
         Viewport {
             width: 800.0,
             height: 600.0,
+            device_pixel_ratio: 1.0,
         },
     );
     let fs = st.get(div).unwrap().font_size;
