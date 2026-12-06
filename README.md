@@ -97,8 +97,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   network), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
   text). Not supported: `object-fit`, `object-position`, `srcset` / `<picture>`, animated GIFs
-  (first frame only), background images (`url()`), `list-style-image`, `border-image` and `mask`
-  image sources, SVG images.
+  (first frame only), `list-style-image`, `border-image` and `mask`
+  image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
   ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte encodings and the multi-byte decoders (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR, replacement, x-user-defined; no encoders); HTTP charsets are not supported, the default is UTF-8). Fragment
@@ -113,7 +113,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import layer()`,
-  `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
+  `@font-face`, `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting

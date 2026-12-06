@@ -20,6 +20,12 @@
 //! per-page resource map keyed by URL (fragment removed), so a URL used by several elements is
 //! fetched and decoded once; a failure is remembered too. Every `<img>` with a `src` is loaded,
 //! also one that styles hide (`display: none`).
+//!
+//! `background-image: url()` layers are loaded by [`load_backgrounds`] after the cascade, from
+//! the `url()`s of the boxes of the layout tree, through the same resource map (so the same
+//! limits, the same policy, one decode per URL even when an `<img>` uses it too). They are
+//! resolved against the document URL: there is no per-sheet base URL yet, so a `url()` in an
+//! external style sheet is relative to the document, not to the sheet.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,13 +59,18 @@ pub(crate) struct PageImages {
     /// The decoded image of each `<img>` element that has one.
     pub by_node: lode_layout::ImageMap,
     pub stats: ImageStats,
+    /// The images of `background-image: url()` layers, by the URL as written in the style (see
+    /// [`lode_paint::BackgroundImages`]); a URL that gave no image is absent.
+    pub backgrounds: lode_paint::BackgroundImages,
+    /// Every URL looked up so far (also the failed ones, as `None`).
+    resources: HashMap<Url, Option<Arc<DecodedImage>>>,
+    /// Bytes of encoded data fetched so far.
+    encoded_total: u64,
 }
 
 /// Loads the images of `document`, whose URL is `base`.
 pub(crate) fn load(document: &Document, base: &Url, allow_file: bool) -> PageImages {
     let mut out = PageImages::default();
-    let mut resources: HashMap<Url, Option<Arc<DecodedImage>>> = HashMap::new();
-    let mut encoded_total = 0u64;
     for id in document.descendants(document.root()) {
         let Some(el) = document.element(id) else {
             continue;
@@ -74,27 +85,61 @@ pub(crate) fn load(document: &Document, base: &Url, allow_file: bool) -> PageIma
         let Some(url) = resolve(base, src) else {
             continue;
         };
-        let image = match resources.get(&url) {
-            Some(known) => known.clone(),
-            None => {
-                let loaded = if resources.len() >= limits::MAX_SUBRESOURCE_REQUESTS {
-                    None
-                } else {
-                    load_one(base, &url, allow_file, &mut encoded_total, &mut out.stats)
-                };
-                resources.insert(url, loaded.clone());
-                out.stats.urls = resources.len();
-                if loaded.is_none() {
-                    out.stats.failed += 1;
-                }
-                loaded
-            }
-        };
+        let image = out.fetch(base, url, allow_file);
         if let Some(image) = image {
             out.by_node.insert(id, image);
         }
     }
     out
+}
+
+impl PageImages {
+    /// The image of `url`, loaded and decoded once (also a failure is remembered); `None` when it
+    /// gave no image or the page already looked up [`limits::MAX_SUBRESOURCE_REQUESTS`] URLs.
+    fn fetch(&mut self, base: &Url, url: Url, allow_file: bool) -> Option<Arc<DecodedImage>> {
+        if let Some(known) = self.resources.get(&url) {
+            return known.clone();
+        }
+        let loaded = if self.resources.len() >= limits::MAX_SUBRESOURCE_REQUESTS {
+            None
+        } else {
+            load_one(
+                base,
+                &url,
+                allow_file,
+                &mut self.encoded_total,
+                &mut self.stats,
+            )
+        };
+        self.resources.insert(url, loaded.clone());
+        self.stats.urls = self.resources.len();
+        if loaded.is_none() {
+            self.stats.failed += 1;
+        }
+        loaded
+    }
+}
+
+/// Loads the images of the `background-image: url()` layers of `tree` (resolved against the
+/// document URL `base`) into [`PageImages::backgrounds`]. Safe to call again after a restyle:
+/// URLs already looked up are not fetched again.
+pub(crate) fn load_backgrounds(
+    images: &mut PageImages,
+    tree: &lode_layout::LayoutTree,
+    base: &Url,
+    allow_file: bool,
+) {
+    for style_url in lode_layout::background_urls(tree, limits::MAX_SUBRESOURCE_REQUESTS) {
+        if images.backgrounds.contains_key(&style_url) {
+            continue;
+        }
+        let Some(url) = resolve(base, &style_url) else {
+            continue;
+        };
+        if let Some(image) = images.fetch(base, url, allow_file) {
+            images.backgrounds.insert(style_url, image);
+        }
+    }
 }
 
 /// Resolves an `src` value (leading and trailing ASCII white space removed) against the

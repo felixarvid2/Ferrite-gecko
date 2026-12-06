@@ -431,7 +431,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@font-face`, `@import ... layer()` / `supports()`.
+- Not supported: `env()`, `attr()`, `url()` in other properties than `background-image` (`list-style-image`, `border-image-source`, `mask-image` and `content` are invalid or ignored), `@font-face`, `@import ... layer()` / `supports()`.
 - External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
   token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
   ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
@@ -940,7 +940,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - Not supported: `object-fit` and `object-position` (the image is stretched to the content box),
     `image-rendering`, `srcset`, `sizes`, `<picture>`, `loading`, `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
-    ...) on an image, background images (part 2).
+    ...) on an image.
 
 ### Paint
 
@@ -1183,7 +1183,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
   lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
   and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
-  ignored); `url()` in the shorthand parses and the layer paints no image. A size that would need more
+  ignored); `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
@@ -1302,9 +1302,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
   (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
-  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images. Part 2:
-  background images (`url()` in `background-image`, with size / position / repeat), asynchronous
-  loading with relayout on arrival, `object-fit`.
+  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images.
+  Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
+  most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
+  in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,
+  indexed like `background_layers`). After the cascade the page build collects the `url()`s of the
+  layout tree's boxes and loads them through the same loader, policy, limits and per-page resource
+  map as `<img>` (one decode per URL, also when an `<img>` uses it); they are re-collected after
+  each restyle. A URL is resolved against the document URL (there is no per-sheet base URL yet, so a
+  `url()` in an external sheet is relative to the document; this changes when per-sheet bases exist).
+  Painting (`DisplayItem::BackgroundImage`): `background-size` `auto | cover | contain | <length-percentage>{1,2}`
+  with the image's intrinsic size (1 image px = 1 CSS px) and ratio, `background-position`,
+  `background-repeat` (`repeat`, `no-repeat`, `repeat-x/-y`, `space`, `round`), `background-origin`,
+  `background-clip` and `border-radius` clipping, layers stacked in order over `background-colour`,
+  bilinear filtering (upscaling is smooth, there is no `image-rendering`). `repeat` and `round` are one
+  repeating shader pattern (no tile cap); `space` paints tiles one by one, at most 10 000
+  (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
+  paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
+  `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
+  sets, `background-attachment`, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
   `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (consulted for
