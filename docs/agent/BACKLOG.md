@@ -1024,12 +1024,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `right | left`) and the `text-emphasis` shorthand, inherited. Marks are drawn centred above or
   below each typographic character (not spaces or control characters), and over marks raise the line
   box as the spec says. Pixel tests for over and under marks.
-- [ ] `font-feature-settings` (`normal` or `"tag" <integer>|on|off` list, capped at 32
+- [x] `font-feature-settings` (`normal` or `"tag" <integer>|on|off` list, capped at 32
   features), `font-variant-ligatures` and `font-variant-numeric`, passed to harfrust as OpenType
   features. Values the bundled faces lack are accepted and have no effect, as in browsers. The
   shaping cache key must include the features. Tests that `"liga" 0` / `no-common-ligatures`
   changes the glyph count for a string that the bundled face ligates, if one does (otherwise test
   the shaper input), and that `tabular-nums` changes advances when the face supports it.
+  Done: the three properties are parsed (32-setting cap) and inherited, and passed to harfrust
+  through `FontContext::shape_features` (ligatures, then numeric, then `font-feature-settings`;
+  64 per call); `ShapeKey` hashes the list; intrinsic widths use it. DejaVu ligates "fi" and has
+  no `tnum`. Not done: these values in the `font-variant` shorthand, `font-variant-position`,
+  `-east-asian`, `-alternates`, `-emoji`, `font-variation-settings`.
 - [x] `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces |
   break-spaces` and the `white-space` shorthand's `<collapse> || <wrap-mode>` syntax, building on
   `text-wrap-mode`. Tests for each keyword's collapsing and the shorthand in declaration order.
