@@ -824,12 +824,29 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   rounded clips intersect and hit testing follows them. Caps: 10 000 dashes per border (then
   solid), the layer caps for the clip group. `groove`/`ridge`/`inset`/`outset` stay solid. Tests:
   `crates/lodestone/tests/rounded_borders_clip.rs`, lode-paint unit tests.
-- [ ] (claimed: claude) `border-image` with gradient sources (`url()` is invalid): slice, width,
+- [x] `border-image` with gradient sources (`url()` is invalid): slice, width,
   outset, repeat (`stretch | repeat | round | space`) and the shorthand, nine-slice drawing per
   CSS Backgrounds 3 §6 with capped tiles. Pixel tests per repeat mode and for `fill`.
-- [ ] (claimed: claude) CSS Counter Styles 3: the counter style algorithms, `@counter-style` with
+  Done: `crates/lode-css/src/border_image.rs` (longhands, shorthand in any order with the
+  `slice / width / outset` slash forms, `url()` and other image functions invalid, reset by the
+  `border` shorthand) and `crates/lode-paint/src/border_image.rs`: the gradient is sized to the
+  border image area (border box plus outset) and nine-sliced; corners stretch, edges and the
+  `fill` middle stretch / repeat (centred) / round / space; §6.4 width scaling; replaces the
+  border styles, not clipped by `border-radius`. Cap: 64 tiles per region
+  (`MAX_BORDER_IMAGE_TILES`), more is stretched. Not done: image sources, `calc()` numbers,
+  inline boxes, `::first-letter`. Tests: `lode-css/tests/border_image.rs`,
+  `crates/lodestone/tests/border_image.rs`, lode-paint unit tests.
+- [x] CSS Counter Styles 3: the counter style algorithms, `@counter-style` with
   its descriptors (`extends`, `fallback`, `range`, `pad`, ...) and the simple predefined styles of
   §6, used by `list-style-type`, `counter()` / `counters()` and `::marker`. Capped output.
+  Done: `crates/lode-css/src/counter_style.rs`: `@counter-style` with every descriptor (`speak-as`
+  parsed and ignored; `url()` symbols invalid), the six algorithms plus `extends`, protected names,
+  and every predefined style of §6 as built-in rules run by the same code (a test checks them
+  against the normative rules copied from the spec). Used by `list-style-type` (names and strings),
+  `counter()` / `counters()` and `::marker`; unknown names render as decimal. Caps: 256 rules per
+  sheet, 1024 per document, 256 symbols, 64 bytes per symbol, pad 64, chains of 16, 512 symbols
+  per representation. Not done: the §7 complex CJK / Ethiopic styles, `symbols()`, image symbols.
+  Tests: `lode-css/tests/counter_style.rs`, `crates/lodestone/tests/counter_style.rs`.
 - [x] `mask-image` with gradient sources and the `mask-*` longhands and `mask`
   shorthand (layers like backgrounds, `mask-mode`, `mask-composite`), painted through an offscreen
   layer with bounded size. Pixel tests for alpha and luminance masks and composite modes.
