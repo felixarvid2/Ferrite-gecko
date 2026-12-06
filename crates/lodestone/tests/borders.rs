@@ -145,14 +145,16 @@ fn outline_with_negative_offset_paints_inside_the_border_box() {
 }
 
 #[test]
-fn outline_paints_over_the_content_and_ignores_border_radius() {
+fn outline_paints_over_the_content_and_follows_border_radius() {
     let f = render(
         &page("background:#0f0;border-radius:30px;outline:4px solid #000;outline-offset:-4px"),
         200,
         120,
     );
-    // The rectangular ring covers the rounded corner area, on top of the background.
-    assert_eq!(px(&f, 20, 26), BLACK);
+    // The ring runs along the straight edge, on top of the background, and follows the rounded
+    // corner: the square corner area is not painted (see `outline_radius.rs` for the curves).
+    assert_eq!(px(&f, 70, 22), BLACK);
+    assert_eq!(px(&f, 21, 21), WHITE);
 }
 
 #[test]

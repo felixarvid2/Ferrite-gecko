@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2497 passed, 0
-  failed, 0 ignored. Per crate: lode-css 625, lode-dom 9, lode-fuzz 21, lode-html 95,
-  lode-layout 736, lode-paint 365, lode-text 20, lodestone 613, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2668 passed, 0
+  failed, 0 ignored. Per crate: lode-css 657, lode-dom 16, lode-fuzz 21, lode-html 95,
+  lode-layout 772, lode-net 42, lode-paint 365, lode-text 35, lodestone 648, lode-shell 17.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -19,7 +19,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **Planned** |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1 done: `lode-net` policy, origins, `data:`, `file:` loader, `Fetcher` trait and `MockFetcher`; no transport and no engine wiring yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -103,6 +103,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### CSS
 
 - CSS Syntax 3 tokenizer and parser: **Implemented** (minimal scope)
+- CSS Logical Properties 1 (`lode-css`, `logical.rs`): **Implemented** for `margin-`, `padding-`,
+  `inset-` and `border-` `{inline,block}[-start|-end][-width|-style|-color]`, `{,min-,max-}{inline,
+  block}-size` and the `inset` shorthand. Writing mode is always `horizontal-tb`: block-start/-end
+  are top/bottom, `inline-size` is `width`, and those names are rewritten when parsing. The inline
+  axis depends on `direction` (inline-start is left under `ltr`, right under `rtl`): the parser
+  keeps both physical readings (`DeclKind::Logical`) and the cascade picks one per element in
+  cascade order, so a later physical declaration beats an earlier logical one and vice versa, with
+  origin, layer, specificity and `!important` as for any declaration. `direction` is found first
+  in the same declaration set (the winning `direction`, or the parent's computed one if none;
+  `initial` is `ltr`; `inherit`/`unset` are the parent's). Limits: on `dir=auto` elements (and
+  `<bdi>`) without a declared `direction` the inherited direction is used, because their direction
+  is resolved from the text after the cascade; a `direction` set with `var()` counts as inherited;
+  a two-value logical shorthand with `var()` is split before substitution, so a `var()` holding
+  two values is invalid at computed-value time. Not supported: logical `overflow-*`,
+  `border-*-radius`, `scroll-*`, `float`/`clear`/`text-align` values, vertical writing modes.
+- CSS Box Alignment 3 `place-items`, `place-content`, `place-self`: **Implemented** as shorthands for
+  the `align-*` and `justify-*` longhands (one value sets both and must be valid for both, so
+  `place-items: auto` is invalid; `place-self` takes `auto`).
 - Selectors: type, universal, id, class, attribute selectors (`[attr]`, `=`, `~=`, `|=`, `^=`, `$=`,
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
@@ -247,12 +265,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     so a later `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
     other word-separator characters, inter-character justification.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
-  - Font families map to three generics: serif, sans-serif, monospace.
+  - Font families map to three generics: serif, sans-serif, monospace. The named families before the
+    first generic keyword are also kept (`ComputedStyle::font_family_names`, at most 16 of at most 128
+    bytes) for system fonts, see Text.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)
 - Units: `vw`, `vh`, `vmin`, `vmax` against the viewport; styles are recomputed on `View::resize`.
   `ch` is the advance of "0" and `ex` the x-height of the bundled
   face that `font-family` and `font-weight` select (constants in `lode_css::font_unit_ratios`, checked against
-  the real fonts by a test; no bold serif or monospace face, so those use the regular metrics); in `font-size`
+  the real fonts by a test; the metrics of a synthesized bold serif or monospace are the regular face's); in `font-size`
   they use the parent's font, in media queries the initial font (16px sans-serif).
   **Implemented**.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
@@ -386,7 +406,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   caseless letters keep the full size. The small and full size parts of a word are one text, so
   there is no break opportunity between them; widths (also min/max-content) use the small size.
   Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
-  small-cap glyphs, bold/italic synthesis adjustments, and an outside `::marker` (inside markers
+  small-cap glyphs, and an outside `::marker` (inside markers
   and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
   applied after white-space processing and before shaping with Rust's full Unicode case mappings
@@ -417,7 +437,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 ### Text
 
 - Bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono): **Implemented**. Font selection uses
-  these faces only.
+  these faces only, unless the embedder turns system fonts on (below).
+- System fonts: **Implemented, opt-in** (`EngineConfig::system_fonts`, default false;
+  `lode-shell --system-fonts`; `FontContext::with_system_fonts`). Discovery is `fontique` (fontconfig
+  loaded with `dlopen` on Linux, so no build-time library; DirectWrite, Core Text elsewhere). A named
+  `font-family` (the entries before the first generic keyword, tried in order) is matched
+  case-insensitively against the system collection by weight and style; width is always normal (there is
+  no `font-stretch`). Generic families keep their bundled faces, and so does a list with no installed
+  name. Faces load lazily and get new `FontId`s from 4 on. Fallback order: requested face, system faces
+  matched by name, the bundled faces, system faces loaded earlier as script fallbacks, then a new lookup
+  through the platform's fallback list for a rough script of the character (regular weight, upright).
+  Caps: 64 system faces, 32 MiB per file, unparsable files skipped (`docs/SECURITY_MODEL.md`). Not done:
+  `font-stretch`, variable-font axes, synthetic bold for system faces, `@font-face`, `font-family` names
+  in `font` for system UI keywords, locale-aware fallback. Output with system fonts on depends on the
+  machine; tests, reftests and demos use the bundled fonts only.
 - Shaping (harfrust), metrics and outlines (skrifa): **Implemented** (minimal scope)
 - Line-break opportunities (UAX #14, unicode-linebreak): **Implemented** (minimal scope). Kerning
   is lost across break points.
@@ -426,7 +459,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
   face (no italic glyph shapes).
-- Font fallback (CSS Fonts 4 §5, bundled faces only): when the requested face has no glyph for a
+- Font fallback (CSS Fonts 4 §5, bundled faces; with system fonts on, see the order above): when the requested face has no glyph for a
   character, `FontContext::shape` takes it from the first face with one in a fixed order:
   requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
   base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
@@ -441,8 +474,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
   uses the requested face (tofu for what it lacks). Line height and baseline still follow the
   requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
-  which now appears in Sans instead of tofu. There is no synthesized bold for serif and
-  monospace (they use the regular face) and no system fonts.
+  which now appears in Sans instead of tofu. Serif and monospace have no bold face: a bold
+  request gets a synthetic bold (see `font-synthesis`); system fonts are opt-in (above).
 - Bidirectional text (UAX #9, CSS Writing Modes 3 §2): **Implemented** (partial). `direction: ltr |
   rtl` (inherited) and `unicode-bidi: normal | embed | isolate | bidi-override | isolate-override |
   plaintext` (not inherited) are parsed (other values are invalid). The HTML `dir` attribute maps
@@ -461,19 +494,42 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-align` `start` / `end` / `match-parent` and `text-align-last` resolve against `direction`
   at layout time (initial value `start`; `left` / `right` stay physical); an overflowing RTL line
   is aligned to its right edge; `text-indent` and an outside list marker are on the inline-start
-  side (an `ul` / `ol` with `dir=rtl` gets `padding-right` instead of `padding-left` in the UA
-  sheet; other lists need the author to set the padding). Caps: embedding depth 125, 4096
+  side (the UA sheet pads `ul` / `ol` with `padding-inline-start`, so every list whose computed
+  `direction` is `rtl` gets the padding on the right). `direction: rtl` also applies to
+  flex, grid and table layout (horizontal writing mode only): a flex `row` runs right to left
+  (`row-reverse` left to right; `justify-content` `flex-start` / `start` pack at the right, auto
+  margins and `gap` mirror; a column's cross-start, so `align-items` `flex-start` / `start`, and
+  the order of its wrapped lines, is the right side), grid column line 1 is the rightmost (explicit
+  placement, areas, `justify-content` / `justify-items` / `justify-self` `start` / `end` and the
+  start margin mirror) and the first column of a table is the rightmost (`colspan`, collapsed
+  borders, column backgrounds and `visibility: collapse` follow); `text-overflow: ellipsis` on an
+  RTL block truncates at the left end. Caps: embedding depth 125, 4096
   inserted formatting characters per paragraph, 4096 runs per reordered line (see
-  `SECURITY_MODEL.md`). Not supported: `direction` in flex, grid and table layout (no main-axis
-  or column reversal), logical properties (`margin-inline-start` etc.), vertical writing
-  modes and `text-orientation`, `text-overflow: ellipsis` on RTL lines (it truncates at the
-  physical right end), justification across reordered runs is per run as on LTR lines, the
+  `SECURITY_MODEL.md`). Not supported: vertical
+  writing modes and `text-orientation`, `justify-content: left | right` (invalid), the static
+  position of an out-of-flow child of an RTL flex or grid container (still the left start of the
+  content box), justification across
+  reordered runs is per run as on LTR lines, the
   `::first-line` / `::first-letter` boxes are not bidi-aware beyond what falls out of the text,
   a forced line break inside an element with `unicode-bidi` restarts the embedding after it, a
   list marker's number is shaped left to right, and `match-parent` on a `dir=auto` element sees
   the direction it had before the first-strong resolution.
-- No synthesized bold for the serif and mono families.
-- System font discovery: **Planned** (not in M1)
+- Synthesized bold for the serif and mono families: **Implemented**. `FontContext::select_with`
+  returns `SYNTHETIC_BOLD_SERIF` / `SYNTHETIC_BOLD_MONO` (face ids 4 and 5 that share the regular
+  face's metrics, coverage and fallback) for `font-weight >= 600` when `font-synthesis-weight` is
+  `auto`; sans has a real bold face and never synthesizes. The outline grows by half of
+  `synthetic_bold_extra(size)` (Skia's fake bold: `size/24` up to 9px text, `size/32` from 36px) on
+  every side (FreeType-style bisector offset of every point, limited miter; holes shrink), shifted
+  right by that half, and every non-zero advance grows by the full amount, so layout and paint agree.
+  Glyphs taken from another face by fallback are not emboldened. `ex` / `ch` and the font metrics
+  are those of the regular face. Not done: emboldening glyphs from fallback faces, an optical
+  correction for very small sizes.
+- `font-synthesis` (CSS Fonts 4 §6.9): **Implemented** (partial; inherited). `none | [ weight || style
+  || small-caps ]` and the longhands `font-synthesis-weight`, `-style` and `-small-caps` (`auto |
+  none`) switch the synthetic bold, the synthetic oblique (`font-style: italic | oblique` then
+  draws upright) and the synthesized small capitals (the text then stays as it is). Invalid values
+  (`auto` in the shorthand, repeats, `none` with other keywords) are dropped. Not supported:
+  `font-synthesis-position` (invalid).
 
 ### Layout
 
@@ -856,10 +912,16 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `currentcolor`, `outline-offset` incl. negative, and the shorthand): **Implemented**. The ring is
   painted outside the border box, inflated by the offset, and never affects layout. Paint order:
   after the box's own background, border, content and descendants (and outside its `overflow`
-  clip, inside its opacity layer), so it covers them. **Deviations:** always rectangular, also with
-  `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
-  it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
-  clipped by ancestors beyond their own `overflow` clips.
+  clip, inside its opacity layer), so it covers them. It follows `border-radius` (CSS UI 4): the
+  curve is the border edge grown by the offset, a rounded corner's radii become `radius + offset +
+  width` (clamped at 0 for a negative offset, a square corner stays square) and `solid`, `dashed`,
+  `dotted` and `double` run along it (the rounded border painter). An inline (non-atomic) element
+  gets one ring per line fragment, painted after the content of its line, with the element's
+  `border-radius` resolved against the fragment (inline backgrounds and borders stay unrounded);
+  at most `MAX_INLINE_OUTLINES` (4096) such rings per display list. **Deviations:** `hidden` and
+  `invert` are invalid; it follows the same style painting rules as borders (so `groove` etc.
+  are solid) and is not clipped by ancestors beyond their own `overflow` clips; a ring is not
+  merged across the fragments of a block inside an inline.
 - Colour functions beyond `rgb()`/`hsl()` (CSS Color 4/5): **Implemented** (partial). `hwb()`, `lab()`,
   `lch()`, `oklab()`, `oklch()` in the modern space-separated syntax (`none`, percentages with the
   spec's reference ranges, hue units deg/rad/grad/turn, `/ alpha`) and `color-mix(in <space>, ...)`
@@ -1113,8 +1175,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   other than `nowrap` it only affects lines that overflow (unbreakable words). If not even the
   ellipsis fits, it is placed at the line start and clipped. `clip` (initial) is the previous
   behaviour. Deviations: the two-value syntax and `<string>` values are invalid; the ellipsis has no
-  text decoration; only the end edge of a left-to-right line (it is not bidi-aware: on an RTL line it truncates at the physical right end);
-  clusters are the shaper's, so ligature parts may separate.
+  text decoration; clusters are the shaper's, so ligature parts may separate. In a right-to-left block the end
+  edge is the left one: an overflowing line (aligned to its right edge) loses whole clusters from its
+  visual left end until the ellipsis fits to the left of what is left; mixed-direction lines are cut by
+  position, not by logical order.
 - Render culls and translates the display list per frame. `lodestone` builds a `DisplayIndex` (an
   interval tree over item vertical extents) once per display list, so a frame visits `O(log n + k)`
   leaf items for `k` visible ones, in paint order. Layer and clip push/pop items are always
@@ -1145,8 +1209,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 
 ### Later phases
 
-- Resource loading and networking (`lode-net`): **Planned** (phase 6)
-- URL validation, origin model, TLS verification, limits: **Planned** (phase 6, see
+- Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
+  URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
+  `MockFetcher`. Not built yet: the redirect driver (M3.3), async navigation and wiring into `View`
+  (M3.2), any HTTP transport (M3.4).
+- URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
+  yet applied by the engine. TLS verification: **Planned** (M3.4, see
   [SECURITY_MODEL.md](SECURITY_MODEL.md)). The `file:` gate and size limit are **Implemented**.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
@@ -1164,6 +1232,11 @@ Milestone 2 so far:
   iterations, 0 failures).
 - **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
   Not implemented yet: every change still means a full restyle and relayout.
+- **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
+  time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
+  cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB
+  page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
+  processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
 Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
 input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).

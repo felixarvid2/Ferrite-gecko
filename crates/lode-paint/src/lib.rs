@@ -625,7 +625,13 @@ struct ListBuilder {
     /// The open transform groups in the hit list (innermost last): the index of the group's
     /// `PushTransform` there and the extent of its hit targets so far, in its local space.
     hit_open: Vec<(usize, Option<Extent>)>,
+    /// Outline rings emitted so far for inline fragments (see [`MAX_INLINE_OUTLINES`]).
+    inline_outlines: usize,
 }
+
+/// Most outline rings painted for inline element fragments (one per line fragment of an inline
+/// element with an `outline`) in one display list; later fragments get no outline.
+pub const MAX_INLINE_OUTLINES: usize = 4096;
 
 impl ListBuilder {
     /// Records the area `rect` (rounded by `radii`) of `node` as a hit target at the current
@@ -976,6 +982,8 @@ enum Work<'a> {
     /// A text fragment and the rectangle of the line it sits on.
     Text(&'a lode_layout::TextFragment, Rect),
     InlineBox(&'a lode_layout::InlineBoxFragment),
+    /// The outline ring of an inline element's fragment, after the content of its line.
+    InlineOutline(&'a lode_layout::InlineBoxFragment),
     /// A list marker (inside the box's clip, before its lines).
     Marker(&'a lode_layout::LayoutBox),
     /// A box's outline, painted after its content (and outside its overflow clip).
@@ -1188,6 +1196,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
         hit_owners: Vec::new(),
         saved_clips: Vec::new(),
         hit_open: Vec::new(),
+        inline_outlines: 0,
     };
     let mut stack: Vec<Work> = tree.root.iter().map(Work::Context).collect();
     while let Some(work) = stack.pop() {
@@ -1327,9 +1336,12 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 push_fragment(&mut out, f);
             }
             Work::InlineBox(f) => push_inline_box(&mut out, f),
+            Work::InlineOutline(f) => push_inline_outline(&mut out, f),
             Work::Outline(item) => {
                 let extent = match &item {
-                    DisplayItem::Border { rect, .. } => Extent::of_rect(*rect),
+                    DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
+                        Extent::of_rect(*rect)
+                    }
                     _ => None,
                 };
                 out.push(item, extent);
@@ -1464,7 +1476,7 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
         );
     }
     // The outline paints after everything else of the box (own content and descendants),
-    // outside its overflow clip; it is rectangular whatever `border-radius` says.
+    // outside its overflow clip; it follows the rounded border edge.
     if has_area && let Some(item) = outline_item(&b.style, rect) {
         stack.push(Work::Outline(item));
     }
@@ -1558,6 +1570,14 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
             .map(Work::Box),
     );
     for line in b.lines.iter().rev() {
+        // Outline rings of the line's inline elements paint after everything on the line.
+        stack.extend(
+            line.inline_boxes
+                .iter()
+                .rev()
+                .filter(|f| f.outline.is_some())
+                .map(Work::InlineOutline),
+        );
         let mut atomics = line.atomics.iter().rev().peekable();
         let mut boxes = line.inline_boxes.iter().rev().peekable();
         let flow = |a: &'a lode_layout::AtomicInline| {
@@ -1801,18 +1821,39 @@ fn default_layer() -> lode_css::BackgroundLayerStyle {
     }
 }
 
-/// The outline of a box with border box `rect`: a [`DisplayItem::Border`] on the border box
-/// inflated by `outline-offset + outline-width`, so `outline-offset` is the gap between the
-/// border edge and the outline's inner edge (negative values draw inside the border box).
-/// `None` when nothing is visible.
+/// The outline of a box with border box `rect`; see [`outline_ring`].
 fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayItem> {
-    let (w, off) = (style.outline_width, style.outline_offset);
-    if style.outline_style == BorderStyle::None
+    outline_ring(
+        style.outline_width,
+        style.outline_offset,
+        style.outline_style,
+        style.outline_color,
+        &style.border_radius,
+        rect,
+    )
+}
+
+/// The outline ring of a (fragment's) border box `rect`: a [`DisplayItem::Border`] on the
+/// border box inflated by `outline-offset + outline-width`, so `outline-offset` is the gap
+/// between the border edge and the outline's inner edge (negative values draw inside the border
+/// box). With `border-radius` it is a [`DisplayItem::RoundedBorder`] whose curve is the border
+/// edge's grown by the same amount (CSS UI 4 §4.1): a rounded corner's radii become
+/// `radius + offset + width` (clamped at 0 for a negative offset), a square corner stays
+/// square. `None` when nothing is visible.
+fn outline_ring(
+    w: f32,
+    off: f32,
+    style: BorderStyle,
+    color: Color,
+    border_radius: &BorderRadius,
+    rect: Rect,
+) -> Option<DisplayItem> {
+    if style == BorderStyle::None
         || w.is_nan()
         || w <= 0.0
         || !w.is_finite()
         || !off.is_finite()
-        || style.outline_color.is_transparent()
+        || color.is_transparent()
     {
         return None;
     }
@@ -1826,17 +1867,71 @@ fn outline_item(style: &lode_css::ComputedStyle, rect: Rect) -> Option<DisplayIt
     if !(outer.width > 0.0 && outer.height > 0.0) {
         return None;
     }
-    Some(DisplayItem::Border {
-        rect: outer,
-        widths: EdgeSizes {
-            top: w,
-            right: w,
-            bottom: w,
-            left: w,
-        },
-        colors: Edges::all(style.outline_color),
-        styles: Edges::all(style.outline_style),
+    let widths = EdgeSizes {
+        top: w,
+        right: w,
+        bottom: w,
+        left: w,
+    };
+    let base = CornerRadii::resolve(border_radius, rect.width, rect.height);
+    let grown = |r: Radius| {
+        if r.x > 0.0 && r.y > 0.0 {
+            Radius {
+                x: (r.x + grow).max(0.0),
+                y: (r.y + grow).max(0.0),
+            }
+        } else {
+            Radius::default()
+        }
+    };
+    let radii = CornerRadii {
+        top_left: grown(base.top_left),
+        top_right: grown(base.top_right),
+        bottom_right: grown(base.bottom_right),
+        bottom_left: grown(base.bottom_left),
+    }
+    .scaled_to_fit(outer.width, outer.height);
+    Some(if radii.is_zero() {
+        DisplayItem::Border {
+            rect: outer,
+            widths,
+            colors: Edges::all(color),
+            styles: Edges::all(style),
+        }
+    } else {
+        DisplayItem::RoundedBorder {
+            rect: outer,
+            widths,
+            colors: Edges::all(color),
+            styles: Edges::all(style),
+            radii,
+        }
     })
+}
+
+/// The outline ring around one line fragment of an inline element (at most
+/// [`MAX_INLINE_OUTLINES`] per display list).
+fn push_inline_outline(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
+    let opacity = sane_opacity(f.opacity);
+    let Some(o) = &f.outline else { return };
+    if !f.visible
+        || opacity <= 0.0
+        || !(f.rect.width > 0.0 && f.rect.height > 0.0)
+        || out.inline_outlines >= MAX_INLINE_OUTLINES
+    {
+        return;
+    }
+    let color = fade(o.color, opacity);
+    if let Some(item) = outline_ring(o.width, o.offset, o.style, color, &o.radius, f.rect) {
+        out.inline_outlines += 1;
+        let extent = match &item {
+            DisplayItem::Border { rect, .. } | DisplayItem::RoundedBorder { rect, .. } => {
+                Extent::of_rect(*rect)
+            }
+            _ => None,
+        };
+        out.push(item, extent);
+    }
 }
 
 fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
@@ -8730,6 +8825,7 @@ mod tests {
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
             visible: true,
+            outline: None,
         }
     }
 

@@ -9,6 +9,23 @@ use lode_text::{
 
 pub(crate) trait TextSystem {
     fn select(&self, query: &FontQuery) -> FontId;
+    /// As `select`, synthesizing a bold for families without one when `synthesize_bold`. The
+    /// default (test text systems) never synthesizes.
+    fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
+        let _ = synthesize_bold;
+        self.select(query)
+    }
+    /// As `select_with`, trying the named `font-family` entries of the style first (system
+    /// fonts). The default ignores the names (text systems without system fonts).
+    fn select_named_with(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+    ) -> FontId {
+        let _ = names;
+        self.select_with(query, synthesize_bold)
+    }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics;
     fn decoration_metrics(&self, font: FontId, size_px: f32) -> DecorationMetrics;
     fn shape(&self, font: FontId, size_px: f32, text: &str) -> ShapedRun;
@@ -29,6 +46,17 @@ impl TextSystem for FontContext {
     fn select(&self, query: &FontQuery) -> FontId {
         FontContext::select(self, query)
     }
+    fn select_with(&self, query: &FontQuery, synthesize_bold: bool) -> FontId {
+        FontContext::select_with(self, query, synthesize_bold)
+    }
+    fn select_named_with(
+        &self,
+        query: &FontQuery,
+        names: &[String],
+        synthesize_bold: bool,
+    ) -> FontId {
+        FontContext::select_named_with(self, query, names, synthesize_bold)
+    }
     fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         FontContext::metrics(self, font, size_px)
     }
@@ -44,6 +72,16 @@ impl TextSystem for FontContext {
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
     }
+}
+
+/// The face for a computed style: its named families first (system fonts), then `font_query`,
+/// with a synthetic bold unless `font-synthesis-weight` is `none`.
+pub(crate) fn select_font<T: TextSystem + ?Sized>(text: &T, style: &ComputedStyle) -> FontId {
+    text.select_named_with(
+        &font_query(style),
+        &style.font_family_names,
+        style.font_synthesis_weight,
+    )
 }
 
 /// The font query for a computed style.
@@ -109,7 +147,10 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     spacing: (f32, f32),
     rtl: bool,
 ) -> ShapedRun {
-    let mut run = text.shape_dir(font, size_px, s, rtl);
+    let mut run = {
+        let _t = crate::timing::scope(crate::timing::Stage::Shaping);
+        text.shape_dir(font, size_px, s, rtl)
+    };
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));
     if spacing == 0.0 && word == 0.0 {
         return run;

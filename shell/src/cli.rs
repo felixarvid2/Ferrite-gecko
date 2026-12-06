@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use lodestone::Url;
 
-use crate::bench;
+use crate::{bench, timings};
 
 pub const HELP: &str = "\
 Lodestone test host
@@ -19,10 +19,20 @@ Options:
   --full-page     With --png: use the document height (capped at 16384)
   --window        Open a window (default when --png is not given)
   --events        Print view events to stderr
+  --system-fonts  Match font-family names against the system's fonts (output then
+                  depends on the machine; the default uses only the bundled fonts)
   --bench [N]     Time parse/style/layout/paint/raster on a generated page of N
                   elements (default 10000, at most 1000000); needs no file
   --bench-iterations <n>
                   With --bench: runs per stage (default 5, at most 1000)
+  --timings [BYTES]
+                  Time each layout stage of a full layout and of a resize relayout, on
+                  FILE.html if given, else on a generated text-heavy page of about BYTES
+                  (default 540000, at most 67108864); --width is the first width
+  --resize-width <px>
+                  With --timings: the width after the resize (default 640)
+  --timings-iterations <n>
+                  With --timings: runs, the minimum per stage is printed (default 3, at most 100)
   -h, --help      Show this help
   --version       Show the version
 
@@ -39,9 +49,15 @@ pub struct Options {
     pub scale: f32,
     pub full_page: bool,
     pub events: bool,
+    /// `--system-fonts`: also use the operating system's fonts.
+    pub system_fonts: bool,
     /// `--bench`: element count of the generated page.
     pub bench: Option<usize>,
     pub bench_iterations: usize,
+    /// `--timings`: `Some(bytes)` of the generated page (used when no file is given).
+    pub timings: Option<usize>,
+    pub resize_width: u32,
+    pub timings_iterations: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,8 +81,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut png = None;
     let (mut width, mut height, mut scale) = (800u32, 600u32, 1.0f32);
     let (mut full_page, mut events, mut window) = (false, false, false);
+    let mut system_fonts = false;
     let mut bench = None;
     let mut bench_iterations = None;
+    let mut timings = None;
+    let mut resize_width = timings::DEFAULT_RESIZE_WIDTH;
+    let mut timings_iterations = None;
     let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -79,6 +99,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             "--full-page" => full_page = true,
             "--window" => window = true,
             "--events" => events = true,
+            "--system-fonts" => system_fonts = true,
             "--bench" => {
                 // The count is optional: only a purely numeric next argument is taken.
                 let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
@@ -93,6 +114,36 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     ));
                 }
                 bench = Some(n);
+            }
+            "--timings" => {
+                let n = match it.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    Some(text) => number(text, "--timings")?,
+                    None => timings::DEFAULT_BYTES,
+                };
+                if !(1000..=timings::MAX_BYTES).contains(&n) {
+                    return Err(format!(
+                        "--timings must be between 1000 and {} bytes",
+                        timings::MAX_BYTES
+                    ));
+                }
+                timings = Some(n);
+            }
+            "--resize-width" => {
+                resize_width = number(value(&mut it, "--resize-width")?, "--resize-width")?;
+            }
+            "--timings-iterations" => {
+                let n: usize = number(
+                    value(&mut it, "--timings-iterations")?,
+                    "--timings-iterations",
+                )?;
+                if !(1..=timings::MAX_ITERATIONS).contains(&n) {
+                    return Err(format!(
+                        "--timings-iterations must be between 1 and {}",
+                        timings::MAX_ITERATIONS
+                    ));
+                }
+                timings_iterations = Some(n);
             }
             "--bench-iterations" => {
                 let n: usize = number(value(&mut it, "--bench-iterations")?, "--bench-iterations")?;
@@ -122,10 +173,23 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     } else if bench_iterations.is_some() {
         return Err("--bench-iterations needs --bench".into());
     }
-    let target = match (target, bench) {
-        (Some(t), _) => t,
-        (None, Some(_)) => String::new(),
-        (None, None) => return Err("missing <FILE.html | URL>".into()),
+    if timings.is_some() {
+        if bench.is_some() || png.is_some() || window || full_page || events {
+            return Err(
+                "--timings cannot be combined with --bench, --png, --window, --full-page or --events"
+                    .into(),
+            );
+        }
+        if resize_width == 0 {
+            return Err("--resize-width must be at least 1".into());
+        }
+    } else if timings_iterations.is_some() {
+        return Err("--timings-iterations needs --timings".into());
+    }
+    let target = match (target, bench, timings) {
+        (Some(t), _, _) => t,
+        (None, Some(_), _) | (None, _, Some(_)) => String::new(),
+        (None, None, None) => return Err("missing <FILE.html | URL>".into()),
     };
     if width == 0 || height == 0 {
         return Err("--width and --height must be at least 1".into());
@@ -147,8 +211,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         scale,
         full_page,
         events,
+        system_fonts,
         bench,
         bench_iterations: bench_iterations.unwrap_or(bench::DEFAULT_ITERATIONS),
+        timings,
+        resize_width,
+        timings_iterations: timings_iterations.unwrap_or(timings::DEFAULT_ITERATIONS),
     }))
 }
 
@@ -183,6 +251,18 @@ mod tests {
     }
 
     #[test]
+    fn system_fonts_flag_is_opt_in() {
+        let Command::Run(o) = parse(&args(&["a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(!o.system_fonts);
+        let Command::Run(o) = parse(&args(&["--system-fonts", "a.html"])).unwrap() else {
+            panic!()
+        };
+        assert!(o.system_fonts);
+    }
+
+    #[test]
     fn rejects_bad_input() {
         assert!(parse(&args(&[])).is_err());
         assert!(parse(&args(&["--bogus", "a"])).is_err());
@@ -209,6 +289,27 @@ mod tests {
         assert!(parse(&args(&["--bench-iterations", "0", "--bench"])).is_err());
         assert!(parse(&args(&["--bench-iterations", "3"])).is_err());
         assert!(parse(&args(&["--bench", "a.html"])).is_err());
+    }
+
+    #[test]
+    fn parses_timings_options() {
+        let run = |a: &[&str]| match parse(&args(a)).unwrap() {
+            Command::Run(o) => o,
+            _ => panic!(),
+        };
+        let o = run(&["--timings"]);
+        assert_eq!(
+            (o.timings, o.resize_width, o.timings_iterations),
+            (Some(540_000), 640, 3)
+        );
+        let o = run(&["--timings", "5400000", "--resize-width", "500"]);
+        assert_eq!((o.timings, o.resize_width), (Some(5_400_000), 500));
+        assert_eq!(run(&["--timings", "a.html"]).target, "a.html");
+        assert!(parse(&args(&["--timings", "999"])).is_err());
+        assert!(parse(&args(&["--timings", "--resize-width", "0"])).is_err());
+        assert!(parse(&args(&["--timings-iterations", "2"])).is_err());
+        assert!(parse(&args(&["--timings", "--bench"])).is_err());
+        assert!(parse(&args(&["--timings", "--png", "o.png"])).is_err());
     }
 
     #[test]

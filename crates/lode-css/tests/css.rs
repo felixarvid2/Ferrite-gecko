@@ -6576,3 +6576,130 @@ fn text_align_start_end_and_invalid_values() {
         assert_eq!(s.text_align, TextAlign::Center, "{bad}");
     }
 }
+
+// ---------- font-synthesis ----------
+
+fn synthesis(s: &ComputedStyle) -> (bool, bool, bool) {
+    (
+        s.font_synthesis_weight,
+        s.font_synthesis_style,
+        s.font_synthesis_small_caps,
+    )
+}
+
+#[test]
+fn font_synthesis_shorthand_keywords_in_any_combination() {
+    assert_eq!(synthesis(&one("")), (true, true, true));
+    for (v, want) in [
+        ("none", (false, false, false)),
+        ("weight", (true, false, false)),
+        ("style", (false, true, false)),
+        ("small-caps", (false, false, true)),
+        ("weight style", (true, true, false)),
+        ("style weight", (true, true, false)),
+        ("small-caps weight", (true, false, true)),
+        ("style small-caps weight", (true, true, true)),
+        ("WEIGHT  Style", (true, true, false)),
+    ] {
+        assert_eq!(
+            synthesis(&one(&format!("font-synthesis: {v}"))),
+            want,
+            "{v}"
+        );
+    }
+    // The shorthand resets all three longhands.
+    assert_eq!(
+        synthesis(&one("font-synthesis-weight: none; font-synthesis: style")),
+        (false, true, false)
+    );
+}
+
+#[test]
+fn font_synthesis_longhands_take_auto_and_none() {
+    assert_eq!(
+        synthesis(&one("font-synthesis-weight: none")),
+        (false, true, true)
+    );
+    assert_eq!(
+        synthesis(&one("font-synthesis-style: none")),
+        (true, false, true)
+    );
+    assert_eq!(
+        synthesis(&one("font-synthesis-small-caps: none")),
+        (true, true, false)
+    );
+    assert_eq!(
+        synthesis(&one(
+            "font-synthesis: none; font-synthesis-weight: auto; font-synthesis-small-caps: AUTO"
+        )),
+        (true, false, true)
+    );
+}
+
+#[test]
+fn font_synthesis_invalid_values_are_rejected() {
+    for bad in [
+        "auto",
+        "weight weight",
+        "none weight",
+        "weight none",
+        "position",
+        "small-caps, style",
+        "bold",
+        "10px",
+        "",
+    ] {
+        assert_eq!(
+            synthesis(&one(&format!(
+                "font-synthesis: none; font-synthesis: {bad}"
+            ))),
+            (false, false, false),
+            "{bad}"
+        );
+    }
+    for prop in [
+        "font-synthesis-weight",
+        "font-synthesis-style",
+        "font-synthesis-small-caps",
+    ] {
+        for bad in ["weight", "normal", "auto none", "none none", "1", ""] {
+            assert_eq!(
+                synthesis(&one(&format!(
+                    "font-synthesis: none; {prop}: auto; {prop}: {bad}"
+                ))),
+                match prop {
+                    "font-synthesis-weight" => (true, false, false),
+                    "font-synthesis-style" => (false, true, false),
+                    _ => (false, false, true),
+                },
+                "{prop}: {bad}"
+            );
+        }
+    }
+}
+
+#[test]
+fn font_synthesis_is_inherited() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[("style", "font-synthesis: weight")]);
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(&mut d, outer, "p", &[("style", "font-synthesis: initial")]);
+    let own = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "font-synthesis-style: auto")],
+    );
+    let inherit = el(
+        &mut d,
+        inner,
+        "span",
+        &[("style", "font-synthesis-weight: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(synthesis(st.get(outer).unwrap()), (true, false, false));
+    assert_eq!(synthesis(st.get(inner).unwrap()), (true, false, false));
+    assert_eq!(synthesis(st.get(reset).unwrap()), (true, true, true));
+    assert_eq!(synthesis(st.get(own).unwrap()), (true, true, false));
+    assert_eq!(synthesis(st.get(inherit).unwrap()), (true, false, false));
+}

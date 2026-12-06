@@ -1045,11 +1045,32 @@ fn compute_element(
         Act::Value(Value::FontVariantCaps(v)) => *v,
         Act::Value(_) => parent.font_variant_caps,
     };
-    s.font_family = match act(cascaded, Prop::FontFamily) {
-        Act::Inherit => parent.font_family,
-        Act::Initial => ComputedStyle::default().font_family,
-        Act::Value(Value::FontFamily(v)) => *v,
-        Act::Value(_) => parent.font_family,
+    s.font_synthesis_weight = match act(cascaded, Prop::FontSynthesisWeight) {
+        Act::Inherit => parent.font_synthesis_weight,
+        Act::Initial => true,
+        Act::Value(Value::FontSynthesis(v)) => *v,
+        Act::Value(_) => parent.font_synthesis_weight,
+    };
+    s.font_synthesis_style = match act(cascaded, Prop::FontSynthesisStyle) {
+        Act::Inherit => parent.font_synthesis_style,
+        Act::Initial => true,
+        Act::Value(Value::FontSynthesis(v)) => *v,
+        Act::Value(_) => parent.font_synthesis_style,
+    };
+    s.font_synthesis_small_caps = match act(cascaded, Prop::FontSynthesisSmallCaps) {
+        Act::Inherit => parent.font_synthesis_small_caps,
+        Act::Initial => true,
+        Act::Value(Value::FontSynthesis(v)) => *v,
+        Act::Value(_) => parent.font_synthesis_small_caps,
+    };
+    (s.font_family, s.font_family_names) = match act(cascaded, Prop::FontFamily) {
+        Act::Inherit => (parent.font_family, parent.font_family_names.clone()),
+        Act::Initial => {
+            let d = ComputedStyle::default();
+            (d.font_family, d.font_family_names)
+        }
+        Act::Value(Value::FontFamily(v, names)) => (*v, names.clone()),
+        Act::Value(_) => (parent.font_family, parent.font_family_names.clone()),
     };
     let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
     s.direction = match act(cascaded, Prop::Direction) {
@@ -1961,12 +1982,15 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 11] = [
+const MARKER_PROPS: [Prop; 14] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontSynthesisWeight,
+    Prop::FontSynthesisStyle,
+    Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
     Prop::WhiteSpace,
     Prop::TextTransform,
@@ -1979,12 +2003,15 @@ const MARKER_PROPS: [Prop; 11] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 50] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 53] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontSynthesisWeight,
+    Prop::FontSynthesisStyle,
+    Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
     Prop::LineHeight,
     Prop::TextTransform,
@@ -2037,12 +2064,15 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 50] = [
 /// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 17] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 20] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontSynthesisWeight,
+    Prop::FontSynthesisStyle,
+    Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
     Prop::LineHeight,
     Prop::TextTransform,
@@ -2129,12 +2159,51 @@ fn cascade_declarations(
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
     let mut custom: Vec<(&Arc<str>, &CustomValue)> = Vec::new();
+    // Logical properties (`margin-inline-start`, ...) depend on the element's `direction`,
+    // which is itself a cascaded value. It is taken from the winning `direction` declaration of
+    // this same set of rules (no logical property sets `direction`, so there is no cycle) and
+    // otherwise inherited from the parent. A `direction` that is `inherit`/`unset` is the
+    // parent's; `initial` is `ltr`; one set with `var()` is not known yet and counts as the
+    // parent's. `dir=auto` is resolved from the text after the cascade, so on such an element
+    // logical properties see the direction the element would have without it.
+    let rtl = if applicable
+        .iter()
+        .any(|(_, d)| matches!(d.kind, DeclKind::Logical(_)))
+    {
+        let dir = applicable
+            .iter()
+            .rev()
+            .find_map(|(_, d)| match &d.kind {
+                DeclKind::Longhand(Prop::Direction, v) => Some(match v {
+                    DeclValue::Specified(Value::Direction(d)) => *d,
+                    DeclValue::Initial => Direction::Ltr,
+                    _ => env.parent.direction,
+                }),
+                DeclKind::Pending(Prop::Direction, _) => Some(env.parent.direction),
+                _ => None,
+            })
+            .unwrap_or(env.parent.direction);
+        dir == Direction::Rtl
+    } else {
+        false
+    };
     for (_, d) in &applicable {
-        match &d.kind {
+        let kind = match &d.kind {
+            DeclKind::Logical(pair) => {
+                if rtl {
+                    &pair.1
+                } else {
+                    &pair.0
+                }
+            }
+            k => k,
+        };
+        match kind {
             DeclKind::Longhand(p, _) | DeclKind::Pending(p, _) => {
-                winners[*p as usize] = Some(&d.kind);
+                winners[*p as usize] = Some(kind);
             }
             DeclKind::Custom(name, v) => custom.push((name, v)),
+            DeclKind::Logical(_) => {}
         }
     }
     // Registered properties (`@property`): non-inheriting ones start from their initial value,
@@ -2179,7 +2248,7 @@ fn cascade_declarations(
     for (slot, winner) in cascaded.iter_mut().zip(winners) {
         let Some(winner) = winner else { continue };
         *slot = match winner {
-            DeclKind::Custom(..) => continue,
+            DeclKind::Custom(..) | DeclKind::Logical(_) => continue,
             DeclKind::Longhand(_, v) => Some(v.clone()),
             DeclKind::Pending(p, pending) => {
                 if !budget_started {

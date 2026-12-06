@@ -7,6 +7,7 @@ members = [
     "crates/lode-css",
     "crates/lode-text",
     "crates/lode-layout",
+    "crates/lode-net",
     "crates/lode-paint",
     "crates/lodestone",
     "crates/lode-fuzz",
@@ -26,6 +27,7 @@ lode-html = { path = "crates/lode-html" }
 lode-css = { path = "crates/lode-css" }
 lode-text = { path = "crates/lode-text" }
 lode-layout = { path = "crates/lode-layout" }
+lode-net = { path = "crates/lode-net" }
 lode-paint = { path = "crates/lode-paint" }
 lodestone = { path = "crates/lodestone" }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
@@ -36,6 +38,7 @@ unicode-linebreak = "0.1"
 unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 unicode-segmentation = "1"
 url = "2.5"
+fontique = { version = "0.14", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

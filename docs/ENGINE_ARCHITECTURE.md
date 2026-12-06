@@ -29,10 +29,11 @@ Non-goals for now: web compatibility, JavaScript, networking, a sandbox, GPU ren
 | `lode-text` | Bundled DejaVu faces, font selection, shaping (harfrust), metrics and glyph outlines (skrifa), UAX #14 line-break opportunities (unicode-linebreak), right-to-left shaping. | **Implemented** (minimal scope) |
 | `lode-layout` | Box generation (anonymous blocks), CSS 2.1 block layout with margin collapsing, inline text with greedy line breaking, whitespace processing, `text-align`. | **Implemented** (minimal scope) |
 | `lode-paint` | Display list (solid rectangles, borders, text runs), CPU rasterization with tiny-skia to RGBA, PNG encode/decode, image diff for reftests. | **Implemented** (minimal scope) |
+| `lode-net` | Network policy without transport (phase 6, M3.1): `Origin`/`Site`, URL policy (schemes per destination, bad ports, mixed content, `file:` and `data:` gating), `FetchRequest`/`FetchResponse`/`Fetcher`, `CancelToken`, `MockFetcher`, bounded body reading, `data:` decoding, the `file:` loader, referrer policy, limits. Depends on `url` only; not wired into `lodestone` yet (M3.2). | **Implemented** (M3.1) |
 | `lodestone` | Public embedding API: `Engine`, `EngineConfig`, `View`, `ViewConfig`, `EmbedderDelegate`, `ViewEvent`, `Frame`. Re-exports `Url`. | **Implemented** (minimal scope) |
 | `lode-shell` (in `shell/`) | Test host: render a file to PNG, or show it in a window (winit and softbuffer). | **Implemented** (minimal scope) |
 
-Crates intentionally not created yet: `lode-net` (networking), `lode-platform` (windowing and
+Crates intentionally not created yet: `lode-platform` (windowing and
 platform glue; the shell currently holds the window code), `lode-js` (JavaScript). They are added
 when phases 6 and 7 need them.
 
@@ -56,7 +57,8 @@ HTML text
 - `lode-text` (standalone)
 - `lode-dom`, `lode-css`, `lode-text` <- `lode-layout`
 - `lode-layout`, `lode-css`, `lode-text` <- `lode-paint`
-- all engine crates <- `lodestone`
+- `lode-net` (depends on `url` only; standalone)
+- all engine crates <- `lodestone` (`lode-net` is used for the `file:` loader today)
 - `lodestone` <- `lode-shell`
 
 Internal types (DOM, style and layout structures) are not part of the public API. The public
@@ -128,7 +130,9 @@ These are open problems. They are not decisions.
   reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).
 - No dirty tracking: every change means a full restyle and relayout. A resize of a 5.4 MB page
   measured 6.9 s.
-- Node data is publicly mutable with no invalidation hook.
+- Node data is no longer publicly mutable: `Node.data` is private and all mutation goes through
+  `Document` methods (`set_attribute`, `remove_attribute`, `set_text`, ...). There is still no
+  invalidation hook or mutation log (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`).
 
 ## Future integration with Ferrite
 

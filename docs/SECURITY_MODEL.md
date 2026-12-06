@@ -276,6 +276,16 @@ In place or being built:
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
     1..=1000; larger values are rejected before any page is generated (local test tool).
+  - `lode-shell --timings [BYTES]`: BYTES limited to 1000..=67 108 864, `--timings-iterations` to
+    1..=100, `--resize-width` at least 1; larger values are rejected before any page is generated
+    (local test tool).
+  - `LayoutCache` (shaped text kept by a `View` across resizes): at most
+    `lode_layout::MAX_CACHE_BYTES` = 64 MiB per page (estimated: 12 bytes per glyph, the text, 64
+    bytes per entry). Past the cap the cache stops storing and lookups go on, so the cost is
+    shaping as before, never an error. An entry is used only if its stored text, font, size,
+    spacing and direction equal the ones being shaped, so a stale entry cannot change output.
+    A slice of more than 65 535 bytes or glyphs, a glyph with an offset or a cluster beyond 65 535
+    is not stored. The cache is dropped with the page (a rebuild starts empty).
 - `file:` access (**Implemented**):
   - Off by default (`EngineConfig::allow_file_urls`). The shell enables it because it is a local
     test host.
@@ -298,7 +308,14 @@ In place or being built:
   round its whole perimeter against the same cap (solid beyond it). A rounded border allocates at
   most four coverage masks at a time, each the size of the target pixmap (the viewport or the
   clipped scratch region, already bounded by the surface caps). Outlines reuse the border painter and add
-  one display item per box with a bounded extent.
+  one display item per box with a bounded extent. The outline rings of inline elements (one per
+  line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
+  fragments get no outline. The fragments themselves are bounded by the line count.
+- Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
+  outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
+  cached like any glyph path; the added advance is a constant fraction of the font size, so no
+  size beyond the existing font-size limits is reachable. Non-finite or negative sizes give no
+  growth.
 - `box-shadow`: at most 16 layers per box (`lode_css::MAX_BOX_SHADOWS`, the first ones are kept,
   the rest dropped at parse time); the blur radius is capped at 100 CSS px
   (`lode_paint::MAX_SHADOW_BLUR`, larger values paint as 100, and the display-list extent uses the
@@ -440,6 +457,19 @@ Known limits of these controls:
   on coordinates, so huge or non-finite coordinates cannot grow it, and queries with NaN or
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
+- System fonts (opt-in, `EngineConfig::system_fonts`, `lode-shell --system-fonts`; off by default):
+  the font files come from the local machine (the OS font database, found through `fontique`),
+  never from the page, which can only name a family in `font-family`. They are still bounded and
+  parsed defensively: at most 64 system faces are loaded per `FontContext`
+  (`lode_text::MAX_SYSTEM_FACES`, named matches and script fallbacks together), a file over
+  32 MiB (`lode_text::MAX_FONT_FILE_BYTES`) is skipped by its size before it is read, and a font
+  skrifa cannot parse is skipped (the lookup then ends on the bundled faces). A `font-family` list
+  keeps at most 16 names of at most 128 bytes each; the name and fallback lookup caches hold at most
+  1024 entries. A page can only choose among fonts the user already has installed, but which of them
+  exist is observable through layout (a fingerprinting surface), which is why the default is off.
+  Font files are memory mapped by `fontique`; a file truncated by another process while mapped
+  could fault the process, as with any mapped system font. With system fonts off, `fontique` is
+  never called and output depends only on the bundled fonts.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
 - A page can exhaust its `:has()` visit budget (2^22 + 32 per node; 2^18 per match call): `:has()`
   then stops matching for the rest of the document. A legitimate `:has()` on a huge flat page
@@ -450,9 +480,57 @@ Known limits of these controls:
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
+### URL policy and limits (`lode-net`, phase 6 M3.1)
+
+Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
+is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket code.
+
+- Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
+  `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
+  `blob:`, other `about:`) is blocked.
+- Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
+  count, so `http://host:25/` is blocked).
+- Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
+  `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
+  top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
+  `127.0.0.0/8`, `::1`) is potentially trustworthy and never mixed content.
+- `file:`: only the embedder or a `file:` document may request `file:` URLs, whatever the
+  delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
+  `data:` subresources are allowed from any document.
+- Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
+  plus full host because there is no public suffix list: stricter than browsers, never looser.
+- Referrer: `strict-origin-when-cross-origin`; none for downgrades and for non-`http(s)` sources;
+  credentials and fragments removed; values over 4096 bytes reduced to the origin.
+- `data:` decoding follows the Fetch "data: URL processor" (forgiving base64, percent-decoding,
+  MIME type parser) and rejects bodies over `MAX_DATA_URL_BYTES` while decoding (no intermediate
+  buffer beyond the input size). Fuzz target `data_url` in `lode-fuzz`.
+- Bodies are read through `take(limit + 1)` in 16 KiB chunks; cancel token and deadline are
+  checked before each read. A blocking `read` cannot be interrupted, so transports must apply
+  their own read timeout. A `Content-Length` over the limit fails without reading.
+
+Limits (constants in `lode_net::limits`; starting values accepted by the owner, answered question 6):
+
+| Limit | Value |
+|---|---|
+| Document body | 16 MiB (`MAX_DOCUMENT_BYTES`) |
+| Stylesheet body | 4 MiB (`MAX_STYLESHEET_BYTES`) |
+| Encoded image body | 16 MiB each (`MAX_IMAGE_BYTES`) |
+| Subresource bytes per document / requests per document | 128 MiB / 1024 |
+| Concurrent fetches | 6 per view |
+| Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
+| Decoded images per document | 512 MiB |
+| Redirects | 20 |
+| Time | connect 30 s, read 30 s, total 120 s |
+| Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
+| `Referer` length | 4096 bytes |
+| Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
+
+The image, subresource-total, concurrency, redirect and time limits are defined now and enforced
+by later milestones (M3.2, M3.3, M3.7).
+
 Planned, for the phases that need them:
 
-- URL validation and an origin model with same-origin foundations (phase 6)
+- Applying the URL policy in the engine (phase 6, M3.2 and M3.3)
 - TLS verification using rustls with the platform verifier, when networking arrives (phase 6)
 - Redirect, size and time limits (phase 6)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme

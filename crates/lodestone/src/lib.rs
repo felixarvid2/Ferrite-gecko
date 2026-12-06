@@ -25,7 +25,6 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::io::Read;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,6 +33,7 @@ use lode_layout::Size;
 use lode_text::FontContext;
 
 pub use lode_html::Encoding;
+pub use lode_layout::LayoutTimings;
 pub use url::Url;
 
 /// Engine-wide configuration.
@@ -45,6 +45,12 @@ pub struct EngineConfig {
     pub allow_file_urls: bool,
     /// Largest document (in bytes) that will be loaded from a file.
     pub max_document_bytes: u64,
+    /// Whether `font-family` names are matched against the operating system's fonts, loaded
+    /// lazily (at most `lode_text::MAX_SYSTEM_FACES` faces, none from a file over
+    /// `lode_text::MAX_FONT_FILE_BYTES`). Off by default: text then uses only the bundled
+    /// faces and renders the same on every machine. The generic families keep their bundled
+    /// faces; system fonts are tried for named families and for characters no loaded face has.
+    pub system_fonts: bool,
 }
 
 impl Default for EngineConfig {
@@ -52,6 +58,7 @@ impl Default for EngineConfig {
         EngineConfig {
             allow_file_urls: false,
             max_document_bytes: 16 * 1024 * 1024,
+            system_fonts: false,
         }
     }
 }
@@ -67,9 +74,14 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Engine {
+        let fonts = if config.system_fonts {
+            FontContext::with_system_fonts()
+        } else {
+            FontContext::with_bundled_fonts()
+        };
         Engine {
             config,
-            fonts: Arc::new(FontContext::with_bundled_fonts()),
+            fonts: Arc::new(fonts),
             _not_send: PhantomData,
         }
     }
@@ -133,6 +145,8 @@ impl Engine {
             &self.fonts,
             viewport.style_viewport(),
             viewport.css_size(),
+            None,
+            &lode_layout::LayoutCache::new(),
         );
 
         let t = Instant::now();
@@ -167,6 +181,106 @@ impl Engine {
             raster,
             dom_nodes: document.len(),
             display_items: display_list.items.len(),
+        }
+    }
+}
+
+/// Timings of one style + layout + display-list pass, see [`Engine::time_resize`].
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct PassTimings {
+    pub style: std::time::Duration,
+    /// Layout by stage (see [`lode_layout::LayoutTimings`]); sums every container-query pass.
+    pub layout: lode_layout::LayoutTimings,
+    /// Display list plus hit map plus culling index, as a view rebuilds them after layout.
+    pub paint: std::time::Duration,
+}
+
+impl PassTimings {
+    /// Style + layout + paint.
+    pub fn total(&self) -> std::time::Duration {
+        self.style + self.layout.total + self.paint
+    }
+}
+
+/// Timings of a full load and of a resize, see [`Engine::time_resize`].
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ResizeTimings {
+    pub parse: std::time::Duration,
+    /// The first style + layout + paint at the initial width.
+    pub full: PassTimings,
+    /// The same pass after a width change, as [`View::resize`] runs it.
+    pub resize: PassTimings,
+    pub dom_nodes: usize,
+    pub display_items: usize,
+    /// Entries and estimated bytes of the layout cache after both passes, and whether it
+    /// reached its cap ([`lode_layout::MAX_CACHE_BYTES`]) and stopped storing.
+    pub cache_entries: usize,
+    pub cache_bytes: usize,
+    pub cache_full: bool,
+}
+
+impl Engine {
+    /// Times a full pipeline run at `viewport` and then a resize to `resized_width` (device
+    /// pixels, same height), each by stage, mirroring what [`View::load_html`] and
+    /// [`View::resize`] do (a resize recomputes styles, lays out again and rebuilds the display
+    /// list). The result is discarded. For `lode-shell --timings`.
+    pub fn time_resize(
+        &self,
+        html: &str,
+        viewport: ViewConfig,
+        resized_width: u32,
+    ) -> ResizeTimings {
+        use std::time::Instant;
+        let viewport = viewport.sanitized();
+        let t = Instant::now();
+        let parsed = lode_html::parse_document(html);
+        let parse = t.elapsed();
+        let document = parsed.document;
+        let author = lode_css::author_stylesheets(&document);
+        let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
+        sheets.extend(author.iter());
+        // One cache for both passes, as a view keeps one for the life of its document.
+        let cache = lode_layout::LayoutCache::new();
+        let pass = |config: ViewConfig| {
+            let mut stages = lode_layout::LayoutTimings::default();
+            let (_styles, layout, style, _) = style_and_layout(
+                &document,
+                &sheets,
+                &self.fonts,
+                config.style_viewport(),
+                config.css_size(),
+                Some(&mut stages),
+                &cache,
+            );
+            let t = Instant::now();
+            let (list, _hits) = lode_paint::build_display_list_with_hits(&layout);
+            let index = lode_paint::DisplayIndex::build(&list);
+            let paint = t.elapsed();
+            std::hint::black_box(&index);
+            let timings = PassTimings {
+                style,
+                layout: stages,
+                paint,
+            };
+            (timings, list.items.len())
+        };
+        let (full, _) = pass(viewport);
+        let (resize, display_items) = pass(
+            ViewConfig {
+                width: resized_width,
+                ..viewport
+            }
+            .sanitized(),
+        );
+        ResizeTimings {
+            parse,
+            full,
+            resize,
+            dom_nodes: document.len(),
+            display_items,
+            cache_entries: cache.len(),
+            cache_bytes: cache.bytes(),
+            cache_full: cache.is_full(),
         }
     }
 }
@@ -367,6 +481,9 @@ struct Page {
     author: Vec<lode_css::Stylesheet>,
     styles: lode_css::StyledDocument,
     layout: lode_layout::LayoutTree,
+    /// Shaped text kept across relayouts of this document (a resize); dropped with the page, so
+    /// a rebuild starts empty.
+    layout_cache: lode_layout::LayoutCache,
     display_list: lode_paint::DisplayList,
     /// Spatial index of `display_list`, rebuilt with it.
     display_index: lode_paint::DisplayIndex,
@@ -544,6 +661,8 @@ impl View {
                 &self.fonts,
                 self.viewport.style_viewport(),
                 self.viewport.css_size(),
+                None,
+                &page.layout_cache,
             );
             page.has_sticky = lode_layout::has_sticky(&page.layout);
         }
@@ -814,12 +933,16 @@ impl View {
         let author = lode_css::author_stylesheets(&document);
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
+        // A new document starts with an empty cache: nothing is kept across a rebuild.
+        let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
             &document,
             &sheets,
             &self.fonts,
             self.viewport.style_viewport(),
             self.viewport.css_size(),
+            None,
+            &layout_cache,
         );
         let css_errors = author.iter().map(|s| s.diagnostics().len()).sum();
         let has_sticky = lode_layout::has_sticky(&layout);
@@ -832,6 +955,7 @@ impl View {
             author,
             styles,
             layout,
+            layout_cache,
             display_list: lode_paint::DisplayList {
                 background: lode_css::Color::WHITE,
                 items: Vec::new(),
@@ -864,6 +988,8 @@ fn style_and_layout(
     fonts: &FontContext,
     viewport: lode_css::Viewport,
     size: Size,
+    mut stages: Option<&mut lode_layout::LayoutTimings>,
+    cache: &lode_layout::LayoutCache,
 ) -> (
     lode_css::StyledDocument,
     lode_layout::LayoutTree,
@@ -881,7 +1007,15 @@ fn style_and_layout(
         let styles = lode_css::compute_styles_with_containers(document, sheets, viewport, &sizes);
         style_time += t.elapsed();
         let t = Instant::now();
-        let layout = lode_layout::layout(document, &styles, fonts, size);
+        let layout = match stages.as_deref_mut() {
+            Some(acc) => {
+                let (layout, timings) =
+                    lode_layout::layout_timed(document, &styles, fonts, size, Some(cache));
+                acc.accumulate(&timings);
+                layout
+            }
+            None => lode_layout::layout_cached(document, &styles, fonts, size, cache),
+        };
         layout_time += t.elapsed();
         if !queries || pass >= MAX_STYLE_LAYOUT_PASSES {
             return (styles, layout, style_time, layout_time);
@@ -897,23 +1031,18 @@ fn style_and_layout(
     }
 }
 
-/// Reads a `file:` URL with a size limit and decodes it with [`lode_html::decode`] (BOM, then
-/// the `<meta>` prescan, then UTF-8; invalid sequences become U+FFFD).
+/// Reads a `file:` URL with a size limit ([`lode_net::file::read_file`]) and decodes it with
+/// [`lode_html::decode`] (BOM, then the `<meta>` prescan, then UTF-8; invalid sequences become
+/// U+FFFD).
 fn read_file(url: &Url, limit: u64) -> Result<(String, Encoding), LoadError> {
-    let path = url
-        .to_file_path()
-        .map_err(|()| LoadError::InvalidUrl(url.to_string()))?;
-    let meta = std::fs::metadata(&path).map_err(|e| LoadError::Io(e.to_string()))?;
-    if !meta.is_file() {
-        return Err(LoadError::Io("not a regular file".into()));
-    }
-    let file = std::fs::File::open(&path).map_err(|e| LoadError::Io(e.to_string()))?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| LoadError::Io(e.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(LoadError::TooLarge { limit });
-    }
+    use lode_net::file::{FileError, read_file};
+    let bytes = read_file(url, limit).map_err(|e| match e {
+        FileError::InvalidUrl => LoadError::InvalidUrl(url.to_string()),
+        FileError::NotRegularFile => LoadError::Io("not a regular file".into()),
+        FileError::TooLarge { limit } => LoadError::TooLarge { limit },
+        FileError::Io(e) => LoadError::Io(e),
+        // `FileError` is non_exhaustive.
+        other => LoadError::Io(other.to_string()),
+    })?;
     Ok(lode_html::decode(&bytes))
 }

@@ -106,13 +106,7 @@ fn excluded(doc: &Document, id: NodeId) -> bool {
 
 fn shallow_clone(doc: &mut Document, id: NodeId) -> NodeId {
     match doc.data(id).clone() {
-        NodeData::Element(e) => {
-            let new = doc.create_element(&e.name, Vec::new());
-            if let Some(n) = doc.element_mut(new) {
-                n.attrs = e.attrs;
-            }
-            new
-        }
+        NodeData::Element(e) => doc.create_element(&e.name, e.attrs),
         NodeData::Text(t) => doc.create_text(t),
         NodeData::Comment(c) => doc.create_comment(c),
         NodeData::ProcessingInstruction { target, data } => {

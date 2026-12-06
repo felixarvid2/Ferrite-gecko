@@ -240,6 +240,6 @@ fn the_first_pass_matters_only_when_the_document_uses_the_units() {
     assert!(needs_container_pass(&d, &[&rules]));
     // A `style` attribute counts, too.
     let mut d = d;
-    d.element_mut(t).unwrap().set_attr("style", "width:5CQI");
+    d.set_attribute(t, "style", "width:5CQI");
     assert!(needs_container_pass(&d, &[&plain]));
 }

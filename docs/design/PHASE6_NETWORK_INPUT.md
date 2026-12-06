@@ -1,8 +1,8 @@
 # Phase 6 design: networking, navigation, input, hit testing
 
-Status: **Proposal** (2026-12-05), nothing implemented. Decisions become accepted when recorded in
-[../DECISIONS.md](../DECISIONS.md). Changes to the CONTRACT types of `lode-layout`, `lode-paint` and
-`lode-css` need the architect's agreement; this document is that proposal.
+Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)), nothing
+implemented yet. The answered owner questions are at the end. Changes to the CONTRACT types of
+`lode-layout`, `lode-paint` and `lode-css` need the architect's agreement.
 
 ## Decisions
 
@@ -228,7 +228,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
 | Task | Content | Tests |
 |---|---|---|
 | M3.0 | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped |
-| M3.1 | `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
+| M3.1 | **Done.** `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
 | M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
 | M3.3 | Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
 | M3.4 | `ureq` fetcher, shell `--allow-network` | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |
@@ -249,14 +249,27 @@ so it needs its own cookie store: the largest piece); a `ResourcePolicy` wrappin
 `scheme::navigation_allowed` and `mcp::navigation_ok`; a waker posting to the CEF UI thread and
 pumping from a `later` closure; and presenting `Frame`s inside CEF Views (already an open problem).
 
-## Open questions for the project owner
+## Answered questions (2026-12-06)
 
-1. Should `http-client` be a default feature, or enabled only by the shell?
-2. Is HTTP/1.1-only acceptable for phase 6, given HTTP/2 implies hyper and an async runtime?
-3. Will Lodestone ever own a cookie store? `document.cookie` (phase 7) needs at least an embedder
-   `CookieStore` trait.
-4. Is blocking (not upgrading) mixed-content images acceptable?
-5. Should the engine ship a default error page instead of leaving it to the embedder?
-6. Are the limits acceptable, especially 512 MiB of decoded images with no eviction?
-7. May embedder-initiated top-level `data:` navigations stay allowed?
-8. Is process isolation out of scope for phase 6 (assumed here)?
+The owner approved networking and left the dependency choice and the process model to the lead
+(D10 and D12 in [../DECISIONS.md](../DECISIONS.md)). The former open questions are settled as
+follows. A policy answer can still be changed by the owner.
+
+1. `http-client` is **not** a default feature. The shell enables it, and an embedder such as
+   Ferrite either enables it or supplies its own `Fetcher`. A library build without it has no
+   network code.
+2. HTTP/1.1 only is accepted for phase 6 (D10). HTTP/2 comes later as a second `Fetcher`.
+3. The engine defines an embedder `CookieStore` trait. A built-in implementation on
+   `cookie_store` and `psl` lands behind a feature when phase 7 needs `document.cookie` (D10).
+4. Mixed-content images on an HTTPS page are **upgraded** to HTTPS, as Mixed Content Level 2
+   does for upgradeable content. If the upgraded load fails, the image is not shown. Stylesheets
+   and other blockable content over HTTP are blocked.
+5. The engine ships a minimal built-in error page (no subresources, no script, the failing URL
+   escaped as text). The delegate can replace it.
+6. The limits are accepted as starting values. Decoded images that the current document no
+   longer references are dropped on navigation. Eviction within one page waits for a measured
+   need.
+7. Embedder-initiated top-level `data:` navigations stay allowed. Navigations to `data:` started
+   by page content (links, forms, later script) are blocked, as in current browsers.
+8. Process isolation is out of scope for phase 6. The boundaries are kept message-shaped so the
+   sandboxed renderer of phase F can be added (D12).

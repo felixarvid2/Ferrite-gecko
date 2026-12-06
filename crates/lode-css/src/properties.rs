@@ -115,6 +115,9 @@ pub(crate) enum Prop {
     OverflowY,
     TextTransform,
     FontVariantCaps,
+    FontSynthesisWeight,
+    FontSynthesisStyle,
+    FontSynthesisSmallCaps,
     LetterSpacing,
     WordSpacing,
     TabSize,
@@ -272,6 +275,9 @@ impl Prop {
                 | Prop::WhiteSpace
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
+                | Prop::FontSynthesisWeight
+                | Prop::FontSynthesisStyle
+                | Prop::FontSynthesisSmallCaps
                 | Prop::LetterSpacing
                 | Prop::WordSpacing
                 | Prop::TabSize
@@ -382,7 +388,9 @@ pub(crate) enum Value {
     FontSize(FontSizeValue),
     FontWeight(FontWeightValue),
     FontStyle(FontStyle),
-    FontFamily(GenericFamily),
+    /// The generic family the list resolves to, and the named (non-generic) families to try
+    /// first when the embedder has system fonts on, in order.
+    FontFamily(GenericFamily, Arc<[String]>),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
     /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
@@ -431,6 +439,8 @@ pub(crate) enum Value {
     OverflowWrap(OverflowWrap),
     Hyphens(Hyphens),
     FontVariantCaps(FontVariantCaps),
+    /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
+    FontSynthesis(bool),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
     Number(f32),
@@ -615,6 +625,10 @@ pub(crate) enum DeclKind {
     Pending(Prop, Arc<PendingValue>),
     /// A custom property (`--name`, case-sensitive).
     Custom(Arc<str>, CustomValue),
+    /// A flow-relative property on the inline axis (`margin-inline-start`, ...): the longhand
+    /// (a `Longhand` or `Pending`) to apply under `direction: ltr` and the one under `rtl`.
+    /// The cascade picks one by the element's computed direction, in declaration order.
+    Logical(Box<(DeclKind, DeclKind)>),
 }
 
 type Out = Vec<(Prop, DeclValue)>;
@@ -755,6 +769,14 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-synthesis" => vec![
+            Prop::FontSynthesisWeight,
+            Prop::FontSynthesisStyle,
+            Prop::FontSynthesisSmallCaps,
+        ],
+        "font-synthesis-weight" => vec![Prop::FontSynthesisWeight],
+        "font-synthesis-style" => vec![Prop::FontSynthesisStyle],
+        "font-synthesis-small-caps" => vec![Prop::FontSynthesisSmallCaps],
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
@@ -863,6 +885,10 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "float" => vec![Prop::Float],
         "clear" => vec![Prop::Clear],
         "z-index" => vec![Prop::ZIndex],
+        "inset" => vec![Prop::Top, Prop::Right, Prop::Bottom, Prop::Left],
+        "place-items" => vec![Prop::AlignItems, Prop::JustifyItems],
+        "place-content" => vec![Prop::AlignContent, Prop::JustifyContent],
+        "place-self" => vec![Prop::AlignSelf, Prop::JustifySelf],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
         "bottom" => vec![Prop::Bottom],
@@ -1337,7 +1363,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         line_height = parse_line_height(&toks[i + 1..lh_end])?;
         i = lh_end;
     }
-    let family = parse_font_family(&toks[i..])?;
+    let (family, names) = parse_font_family(&toks[i..])?;
     if toks[i..].is_empty() {
         return None;
     }
@@ -1362,7 +1388,7 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         }),
     );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
-    spec(out, Prop::FontFamily, Value::FontFamily(family));
+    spec(out, Prop::FontFamily, Value::FontFamily(family, names));
     Some(())
 }
 
@@ -1408,14 +1434,28 @@ const SERIF_FAMILIES: &[&str] = &[
     "source serif pro",
 ];
 
-fn parse_font_family(toks: &[Token]) -> Option<GenericFamily> {
+/// The most named families kept from one `font-family` list, and the longest name kept (bytes).
+/// The names only matter with system fonts, and bound what a hostile list can make us store.
+pub(crate) const MAX_FAMILY_NAMES: usize = 16;
+const MAX_FAMILY_NAME_LEN: usize = 128;
+
+/// The generic family a list resolves to (the first entry we can classify, as before), and the
+/// named families before the first generic keyword, in their original case.
+fn parse_font_family(toks: &[Token]) -> Option<(GenericFamily, Arc<[String]>)> {
     let mut found: Option<GenericFamily> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut generic_seen = false;
     for entry in toks.split(|t| matches!(t, Token::Comma)) {
+        let mut named: Option<String> = None;
         let family = match entry {
             [] => return None,
-            [Token::String(s)] => classify_named(&s.to_ascii_lowercase()),
+            [Token::String(s)] => {
+                named = Some(s.to_string());
+                classify_named(&s.to_ascii_lowercase())
+            }
             idents => {
                 let mut words = Vec::new();
+                let mut original = Vec::new();
                 for t in idents {
                     let w = ident(t)?;
                     if matches!(
@@ -1425,25 +1465,46 @@ fn parse_font_family(toks: &[Token]) -> Option<GenericFamily> {
                         return None;
                     }
                     words.push(w.to_ascii_lowercase());
+                    original.push(w.to_string());
                 }
                 if let [single] = words.as_slice() {
                     match single.as_str() {
-                        "serif" => Some(GenericFamily::Serif),
-                        "sans-serif" => Some(GenericFamily::SansSerif),
-                        "monospace" => Some(GenericFamily::Monospace),
-                        _ => classify_named(single),
+                        "serif" => {
+                            generic_seen = true;
+                            Some(GenericFamily::Serif)
+                        }
+                        "sans-serif" => {
+                            generic_seen = true;
+                            Some(GenericFamily::SansSerif)
+                        }
+                        "monospace" => {
+                            generic_seen = true;
+                            Some(GenericFamily::Monospace)
+                        }
+                        _ => {
+                            named = Some(original.join(" "));
+                            classify_named(single)
+                        }
                     }
                 } else {
+                    named = Some(original.join(" "));
                     classify_named(&words.join(" "))
                 }
             }
         };
+        if let Some(n) = named
+            && !generic_seen
+            && names.len() < MAX_FAMILY_NAMES
+            && n.len() <= MAX_FAMILY_NAME_LEN
+        {
+            names.push(n);
+        }
         if found.is_none() {
             found = family;
         }
     }
     // Lists with only unknown names fall back to the initial family.
-    Some(found.unwrap_or(GenericFamily::SansSerif))
+    Some((found.unwrap_or(GenericFamily::SansSerif), names.into()))
 }
 
 fn classify_named(name: &str) -> Option<GenericFamily> {
@@ -2469,6 +2530,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(out, Prop::margin(s), Value::Lpa(v[s as usize].clone()));
             }
         }
+        "inset" => {
+            let v = box_values(toks, |t| parse_lpa(t, true))?;
+            for (p, v) in [Prop::Top, Prop::Right, Prop::Bottom, Prop::Left]
+                .into_iter()
+                .zip(v)
+            {
+                spec(out, p, Value::Lpa(v));
+            }
+        }
+        "place-items" | "place-content" | "place-self" => {
+            // `<align-*> <justify-*>?`: one value is used for both axes, and must be valid
+            // for both longhands (`place-items: auto` is invalid, `align-items` has no `auto`).
+            let (align, justify) = match name {
+                "place-items" => ("align-items", "justify-items"),
+                "place-content" => ("align-content", "justify-content"),
+                _ => ("align-self", "justify-self"),
+            };
+            let parts = components(toks)?;
+            let (a, j) = match parts.as_slice() {
+                [a] => (*a, *a),
+                [a, j] => (*a, *j),
+                _ => return None,
+            };
+            parse_specified(align, a, out)?;
+            parse_specified(justify, j, out)?;
+        }
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Lpa(parse_lpa(toks, true)?));
@@ -2750,6 +2837,47 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
+        // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
+        // supported). Each keyword allows that synthesis, the others are turned off.
+        "font-synthesis" => {
+            let (mut weight, mut style, mut caps) = (false, false, false);
+            let mut none = false;
+            for t in toks {
+                let seen = match kw(t)?.as_str() {
+                    "none" => std::mem::replace(&mut none, true),
+                    "weight" => std::mem::replace(&mut weight, true),
+                    "style" => std::mem::replace(&mut style, true),
+                    "small-caps" => std::mem::replace(&mut caps, true),
+                    _ => return None,
+                };
+                if seen {
+                    return None;
+                }
+            }
+            if toks.is_empty() || (none && toks.len() > 1) {
+                return None;
+            }
+            spec(out, Prop::FontSynthesisWeight, Value::FontSynthesis(weight));
+            spec(out, Prop::FontSynthesisStyle, Value::FontSynthesis(style));
+            spec(
+                out,
+                Prop::FontSynthesisSmallCaps,
+                Value::FontSynthesis(caps),
+            );
+        }
+        "font-synthesis-weight" | "font-synthesis-style" | "font-synthesis-small-caps" => {
+            let on = match kw(one()?)?.as_str() {
+                "auto" => true,
+                "none" => false,
+                _ => return None,
+            };
+            let p = match name {
+                "font-synthesis-weight" => Prop::FontSynthesisWeight,
+                "font-synthesis-style" => Prop::FontSynthesisStyle,
+                _ => Prop::FontSynthesisSmallCaps,
+            };
+            spec(out, p, Value::FontSynthesis(on));
+        }
         "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
         "font-weight" => spec(
             out,
@@ -2765,11 +2893,10 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::FontStyle, Value::FontStyle(s));
         }
-        "font-family" => spec(
-            out,
-            Prop::FontFamily,
-            Value::FontFamily(parse_font_family(toks)?),
-        ),
+        "font-family" => spec(out, Prop::FontFamily, {
+            let (family, names) = parse_font_family(toks)?;
+            Value::FontFamily(family, names)
+        }),
         "line-height" => spec(
             out,
             Prop::LineHeight,

@@ -27,7 +27,7 @@ use lode_css::{Color, ComputedStyle, CounterStyles, Display, ListStyleType, Styl
 use crate::counters::ListInfo;
 use lode_dom::{Document, NodeData, NodeId};
 
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative};
+use crate::text_system::{TextSystem, finite, font_size, non_negative, select_font};
 use crate::{Point, Rect, TextFragment};
 
 /// The shape of a bullet marker.
@@ -207,7 +207,7 @@ pub(crate) fn place_marker<T: TextSystem>(
             })
         }
         MarkerSpec::Text(s) => {
-            let font = text.select(&font_query(style));
+            let font = select_font(text, style);
             let shaped = text.shape(font, size, s);
             let width = non_negative(shaped.width);
             Some(ListMarker::Text(TextFragment {
@@ -226,7 +226,7 @@ pub(crate) fn place_marker<T: TextSystem>(
                 shadows: style.text_shadow.clone(),
                 opacity: 1.0,
                 visible: style.visibility == lode_css::Visibility::Visible,
-                skew: style.font_style.skew(),
+                skew: style.synthetic_skew(),
             }))
         }
     }

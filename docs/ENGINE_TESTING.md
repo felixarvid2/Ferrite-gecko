@@ -4,33 +4,38 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2497 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2668 passed,
   0 failed, 0 ignored.
-  - lode-css 625 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
-    `tests/border_image.rs`, 22 in `tests/calc.rs`, 17 in `tests/container.rs`, 13 in
-    `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12 in `tests/counters.rs`, 213
-    in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in `tests/first_line.rs`, 6 in
-    `tests/float.rs`, 7 in `tests/has.rs`, 13 in `tests/layer.rs`, 8 in `tests/marker.rs`, 10 in
-    `tests/multicol.rs`, 18 in `tests/nesting.rs`, 14 in `tests/property_rule.rs`, 10 in
-    `tests/pseudo.rs`, 24 in `tests/scope.rs`), lode-dom 9, lode-fuzz 21 (3 unit, 18 in
+  - lode-css 657 (132 unit, 13 in `tests/background_layers.rs`, 8 in `tests/bidi.rs`, 17 in
+    `tests/border_image.rs`, 22 in `tests/calc.rs`, 4 in `tests/clear.rs`, 17 in
+    `tests/container.rs`, 13 in `tests/container_units.rs`, 18 in `tests/counter_style.rs`, 12
+    in `tests/counters.rs`, 217 in `tests/css.rs`, 40 in `tests/custom_properties.rs`, 10 in
+    `tests/first_line.rs`, 6 in `tests/float.rs`, 4 in `tests/font_family_names.rs`, 7 in
+    `tests/has.rs`, 13 in `tests/layer.rs`, 20 in `tests/logical.rs`, 8 in `tests/marker.rs`, 10
+    in `tests/multicol.rs`, 18 in `tests/nesting.rs`, 14 in `tests/property_rule.rs`, 10 in
+    `tests/pseudo.rs`, 24 in `tests/scope.rs`), lode-dom 16, lode-fuzz 21 (3 unit, 18 in
     `tests/regressions.rs`), lode-html 95 (55 unit, 39 robustness, 1 html5lib conformance
-    harness), lode-layout 736, lode-paint 365, lode-text 20, lode-shell 13 (6 unit, 7 CLI),
-    lodestone 613 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in
+    harness), lode-layout 772, lode-net 42 (0 unit, 8 in `tests/body.rs`, 9 in
+    `tests/data_url.rs`, 6 in `tests/fetch.rs`, 5 in `tests/origin.rs`, 9 in `tests/policy.rs`,
+    5 in `tests/referrer.rs`), lode-paint 365, lode-text 35, lode-shell 17 (10 unit, 7 CLI),
+    lodestone 648 (64 API tests, 6 in `tests/absolute_position.rs`, 5 in
     `tests/aspect_ratio.rs`, 13 in `tests/background_layers.rs`, 13 in `tests/bidi.rs`, 10 in
     `tests/blend_modes.rs`, 22 in `tests/border_image.rs`, 12 in `tests/borders.rs`, 8 in
     `tests/box_shadow.rs`, 9 in `tests/clip_path.rs`, 3 in `tests/color_functions.rs`, 3 in
     `tests/complex_selectors.rs`, 16 in `tests/container_queries.rs`, 20 in
     `tests/container_units.rs`, 5 in `tests/counter_style.rs`, 16 in `tests/counters.rs`, 5 in
     `tests/encoding.rs`, 16 in `tests/filters.rs`, 17 in `tests/first_letter.rs`, 41 in
-    `tests/first_line.rs`, 2 in `tests/font_fallback.rs`, 3 in `tests/font_units.rs`, 7 in
-    `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in `tests/grid.rs`, 4 in
-    `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in `tests/has_selector.rs`, 16 in
-    `tests/hit_test.rs`, 8 in `tests/justify.rs`, 5 in `tests/list_inside.rs`, 11 in
-    `tests/marker.rs`, 17 in `tests/mask.rs`, 11 in `tests/multicol.rs`, 3 in
-    `tests/nesting.rs`, 6 in `tests/oblique.rs`, 7 in `tests/overflow.rs`, 4 in
-    `tests/property_rule.rs`, 11 in `tests/rounded_borders_clip.rs`, 3 in `tests/scope.rs`, 6 in
-    `tests/size_keywords.rs`, 5 in `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in
-    `tests/sticky.rs`, 5 in `tests/tab_size.rs`, 19 in `tests/tables.rs`, 12 in
+    `tests/first_line.rs`, 2 in `tests/font_fallback.rs`, 7 in `tests/font_synthesis.rs`, 3 in
+    `tests/font_units.rs`, 7 in `tests/generated_content.rs`, 21 in `tests/gradients.rs`, 9 in
+    `tests/grid.rs`, 4 in `tests/grid_baseline.rs`, 6 in `tests/grid_part2.rs`, 2 in
+    `tests/has_selector.rs`, 16 in `tests/hit_test.rs`, 8 in `tests/justify.rs`, 3 in
+    `tests/layout_cache.rs`, 5 in `tests/list_inside.rs`, 6 in `tests/logical_properties.rs`, 11
+    in `tests/marker.rs`, 17 in `tests/mask.rs`, 11 in `tests/multicol.rs`, 3 in
+    `tests/nesting.rs`, 6 in `tests/oblique.rs`, 7 in `tests/outline_radius.rs`, 7 in
+    `tests/overflow.rs`, 4 in `tests/property_rule.rs`, 11 in `tests/rounded_borders_clip.rs`, 8
+    in `tests/rtl_layout.rs`, 3 in `tests/scope.rs`, 6 in `tests/size_keywords.rs`, 5 in
+    `tests/small_caps.rs`, 5 in `tests/soft_hyphens.rs`, 7 in `tests/sticky.rs`, 4 in
+    `tests/system_fonts.rs`, 5 in `tests/tab_size.rs`, 19 in `tests/tables.rs`, 12 in
     `tests/tables_collapse.rs`, 4 in `tests/tables_minmax.rs`, 15 in `tests/tables_part3.rs`, 7
     in `tests/text_decoration_style.rs`, 3 in `tests/text_overflow.rs`, 8 in
     `tests/text_shadow.rs`, 5 in `tests/text_underline_offset.rs`, 18 in `tests/transforms.rs`,
@@ -124,7 +129,7 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 ### Fuzzing
 
 Two layers, both calling the same entry points in `crates/lode-fuzz` (`fuzz_html`, `fuzz_css`,
-`fuzz_style_attr`, `fuzz_pipeline`). None may panic on any input. The pipeline target loads the
+`fuzz_style_attr`, `fuzz_pipeline`, `fuzz_decode`, `fuzz_data_url`). None may panic on any input. The pipeline target loads the
 bytes at 64x64, applies a byte-chosen resize and scroll, renders, and asserts: frame size equals
 viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within bounds.
 
@@ -191,6 +196,49 @@ Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style
 Layout dominates (about three quarters of the total); raster is cheap because only the viewport
 is drawn.
 
+### Resize timings
+
+`lode-shell --timings [BYTES] [--resize-width px] [--timings-iterations n] [--width px]` (or
+`--timings FILE.html`) times a full style + layout + display list pass and then a resize to
+another width, by stage, as `View::load_html` and `View::resize` run them (a resize recomputes
+styles, lays out again and rebuilds the display list). Without a file it generates a deterministic
+text-heavy page of about BYTES (default 540 000): headings, paragraphs with `em`, `strong`, `a` and
+`code`, lists, quotes and a table every 40 blocks, from a 69-word vocabulary (the generator is in
+`shell/src/timings.rs`; the original 540 KB and 5.4 MB pages are not in the repository). The
+stages are leaf timers inside layout (`lode_layout::LayoutTimings`): box generation, white-space
+processing, shaping, line break opportunities; "block/inline/flex/grid" is the rest of layout
+(line filling, boxes, tables, intrinsic sizing). The minimum over the runs is printed per stage.
+
+Command: `cargo build --release -p lode-shell && target/release/lode-shell --timings 540000` and
+`--timings 5400000`. Measured 2026-12-06, 4-core Intel Xeon @ 2.30GHz container (shared, so
+variation of 10 to 30 percent between runs; before and after were run back to back), release
+build, 800 px to 640 px, 3 iterations, minimum per stage, ms:
+
+| Stage | 540 KB full | 540 KB resize, before | 540 KB resize, after | 5.4 MB full | 5.4 MB resize, before | 5.4 MB resize, after |
+|---|---|---|---|---|---|---|
+| cascade | 44 | 36 | 34 | 393 | 337 | 348 |
+| box generation | 15 | 11 | 12 | 138 | 122 | 122 |
+| white-space | 8 | 8 | 7 | 75 | 72 | 77 |
+| shaping | 367 | 380 | 8 | 3670 | 3590 | 2150 |
+| line break opportunities | 7 | 6 | 6 | 69 | 65 | 67 |
+| block/inline/flex/grid | 62 | 60 | 98 | 649 | 601 | 1199 |
+| layout total | 461 | 466 | 131 | 4601 | 4489 | 3615 |
+| display list + index | 11 | 13 | 10 | 122 | 134 | 132 |
+| style + layout + display list | 516 | 514 | 175 | 5115 | 4959 | 4095 |
+
+"Full" is the first pass of the binary before the layout cache (the first pass with the cache is
+slower by the cost of filling it: 540 KB layout 461 to 520 ms). Findings: shaping is 80 percent of
+a resize (366 of 466 ms, 3590 of 4489 ms); the cascade is 7 to 8 percent, everything else small.
+The 6.9 s and 0.5 s figures of the design review are reproduced (5.0 s and 0.51 s on this
+machine for pages of about these sizes, so the generated pages are a fair stand-in, though not the
+same). With the `LayoutCache` (design step 3) the 540 KB resize drops from 514 to 175 ms (2.9
+times) and shaping from 380 to 8 ms. The 5.4 MB page is only partly helped: its shaped text needs
+about 160 MiB and the cache is capped at 64 MiB (`lode_layout::MAX_CACHE_BYTES`), so about 40
+percent of the document is cached (the start), shaping falls from 3590 to 2150 ms and the resize
+from 4959 to 4095 ms. A hit costs about 0.2 microseconds (hash, text compare, glyph copy), which
+is the rise of "block/inline/flex/grid". What remains on a resize of the 540 KB page: cascade 34,
+layout 98 (line filling, boxes), display list 10 ms.
+
 ## Commands
 
 ```sh
@@ -200,6 +248,7 @@ cargo test --workspace
 cargo deny check bans licenses sources
 cargo run -p lode-shell -- <file.html> --png out.png
 cargo run --release -p lode-shell -- --bench
+cargo run --release -p lode-shell -- --timings 540000
 ```
 
 Independence check (CI job, M1.11): `cargo tree` must not contain any browser engine or WebView

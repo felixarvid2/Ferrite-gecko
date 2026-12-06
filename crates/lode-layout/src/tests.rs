@@ -24,6 +24,7 @@ mod grid_baseline;
 mod grid_part2;
 mod grid_tests;
 mod multicol;
+mod rtl_layout;
 mod size_keywords;
 mod small_caps;
 mod table;
@@ -138,7 +139,7 @@ impl Doc {
     }
 
     fn layout_at(&self, viewport: Size) -> LayoutTree {
-        layout_with(&self.doc, &self.styles, &FakeText, viewport)
+        layout_with(&self.doc, &self.styles, &FakeText, viewport, None)
     }
 }
 
@@ -8888,4 +8889,96 @@ fn italic_text_keeps_its_layout_and_carries_the_skew() {
     assert_eq!(n.skew, 0.0);
     assert_eq!(i.skew, FontStyle::Italic.skew());
     assert!(frag(FontStyle::Oblique(-10.0)).1.skew < 0.0);
+}
+
+// ---- LayoutCache ----
+
+/// Paragraphs with inline elements, a tab and repeated words, so that nodes shape several
+/// segments each. Returns the document, its text nodes and its elements.
+fn cache_doc() -> (Doc, Vec<NodeId>, Vec<NodeId>) {
+    let mut d = Doc::new();
+    let (html, body) = d.html_body();
+    let (mut texts, mut els) = (Vec::new(), vec![html, body]);
+    for i in 0..6 {
+        let p = d.el(body, "p", block());
+        els.push(p);
+        texts.push(d.text(
+            p,
+            &format!("alpha beta gamma delta {i} epsilon zeta eta theta iota "),
+        ));
+        let b = d.el(p, "b", inline());
+        els.push(b);
+        texts.push(d.text(b, "kappa lambda\tmu nu xi omicron pi rho sigma "));
+        texts.push(d.text(p, "tau upsilon phi chi psi omega alpha beta gamma delta"));
+    }
+    (d, texts, els)
+}
+
+fn layout_cached_at(d: &Doc, w: f32, cache: &crate::LayoutCache) -> LayoutTree {
+    let size = Size {
+        width: w,
+        height: 600.0,
+    };
+    layout_with(&d.doc, &d.styles, &FakeText, size, Some(cache))
+}
+
+fn uncached_at(d: &Doc, w: f32) -> LayoutTree {
+    d.layout_at(Size {
+        width: w,
+        height: 600.0,
+    })
+}
+
+#[test]
+fn cached_layout_equals_uncached_at_every_width() {
+    let (d, _, _) = cache_doc();
+    let cache = crate::LayoutCache::new();
+    for w in [800.0, 333.0, 120.0, 800.0, 57.0, 333.0] {
+        assert_eq!(
+            layout_cached_at(&d, w, &cache),
+            uncached_at(&d, w),
+            "width {w}"
+        );
+    }
+    assert!(!cache.is_empty());
+}
+
+#[test]
+fn a_relayout_reuses_the_cache_instead_of_adding_to_it() {
+    let (d, _, _) = cache_doc();
+    let cache = crate::LayoutCache::new();
+    layout_cached_at(&d, 800.0, &cache);
+    let (entries, bytes) = (cache.len(), cache.bytes());
+    assert!(entries > 20, "{entries}");
+    // Every shaped slice of the narrower layout is one of the first layout's.
+    layout_cached_at(&d, 200.0, &cache);
+    assert_eq!((cache.len(), cache.bytes()), (entries, bytes));
+    cache.clear();
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn edited_text_and_restyled_fonts_never_use_stale_entries() {
+    let (mut d, texts, els) = cache_doc();
+    let cache = crate::LayoutCache::new();
+    layout_cached_at(&d, 300.0, &cache);
+    // Same node, different text.
+    assert!(d.doc.set_text(
+        texts[0],
+        "completely different words here and some more of them"
+    ));
+    // Same nodes, different font size and letter spacing.
+    for el in els {
+        let mut style = d.styles.get(el).cloned().unwrap();
+        style.font_size = 23.0;
+        style.letter_spacing = 1.5;
+        d.styles.set(el, style);
+    }
+    for w in [300.0, 90.0] {
+        assert_eq!(
+            layout_cached_at(&d, w, &cache),
+            uncached_at(&d, w),
+            "width {w}"
+        );
+    }
 }

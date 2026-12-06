@@ -352,13 +352,15 @@ impl Line {
 /// slots. `vertical[i * rows + r]` is the segment of vertical line `i` (0 left of the first
 /// column, `cols` right of the last) beside row `r`; `horizontal[j * cols + c]` the segment of
 /// horizontal line `j` (0 above the first row) above column `c`. Segments inside a spanning cell
-/// are [`Line::NONE`].
+/// are [`Line::NONE`]. Columns count from the left: in an `rtl` table (`rtl`) column `c` here is
+/// the grid's column `cols - 1 - c`.
 #[derive(Debug)]
 pub(crate) struct CollapsedBorders {
     pub rows: usize,
     pub cols: usize,
     pub vertical: Vec<Line>,
     pub horizontal: Vec<Line>,
+    pub rtl: bool,
 }
 
 const TOP: usize = 0;
@@ -548,12 +550,16 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
         (k != u32::MAX).then_some(k as usize)
     };
     let table = &*b.style;
+    // The lines are numbered from the left: in an `rtl` table the grid's column 0 is the
+    // rightmost, so the physical column `p` is the grid's column `cols - 1 - p`.
+    let rtl = table.direction == lode_css::Direction::Rtl;
+    let lc = |p: usize| if rtl { cols - 1 - p } else { p };
 
     let mut vertical = vec![Line::NONE; (cols + 1) * rows];
     for r in 0..rows {
         for i in 0..=cols {
-            let left = (i > 0).then(|| at(r, i - 1)).flatten();
-            let right = (i < cols).then(|| at(r, i)).flatten();
+            let left = (i > 0).then(|| at(r, lc(i - 1))).flatten();
+            let right = (i < cols).then(|| at(r, lc(i))).flatten();
             if left.is_some() && left == right {
                 continue;
             }
@@ -565,8 +571,8 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
                 p.add(&cells[k].node.style, LEFT, Origin::Cell, 1);
             }
             if left.is_some() || right.is_some() {
-                let before = (i > 0).then(|| g.col_defs.get(i - 1)).flatten();
-                let after = (i < cols).then(|| g.col_defs.get(i)).flatten();
+                let before = (i > 0).then(|| g.col_defs.get(lc(i - 1))).flatten();
+                let after = (i < cols).then(|| g.col_defs.get(lc(i))).flatten();
                 column_edges(&mut p, before, after);
             }
             if i == 0 || i == cols {
@@ -583,8 +589,8 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
     let mut horizontal = vec![Line::NONE; (rows + 1) * cols];
     for j in 0..=rows {
         for c in 0..cols {
-            let above = (j > 0).then(|| at(j - 1, c)).flatten();
-            let below = (j < rows).then(|| at(j, c)).flatten();
+            let above = (j > 0).then(|| at(j - 1, lc(c))).flatten();
+            let below = (j < rows).then(|| at(j, lc(c))).flatten();
             if above.is_some() && above == below {
                 continue;
             }
@@ -597,7 +603,7 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
             }
             if (j == 0 && below.is_some()) || (j == rows && above.is_some()) {
                 let edge = if j == 0 { TOP } else { BOTTOM };
-                if let Some(def) = g.col_defs.get(c) {
+                if let Some(def) = g.col_defs.get(lc(c)) {
                     if let Some((col, _)) = def.col {
                         p.add(&col.style, edge, Origin::Column, 0);
                     }
@@ -637,13 +643,19 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
         std::collections::HashMap::with_capacity(cells.len());
     for c in &cells {
         let rr = c.row..c.row + c.rowspan;
-        let cc = c.col..c.col + c.colspan;
+        // The cell's columns from the left.
+        let first = if rtl {
+            cols - (c.col + c.colspan)
+        } else {
+            c.col
+        };
+        let cc = first..first + c.colspan;
         let max = |it: &mut dyn Iterator<Item = f32>| it.fold(0.0f32, f32::max);
         let left = max(&mut rr
             .clone()
-            .map(|r| half_after(vertical[c.col * rows + r].width)));
+            .map(|r| half_after(vertical[first * rows + r].width)));
         let right =
-            max(&mut rr.map(|r| half_before(vertical[(c.col + c.colspan) * rows + r].width)));
+            max(&mut rr.map(|r| half_before(vertical[(first + c.colspan) * rows + r].width)));
         let top = max(&mut cc
             .clone()
             .map(|x| half_after(horizontal[c.row * cols + x].width)));
@@ -697,6 +709,7 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
         cols,
         vertical,
         horizontal,
+        rtl,
     })));
 }
 

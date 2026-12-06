@@ -114,7 +114,7 @@ jobs:
       - name: Run each target for 60 s
         working-directory: fuzz
         run: |
-          for t in html css style_attr pipeline decode; do
+          for t in html css style_attr pipeline decode data_url; do
             cargo +nightly fuzz run "$t" -- -max_total_time=60
           done
       - name: Upload artifacts

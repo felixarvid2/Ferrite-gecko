@@ -114,7 +114,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
+- [ ] Floats, part 1b (claimed: claude): lines shortened around floats: a line starts after the left floats and
   ends before the right floats whose margin box contains its top edge, floats reach the nested
   blocks that do not establish a block formatting context, and a word that does not fit beside a
   float moves the line below it.
@@ -810,14 +810,22 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   input with the resume point, every label of the standard, exhaustive 1-2 byte inputs, a 1 MiB
   linearity check, prescan and an API test; the fuzz `decode` target reaches every decoder. Not
   done: encoders, HTTP charsets, re-decoding after a late meta, a locale default. No new caps.
-- [ ] `place-items`, `place-content` and `place-self` shorthands (CSS Box Alignment 3) for flex
+- [x] `place-items`, `place-content` and `place-self` shorthands (CSS Box Alignment 3) for flex
   and grid, expanding to the existing `align-*` / `justify-*` longhands (one value sets both).
   Tests for parsing, the one- and two-value forms, invalid values and a grid layout check.
-- [ ] Logical properties for `horizontal-tb` / `ltr` only: `margin-inline(-start/-end)`,
+  Done: the three shorthands expand to the align and justify longhands (one value sets both and
+  must be valid for both, so `place-items: auto` is invalid), plus the missing `inset` shorthand.
+  Tests: `crates/lode-css/tests/logical.rs`, `crates/lodestone/tests/logical_properties.rs`.
+- [x] Logical properties for `horizontal-tb` / `ltr` only: `margin-inline(-start/-end)`,
   `margin-block(-start/-end)`, the same for `padding`, `inset-inline/-block(-start/-end)`, the
   `inset` shorthand if missing, `inline-size` / `block-size` and their `min-` / `max-` forms,
   mapped to the physical properties at cascade time in declaration order. Tests that a later
   physical declaration wins over an earlier logical one and vice versa.
+  Done: `margin`, `padding`, `inset` and `border` (inline and block, start/end, width/style/color)
+  and `inline-size` / `block-size` with `min-` / `max-`; the inline axis follows the computed
+  `direction` (ltr and rtl), resolved in the cascade in declaration order; the block axis and the
+  sizes are rewritten at parse time (`horizontal-tb` only). The UA list padding is now
+  `padding-inline-start`. No new caps.
 - [ ] `-webkit-line-clamp` / `line-clamp` (with `display: -webkit-box` and
   `-webkit-box-orient: vertical` for the prefixed form): the block shows at most N lines, its
   height ends after line N and the last line ends in an ellipsis. Tests for heights, the ellipsis,
@@ -873,11 +881,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   pixel passes per frame, 4096 tiles per layer (over a cap the group paints nothing). Not done:
   `-webkit-mask-*`, `mask-type`, `mask-border-*`, masks on non-atomic inlines. Tests:
   `crates/lodestone/tests/mask.rs` (17), CSS and paint unit tests.
-- [ ] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
+- [x] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
   grown by `outline-offset`, incl. negative offsets) and outlines on inline elements (one ring per
   fragment). Today the outline is always rectangular and inline elements have none. Pixel tests.
-- [ ] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
+  Done: the ring is the border box grown by offset and width, drawn by the rounded border painter
+  (radius + offset + width, clamped at 0), all styles along the curve; inline elements get one
+  ring per line fragment (`MAX_INLINE_OUTLINES` 4096 per display list). Not done: inline
+  backgrounds and borders are still unrounded. Tests: `crates/lodestone/tests/outline_radius.rs`.
+- [x] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
   synthesized bold, oblique and small capitals. Tests that `font-synthesis: none` turns each off.
+  Done: the shorthand and the `-weight` / `-style` / `-small-caps` longhands (inherited) control
+  the synthetic oblique, small capitals and the new synthetic bold for the serif and monospace
+  faces (outline emboldening with widened advances). Not done: emboldening glyphs taken from a
+  fallback face. Tests: `crates/lode-css/tests/css.rs`, `crates/lodestone/tests/font_synthesis.rs`.
 
 ## CSS, layout and paint, part 9
 

@@ -59,6 +59,7 @@ mod aspect;
 mod bidi;
 mod block;
 mod box_gen;
+mod cache;
 mod counters;
 mod first_letter;
 mod first_line;
@@ -72,6 +73,7 @@ mod sticky;
 mod table;
 mod table_grid;
 mod text_system;
+mod timing;
 mod whitespace;
 
 #[cfg(test)]
@@ -86,7 +88,9 @@ pub use list::{BulletShape, ListMarker};
 pub use sticky::{apply_sticky, has_sticky};
 
 use block::{BlockLayout, CollapsedMargin, ContainingBlock, Flow};
+pub use cache::{LayoutCache, MAX_CACHE_BYTES};
 use text_system::{TextSystem, finite, non_negative};
+pub use timing::LayoutTimings;
 
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Point {
@@ -243,6 +247,21 @@ pub struct InlineBoxFragment {
     pub opacity: f32,
     /// The element's `visibility` is `visible`.
     pub visible: bool,
+    /// The element's outline, drawn as one ring around this fragment (CSS UI 4 §4.1 allows a
+    /// ring per line fragment). Elements with an outline get a fragment even without a
+    /// background or border.
+    pub outline: Option<InlineOutline>,
+}
+
+/// The outline of an inline element, as painted around each of its line fragments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineOutline {
+    pub width: f32,
+    pub offset: f32,
+    pub style: lode_css::BorderStyle,
+    pub color: Color,
+    /// The element's `border-radius`, resolved against each fragment's border box.
+    pub radius: lode_css::BorderRadius,
 }
 
 /// An atomic inline-level box placed on a line.
@@ -308,7 +327,38 @@ pub fn layout(
     fonts: &lode_text::FontContext,
     viewport: Size,
 ) -> LayoutTree {
-    layout_with(doc, styles, fonts, viewport)
+    layout_with(doc, styles, fonts, viewport, None)
+}
+
+/// [`layout`] that reuses and fills `cache`: shaped text that does not depend on the width is
+/// kept between calls, so laying out the same document again (a resize) shapes nothing that is
+/// unchanged. The tree is identical to the one [`layout`] returns, whatever the cache holds
+/// (an entry is used only for exactly the text and font it was made for, see [`LayoutCache`]).
+/// Use one cache per document and one `FontContext` for its whole life; clear it when the
+/// document is rebuilt.
+pub fn layout_cached(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    fonts: &lode_text::FontContext,
+    viewport: Size,
+    cache: &LayoutCache,
+) -> LayoutTree {
+    layout_with(doc, styles, fonts, viewport, Some(cache))
+}
+
+/// [`layout`] or, with a cache, [`layout_cached`], that also times the stages of the pass (see
+/// [`LayoutTimings`]). For benchmarks and `lode-shell --timings`; the tree is identical to the
+/// one without timing.
+pub fn layout_timed(
+    doc: &lode_dom::Document,
+    styles: &lode_css::StyledDocument,
+    fonts: &lode_text::FontContext,
+    viewport: Size,
+    cache: Option<&LayoutCache>,
+) -> (LayoutTree, LayoutTimings) {
+    let began = timing::start();
+    let tree = layout_with(doc, styles, fonts, viewport, cache);
+    (tree, timing::finish(began))
 }
 
 /// [`layout`] over any text system (unit tests use deterministic fake fonts).
@@ -317,12 +367,17 @@ pub(crate) fn layout_with<T: TextSystem>(
     styles: &lode_css::StyledDocument,
     text: &T,
     viewport: Size,
+    cache: Option<&LayoutCache>,
 ) -> LayoutTree {
     let viewport = Size {
         width: non_negative(viewport.width),
         height: non_negative(viewport.height),
     };
-    let mut root = box_gen::build_root(doc, styles).map(|root_box| {
+    let built = {
+        let _t = timing::scope(timing::Stage::BoxGen);
+        box_gen::build_root(doc, styles)
+    };
+    let mut root = built.map(|root_box| {
         let cb = ContainingBlock {
             x: 0.0,
             width: viewport.width,
@@ -331,6 +386,7 @@ pub(crate) fn layout_with<T: TextSystem>(
         let engine = BlockLayout {
             doc,
             text,
+            cache,
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
             block_layouts: std::cell::Cell::new(0),

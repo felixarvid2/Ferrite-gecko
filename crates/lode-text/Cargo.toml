@@ -15,3 +15,4 @@ skrifa.workspace = true
 harfrust.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
+fontique.workspace = true

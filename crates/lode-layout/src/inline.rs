@@ -91,13 +91,14 @@ use crate::block::{
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
+use crate::cache::ShapeKey;
 use crate::text_system::{
-    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
+    MAX_COORD, TextSystem, finite, font_size, non_negative, select_font, shape_spaced,
 };
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
-    AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
-    Point, Rect, TextFragment, translate,
+    AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
+    LayoutCache, LineBox, Point, Rect, TextFragment, translate,
 };
 
 /// Largest `text-decoration-thickness` kept, px.
@@ -135,6 +136,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     let make = |atomics, probe| InlineContext {
         items,
         text: engine.text,
+        cache: engine.cache,
         atomics,
         fonts: vec![None; items.len() * 2],
         shaping_open: Vec::new(),
@@ -270,7 +272,7 @@ fn used_line_height<T: TextSystem>(text: &T, style: &ComputedStyle) -> f32 {
 
 pub(crate) fn vertical_metrics<T: TextSystem>(text: &T, style: &ComputedStyle) -> ItemFont {
     let size = font_size(style);
-    let font = text.select(&font_query(style));
+    let font = select_font(text, style);
     let m = text.metrics(font, size);
     let (ascent, descent) = (finite(m.ascent), finite(m.descent));
     let content = finite(ascent + descent);
@@ -452,6 +454,8 @@ struct Piece {
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
+    /// Shaped text kept across layouts, if the caller passed one (see [`crate::LayoutCache`]).
+    cache: Option<&'a LayoutCache>,
     /// Laid-out atomic inlines by item index (empty when there are none);
     /// taken when placed on a line.
     atomics: Vec<Option<Box<PlacedAtomic>>>,
@@ -945,18 +949,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 while at < hi {
                     let (end, level) = self.level_span(at, hi);
                     let slice = &p.text[at..end];
+                    let mut chunk_at = at;
                     at = end;
                     for chunk in slice.split_inclusive('\t') {
+                        let body_at = chunk_at;
+                        chunk_at += chunk.len();
                         let (body, is_tab) = match chunk.strip_suffix('\t') {
                             Some(b) => (b, true),
                             None => (chunk, false),
                         };
                         if !body.is_empty() {
-                            let shaped = shape_spaced(
-                                self.text,
-                                f.font,
-                                f.size,
+                            let shaped = self.shape_cached(
+                                run.item,
+                                body_at,
                                 body,
+                                (f.font, f.size),
                                 spacing,
                                 level % 2 == 1,
                             );
@@ -999,6 +1006,49 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.push(self.edge_piece(item, open, offset));
         }
         pieces
+    }
+
+    /// [`shape_spaced`] through the page's [`LayoutCache`]. `at` is the offset of `body` in the
+    /// paragraph text and `item` the inline item it belongs to; the key is the item's text node,
+    /// so nothing is cached for text without one.
+    fn shape_cached(
+        &self,
+        item: usize,
+        at: usize,
+        body: &str,
+        (font, size): (FontId, f32),
+        spacing: (f32, f32),
+        rtl: bool,
+    ) -> lode_text::ShapedRun {
+        let key = match (self.cache, self.items.get(real_item(self.items, item))) {
+            (Some(cache), Some(InlineItem::Text { node, .. })) => u32::try_from(node.index())
+                .ok()
+                .zip(u32::try_from(at).ok())
+                .map(|(node, offset)| {
+                    (
+                        cache,
+                        ShapeKey {
+                            node,
+                            offset,
+                            font,
+                            size_bits: size.to_bits(),
+                            letter_spacing_bits: spacing.0.to_bits(),
+                            word_spacing_bits: spacing.1.to_bits(),
+                            rtl,
+                        },
+                    )
+                }),
+            _ => None,
+        };
+        let Some((cache, key)) = key else {
+            return shape_spaced(self.text, font, size, body, spacing, rtl);
+        };
+        if let Some(hit) = cache.get(&key, body) {
+            return hit;
+        }
+        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl);
+        cache.put(key, body, &shaped);
+        shaped
     }
 
     /// The zero-text piece for the start (`open`) or end edge of an inline element.
@@ -1075,7 +1125,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let has_border = [bw.top, bw.right, bw.bottom, bw.left]
             .iter()
             .any(|w| *w > 0.0);
-        if s.background_color.is_transparent() && !has_border {
+        let outline = inline_outline(s);
+        if s.background_color.is_transparent() && !has_border && outline.is_none() {
             return None;
         }
         let f = vertical_metrics(self.text, s);
@@ -1116,6 +1167,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
+            outline,
         })
     }
 
@@ -1245,7 +1297,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// with the removed content). If not even the ellipsis fits it is placed at the line start and
     /// clipped by the block's `overflow`. Deviations: the ellipsis has no text decoration, and
     /// clusters are the shaper's (a base with its combining marks stays together, but ligature
-    /// pieces may separate). Linear in the line's glyphs.
+    /// pieces may separate). Linear in the line's glyphs. A right-to-left block truncates at its
+    /// left edge instead ([`Self::apply_ellipsis_rtl`]).
     fn apply_ellipsis(
         &self,
         style: &ComputedStyle,
@@ -1256,6 +1309,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
     ) {
         let (left, avail, baseline) = line;
         let limit = finite(left + avail);
+        if self.rtl {
+            self.apply_ellipsis_rtl(style, line, fragments, atomics, boxes);
+            return;
+        }
         let right_of = |a: &AtomicInline| {
             let m = a.layout.dimensions.margin_box();
             finite(m.x + m.width)
@@ -1276,7 +1333,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }) else {
             return;
         };
-        let font = self.text.select(&font_query(style));
+        let font = select_font(self.text, style);
         let size = font_size(style);
         let run = self.text.shape(font, size, "\u{2026}");
         let budget = finite(limit - non_negative(finite(run.width))).max(left) + FIT_EPSILON;
@@ -1339,6 +1396,145 @@ impl<T: TextSystem> InlineContext<'_, T> {
             color: style.color,
             origin: Point {
                 x: end,
+                y: baseline,
+            },
+            glyphs: run.glyphs,
+            width: run.width,
+            decorations: Vec::new(),
+            shadows: style.text_shadow.clone(),
+            opacity: 1.0,
+            visible: style.visibility == lode_css::Visibility::Visible,
+            skew: style.synthetic_skew(),
+        });
+    }
+
+    /// [`Self::apply_ellipsis`] for a right-to-left block: the end edge is the left one. Content
+    /// that extends past it (an overflowing line is aligned to the right edge) is removed from
+    /// its visual left end, by whole clusters, until the ellipsis fits to the left of what is
+    /// left, and the ellipsis is put there. Fragments are in logical order but placed visually,
+    /// so they are told apart by position. Linear in the line's glyphs.
+    fn apply_ellipsis_rtl(
+        &self,
+        style: &ComputedStyle,
+        line: (f32, f32, f32),
+        fragments: &mut Vec<TextFragment>,
+        atomics: &mut Vec<AtomicInline>,
+        boxes: &mut [InlineBoxFragment],
+    ) {
+        let (left, avail, baseline) = line;
+        let limit = finite(left + avail);
+        let left_of = |a: &AtomicInline| finite(a.layout.dimensions.margin_box().x);
+        let content_start = fragments
+            .iter()
+            .map(|f| finite(f.origin.x))
+            .chain(atomics.iter().map(left_of))
+            .fold(f32::MAX, f32::min);
+        if content_start >= left - FIT_EPSILON {
+            return;
+        }
+        let Some(node) = fragments.first().map(|f| f.node).or_else(|| {
+            self.items.iter().find_map(|i| match i {
+                InlineItem::Text { node, .. } => Some(*node),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let font = select_font(self.text, style);
+        let size = font_size(style);
+        let run = self.text.shape(font, size, "\u{2026}");
+        let budget = finite(left + non_negative(finite(run.width))).min(limit) - FIT_EPSILON;
+        // Fragments (in order): keep those that start at or right of the budget, cut the one
+        // that crosses it at a cluster boundary, drop those left of it. `map[i]` is how many
+        // fragments before the original `i` are kept (to fix up the indices below).
+        let mut map = Vec::with_capacity(fragments.len() + 1);
+        let mut kept = Vec::with_capacity(fragments.len());
+        for mut f in std::mem::take(fragments) {
+            map.push(kept.len());
+            if finite(f.origin.x) >= budget {
+                kept.push(f);
+                continue;
+            }
+            if finite(f.origin.x + f.width) <= budget {
+                continue;
+            }
+            // Drop the leading clusters that start left of the budget.
+            let mut x = f.origin.x;
+            let mut n = 0;
+            while let Some(first) = f.glyphs.get(n) {
+                if x >= budget {
+                    break;
+                }
+                let cluster = first.cluster;
+                let group = f.glyphs[n..]
+                    .iter()
+                    .take_while(|g| g.cluster == cluster)
+                    .count();
+                x = finite(
+                    x + f.glyphs[n..n + group]
+                        .iter()
+                        .map(|g| g.x_advance)
+                        .sum::<f32>(),
+                );
+                n += group;
+            }
+            if n >= f.glyphs.len() {
+                continue;
+            }
+            let descending =
+                f.glyphs.len() > 1 && f.glyphs[0].cluster > f.glyphs[f.glyphs.len() - 1].cluster;
+            if n > 0 {
+                if descending {
+                    // A right-to-left run: the glyphs on the left are the end of the text.
+                    let mut cut = (f.glyphs[n - 1].cluster as usize).min(f.text.len());
+                    while !f.text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    f.text.truncate(cut);
+                } else {
+                    let mut cut = (f.glyphs[n].cluster as usize).min(f.text.len());
+                    while !f.text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    f.text.drain(..cut);
+                    let cut = u32::try_from(cut).unwrap_or(u32::MAX);
+                    for g in &mut f.glyphs[n..] {
+                        g.cluster = g.cluster.saturating_sub(cut);
+                    }
+                }
+                f.glyphs.drain(..n);
+                f.width = non_negative(finite(f.origin.x + f.width - x));
+                f.origin.x = x;
+            }
+            kept.push(f);
+        }
+        map.push(kept.len());
+        *fragments = kept;
+        atomics.retain(|a| left_of(a) >= budget);
+        let start = fragments
+            .iter()
+            .map(|f| finite(f.origin.x))
+            .chain(atomics.iter().map(left_of))
+            .fold(limit, f32::min);
+        for b in boxes.iter_mut() {
+            if b.rect.x < start {
+                b.rect.width = non_negative(finite(b.rect.x + b.rect.width - start));
+                b.rect.x = start;
+                b.border.left = 0.0;
+            }
+            b.before_fragment = map[b.before_fragment.min(map.len() - 1)];
+        }
+        for a in atomics.iter_mut() {
+            a.before_fragment = map[a.before_fragment.min(map.len() - 1)];
+        }
+        fragments.push(TextFragment {
+            node,
+            text: "\u{2026}".to_string(),
+            font,
+            font_size: size,
+            color: style.color,
+            origin: Point {
+                x: finite(start - run.width),
                 y: baseline,
             },
             glyphs: run.glyphs,
@@ -1584,7 +1780,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 shadows: style.text_shadow.clone(),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
-                skew: style.font_style.skew(),
+                skew: style.synthetic_skew(),
             });
             pen = finite(pen + width);
         }
@@ -1665,6 +1861,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     border_style: fl.style.border_style,
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
+                    outline: None,
                 },
             );
         }
@@ -1693,6 +1890,23 @@ impl<T: TextSystem> InlineContext<'_, T> {
         self.y = finite(self.y + height);
         carried
     }
+}
+
+/// The outline an inline element paints around each fragment, if it has a visible one.
+fn inline_outline(s: &ComputedStyle) -> Option<crate::InlineOutline> {
+    let w = s.outline_width;
+    (s.outline_style != lode_css::BorderStyle::None
+        && w.is_finite()
+        && w > 0.0
+        && s.outline_offset.is_finite()
+        && !s.outline_color.is_transparent())
+    .then_some(crate::InlineOutline {
+        width: w,
+        offset: s.outline_offset,
+        style: s.outline_style,
+        color: s.outline_color,
+        radius: s.border_radius,
+    })
 }
 
 /// A merged run of a line: `(item, text, glyphs, width, small capitals, bidi level)`.
@@ -2040,6 +2254,7 @@ fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
 /// The cuts of a paragraph: allowed break offsets in increasing order (`true`
 /// marks a mandatory break), ending with the paragraph end.
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
+    let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
     let mut cuts: Vec<(usize, bool)> = Vec::new();
     for bo in text.break_opportunities(&p.text) {

@@ -499,7 +499,12 @@ impl Builder {
         self.break_spaces = ws == WhiteSpace::BreakSpaces;
         (self.word_break, self.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
         self.hyphens = style.hyphens;
-        self.caps = style.font_variant_caps;
+        // `font-synthesis-small-caps: none` leaves the text as it is (there is no real small-caps face).
+        self.caps = if style.font_synthesis_small_caps {
+            style.font_variant_caps
+        } else {
+            FontVariantCaps::Normal
+        };
         match ws {
             WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
                 let wrap = ws.wraps();
@@ -557,6 +562,7 @@ pub(crate) fn process_with(
     doc: &Document,
     styling: Styling,
 ) -> Vec<Paragraph> {
+    let _t = crate::timing::scope(crate::timing::Stage::Whitespace);
     let mut b = Builder {
         paragraphs: Vec::new(),
         current: Paragraph::default(),

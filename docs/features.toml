@@ -281,7 +281,7 @@ demo = "effects"
 [[category.feature]]
 name = "`text-overflow`: `clip`, `ellipsis`"
 status = "partial"
-note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); no two-value syntax or `<string>`, no ellipsis decoration, left-to-right only"
+note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"
 demo = "layout"
 
 [[category.feature]]
@@ -298,14 +298,20 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only; `direction: rtl` runs a row right to left and starts a column's cross axis at the right"
 demo = "layout"
 
 [[category.feature]]
 name = "Grid"
 status = "partial"
-note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift)"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`, `repeat(auto-fill | auto-fit, <fixed sizes>)`, line names), `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (lines, negative lines, `span`, names, area names), `grid-auto-flow: row | column [dense]`, `grid-auto-rows/columns`, `gap`, `justify-content`/`align-content`, `justify-items/self`, `align-items/self`, `order`; no subgrid, `grid` / `grid-template` shorthands, `fit-content()` or `last baseline` / `justify-*: baseline`; `align-items` / `align-self: baseline` share first baselines per start row (the row grows by the shift); `direction: rtl` numbers column lines from the right"
 demo = "grid"
+
+[[category.feature]]
+name = "Logical properties and place-* shorthands"
+status = "partial"
+note = "`margin-`, `padding-`, `inset-` and `border-` `inline` / `block` (`-start` / `-end`, `-width` / `-style` / `-color`), `inline-size` / `block-size` with `min-` / `max-`, and the `inset` shorthand; the inline axis follows the computed `direction` (`rtl` swaps left and right), the block axis is top to bottom (writing mode is always horizontal-tb), mapped in cascade order against physical declarations. `place-items`, `place-content`, `place-self`. On `dir=auto` elements without a declared `direction` logical properties use the inherited direction; a `direction` set through `var()` counts as inherited; no `overflow-*`, `border-*-radius` (`border-start-start-radius`), `scroll-*`, `contain-intrinsic-*` or `*-inline`/`-block` forms of other properties, no vertical writing modes"
+demo = "layout"
 
 [[category.feature]]
 name = "Multi-column layout"
@@ -316,7 +322,7 @@ demo = "columns"
 [[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
-note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); no table wrapper box"
+note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); `direction: rtl` puts the first column at the right; no table wrapper box"
 demo = "tables"
 
 [[category]]
@@ -332,16 +338,27 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
+name = "System fonts (opt-in)"
+status = "partial"
+note = "Off by default (`EngineConfig::system_fonts`, `lode-shell --system-fonts`); on, a named `font-family` is matched against the OS fonts (fontique) by name, weight and style, loaded lazily, with fallback order requested, matched system faces, bundled faces, then the platform's script fallback; generic families keep the bundled faces; at most 64 system faces and 32 MiB per file, unparsable files skipped; no `font-stretch`, variable axes, `@font-face` or synthetic bold; output then depends on the machine"
+
+[[category.feature]]
 name = "Font fallback across the bundled faces"
 status = "partial"
-note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu; no system fonts, no bold synthesis for serif and monospace"
+note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu unless system fonts are on"
 demo = "text"
 
 [[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
-note = "Families map to serif, sans-serif and monospace"
+note = "Families map to serif, sans-serif and monospace (bundled faces); named families are also matched against system fonts when the embedder opts in"
 demo = "text"
+
+[[category.feature]]
+name = "Synthesized bold (serif and monospace) and `font-synthesis`"
+status = "supported"
+note = "Serif and monospace have no bold face: `font-weight >= 600` outlines grow by about size/24 (size/32 from 36px) and advances widen by the same amount; `font-synthesis: none | weight || style || small-caps` and the three longhands switch the synthetic bold, oblique and small capitals; `font-synthesis-position` is invalid"
+demo = "typography"
 
 [[category.feature]]
 name = "Italic and system fonts"
@@ -411,7 +428,8 @@ demo = "typography"
 [[category.feature]]
 name = "Bidirectional text (RTL)"
 status = "partial"
-note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end. Not in flex, grid and tables; no logical properties or vertical text"
+note = "UAX #9 per paragraph (unicode-bidi crate), direction, unicode-bidi, dir=ltr|rtl|auto, bdo and bdi, RTL shaping and visual reordering, text-align start/end, `direction: rtl` in flex (row, row-reverse, justify-content, column cross-start, auto margins, gap), grid (column 1 is the rightmost, placement and justify-* mirror) and tables (column order, colspan, collapsed borders), `text-overflow: ellipsis` at the left end of RTL blocks; no vertical text, no `justify-content: left | right`"
+demo = "bidi"
 
 [[category]]
 name = "Painting"
@@ -491,7 +509,7 @@ note = "Root (or body) background-color fills the whole frame at any scroll posi
 [[category.feature]]
 name = "`outline` (width, style, color, offset)"
 status = "supported"
-note = "Rectangular even with border-radius; not painted for inline elements"
+note = "Follows border-radius (curve grown by the offset, clamped at 0 when negative; solid, dashed, dotted and double along it); inline elements get one ring per line fragment (at most 4096 per display list)"
 
 [[category.feature]]
 name = "`box-shadow` (outer, inset, blur, spread, several layers)"
@@ -550,7 +568,7 @@ status = "supported"
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "planned"
-note = "Phase 6"
+note = "Phase 6. URL policy, origins and data: decoding exist in lode-net (not wired in); no transport yet"
 
 [[category.feature]]
 name = "Hit testing"
