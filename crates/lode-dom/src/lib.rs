@@ -9,6 +9,8 @@
 //! and MathML namespaces keep the case the parser adjusted them to, and their
 //! attributes may carry a namespace prefix (`xlink`, `xml`, `xmlns`).
 
+pub mod forms;
+
 use std::fmt;
 
 /// Index of a node inside its [`Document`]'s arena.

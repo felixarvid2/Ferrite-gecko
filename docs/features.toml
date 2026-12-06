@@ -639,4 +639,5 @@ note = "Phase 7 (Boa evaluation, DOM bindings)"
 
 [[category.feature]]
 name = "Forms and form controls"
-status = "unsupported"
+status = "partial"
+note = "Part 1, rendering from attributes only: `<input>` (text, password, search, email, url, tel, number, checkbox, radio, submit, reset, button, hidden; any other type acts as text), `<textarea>`, `<button>`, `<select>` (drop-down closed state: the selected option's label and an arrow) are inline-block boxes with UA styles, `size` / `cols` / `rows` sizes (in `ch`, an approximation of the average character width), value / placeholder / password bullets painted clipped on one line (textarea wraps), a drawn check and dot, disabled greyed; `:checked`, `:disabled`, `:enabled`, `:placeholder-shown`, `:default`, `:indeterminate`, `:read-only`, `:read-write`, `:required`, `:optional` read from the attributes. Not done: editing, caret, toggling, focus of controls, form submission, `:valid` / `:invalid`, list boxes (`multiple`, `size` above 1 show one line), select pop-up, `<input type=file|color|date|range|image>` (shown as text), `<progress>`, `<meter>`, `<datalist>`, `<label>` behaviour, the `form` attribute"

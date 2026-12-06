@@ -60,6 +60,7 @@ mod background;
 mod background_image;
 mod border_image;
 mod clip_path;
+mod controls;
 mod filter;
 mod gradient;
 mod image;
@@ -1564,6 +1565,12 @@ fn paint_head<'a>(
                 },
                 Extent::of_rect(content),
             );
+        }
+    }
+    // The mark of a checkbox, radio button or select arrow paints over the box.
+    if visible && let Some(mark) = b.replaced.as_ref().and_then(|r| r.control) {
+        for (item, area) in controls::items(mark, rect, b.dimensions.content) {
+            out.push(item, Extent::of_rect(area));
         }
     }
     // The outline paints after everything else of the box (own content and descendants),

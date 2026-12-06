@@ -59,7 +59,7 @@ use lode_dom::{Document, NodeData, NodeId};
 use crate::BoxKind;
 use crate::counters::Counters;
 use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
-use crate::replaced::{ImageMap, ReplacedContent};
+use crate::replaced::{ControlMark, ImageMap, ReplacedContent};
 use crate::table_grid::{MAX_TABLE_COLUMNS, collapse_table};
 use crate::whitespace::is_collapsible_ws;
 
@@ -107,6 +107,8 @@ pub(crate) enum BoxExtra {
     Collapsed(crate::table_grid::CollapsedBorders),
     /// An `<img>`: the box is replaced content with no children (see [`crate::replaced`]).
     Replaced(ReplacedContent),
+    /// A mark painted over a box that lays out normally (the arrow of a `select`).
+    Decor(ControlMark),
 }
 
 impl BoxNode {
@@ -114,6 +116,19 @@ impl BoxNode {
     pub(crate) fn replaced(&self) -> Option<&ReplacedContent> {
         match self.extra.as_deref() {
             Some(BoxExtra::Replaced(r)) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// What the painter gets as [`crate::LayoutBox::replaced`]: the replaced content, or the
+    /// mark of a box that only decorates itself.
+    pub(crate) fn paint_content(&self) -> Option<ReplacedContent> {
+        match self.extra.as_deref() {
+            Some(BoxExtra::Replaced(r)) => Some(r.clone()),
+            Some(BoxExtra::Decor(m)) => Some(ReplacedContent {
+                image: None,
+                control: Some(*m),
+            }),
             _ => None,
         }
     }
@@ -258,8 +273,10 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
-        // An `<img>` is a replaced element: no children, no `::before` / `::after`.
-        if self.doc.element(el).is_some_and(|e| e.name == "img") {
+        // An `<img>` or a checkbox / radio button is a replaced element: no children, no
+        // `::before` / `::after`.
+        let mark = self.check_mark(el);
+        if mark.is_some() || self.doc.element(el).is_some_and(|e| e.name == "img") {
             return BoxNode {
                 kind,
                 node: Some(el),
@@ -267,6 +284,7 @@ impl Builder<'_> {
                 content: BoxContent::Blocks(Vec::new()),
                 extra: Some(Box::new(BoxExtra::Replaced(ReplacedContent {
                     image: self.images.get(&el).cloned(),
+                    control: mark,
                 }))),
                 abs: Vec::new(),
                 first_line: None,
@@ -286,7 +304,9 @@ impl Builder<'_> {
             _ => {}
         }
         let mut children = Vec::new();
-        self.collect(el, style, 1.0, depth, &mut children);
+        if !self.control_children(el, style, &mut children) {
+            self.collect(el, style, 1.0, depth, &mut children);
+        }
         let (mut content, abs) = group(children, style, self.doc);
         crate::first_letter::apply(self.doc, self.styles, el, &mut content);
         let first_line = crate::first_line::apply(self.doc, self.styles, el, &mut content);
@@ -295,10 +315,72 @@ impl Builder<'_> {
             node: Some(el),
             style: boxed_clone(style),
             content,
-            extra: None,
+            extra: self.select_arrow(el).map(|m| Box::new(BoxExtra::Decor(m))),
             abs,
             first_line,
         }
+    }
+
+    /// The mark of a checkbox or radio button `el` (HTML §15.5.9): drawn in its 13 x 13 box.
+    fn check_mark(&self, el: NodeId) -> Option<ControlMark> {
+        let d = self.doc.element(el)?;
+        let (checked, disabled) = (
+            lode_dom::forms::is_checked(self.doc, el),
+            lode_dom::forms::is_disabled(self.doc, el),
+        );
+        match lode_dom::forms::input_type(d)? {
+            lode_dom::forms::InputType::Checkbox => {
+                Some(ControlMark::Checkbox { checked, disabled })
+            }
+            lode_dom::forms::InputType::Radio => Some(ControlMark::Radio { checked, disabled }),
+            _ => None,
+        }
+    }
+
+    /// The arrow of a `select` drop-down (a list box has none).
+    fn select_arrow(&self, el: NodeId) -> Option<ControlMark> {
+        let d = self.doc.element(el)?;
+        (d.namespace == lode_dom::Namespace::Html
+            && d.name == "select"
+            && !lode_dom::forms::select_is_list_box(d))
+        .then(|| ControlMark::SelectArrow {
+            disabled: lode_dom::forms::is_disabled(self.doc, el),
+        })
+    }
+
+    /// The content of a text field, push button, `textarea` or `select` (HTML §15.5): one text
+    /// item with what the control shows ([`lode_dom::forms::control_text`], bounded), grey for a
+    /// placeholder. Returns false for other elements, which lay out their children.
+    #[inline(never)]
+    fn control_children(&self, el: NodeId, style: &ComputedStyle, out: &mut Vec<Child>) -> bool {
+        let Some(ct) = lode_dom::forms::control_text(self.doc, el) else {
+            return false;
+        };
+        // An empty field, button or select keeps the height of one line (browsers give the inner
+        // editor a line): a no-break space holds it, in any `white-space` mode.
+        let text = if ct.text.is_empty() {
+            "\u{A0}".to_owned()
+        } else {
+            ct.text
+        };
+        {
+            let mut ts = boxed_text_style(style, 1.0);
+            if ct.placeholder {
+                ts.color = lode_css::Color {
+                    r: 117,
+                    g: 117,
+                    b: 117,
+                    a: 255,
+                };
+            }
+            out.push(Child::Inline(InlineItem::Text {
+                node: el,
+                style: ts,
+                generated: Some(Arc::from(text)),
+                first_line: None,
+            }));
+        }
+        true
     }
 
     /// A table, row group or row: its children fixed up for `level` (see [`fix_children`]).
@@ -651,7 +733,14 @@ impl Builder<'_> {
                             out.push(Child::Inline(InlineItem::LineBreak));
                         }
                         // A replaced element is an atomic inline.
-                        Display::Inline if e.name == "img" => {
+                        Display::Inline
+                            if e.name == "img"
+                                || (e.namespace == lode_dom::Namespace::Html
+                                    && matches!(
+                                        e.name.as_str(),
+                                        "input" | "textarea" | "select" | "button"
+                                    )) =>
+                        {
                             let wrap = style.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
