@@ -33,6 +33,7 @@ png = "0.18"
 skrifa = "0.50"
 harfrust = "0.16"
 unicode-linebreak = "0.1"
+unicode-segmentation = "1"
 url = "2.5"
 
 [workspace.lints.rust]

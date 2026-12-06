@@ -426,8 +426,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   for `oblique <angle>` outside +-90deg is invalid, and clamped to +-30deg for synthesis); advances,
   shaping and layout are those of the upright text, decorations stay unskewed. There is no real italic
   face (no italic glyph shapes).
-- No synthesized bold for the serif and mono families, no bidi (LTR only), and no fallback across
-  faces for missing glyphs.
+- Font fallback (CSS Fonts 4 §5, bundled faces only): when the requested face has no glyph for a
+  character, `FontContext::shape` takes it from the first face with one in a fixed order:
+  requested face, then sans, sans bold, serif, monospace. The unit is the grapheme cluster, so a
+  base with its combining marks, a variation selector or a ZWJ sequence stays on one face (all of
+  its non-invisible characters must be covered, else the first face that has the base character);
+  white space, controls and invisible format characters stay on the preceding cluster's face. A
+  character no bundled face has stays the `.notdef` tofu of the requested face. Consecutive
+  clusters on a face are shaped together as a sub-run (each `ShapedGlyph` carries its `font`, and
+  `cluster` stays a byte offset into the whole text), so line breaking, justification and
+  letter/word-spacing work across boundaries unchanged. Kerning and ligatures do not cross a face
+  boundary (each sub-run is shaped alone). Cost: pure ASCII text and text the requested face
+  covers are one shaping call with no splitting (coverage is a per-face range table built on first
+  non-ASCII use); at most `MAX_FALLBACK_RUNS` (64) sub-runs per shaped text, the rest of it then
+  uses the requested face (tofu for what it lacks). Line height and baseline still follow the
+  requested face. DejaVu Sans Mono and Serif lack some of what Sans has (for example Coptic),
+  which now appears in Sans instead of tofu. There is no synthesized bold for serif and
+  monospace (they use the regular face), no bidi (LTR only) and no system fonts.
 - System font discovery: **Planned** (not in M1)
 
 ### Layout

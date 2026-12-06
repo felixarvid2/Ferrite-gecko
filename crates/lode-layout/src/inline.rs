@@ -1561,6 +1561,7 @@ impl TabContext {
     ) -> Self {
         let shaped = shape_spaced(text, font, size, " ", spacing);
         let glyph = shaped.glyphs.first().copied().unwrap_or(ShapedGlyph {
+            font,
             glyph_id: 0,
             cluster: 0,
             x_advance: 0.0,

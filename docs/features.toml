@@ -332,6 +332,12 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
+name = "Font fallback across the bundled faces"
+status = "partial"
+note = "Per grapheme cluster, a character the requested face lacks is drawn from the first bundled face that has it (requested, sans, sans bold, serif, monospace); marks and variation selectors stay with their base, white space with the text before it; no kerning across a face boundary; at most 64 face runs per text (the rest uses the requested face); characters in no bundled face stay tofu; no system fonts, no bold synthesis for serif and monospace"
+demo = "text"
+
+[[category.feature]]
 name = "`font` shorthand, `font-size`, `font-weight`, `font-family`, `line-height`"
 status = "supported"
 note = "Families map to serif, sans-serif and monospace"

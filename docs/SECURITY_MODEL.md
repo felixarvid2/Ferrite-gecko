@@ -371,6 +371,10 @@ In place or being built:
   padding and counts towards the existing 64 KiB per generated string and 4 MiB computed text
   budgets. `url()` and other non-string, non-identifier symbols are invalid, so no resource is
   ever requested.
+- Font fallback: a shaped text is split into at most 64 face runs (`lode_text::MAX_FALLBACK_RUNS`);
+  past that the rest is shaped with the requested face, so a string that alternates faces every
+  character costs at most 64 shaping calls plus one linear grapheme and coverage scan (binary
+  search in a per-face range table, built once per face). Pure ASCII skips the scan.
 - Gradients: at most 256 colour stops per gradient function, any kind (a two-position stop counts as two;
   `lode_css::MAX_GRADIENT_STOPS`) and 16 background layers per declaration
   (`MAX_BACKGROUND_LAYERS`); a value over either cap is invalid. Resolving a gradient subdivides

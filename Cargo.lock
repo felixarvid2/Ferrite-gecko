@@ -837,6 +837,7 @@ dependencies = [
  "harfrust",
  "skrifa",
  "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
