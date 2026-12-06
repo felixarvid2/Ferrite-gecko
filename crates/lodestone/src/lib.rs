@@ -25,7 +25,6 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::io::Read;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1020,23 +1019,18 @@ fn style_and_layout(
     }
 }
 
-/// Reads a `file:` URL with a size limit and decodes it with [`lode_html::decode`] (BOM, then
-/// the `<meta>` prescan, then UTF-8; invalid sequences become U+FFFD).
+/// Reads a `file:` URL with a size limit ([`lode_net::file::read_file`]) and decodes it with
+/// [`lode_html::decode`] (BOM, then the `<meta>` prescan, then UTF-8; invalid sequences become
+/// U+FFFD).
 fn read_file(url: &Url, limit: u64) -> Result<(String, Encoding), LoadError> {
-    let path = url
-        .to_file_path()
-        .map_err(|()| LoadError::InvalidUrl(url.to_string()))?;
-    let meta = std::fs::metadata(&path).map_err(|e| LoadError::Io(e.to_string()))?;
-    if !meta.is_file() {
-        return Err(LoadError::Io("not a regular file".into()));
-    }
-    let file = std::fs::File::open(&path).map_err(|e| LoadError::Io(e.to_string()))?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| LoadError::Io(e.to_string()))?;
-    if bytes.len() as u64 > limit {
-        return Err(LoadError::TooLarge { limit });
-    }
+    use lode_net::file::{FileError, read_file};
+    let bytes = read_file(url, limit).map_err(|e| match e {
+        FileError::InvalidUrl => LoadError::InvalidUrl(url.to_string()),
+        FileError::NotRegularFile => LoadError::Io("not a regular file".into()),
+        FileError::TooLarge { limit } => LoadError::TooLarge { limit },
+        FileError::Io(e) => LoadError::Io(e),
+        // `FileError` is non_exhaustive.
+        other => LoadError::Io(other.to_string()),
+    })?;
     Ok(lode_html::decode(&bytes))
 }

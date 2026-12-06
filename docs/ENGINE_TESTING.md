@@ -124,7 +124,7 @@ tests. They are not browser-verified. Image diff tools live in `lode-paint`.
 ### Fuzzing
 
 Two layers, both calling the same entry points in `crates/lode-fuzz` (`fuzz_html`, `fuzz_css`,
-`fuzz_style_attr`, `fuzz_pipeline`). None may panic on any input. The pipeline target loads the
+`fuzz_style_attr`, `fuzz_pipeline`, `fuzz_decode`, `fuzz_data_url`). None may panic on any input. The pipeline target loads the
 bytes at 64x64, applies a byte-chosen resize and scroll, renders, and asserts: frame size equals
 viewport, fully opaque, `document_height()` finite and >= 0, `scroll_y()` within bounds.
 

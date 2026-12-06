@@ -19,6 +19,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("style_attr", fuzz_style_attr),
     ("pipeline", fuzz_pipeline),
     ("decode", fuzz_decode),
+    ("data_url", fuzz_data_url),
 ];
 
 /// Looks a target up by name.
@@ -61,6 +62,31 @@ pub fn fuzz_decode(data: &[u8]) {
         assert!(f(data).len() <= data.len().saturating_mul(3));
     }
     let _ = lode_html::Encoding::from_label(&String::from_utf8_lossy(data));
+}
+
+/// `data:` URL decoding: the processor on a parsed URL, the MIME type parser and the
+/// forgiving-base64 decoder directly. The decoded body never exceeds the limit.
+pub fn fuzz_data_url(data: &[u8]) {
+    use lode_net::data_url::parse_mime_type;
+    use lode_net::data_url::{decode_data_url, decode_data_url_input, forgiving_base64_decode};
+    let text = String::from_utf8_lossy(data);
+    for limit in [0u64, 7, 4096] {
+        if let Ok(url) = Url::parse(&format!("data:{text}"))
+            && let Ok(d) = decode_data_url(&url, limit)
+        {
+            assert!(d.body.len() as u64 <= limit);
+            // The serialization of a parsed MIME type parses back to itself.
+            let again = parse_mime_type(&d.mime.to_string());
+            assert_eq!(again.as_ref(), Some(&d.mime));
+        }
+        if let Ok(d) = decode_data_url_input(&text, limit) {
+            assert!(d.body.len() as u64 <= limit);
+        }
+        if let Ok(b) = forgiving_base64_decode(data, limit) {
+            assert!(b.len() as u64 <= limit);
+        }
+    }
+    let _ = parse_mime_type(&text);
 }
 
 pub fn fuzz_css(data: &[u8]) {

@@ -467,9 +467,57 @@ Known limits of these controls:
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
+### URL policy and limits (`lode-net`, phase 6 M3.1)
+
+Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
+is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket code.
+
+- Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
+  `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
+  `blob:`, other `about:`) is blocked.
+- Bad ports: `http(s)` URLs to the Fetch Standard "bad ports" list are blocked (default ports
+  count, so `http://host:25/` is blocked).
+- Mixed content (answered question 4): on an `https` document an `http` image is upgraded to
+  `https` (no fallback to `http` if the upgrade fails), an `http` stylesheet is blocked, a
+  top-level navigation is not subresource content. Loopback (`localhost`, `*.localhost`,
+  `127.0.0.0/8`, `::1`) is potentially trustworthy and never mixed content.
+- `file:`: only the embedder or a `file:` document may request `file:` URLs, whatever the
+  delegate says later. `data:` top-level navigation only when the embedder starts it (question 7);
+  `data:` subresources are allowed from any document.
+- Origins: tuple for `http(s)`, opaque for `data:`, `file:` and `about:blank`. Sites are scheme
+  plus full host because there is no public suffix list: stricter than browsers, never looser.
+- Referrer: `strict-origin-when-cross-origin`; none for downgrades and for non-`http(s)` sources;
+  credentials and fragments removed; values over 4096 bytes reduced to the origin.
+- `data:` decoding follows the Fetch "data: URL processor" (forgiving base64, percent-decoding,
+  MIME type parser) and rejects bodies over `MAX_DATA_URL_BYTES` while decoding (no intermediate
+  buffer beyond the input size). Fuzz target `data_url` in `lode-fuzz`.
+- Bodies are read through `take(limit + 1)` in 16 KiB chunks; cancel token and deadline are
+  checked before each read. A blocking `read` cannot be interrupted, so transports must apply
+  their own read timeout. A `Content-Length` over the limit fails without reading.
+
+Limits (constants in `lode_net::limits`; starting values accepted by the owner, answered question 6):
+
+| Limit | Value |
+|---|---|
+| Document body | 16 MiB (`MAX_DOCUMENT_BYTES`) |
+| Stylesheet body | 4 MiB (`MAX_STYLESHEET_BYTES`) |
+| Encoded image body | 16 MiB each (`MAX_IMAGE_BYTES`) |
+| Subresource bytes per document / requests per document | 128 MiB / 1024 |
+| Concurrent fetches | 6 per view |
+| Decoded image | at most 16384 px per side and 2^25 px, checked from the header |
+| Decoded images per document | 512 MiB |
+| Redirects | 20 |
+| Time | connect 30 s, read 30 s, total 120 s |
+| Decoded `data:` body | 16 MiB (`MAX_DATA_URL_BYTES`) |
+| `Referer` length | 4096 bytes |
+| Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
+
+The image, subresource-total, concurrency, redirect and time limits are defined now and enforced
+by later milestones (M3.2, M3.3, M3.7).
+
 Planned, for the phases that need them:
 
-- URL validation and an origin model with same-origin foundations (phase 6)
+- Applying the URL policy in the engine (phase 6, M3.2 and M3.3)
 - TLS verification using rustls with the platform verifier, when networking arrives (phase 6)
 - Redirect, size and time limits (phase 6)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme

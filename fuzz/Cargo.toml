@@ -46,4 +46,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "data_url"
+path = "fuzz_targets/data_url.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
