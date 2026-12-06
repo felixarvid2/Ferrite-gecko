@@ -336,6 +336,7 @@ pub(crate) fn layout_with<T: TextSystem>(
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
             intrinsics: Default::default(),
+            item_sizes: Default::default(),
             grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
             grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };
