@@ -2,7 +2,8 @@
 """Chooses who runs the next agent task: DeepSeek (default) or Claude (escalation).
 
 A task is escalated to Claude when DeepSeek's PRs for it were closed without merging at least
-twice, Claude has not tried it yet, an Anthropic API key is configured, and fewer than the daily
+twice (PRs closed only because they conflicted with main, labelled `conflict`, do not count),
+Claude has not tried it yet, an Anthropic API key is configured, and fewer than the daily
 cap of Claude runs started in the last 24 hours. Agent PRs carry a marker
 `<!-- agent-task: KEY -->` (written by publish.sh) that ties them to a backlog task.
 
@@ -73,7 +74,8 @@ def decide(backlog_text, prs, has_key, cap, now=None):
     mine = [p for p in prs if isinstance(p, dict) and pr_key(p) == key]
     deepseek_failures = sum(
         1 for p in mine
-        if p.get("state") == "CLOSED" and not p.get("mergedAt") and "claude" not in labels(p))
+        if p.get("state") == "CLOSED" and not p.get("mergedAt")
+        and not labels(p) & {"claude", "conflict"})
     claude_tried = any("claude" in labels(p) for p in mine)
     day_ago = now - datetime.timedelta(hours=24)
     recent_claude = sum(

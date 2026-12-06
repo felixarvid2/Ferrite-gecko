@@ -38,9 +38,13 @@ produced nothing does not chain, and the schedule takes over.
      - adds `todo!()`/`unimplemented!()`;
      - adds binary files;
      - changes more than 4000 lines.
-   - It pushes `deepseek/run-<id>` and opens a PR labelled `deepseek`.
+   - It merges the current `main` into the branch first (main moves while the agent runs), then
+     pushes `deepseek/run-<id>` and opens a PR labelled `deepseek`.
    - It starts the full CI (`ci.yml`) on the branch. It merges the PR into `main` (merge commit)
-     only if CI is green **and** the review said `approve` (or `skipped`). A failed CI or
+     only if CI is green **and** the review said `approve` (or `skipped`). Before merging it takes
+     in what reached `main` during CI and runs CI again (at most twice more). If `main` cannot be
+     merged cleanly, the PR is closed with the label `conflict`; that does not count towards
+     escalation, and the next run starts the task again from the new `main`. A failed CI or
      `request_changes` closes the PR with the reason. If the review could not run (API error,
      refusal), the PR stays open with the label `needs-review` for a person.
      Closed PRs are shown to the agent in the next run, so it does not repeat a failed approach,
@@ -97,6 +101,23 @@ One-time setup (repository owner): Settings → Pages → Build and deployment �
 - Stop for good: Actions → DeepSeek agent → "…" → Disable workflow.
 
 ## Steering
+
+### Claude sessions working alongside the agent
+
+Claude sessions merge into the same `main`, so their changes can make an agent PR conflict.
+To keep that rare:
+
+- Claim a task (`(claimed: claude)`) on `main` before starting it, so a run that starts later skips
+  it. A run already in progress may still pick it; close its PR as a duplicate if yours lands first.
+- In the shared docs (`docs/agent/BACKLOG.md`, `docs/ENGINE_ROADMAP.md`, `docs/features.toml`, the
+  test-count lines in `README.md` and `docs/ENGINE_TESTING.md`), change only the lines your task
+  needs: no reflowing or reordering of other entries, and new backlog tasks go at the end.
+- While a DeepSeek run is in progress or a `deepseek` PR is open, merge at most one PR that
+  touches those files, and update test counts in that same PR rather than in separate commits.
+- If an approved agent PR conflicts anyway, resolve it (merge `main` into its branch, keep both
+  sides' doc lines, re-run the checks) instead of leaving it open.
+
+### Backlog
 
 Edit `docs/agent/BACKLOG.md`: reorder, add or remove tasks. The agent works from the top. A task
 marked `(claimed: claude)` is reserved for a Claude session; the agent (and the escalation logic)

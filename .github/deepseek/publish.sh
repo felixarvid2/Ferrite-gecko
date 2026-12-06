@@ -61,8 +61,23 @@ task_marker=""
 } >"$RUNNER_TEMP/body.md"
 
 git -c core.hooksPath=/dev/null commit -q -m "$title" -m "Automated change by the $agent_name. Run: $RUN_URL"
+remote="https://x-access-token:${GH_TOKEN}@github.com/${repo}.git"
+
+# Main moves while the agent, the review and CI run (other agents and Claude sessions merge
+# meanwhile), so the branch is brought up to date with main before CI and again before the merge.
+# Returns 1, leaving the branch as it was, when main cannot be merged cleanly.
+sync_main() {
+  git -c core.hooksPath=/dev/null fetch -q "$remote" main
+  git merge-base --is-ancestor FETCH_HEAD HEAD && return 0
+  if ! git -c core.hooksPath=/dev/null merge -q --no-edit -m "Merge main into $branch" FETCH_HEAD; then
+    git merge --abort 2>/dev/null || git reset -q --hard HEAD
+    return 1
+  fi
+}
+conflict=0
+sync_main || conflict=1
 sha="$(git rev-parse HEAD)"
-git -c core.hooksPath=/dev/null push -q "https://x-access-token:${GH_TOKEN}@github.com/${repo}.git" "HEAD:refs/heads/$branch"
+git -c core.hooksPath=/dev/null push -q "$remote" "HEAD:refs/heads/$branch"
 
 gh label create deepseek --repo "$repo" --color 1f6feb --description "Change by the DeepSeek agent" 2>/dev/null || true
 labels="deepseek"
@@ -79,22 +94,46 @@ close() {
   summary "Closed without merging: $1"
   exit 1
 }
+# A conflict with main is not the agent's failure: the label keeps choose.py from counting it
+# towards escalation, and the task stays open for the next run, which starts from the new main.
+close_conflict() {
+  gh label create conflict --repo "$repo" --color d73a4a --description "Closed: conflicted with main" 2>/dev/null || true
+  gh pr edit "$num" --repo "$repo" --add-label conflict || true
+  close "$1"
+}
 
 [ "$status" = passed ] || close "The checks in the agent job still failed after the repair rounds (see the PR body)."
+[ "$conflict" = 0 ] || close_conflict "The change conflicts with the current main, so it cannot be tested or merged. The task stays open for the next run."
 
-gh workflow run ci.yml --repo "$repo" --ref "$branch"
-ci_run=""
-for _ in $(seq 1 30); do
-  ci_run="$(gh run list --repo "$repo" --workflow ci.yml --branch "$branch" --event workflow_dispatch \
-    --json databaseId,headSha --jq ".[] | select(.headSha == \"$sha\") | .databaseId" | head -n 1)"
-  [ -n "$ci_run" ] && break
-  sleep 10
-done
-[ -n "$ci_run" ] || close "CI could not be started on the branch."
+# Runs the full CI on the branch head ($sha) and closes the PR when it fails.
+run_ci() {
+  gh workflow run ci.yml --repo "$repo" --ref "$branch"
+  ci_run=""
+  for _ in $(seq 1 30); do
+    ci_run="$(gh run list --repo "$repo" --workflow ci.yml --branch "$branch" --event workflow_dispatch \
+      --json databaseId,headSha --jq ".[] | select(.headSha == \"$sha\") | .databaseId" | head -n 1)"
+    [ -n "$ci_run" ] && break
+    sleep 10
+  done
+  [ -n "$ci_run" ] || close "CI could not be started on the branch."
+  ci_url="https://github.com/${repo}/actions/runs/${ci_run}"
+  if ! gh run watch "$ci_run" --repo "$repo" --exit-status --interval 30 >/dev/null; then
+    close "CI failed: $ci_url"
+  fi
+}
 
-ci_url="https://github.com/${repo}/actions/runs/${ci_run}"
-if ! gh run watch "$ci_run" --repo "$repo" --exit-status --interval 30 >/dev/null; then
-  close "CI failed: $ci_url"
+run_ci
+if [ "$verdict" = approve ] || [ "$verdict" = skipped ]; then
+  # Before merging, take in what reached main during CI and test the result again, at most twice
+  # more; after that the last green run stands and GitHub's own merge checks for conflicts.
+  for _ in 1 2; do
+    sync_main || close_conflict "Main changed during CI and now conflicts with this change. The task stays open for the next run. Last CI: $ci_url"
+    [ "$(git rev-parse HEAD)" = "$sha" ] && break
+    sha="$(git rev-parse HEAD)"
+    git -c core.hooksPath=/dev/null push -q "$remote" "HEAD:refs/heads/$branch"
+    summary "Merged main into the branch during CI; running CI again."
+    run_ci
+  done
 fi
 
 case "$verdict" in
