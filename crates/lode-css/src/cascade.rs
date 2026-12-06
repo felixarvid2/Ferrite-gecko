@@ -84,6 +84,9 @@ const MAX_INDEXED_SELECTORS: usize = 1 << 17;
 /// when it is spent.
 const MATCH_BUDGET_BASE: u64 = 1 << 25;
 const MATCH_BUDGET_PER_NODE: u64 = 256;
+/// Per-document budget of `:has()` node visits: this base plus `HAS_BUDGET_PER_NODE` per node.
+const HAS_BUDGET_BASE: u64 = 1 << 22;
+const HAS_BUDGET_PER_NODE: u64 = 32;
 
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
@@ -1759,6 +1762,9 @@ fn run_with_budget(
 
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
+    )
+    .with_has_budget(
+        HAS_BUDGET_BASE.saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
     );
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).

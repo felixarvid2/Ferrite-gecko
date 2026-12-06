@@ -350,7 +350,7 @@ fn invalid_selector_drops_whole_rule() {
         "a:not() { color: red }",
         "li:nth-child(2 of .x > p) { color: red }",
         "li:nth-child(2n+) { color: red }",
-        "a:has(b) { color: red }",
+        "a:has(:has(b)) { color: red }",
         "p, { color: red }",
         "> p { color: red }",
         "p > { color: red }",
@@ -366,6 +366,7 @@ fn invalid_selector_drops_whole_rule() {
     // Complex arguments are valid inside the logical pseudo-classes.
     assert_eq!(author("a:not(p q) { color: red }").rule_count(), 1);
     assert_eq!(author("a:is(p q, :hover) { color: red }").rule_count(), 1);
+    assert_eq!(author("a:has(> b) { color: red }").rule_count(), 1);
 }
 
 #[test]

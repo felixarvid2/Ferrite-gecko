@@ -704,10 +704,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `%` of 1em; offsets are clamped (`MAX_LENGTH` in style, 1000 px in layout). `from-font`, `left`
   and `right` are rejected; `::first-letter` takes them by inheritance only. Pixel tests in
   `crates/lodestone/tests/text_underline_offset.rs`.
-- [ ] `:has()` with relative selectors (`:has(> p)`, `:has(+ x)`, `:has(~ x)`, descendants), with a
+- [x] `:has()` with relative selectors (`:has(> p)`, `:has(+ x)`, `:has(~ x)`, descendants), with a
   documented cap on matching work per element (and invalidation is not an issue: styles are
   computed once). Nested `:has()` is invalid as the spec says. Tests for each combinator,
-  specificity, and a hostile deep tree within the cap.
+  specificity, and a hostile deep tree within the cap. Done: `Pseudo::Has` holds a non-empty list
+  of relative selectors (leading `>`/`+`/`~`, descendant by default; compound and complex
+  arguments, comma lists), matched forward from the anchor by an iterative walk (no recursion on
+  DOM depth). Not forgiving; a `:has()` anywhere inside `:has()` (also via `:is()`/`:not()`/`of S`),
+  pseudo-elements, empty or `>`-only arguments make the rule invalid. Specificity is that of the
+  most specific argument; `:has()` works inside `:is()`/`:where()`/`:not()`. Cap: every node
+  visited spends a per-document budget (2^22 + 32 per node) and a per-match-call cap of 2^18;
+  running out fails the whole match (also under `:not()`). Tests in `lode-css` (selector unit
+  tests, `tests/has.rs` with a 10 000-deep hostile tree) and `crates/lodestone/tests/has_selector.rs`;
+  fuzz generator extended.
 - [ ] `visibility: collapse` on table rows, row groups, columns and column groups (CSS 2.1
   §17.5.5): the row or column takes no space but still counts for column widths and spanning
   cells are clipped. Tests through layout and pixels.
