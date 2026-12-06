@@ -1225,9 +1225,10 @@ fn display_values() {
     assert_eq!(one("display: table-cell").display, Display::Block);
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
-    // Not supported yet: these keep computing as `inline`.
+    assert_eq!(one("display: grid").display, Display::Grid);
+    assert_eq!(one("display: inline-grid").display, Display::InlineGrid);
+    // Not supported yet: this keeps computing as `inline`.
     assert_eq!(one("display: inline-table").display, Display::Inline);
-    assert_eq!(one("display: inline-grid").display, Display::Inline);
     assert_eq!(
         one("display: block; display: contents").display,
         Display::Block
@@ -2807,9 +2808,12 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     };
     assert!(red("(color: green)"));
     assert!(red("(display: block)"));
-    assert!(red("not (display: grid)"));
+    assert!(!red("not (display: grid)"));
+    assert!(red("not (display: table)"));
     assert!(red("(display: flex)"));
-    assert!(!red("(display: grid)"));
+    assert!(red("(display: grid)"));
+    assert!(red("(display: inline-grid)"));
+    assert!(!red("(display: table)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
     assert!(red("(position: sticky)"));
@@ -3780,4 +3784,256 @@ fn text_overflow_supports_query() {
     assert!(red("(text-overflow: clip)"));
     assert!(!red("(text-overflow: \"x\")"));
     assert!(!red("(text-overflow: clip clip)"));
+}
+
+// ---------- grid ----------
+
+fn len(px: f32) -> TrackBreadth {
+    TrackBreadth::Length(LengthPercentage::Px(px))
+}
+
+fn fixed(px: f32) -> TrackSize {
+    TrackSize {
+        min: len(px),
+        max: len(px),
+    }
+}
+
+fn fr(f: f32) -> TrackSize {
+    TrackSize {
+        min: TrackBreadth::Auto,
+        max: TrackBreadth::Fr(f),
+    }
+}
+
+#[test]
+fn grid_template_tracks_parse() {
+    let s = one(
+        "grid-template-columns: 100px 1fr 2.5fr 50% auto min-content max-content minmax(10px, 1fr) \
+         minmax(auto, max-content); grid-template-rows: 2em",
+    );
+    use TrackBreadth::*;
+    assert_eq!(
+        s.grid_template_columns,
+        vec![
+            fixed(100.0),
+            fr(1.0),
+            fr(2.5),
+            TrackSize {
+                min: Length(LengthPercentage::Percent(50.0)),
+                max: Length(LengthPercentage::Percent(50.0)),
+            },
+            TrackSize::AUTO,
+            TrackSize {
+                min: MinContent,
+                max: MinContent
+            },
+            TrackSize {
+                min: MaxContent,
+                max: MaxContent
+            },
+            TrackSize {
+                min: len(10.0),
+                max: Fr(1.0)
+            },
+            TrackSize {
+                min: Auto,
+                max: MaxContent
+            },
+        ]
+    );
+    assert_eq!(s.grid_template_rows, vec![fixed(32.0)]);
+    assert!(
+        one("grid-template-columns: none")
+            .grid_template_columns
+            .is_empty()
+    );
+}
+
+#[test]
+fn grid_repeat_expands_and_is_capped() {
+    let s = one("grid-template-columns: 10px repeat(3, 20px 1fr) 30px");
+    assert_eq!(s.grid_template_columns.len(), 1 + 6 + 1);
+    assert_eq!(s.grid_template_columns[1], fixed(20.0));
+    assert_eq!(s.grid_template_columns[2], fr(1.0));
+    assert_eq!(s.grid_template_columns[7], fixed(30.0));
+    // Huge counts stop at the cap instead of allocating.
+    let s = one("grid-template-columns: repeat(2147483647, 1px 2px 3px)");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    let s = one("grid-template-columns: repeat(99999999999999999999, 1px)");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    let s = one("grid-template-columns: repeat(999, 1px) 2px 3px 4px");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    assert_eq!(s.grid_template_columns[999], fixed(2.0));
+}
+
+#[test]
+fn invalid_grid_templates_are_dropped() {
+    for bad in [
+        "grid-template-columns: 1px [a] 2px",
+        "grid-template-columns: [a] 1px",
+        "grid-template-columns: repeat(auto-fill, 10px)",
+        "grid-template-columns: repeat(auto-fit, 10px)",
+        "grid-template-columns: repeat(0, 10px)",
+        "grid-template-columns: repeat(-2, 10px)",
+        "grid-template-columns: repeat(1.5, 10px)",
+        "grid-template-columns: repeat(2)",
+        "grid-template-columns: repeat(2, )",
+        "grid-template-columns: repeat(2, repeat(2, 1px))",
+        "grid-template-columns: fit-content(10px)",
+        "grid-template-columns: minmax(1fr, 2fr)",
+        "grid-template-columns: minmax(1px)",
+        "grid-template-columns: minmax(1px, 2px, 3px)",
+        "grid-template-columns: -5px",
+        "grid-template-columns: -1fr",
+        "grid-template-columns: subgrid",
+        "grid-template-columns: masonry",
+        "grid-template-columns: 1 2",
+        "grid-template-columns: none 1px",
+        "grid-auto-rows: none",
+        "grid-auto-rows: repeat(2, 1px)",
+    ] {
+        let s = one(&format!("{bad}; display: grid"));
+        assert!(
+            s.grid_template_columns.is_empty() && s.grid_auto_rows.is_empty(),
+            "{bad} was accepted"
+        );
+    }
+}
+
+#[test]
+fn grid_auto_tracks_and_flow() {
+    let s =
+        one("grid-auto-rows: 10px 1fr; grid-auto-columns: minmax(5px, auto); grid-auto-flow: row");
+    assert_eq!(s.grid_auto_rows, vec![fixed(10.0), fr(1.0)]);
+    assert_eq!(
+        s.grid_auto_columns,
+        vec![TrackSize {
+            min: len(5.0),
+            max: TrackBreadth::Auto
+        }]
+    );
+    assert_eq!(s.grid_auto_flow, GridAutoFlow::Row);
+    assert!(one("grid-auto-rows: 1px").grid_auto_columns.is_empty());
+    // `column` and `dense` are not supported: the declaration is invalid.
+    let (mut d, _, _, body) = skeleton("");
+    let n = el(&mut d, body, "div", &[]);
+    for bad in ["column", "dense", "row dense", "column dense"] {
+        let sheet = author(&format!("div {{ grid-auto-flow: {bad} }}"));
+        assert_eq!(sheet.diagnostics().len(), 1, "{bad}");
+        assert_eq!(
+            compute_styles(&d, &[&sheet]).get(n).unwrap().grid_auto_flow,
+            GridAutoFlow::Row
+        );
+    }
+}
+
+#[test]
+fn grid_lines_parse() {
+    let s = one("grid-column: 2 / span 3; grid-row: -1");
+    assert_eq!(
+        s.grid_column,
+        GridPlacement {
+            start: GridLine::Line(2),
+            end: GridLine::Span(3)
+        }
+    );
+    assert_eq!(
+        s.grid_row,
+        GridPlacement {
+            start: GridLine::Line(-1),
+            end: GridLine::Auto
+        }
+    );
+    let s = one(
+        "grid-column-start: span 2; grid-column-end: 5 span; grid-row-start: auto; grid-row-end: -3",
+    );
+    assert_eq!(s.grid_column.start, GridLine::Span(2));
+    assert_eq!(s.grid_column.end, GridLine::Span(5));
+    assert_eq!(s.grid_row.start, GridLine::Auto);
+    assert_eq!(s.grid_row.end, GridLine::Line(-3));
+    // No whitespace around the slash works too.
+    assert_eq!(one("grid-column: 1/3").grid_column.end, GridLine::Line(3));
+    // Hostile numbers are clamped.
+    let s = one("grid-column: 99999999999 / -99999999999; grid-row: span 99999999");
+    assert_eq!(s.grid_column.start, GridLine::Line(MAX_GRID_LINE));
+    assert_eq!(s.grid_column.end, GridLine::Line(-MAX_GRID_LINE));
+    assert_eq!(s.grid_row.start, GridLine::Span(MAX_GRID_SPAN));
+    for bad in [
+        "0",
+        "span",
+        "span 0",
+        "span -1",
+        "1.5",
+        "foo",
+        "1 foo",
+        "span foo",
+        "1 / 2 / 3",
+        "1 /",
+        "/ 2",
+        "span 2 span",
+        "2 3",
+    ] {
+        let s = one(&format!("grid-column: {bad}"));
+        assert_eq!(
+            s.grid_column,
+            GridPlacement::default(),
+            "{bad} was accepted"
+        );
+    }
+}
+
+#[test]
+fn justify_items_and_self() {
+    use AlignItems::*;
+    let s = one("justify-items: center; justify-self: end");
+    assert_eq!((s.justify_items, s.justify_self), (Center, Some(End)));
+    let s = one("justify-items: normal; justify-self: auto");
+    assert_eq!((s.justify_items, s.justify_self), (Stretch, None));
+    for bad in [
+        "baseline",
+        "first baseline",
+        "legacy",
+        "left",
+        "self-start",
+        "foo",
+    ] {
+        let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
+        assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
+    }
+}
+
+#[test]
+fn grid_properties_inherit_only_when_asked() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let sheet = author(
+        "div { grid-template-columns: 5px 6px; grid-column: 2 / 4 }\
+         div div { grid-template-columns: inherit; grid-column: inherit }",
+    );
+    let st = compute_styles(&d, &[&sheet]);
+    let (o, i) = (st.get(outer).unwrap(), st.get(inner).unwrap());
+    assert_eq!(i.grid_template_columns, vec![fixed(5.0), fixed(6.0)]);
+    assert_eq!(i.grid_column, o.grid_column);
+    let sheet = author("div { grid-template-columns: 5px; justify-items: end }");
+    let st = compute_styles(&d, &[&sheet]);
+    assert_eq!(st.get(inner).unwrap().grid_template_columns.len(), 1);
+    let sheet = author("body > div { grid-template-columns: 5px }");
+    let st = compute_styles(&d, &[&sheet]);
+    assert!(st.get(inner).unwrap().grid_template_columns.is_empty());
+}
+
+#[test]
+fn grid_values_with_var_are_resolved_at_computed_time() {
+    let s =
+        one("--cols: 10px 1fr; grid-template-columns: var(--cols); --l: 3; grid-column: var(--l)");
+    assert_eq!(s.grid_template_columns, vec![fixed(10.0), fr(1.0)]);
+    assert_eq!(s.grid_column.start, GridLine::Line(3));
+}
+
+#[test]
+fn inline_grid_is_blockified_when_out_of_flow() {
+    let s = one("display: inline-grid; position: absolute");
+    assert_eq!(s.display, Display::Grid);
 }

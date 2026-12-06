@@ -61,6 +61,21 @@ In place or being built:
     item, and `flex-grow` / `flex-shrink` are clamped to 1e9. Wrapping adds no cap of its own:
     lines are bounded by the item count, a wrapping column's stretch re-layouts count against the
     same 1024, and `gap` values are clamped like every length (1e9 px).
+  - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
+    (`MAX_GRID_TEMPLATE_TRACKS`, also after `repeat()` expansion) and in `grid-auto-*`
+    (`MAX_GRID_AUTO_TRACKS`); line numbers clamp to ±10 000 (`MAX_GRID_LINE`) and spans to 1000
+    (`MAX_GRID_SPAN`); the implicit grid is at most 10 000 tracks per axis (`MAX_GRID_TRACKS`) with
+    at most 1000 leading implicit tracks (`MAX_LEAD_TRACKS`); items placed past the last track are
+    put into it and overlap. Occupancy checks and spanning-item distribution share a work budget of
+    4 000 000 steps per container and layout (`MAX_GRID_WORK`); what is left over is ignored
+    (overlap checks pass, further spanning items add nothing). Per layout pass, all grids together
+    may create 2 000 000 tracks (`MAX_GRID_TRACK_BUDGET`; afterwards grids have at most 32 tracks
+    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 20 000 units of
+    layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
+    (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
+    re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
+    memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
+    NaN-guarded like other lengths.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still

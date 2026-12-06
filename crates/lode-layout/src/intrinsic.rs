@@ -11,6 +11,8 @@
 //! - An atomic inline contributes its outer min-content width to the
 //!   min-content measure and its outer max-content width to the max-content
 //!   measure.
+//! - A grid container is as wide as its columns sized under a min-content / max-content
+//!   constraint (see [`crate::grid`]).
 //! - Block content: the widest outer contribution of the child boxes. A flex container in a row
 //!   adds its items' contributions and column gaps instead (flex factors and `flex-basis` are
 //!   not considered); a wrapping one is only as narrow as its widest item.
@@ -73,7 +75,7 @@ fn gap_px(g: Gap) -> f32 {
 
 /// Outer (margin-box) contributions of a box whose content measures `content`
 /// (only evaluated when the box has no definite width).
-fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
+pub(crate) fn outer(style: &ComputedStyle, content: impl FnOnce() -> Intrinsic) -> Intrinsic {
     let edges = horizontal_edges(style, 0.0);
     let margins = resolve_margin(style.margin.left, 0.0).unwrap_or(0.0)
         + resolve_margin(style.margin.right, 0.0).unwrap_or(0.0);
@@ -108,9 +110,22 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         self.content_intrinsic(b)
     }
 
-    /// Min-/max-content widths of the content box of `b`.
+    /// Min-/max-content widths of the content box of `b`. Memoized by the box's address: the
+    /// items of every grid container ask for theirs, so without it a chain of nested grids (or
+    /// of boxes in grid items) measures its subtree once per ancestor.
     #[inline(never)]
     pub(crate) fn content_intrinsic(&self, b: &BoxNode) -> Intrinsic {
+        let key = std::ptr::from_ref(b) as usize;
+        if let Some(i) = self.intrinsics.borrow().get(&key) {
+            return *i;
+        }
+        let i = self.content_intrinsic_uncached(b);
+        self.intrinsics.borrow_mut().insert(key, i);
+        i
+    }
+
+    #[inline(never)]
+    fn content_intrinsic_uncached(&self, b: &BoxNode) -> Intrinsic {
         match &b.content {
             // A single-line flex container in a row is as wide as its items side by side (the
             // sum of their contributions, CSS Flexbox 1 §9.9.1 simplified: flex factors and
@@ -137,6 +152,11 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     acc = Intrinsic::new(min, acc.max + o.max + g);
                 }
                 Intrinsic::new(non_negative(finite(acc.min)), non_negative(finite(acc.max)))
+            }
+            BoxContent::Blocks(children)
+                if matches!(b.style.display, Display::Grid | Display::InlineGrid) =>
+            {
+                self.grid_intrinsic(b, children)
             }
             BoxContent::Blocks(children) => children.iter().fold(Intrinsic::default(), |acc, c| {
                 acc.union(outer(&c.style, || self.content_intrinsic(c)))

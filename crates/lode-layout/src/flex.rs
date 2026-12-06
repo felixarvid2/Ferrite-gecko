@@ -121,16 +121,16 @@ struct Axis {
 }
 
 /// An item laid out with its margin box's top left corner at (0, 0) and auto margins 0.
-struct Measured<'b> {
+pub(crate) struct Measured<'b> {
     /// The content width and forced content height this layout was made with.
-    width: f32,
-    height: Option<f32>,
-    layout: LayoutBox,
+    pub width: f32,
+    pub height: Option<f32>,
+    pub layout: LayoutBox,
     /// First baseline relative to the margin box's top edge.
-    baseline: Option<f32>,
+    pub baseline: Option<f32>,
     /// Out-of-flow descendants nobody inside the item claimed (static positions relative to the
     /// item's current place).
-    abs: Vec<PendingAbs<'b>>,
+    pub abs: Vec<PendingAbs<'b>>,
 }
 
 /// Logical margins (main-start, main-end, cross-start, cross-end); `None` is `auto`.
@@ -199,7 +199,7 @@ fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
     }
 }
 
-fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
+pub(crate) fn vertical_edges(style: &ComputedStyle, cbw: f32) -> f32 {
     resolve_lp(style.padding.top, cbw)
         + resolve_lp(style.padding.bottom, cbw)
         + non_negative(style.border_width.top)
@@ -319,7 +319,7 @@ struct Line {
 }
 
 /// A computed `gap` in px; `basis` is the percentage base (`None`: indefinite, counts 0).
-fn gap_px(g: Gap, basis: Option<f32>) -> f32 {
+pub(crate) fn gap_px(g: Gap, basis: Option<f32>) -> f32 {
     match g {
         Gap::Normal => 0.0,
         Gap::Size(lp) => non_negative(resolve_lp(lp, basis.unwrap_or(0.0))),
@@ -583,7 +583,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
     /// Lays `node` out as a flex item at content width `width` (content height `height` when
     /// forced), with its margin box's top left corner at (0, 0).
     #[inline(never)]
-    fn measure_item<'b>(
+    pub(crate) fn measure_item<'b>(
         &self,
         node: &'b BoxNode,
         width: f32,

@@ -115,8 +115,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid` and `table` compute as `block`; `inline-block` and `inline-flex` are atomic
-    inlines (see Layout); `inline-grid` and `inline-table` compute as `inline`.
+  - `display: table` computes as `block`; `inline-block`, `inline-flex` and `inline-grid` are atomic
+    inlines (see Layout); `inline-table` computes as `inline`. `display: grid | inline-grid` lay out
+    as grid containers (Layout, "Grid").
   - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
@@ -174,7 +175,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (`display: table | table-*`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -250,7 +251,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   laid out as outside). `list-style-image` is not supported.
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content gets a
-  fresh list counter. `inline-grid` and `inline-table` still compute as inline.
+  fresh list counter. `inline-table` still computes as inline.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
@@ -326,6 +327,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
+  Grid (`lode_layout::grid`, part 1): `display: grid | inline-grid`, `grid-template-columns/rows`
+  (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`),
+  `grid-column` / `grid-row` (line numbers, negative lines, `span`), row-major sparse auto-placement,
+  `grid-auto-rows/columns`, `gap`, `justify-items/self` and `align-items/self`, `order`. Track sizing
+  follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
+  tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
+  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`,
+  line names, areas, `auto-fill/fit`, `dense`, `justify-content` / `align-content`). Caps: 1000 template
+  tracks, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units, see SECURITY_MODEL.md.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `transform`, `filter`, `will-change` etc. (not implemented),
   floats' paint step.

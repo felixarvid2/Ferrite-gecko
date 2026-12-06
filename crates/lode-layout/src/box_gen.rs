@@ -16,7 +16,8 @@
 //! - `<br>` (with `display: inline`) becomes a forced line break.
 //! - A flex container (`flex`, `inline-flex`; see [`crate::flex`]) generates a box whose content
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
-//!   contiguous run of text. `inline-flex` is atomic like `inline-block`.
+//!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
+//!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
 //! - `inline-block` generates a block container (kind
 //!   [`BoxKind::InlineBlock`]) that sits in the inline item list as one atomic
 //!   item; its own contents are grouped like any block container's.
@@ -162,7 +163,10 @@ impl Builder<'_> {
     }
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
-        if matches!(style.display, Display::Flex | Display::InlineFlex) {
+        if matches!(
+            style.display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        ) {
             return self.flex_container(kind, el, style, depth);
         }
         let mut children = Vec::new();
@@ -179,8 +183,8 @@ impl Builder<'_> {
         }
     }
 
-    /// A flex container (CSS Flexbox 1 §4): its in-flow children are the flex items, each
-    /// blockified; every contiguous run of text becomes one anonymous item (a run of only
+    /// A flex or grid container (CSS Flexbox 1 §4, CSS Grid 1 §6): its in-flow children are the
+    /// items, each blockified; every contiguous run of text becomes one anonymous item (a run of only
     /// collapsible white space generates none), `<br>` generates nothing.
     #[inline(never)]
     fn flex_container(
@@ -256,7 +260,9 @@ impl Builder<'_> {
             return;
         }
         flush_anonymous(run, items, style, self.doc);
-        let ps_order = self.styles.pseudo(el, which).map_or(0, |ps| ps.order);
+        let ps = self.styles.pseudo(el, which);
+        let ps_order = ps.map_or(0, |ps| ps.order);
+        let ps_place = ps.map(|ps| (ps.grid_column, ps.grid_row));
         for c in out {
             match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => run.push(i),
@@ -265,6 +271,7 @@ impl Builder<'_> {
                     node.kind = BoxKind::Block;
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
+                        Display::InlineGrid => Display::Grid,
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -276,9 +283,13 @@ impl Builder<'_> {
         let before_flush = items.len();
         flush_anonymous(run, items, style, self.doc);
         // The anonymous item made of the generated text is the pseudo-element's box: it takes
-        // its `order`.
+        // its `order` and its grid placement.
         for it in &mut items[before_flush..] {
             it.style.order = ps_order;
+            if let Some((column, row)) = ps_place {
+                it.style.grid_column = column;
+                it.style.grid_row = row;
+            }
         }
     }
 
@@ -295,6 +306,7 @@ impl Builder<'_> {
         item_style.display = match cs.display {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
             d => d,
         };
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
@@ -391,7 +403,7 @@ impl Builder<'_> {
                                 out.push(Child::Inline(InlineItem::Close));
                             }
                         }
-                        Display::Flex => {
+                        Display::Flex | Display::Grid => {
                             let b = self.block(c, cs, depth + 1);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
@@ -399,7 +411,7 @@ impl Builder<'_> {
                                 Child::Block(b)
                             });
                         }
-                        Display::InlineBlock | Display::InlineFlex => {
+                        Display::InlineBlock | Display::InlineFlex | Display::InlineGrid => {
                             let wrap = style.white_space.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
@@ -473,8 +485,8 @@ impl Builder<'_> {
                     intrinsic: Cell::new(None),
                 }))));
             }
-            Display::Flex | Display::InlineFlex => {
-                // The generated text is the container's one (anonymous) flex item.
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+                // The generated text is the container's one (anonymous) flex or grid item.
                 let mut items = Vec::new();
                 let mut pending = run(1.0)
                     .into_iter()
@@ -492,7 +504,7 @@ impl Builder<'_> {
                     abs: Vec::new(),
                     marker: None,
                 };
-                if ps.display == Display::Flex {
+                if matches!(ps.display, Display::Flex | Display::Grid) {
                     out.push(Child::Block(node));
                 } else {
                     node.kind = BoxKind::InlineBlock;

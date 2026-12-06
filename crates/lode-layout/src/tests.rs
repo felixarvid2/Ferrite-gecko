@@ -17,6 +17,7 @@ use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
 mod generated;
+mod grid_tests;
 
 struct FakeText;
 
@@ -3095,6 +3096,8 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         Display::InlineBlock,
         Display::Flex,
         Display::InlineFlex,
+        Display::Grid,
+        Display::InlineGrid,
         Display::Block,
     ] {
         let kib = 2048;

@@ -100,7 +100,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: no floats, (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  tables, no grid and no replaced elements (images). Flexbox supports `flex-wrap`, `order`
+  tables, no replaced elements (images). Grid (part 1) supports explicit tracks, line and `span` placement and row-major auto-placement (no named lines, areas, `auto-fill` or `dense`). Flexbox supports `flex-wrap`, `order`
   and `gap` (baseline alignment in rows only). `list-style-image` is not supported.
 - Fonts: only the bundled DejaVu faces (Sans, Sans Bold, Serif, Sans Mono); no system font
   discovery, no italics, no bidi.

@@ -188,13 +188,16 @@ pub enum Display {
     Block,
     Inline,
     /// An atomic inline-level box whose contents form a block formatting
-    /// context. `inline-grid` and `inline-table` are not supported and still
-    /// compute to `Inline`.
+    /// context. `inline-table` is not supported and still computes to `Inline`.
     InlineBlock,
     /// A block-level flex container (CSS Flexbox 1).
     Flex,
     /// An atomic inline-level flex container (laid out like `inline-block`).
     InlineFlex,
+    /// A block-level grid container (CSS Grid 1).
+    Grid,
+    /// An atomic inline-level grid container (laid out like `inline-block`).
+    InlineGrid,
     /// A block box with an outside list marker (see `list-style-type`).
     ListItem,
     None,
@@ -247,6 +250,72 @@ pub enum Gap {
     /// row gap against an indefinite height counts 0).
     Size(LengthPercentage),
 }
+
+/// One track breadth of a grid track size (CSS Grid 1 §7.2.3).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TrackBreadth {
+    /// A length or percentage (a percentage of an indefinite size behaves as `auto`).
+    Length(LengthPercentage),
+    /// A flexible `<flex>` factor (`fr`), finite and >= 0; only valid as a maximum.
+    Fr(f32),
+    MinContent,
+    MaxContent,
+    Auto,
+}
+
+/// A computed grid track size: `min` and `max` are the two arguments of `minmax()`. A single
+/// length is `minmax(len, len)`, `auto` is `minmax(auto, auto)`, `min-content` and `max-content`
+/// repeat, and `<flex>` is `minmax(auto, <flex>)`. `fit-content()` is not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TrackSize {
+    pub min: TrackBreadth,
+    pub max: TrackBreadth,
+}
+
+impl TrackSize {
+    /// The initial `grid-auto-rows` / `grid-auto-columns` value.
+    pub const AUTO: TrackSize = TrackSize {
+        min: TrackBreadth::Auto,
+        max: TrackBreadth::Auto,
+    };
+}
+
+/// One side of a grid item's placement (`grid-column-start` and friends, CSS Grid 1 §8.3).
+/// Named lines and `<integer> <ident>` are not supported (invalid).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum GridLine {
+    #[default]
+    Auto,
+    /// A line number, never 0, clamped to `-MAX_GRID_LINE..=MAX_GRID_LINE`. Negative numbers
+    /// count from the end of the explicit grid.
+    Line(i32),
+    /// `span <n>`: `1..=MAX_GRID_SPAN`.
+    Span(u32),
+}
+
+/// `grid-column` / `grid-row`: the start and end side.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub struct GridPlacement {
+    pub start: GridLine,
+    pub end: GridLine,
+}
+
+/// `grid-auto-flow`. Only `row` (sparse) is supported; `column` and `dense` are invalid.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum GridAutoFlow {
+    #[default]
+    Row,
+}
+
+/// Most explicit tracks one `grid-template-columns` / `grid-template-rows` value keeps (the
+/// tracks of `repeat()` included; further tracks are dropped).
+pub const MAX_GRID_TEMPLATE_TRACKS: usize = 1000;
+/// Most tracks `grid-auto-columns` / `grid-auto-rows` keep.
+pub const MAX_GRID_AUTO_TRACKS: usize = 1000;
+/// Grid line numbers are clamped to this magnitude (like browsers do).
+pub const MAX_GRID_LINE: i32 = 10_000;
+/// `span <n>` is clamped to this.
+pub const MAX_GRID_SPAN: u32 = 1000;
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex containers). `normal`
 /// computes to `FlexStart`; `left`, `right`, `stretch` and the `safe` / `unsafe` keywords are
@@ -775,7 +844,7 @@ pub struct ComputedStyle {
     pub flex_wrap: FlexWrap,
     /// `align-content` (multi-line flex containers).
     pub align_content: AlignContent,
-    /// `row-gap` and `column-gap` (flex containers).
+    /// `row-gap` and `column-gap` (flex and grid containers; `normal` is 0).
     pub row_gap: Gap,
     pub column_gap: Gap,
     /// `order` of a flex item (not inherited, initial 0).
@@ -785,6 +854,22 @@ pub struct ComputedStyle {
     /// `flex-shrink`, a finite number >= 0 (initial 1).
     pub flex_shrink: f32,
     pub flex_basis: FlexBasis,
+    /// `grid-template-columns` / `grid-template-rows` (grid containers): the explicit tracks
+    /// with `repeat()` expanded; empty for `none`; at most [`MAX_GRID_TEMPLATE_TRACKS`].
+    pub grid_template_columns: Vec<TrackSize>,
+    pub grid_template_rows: Vec<TrackSize>,
+    /// `grid-auto-columns` / `grid-auto-rows`: the sizes the implicit tracks cycle through;
+    /// empty is the initial `auto`; at most [`MAX_GRID_AUTO_TRACKS`].
+    pub grid_auto_columns: Vec<TrackSize>,
+    pub grid_auto_rows: Vec<TrackSize>,
+    pub grid_auto_flow: GridAutoFlow,
+    /// `grid-column` / `grid-row` of a grid item (not inherited).
+    pub grid_column: GridPlacement,
+    pub grid_row: GridPlacement,
+    /// `justify-items` (grid containers) and `justify-self` (grid items; `None` is `auto`).
+    /// `Baseline` is not valid for either.
+    pub justify_items: AlignItems,
+    pub justify_self: Option<AlignItems>,
     /// `justify-content` (flex containers).
     pub justify_content: JustifyContent,
     /// `align-items` (flex containers).
@@ -881,6 +966,15 @@ impl Default for ComputedStyle {
             align_content: AlignContent::Stretch,
             row_gap: Gap::Normal,
             column_gap: Gap::Normal,
+            grid_template_columns: Vec::new(),
+            grid_template_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_flow: GridAutoFlow::Row,
+            grid_column: GridPlacement::default(),
+            grid_row: GridPlacement::default(),
+            justify_items: AlignItems::Stretch,
+            justify_self: None,
             order: 0,
             justify_content: JustifyContent::FlexStart,
             align_items: AlignItems::Stretch,

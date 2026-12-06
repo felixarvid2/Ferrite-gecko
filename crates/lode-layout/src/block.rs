@@ -127,10 +127,11 @@ pub(crate) enum Flow {
     /// An `inline-block` box with its used content width already decided; it
     /// establishes a block formatting context and its auto margins are 0.
     Atomic { width: f32 },
-    /// A flex item laid out by [`crate::flex`]: like `Atomic` (a formatting context root with
-    /// auto margins 0, which the flex algorithm resolves itself), and `height`, when set, is the
-    /// used content height (the main size or the stretched cross size decided by the flex
-    /// algorithm; `min-height` / `max-height` were applied there).
+    /// A flex or grid item laid out by [`crate::flex`] / [`crate::grid`]: like `Atomic` (a
+    /// formatting context root with auto margins 0, which the container's algorithm resolves
+    /// itself), and `height`, when set, is the used content height (the main size or stretched
+    /// cross size decided by the flex algorithm, the stretched height in a grid area;
+    /// `min-height` / `max-height` were applied there).
     Flex { width: f32, height: Option<f32> },
     /// An out-of-flow box with its geometry decided; it establishes a block formatting context.
     Abs(AbsFlow),
@@ -150,6 +151,7 @@ struct Geometry {
     /// The used content height when it is definite.
     specified_height: Option<f32>,
     is_flex: bool,
+    is_grid: bool,
     separated_top: bool,
     separated_bottom: bool,
     /// Whether this box is the containing block of the out-of-flow boxes inside it.
@@ -199,6 +201,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         max_h,
         specified_height: None,
         is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
+        is_grid: matches!(style.display, Display::Grid | Display::InlineGrid),
         separated_top: false,
         separated_bottom: false,
         claims: false,
@@ -211,10 +214,11 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         Flow::Abs(a) => a.height,
         _ => hsize(style.height).map(|h| g.clamp_h(h)),
     };
-    // A flex container establishes an independent formatting context: its margins do not
-    // collapse with its children's.
-    g.separated_top = is_root || g.is_flex || pt > 0.0 || bt > 0.0;
-    g.separated_bottom = is_root || g.is_flex || pb > 0.0 || bb > 0.0;
+    // A flex or grid container establishes an independent formatting context: its margins do
+    // not collapse with its children's.
+    let independent = g.is_flex || g.is_grid;
+    g.separated_top = is_root || independent || pt > 0.0 || bt > 0.0;
+    g.separated_bottom = is_root || independent || pb > 0.0 || bb > 0.0;
     let transformed = !style.transform.is_empty();
     g.claims = match flow {
         Flow::Root => false,
@@ -331,6 +335,19 @@ pub(crate) struct BlockLayout<'a, T> {
     pub flex_budget: std::cell::Cell<usize>,
     /// Out-of-flow boxes laid out so far (against [`MAX_ABS_BOXES`]).
     pub abs_count: Cell<usize>,
+    /// Work done so far in this pass (boxes laid out, plus the text of their lines); the
+    /// grid re-layouts are charged by it.
+    pub block_layouts: Cell<usize>,
+    /// Block layouts the re-layouts of stretched grid items may still spend
+    /// ([`crate::grid::MAX_GRID_RELAYOUT_WORK`]).
+    pub grid_relayout_work: Cell<usize>,
+    /// Tracks grid containers may still create in this layout pass
+    /// ([`crate::grid::MAX_GRID_TRACK_BUDGET`]).
+    pub grid_track_budget: Cell<usize>,
+    /// Content intrinsic widths by box address ([`Self::content_intrinsic`]), so that the items
+    /// of nested grids measure every box once per layout, not once per grid ancestor.
+    pub intrinsics:
+        std::cell::RefCell<std::collections::HashMap<usize, crate::intrinsic::Intrinsic>>,
 }
 
 pub(crate) fn resolve_lp(v: LengthPercentage, base: f32) -> f32 {
@@ -539,6 +556,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         incoming: CollapsedMargin,
         flow: Flow,
     ) -> BlockResult<'b> {
+        self.block_layouts.set(self.block_layouts.get() + 1);
         let g = geometry(&b.style, cb, flow);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
@@ -562,6 +580,30 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: g.specified_height,
         };
         match &b.content {
+            BoxContent::Blocks(boxes) if g.is_grid => {
+                let start = st.content_y.unwrap_or(y);
+                st.record_abs(b, g, usize::MAX, start);
+                let out = self.layout_grid(
+                    b,
+                    boxes,
+                    FlexArea {
+                        x: g.h.content_x,
+                        y: start,
+                        width: g.h.width,
+                        height: g.specified_height,
+                        min_height: g.min_h,
+                        max_height: g.max_h,
+                    },
+                );
+                st.abs.extend(out.abs);
+                st.children = out.children;
+                st.first_baseline = out.first_baseline;
+                st.baseline = out.first_baseline;
+                st.content_y = Some(start);
+                st.cursor = finite(start + out.height);
+                st.pending = CollapsedMargin::default();
+                st.has_content = true;
+            }
             BoxContent::Blocks(boxes) if g.is_flex => {
                 let start = st.content_y.unwrap_or(y);
                 st.record_abs(b, g, usize::MAX, start);
@@ -614,6 +656,16 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                     (g.h.content_x, start, g.h.width),
                     g.specified_height,
                 );
+                // Text costs more than a box: every fragment and every four glyphs count as a
+                // layout.
+                let text_work: usize = st
+                    .lines
+                    .iter()
+                    .flat_map(|l| &l.fragments)
+                    .map(|f| 1 + f.glyphs.len() / 4)
+                    .sum();
+                self.block_layouts
+                    .set(self.block_layouts.get().saturating_add(text_work));
                 st.first_baseline = st.lines.first().map(|l| l.baseline);
                 if let Some(last) = st.lines.last() {
                     st.baseline = Some(last.baseline);

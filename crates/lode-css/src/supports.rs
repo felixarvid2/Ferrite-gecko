@@ -10,7 +10,7 @@
 //! Support is decided by the same code that the cascade uses: a declaration is supported when
 //! [`parse_declarations`] keeps it (known property, valid value, custom properties, `var()`
 //! templates) and its value is not in the table of accepted-but-unimplemented keywords
-//! (`display: grid`, `position: absolute`, ...; see `properties::UNIMPLEMENTED_KEYWORDS`).
+//! (`display: table`, ...; see `properties::UNIMPLEMENTED_KEYWORDS`).
 //! A selector is supported when [`parse_selector_list`] accepts exactly one complex selector. The
 //! answer is static, so the condition is evaluated once at parse time and the parser either
 //! parses the block's rules into the enclosing list or skips them.
@@ -177,7 +177,9 @@ mod tests {
         assert!(t("(color: red)"));
         assert!(t(" ( color : red ) "));
         assert!(t("(display: flex)"));
-        assert!(f("(display: grid)"));
+        assert!(t("(display: grid)"));
+        assert!(t("(display: inline-grid)"));
+        assert!(f("(display: table)"));
         assert!(t("(display: inline-flex)"));
         assert!(t("(flex-direction: column)"));
         assert!(t("(flex: 1 1 0%)"));
@@ -225,7 +227,8 @@ mod tests {
     #[test]
     fn combinators() {
         assert!(t("not (frobnicate: 1)"));
-        assert!(t("not (display: grid)"));
+        assert!(f("not (display: grid)"));
+        assert!(t("not (display: table)"));
         assert!(f("not (color: red)"));
         assert!(t("(color: red) and (display: block)"));
         assert!(f("(color: red) and (frobnicate: 1)"));

@@ -8,7 +8,8 @@
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
 //! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
-//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`); [`intrinsic`] computes the min-/max-content widths
+//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`), `display: grid | inline-grid` by
+//! [`grid`] (CSS Grid 1, part 1); [`intrinsic`] computes the min-/max-content widths
 //! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
 //! context and [`inline`] places them on lines. Each module documents its
 //! rules and simplifications.
@@ -45,8 +46,7 @@
 //! `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-grid` /
-//! `inline-table` (they compute to `inline`), tables,
+//! Not supported in milestone 1: floats, `inline-table` (computes to `inline`), tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
@@ -56,6 +56,7 @@
 mod block;
 mod box_gen;
 mod flex;
+mod grid;
 mod inline;
 mod intrinsic;
 mod list;
@@ -312,6 +313,10 @@ pub(crate) fn layout_with<T: TextSystem>(
             text,
             abs_count: std::cell::Cell::new(0),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
+            intrinsics: Default::default(),
+            block_layouts: std::cell::Cell::new(0),
+            grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
+            grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };
         let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
         let mut laid_out = r.layout;

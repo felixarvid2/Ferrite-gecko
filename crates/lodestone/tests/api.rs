@@ -1257,10 +1257,10 @@ fn flex_text_is_an_anonymous_item_and_inline_flex_is_atomic() {
 }
 
 #[test]
-fn supports_reports_flex_wrap_but_not_grid() {
+fn supports_reports_flex_wrap_and_grid_but_not_table() {
     let f = render_flex(
         "<style>.a{color:red}@supports (display:flex){.a{background:#0f0}}\
-         @supports (display:grid){.a{background:#00f}}\
+         @supports (display:table){.a{background:#00f}}\
          @supports not (flex-wrap:wrap){.a{background:#f00}}\
          @supports (gap:4px) and (order:1){.b{background:#0f0}}</style>\
          <div class=a style='height:20px'></div>\
