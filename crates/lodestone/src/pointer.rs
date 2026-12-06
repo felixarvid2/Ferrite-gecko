@@ -105,7 +105,7 @@ impl Page {
                 && let Some(href) = el.attr("href")
             {
                 // The nearest anchor decides, even when its URL cannot be followed.
-                let url = self.url.join(href.trim()).ok().filter(followable)?;
+                let url = self.base.join(href.trim()).ok().filter(followable)?;
                 return Some((n, url));
             }
             cur = doc.node(n).parent();

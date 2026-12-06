@@ -278,7 +278,7 @@ the fetcher answers in. (2) The "up to 2 s" render block is a 2 s budget for all
 import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
 skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
 reload. (6) `<link>` changes by DOM mutation re-resolve the sheets; URLs seen before are not fetched again (a per-page
-cache). (7) No `<base href>`. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
+cache). (7) `<base href>` is honoured (first `<base href>` in tree order; a `data:` / `javascript:` or unparsable value falls back to the document URL); `url()` in a sheet resolves against the sheet's own URL, in `<style>` against the base; `@import` in `<style>` elements is loaded too. (8) Network sheets need a 2xx status and a `text/css` type if one is named (a missing
 type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 only, BOM removed; `@charset` and the
 HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
 separately from images.

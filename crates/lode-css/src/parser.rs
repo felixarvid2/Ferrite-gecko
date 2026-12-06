@@ -1195,14 +1195,55 @@ impl RuleParser<'_> {
     }
 }
 
+/// Resolves every `url(...)` of the token list against `base` (the sheet's own URL, or the
+/// document base URL for a `<style>` element), so that the declarations parsed from it carry
+/// absolute URLs and the cascade needs no per-sheet base. Both token forms are handled: the
+/// unquoted `url(a.png)` token and `url(` followed by a string. An empty URL (kept invalid by the
+/// property parsers) or one that does not resolve is left as written.
+pub(crate) fn absolutize_urls(toks: &mut [Token], base: &url::Url) {
+    fn abs(base: &url::Url, u: &str) -> Option<String> {
+        if u.is_empty() {
+            return None;
+        }
+        base.join(u).ok().map(String::from)
+    }
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            Token::Url(u) => {
+                if let Some(a) = abs(base, u) {
+                    toks[i] = Token::Url(a);
+                }
+            }
+            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+                let mut j = i + 1;
+                while matches!(toks.get(j), Some(Token::Whitespace)) {
+                    j += 1;
+                }
+                if let Some(Token::String(u)) = toks.get(j)
+                    && let Some(a) = abs(base, u)
+                {
+                    toks[j] = Token::String(a);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
 /// Parses a stylesheet body into rules and `@media` / `@container` blocks, recording diagnostics for
 /// everything dropped.
 pub(crate) fn parse_rules(
     source: &str,
     diags: &mut Vec<String>,
     gates: &[crate::MediaCondition],
+    base: Option<&url::Url>,
 ) -> ParsedRules {
-    let toks = tokenize(source);
+    let mut toks = tokenize(source);
+    if let Some(base) = base {
+        absolutize_urls(&mut toks, base);
+    }
     let mut p = RuleParser {
         rules: Vec::new(),
         media: Vec::new(),
@@ -1399,7 +1440,7 @@ mod tests {
 
     fn parse(css: &str) -> (ParsedRules, Vec<String>) {
         let mut diags = Vec::new();
-        let r = parse_rules(css, &mut diags, &[]);
+        let r = parse_rules(css, &mut diags, &[], None);
         (r, diags)
     }
 

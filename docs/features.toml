@@ -112,7 +112,7 @@ status = "supported"
 [[category.feature]]
 name = "`<link rel=stylesheet>` and `@import`"
 status = "partial"
-note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. Loading is synchronous in the page build (2 s budget for network sheets), not asynchronous; no `<base href>`, no `@import layer()` / `supports()`, UTF-8 only"
+note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). Loading is synchronous in the page build (2 s budget for network sheets), not asynchronous; no `@import layer()` / `supports()`, UTF-8 only"
 
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"
@@ -597,7 +597,7 @@ note = "View::hit_test: topmost element by paint order, inline elements and link
 [[category.feature]]
 name = "Mouse and keyboard input, event dispatch, links"
 status = "partial"
-note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, <base>, target names other than _blank, drag, touch, selection, scripts"
+note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Keyboard: Tab / Shift+Tab focus order over `a[href]` and `tabindex` elements (positive first, wrapping, hidden and box-less elements skipped, scrolled into view), a UA focus ring on `:focus-visible`, Enter (Ctrl/Meta+Enter for a new view) on a focused link, arrow / Page / Space / Home / End scrolling. Not done: text input, `accesskey`, `autofocus`, target names other than _blank, drag, touch, selection, scripts"
 
 [[category.feature]]
 name = "`cursor` and `pointer-events`"

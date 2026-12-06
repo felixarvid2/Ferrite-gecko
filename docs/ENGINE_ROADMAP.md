@@ -451,7 +451,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
   fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
   embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
-  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); no `<base href>`; no
+  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); `<base href>` is honoured
+  (see the pointer entry: first `<base href>`, `data:` / `javascript:` / unparsable bases fall back to the document
+  URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
+  `url()` resolves against the URL of the sheet it is written in (an imported sheet: its own URL; `<style>`: the
+  document base) because the sheet parser makes it absolute (`parse_stylesheet_with_base`); a `url()` produced by
+  `var()` substitution is not resolved that way; a redirected sheet resolves against its requested URL; no
   `@import layer()` / `supports()`; no `<link>` `integrity` / `crossorigin` / `blocking`; no alternate style sets.
 - Further selectors and properties: **Planned**
 
@@ -1334,9 +1339,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline: 2px solid
   #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
   `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
-  `accesskey`, `autofocus`, `target` names other than `_blank`, `<base>`,
+  `accesskey`, `autofocus`, `target` names other than `_blank` (the `target` of `<base>` is ignored),
   `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
   drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
+  `<base href>`: **Implemented** (`crates/lodestone/src/base_url.rs`). The base is the first `<base>` with an `href`
+  in tree order (not inside `<template>`), resolved against the document URL; a value that does not parse or whose
+  scheme is `data` or `javascript` leaves the document URL as the base (later `<base>` elements are not tried).
+  `<a href>` (hover and click, fragment-only hrefs included), `<img src>`, `<link href>` and `<style>` `@import` /
+  `url()` and `style=""` `url()` use it; the document URL stays the initiator for policy and mixed-content checks.
+  A mutation that changes the base re-resolves everything in the next rendering update.
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
   M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
@@ -1361,8 +1372,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   indexed like `background_layers`). After the cascade the page build collects the `url()`s of the
   layout tree's boxes and loads them through the same loader, policy, limits and per-page resource
   map as `<img>` (one decode per URL, also when an `<img>` uses it); they are re-collected after
-  each restyle. A URL is resolved against the document URL (there is no per-sheet base URL yet, so a
-  `url()` in an external sheet is relative to the document; this changes when per-sheet bases exist).
+  each restyle. A `url()` in an external sheet is resolved against that sheet's URL, one in an imported sheet against the
+  imported sheet's URL and one in a `<style>` element against the document base URL, all while the sheet is parsed
+  (so `ComputedStyle::background_urls` holds absolute URLs for them); a relative one from a `style` attribute is
+  resolved against the document base URL when it is loaded.
   Painting (`DisplayItem::BackgroundImage`): `background-size` `auto | cover | contain | <length-percentage>{1,2}`
   with the image's intrinsic size (1 image px = 1 CSS px) and ratio, `background-position`,
   `background-repeat` (`repeat`, `no-repeat`, `repeat-x/-y`, `space`, `round`), `background-origin`,
