@@ -127,6 +127,12 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
+    invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
+    visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared
+    with opacity, transform and filter groups). A group that does not fit is painted with normal
+    blending straight into the surface below, so hostile nesting or sibling counts stay bounded and
+    never drop content. `isolate` on a box that already has a group adds no surface.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.

@@ -469,7 +469,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
   per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
   not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
-- [ ] (claimed: claude) `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+- [x] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+  Done: `mix-blend-mode` (all 16 modes, mapped to tiny-skia; `plus-lighter` is invalid) and
+  `isolation: auto | isolate` in `lode-css` (not inherited, `@supports` true). Such a box is a
+  stacking context (not a containing block) wrapped in `PushBlend`/`PopBlend`, outermost of its
+  opacity, transform and filter groups; the rasterizer paints it into its own surface (which isolates
+  it) and composites onto the surface below with the mode. Past the layer caps the group is painted
+  with normal blending into the surface below. Tests: parser, stacking order, pixels (multiply,
+  screen, difference, isolation, opacity group), e2e, nesting and sibling robustness.
 - [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`

@@ -534,6 +534,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
   `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
   at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
+- `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
+  `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
+  hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to
+  the tiny-skia blend mode of the same name; `plus-lighter` is invalid. `isolation: auto | isolate`. A box
+  with a blend mode other than `normal`, or with `isolation: isolate`, is a stacking context (but, unlike
+  `filter` and `transform`, not a containing block for `absolute` / `fixed` boxes) and paints into one
+  offscreen group, outermost of its opacity layer, transform and filter groups. The group is composited
+  onto the surface below (the backdrop: the nearest enclosing group, or the page) with the blend mode, and
+  because it has its own surface it isolates its descendants' blending. Opacity < 1, transform and filter
+  groups isolate too; `isolate` on a box that already has one adds no extra surface. **Deviations:** a group
+  that does not fit the layer limits (32 nested surfaces, 2^27 live pixels) is painted straight into the
+  surface below with normal blending, so its content still shows but neither blends nor isolates; blending
+  is done on premultiplied colour by tiny-skia; the page background is the backdrop of top-level groups
+  (no separate canvas group). Hit testing is unaffected.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
