@@ -989,12 +989,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 11
 
-- [ ] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
+- [x] CSS math functions, part 2: `round()` (with `nearest | up | down | to-zero`), `mod()`,
   `rem()`, `abs()`, `sign()` and the constants `e`, `pi`, `infinity`, `-infinity`, `NaN` inside
   `calc()`, in every context that takes `calc()` today. Mixed units must resolve at the same stage
   as the existing `calc()` (percentages at layout). Results that are NaN or infinite are clamped as
   css-values-4 says (NaN becomes 0, infinity the largest value). Tests in lode-css for parsing and
   evaluation, plus one layout test through `lodestone`.
+  Done: `round()` (nearest/up/down/to-zero; step optional only for numbers), `mod()`, `rem()`,
+  `abs()`, `sign()` and `e`/`pi`/`infinity`/`-infinity`/`NaN` in the existing calc reducer;
+  percentages resolve at layout through `Calc::nl` (one non-linear term). NaN/infinity are
+  clamped where used. Invalid (not done): nested or summed non-linear terms, a non-linear term
+  inside `min()`/`max()`/`clamp()`, `sign()` of a mixed length, trig/`pow()`/`sqrt()`/`log()`.
 - [ ] `column-span: none | all` in multi-column layout: a spanning block splits the column
   content into a part before and a part after it, each balanced on its own, and the spanner takes
   the full width of the multicol container. Tests for heights and positions with one and two
