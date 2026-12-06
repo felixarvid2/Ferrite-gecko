@@ -431,12 +431,12 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   into a blurred alpha mask bounded by `MAX_SHADOW_PIXELS`. `text_shadow_bounds` (offset and blur reach)
   feeds the layer bounds and `DisplayIndex` culling. Not supported: shadows on `::first-letter`, shadow
   on synthetic italic (added by the italic task, if it lands first the shadow follows the upright glyphs).
-- [ ] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
+- [ ] (claimed: claude) `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
   `auto && <ratio>`), with min/max clamping.
 - [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
-- [ ] `list-style-position: inside` (the marker as the first inline box of the first line).
+- [ ] (claimed: claude) `list-style-position: inside` (the marker as the first inline box of the first line).
 - [x] `background-size`, `background-position`, `background-repeat`,
   `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
   gradient layers (CSS Backgrounds 3 §3).
@@ -469,7 +469,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
   per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
   not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
-- [ ] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+- [ ] (claimed: claude) `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
 - [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`
