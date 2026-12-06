@@ -858,6 +858,18 @@ pub enum Float {
     Right,
 }
 
+/// `clear` (CSS 2.1 §9.5.2). Not inherited. It moves a block-level box down so that its top
+/// border edge is below the floats on the given side in the same block formatting context.
+/// `inline-start` and `inline-end` are invalid (there are no vertical writing modes).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 /// `position`. `sticky` boxes are laid out in flow like `relative` without an offset; the offset
 /// for the current scroll position is applied by `lode_layout::apply_sticky`. `absolute` and `fixed`
 /// are out-of-flow (CSS 2.1 §9.6); their `display` is blockified (§9.7). `fixed` is laid out
@@ -1711,6 +1723,9 @@ pub struct ComputedStyle {
     /// `float`: `none`, `left` or `right` (not inherited). Only block-level block boxes float
     /// in layout (see `lode_layout::block`); `inline-start` and `inline-end` are invalid.
     pub float: Float,
+    /// `clear`: `none`, `left`, `right` or `both` (not inherited). It only matters for
+    /// block-level boxes laid out in a block's flow (see `lode_layout::block`).
+    pub clear: Clear,
     /// `z-index`: `None` is `auto`, `Some(n)` an integer (clamped to the `i32` range; not
     /// inherited). It only matters on boxes whose `position` is not `Static`.
     pub z_index: Option<i32>,
@@ -1909,6 +1924,7 @@ impl Default for ComputedStyle {
             opacity: 1.0,
             position: Position::Static,
             float: Float::None,
+            clear: Clear::None,
             z_index: None,
             inset: Edges::all(LengthPercentageAuto::Auto),
             flex_direction: FlexDirection::Row,

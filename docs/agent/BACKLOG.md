@@ -118,7 +118,22 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   ends before the right floats whose margin box contains its top edge, floats reach the nested
   blocks that do not establish a block formatting context, and a word that does not fit beside a
   float moves the line below it.
-- [ ] Floats, part 2: `clear` and the block formatting context that floats establish.
+- [x] Floats, part 2 (split into 2a and 2b below): `clear` and the block formatting context
+  that floats establish.
+- [x] Floats, part 2a: `clear` (`none | left | right | both`) on block-level boxes and floats:
+  the top border edge is moved below the bottom margin edge of the floats it clears, its own top
+  margin still collapses above the clearance, and the clearance counts in the parent's height.
+  Tests for both sides, `both`, the hypothetical position, collapsed and negative margins,
+  `clear` on a float, a float that moved down, the cap and hostile sizes. Done: `Clear` and
+  `ComputedStyle::clear` in lode-css (not inherited; keeps the specified value on
+  absolute/fixed boxes, which never use it); `Floats::clearance` in lode-layout returns
+  `max(0, lowest cleared bottom - hypothetical top border edge)` for the floats of the box's own
+  flow, and `flow_blocks` shifts an in-flow box or a float by it (the first in-flow content of a
+  non-separated parent starts above the clearance, so the parent's height includes it). Deviation:
+  only the floats of the box's own flow are seen (an ancestor's floats reach it with part 2b).
+  13 layout tests, 4 CSS tests, fuzz styles.
+- [ ] Floats, part 2b: float containment (a block formatting context's height includes its
+  floats) and `clear` against a float of an ancestor's flow once floats reach nested blocks.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 

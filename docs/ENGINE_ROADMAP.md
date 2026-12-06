@@ -668,7 +668,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `text-top` / `text-bottom` use the font ascent / descent (the margin box for an inline-block),
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
-- Floats (`float: left | right`, CSS 2.1 §9.5): **Partial** (part 1a; part 1b shortens lines).
+- Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Partial**
+  (part 1a and part 2a; part 1b shortens lines, part 2b adds float containment).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
@@ -677,12 +678,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
   to the parent's intrinsic widths; at most 128 floats are laid out per block
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
-  in tree order with the in-flow content and is not a containing block. Deviations (part 1a): lines
-  are not shortened around floats yet, so text paints over their place in the flow; a float only
-  reaches the block containers laid out directly in its parent's flow; only block-level block boxes
-  float (a floated flex container, grid or table is laid out in flow); float containment and
-  `clear` are not implemented (part 2).
-- Not supported: `clear`, float containment, `float` drop caps.
+  in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
+  both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
+  that its top border edge is below the bottom margin edge of the floats it clears, computed from
+  its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
+  with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
+  stay below it and the top border edge ends at the float's bottom, and the parent's height includes
+  the clearance. Deviations (part 1a and 2a): lines are not shortened around floats yet, so text
+  paints over their place in the flow; a float and a cleared box only reach the block containers
+  laid out directly in their parent's flow, so an ancestor's floats do not move them; only
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow); float
+  containment is not implemented (part 2b).
+- Not supported: float containment, `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
   layout without affecting siblings. Deviations: only block-level boxes are offset (a relatively

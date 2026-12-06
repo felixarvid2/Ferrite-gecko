@@ -1,9 +1,12 @@
 //! Floats, part 1a: the placement of block boxes with `float: left | right` and their effect
-//! on the flow. Lines are not shortened around them yet (part 1b).
+//! on the flow. Lines are not shortened around them yet (part 1b). `clear` moves a box below
+//! the floats it clears (part 2).
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
-use lode_css::{ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K};
+use lode_css::{
+    Clear, ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K,
+};
 
 use super::*;
 
@@ -231,4 +234,236 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     // The outer float's margins do not collapse with the inner box's (it is a formatting
     // context root), but it does not contain the inner float yet (part 2).
     assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+}
+
+/// A block `h` tall that fills the width, with `clear`.
+fn sized_clear(side: Clear, h: f32) -> ComputedStyle {
+    with(sized(h), |s| s.clear = side)
+}
+
+#[test]
+fn clear_moves_a_block_below_the_left_floats_it_clears() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let clear = d.el(body, "div", sized_clear(Clear::Left, 30.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 50.0));
+    // Its top border edge is at the bottom margin edge of the float.
+    assert_eq!(rect(get(&t, clear)), (0.0, 50.0, 800.0, 30.0));
+    // The flow continues below it, so the parent's height includes the clearance.
+    assert_eq!(rect(get(&t, after)), (0.0, 80.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 90.0);
+}
+
+#[test]
+fn clear_none_leaves_a_block_in_flow_beside_a_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let after = d.el(body, "div", sized_clear(Clear::None, 30.0));
+    let t = d.layout();
+    // Part 1b is not done: a block is not moved beside a float, only `clear` moves it.
+    assert_eq!(rect(get(&t, after)), (0.0, 0.0, 800.0, 30.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 30.0);
+}
+
+#[test]
+fn clear_left_ignores_right_floats_and_clear_right_ignores_left_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Right, 100.0, 50.0));
+    let left = d.el(body, "div", sized_clear(Clear::Left, 10.0));
+    let right = d.el(body, "div", sized_clear(Clear::Right, 10.0));
+    let t = d.layout();
+    // The left-cleared box stays beside the right float; the right-cleared one moves
+    // below it, and the flow after it follows.
+    assert_eq!(rect(get(&t, left)), (0.0, 0.0, 800.0, 10.0));
+    assert_eq!(rect(get(&t, right)), (0.0, 50.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 60.0);
+}
+
+#[test]
+fn clear_both_moves_below_the_lowest_float_on_either_side() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let left = d.el(body, "div", sized_float(Float::Left, 100.0, 30.0));
+    let right = d.el(body, "div", sized_float(Float::Right, 120.0, 60.0));
+    let clear = d.el(body, "div", sized_clear(Clear::Both, 10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, left)), (0.0, 0.0, 100.0, 30.0));
+    assert_eq!(rect(get(&t, right)), (680.0, 0.0, 120.0, 60.0));
+    // The right float is taller, so it decides the clearance.
+    assert_eq!(rect(get(&t, clear)), (0.0, 60.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 70.0);
+}
+
+#[test]
+fn the_top_margin_still_applies_above_the_clearance() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 100.0));
+    let before = d.el(body, "div", sized(10.0));
+    let clear = d.el(
+        body,
+        "div",
+        with(sized_clear(Clear::Left, 10.0), |s| {
+            s.margin = margins(20.0, 0.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(rect(get(&t, before)), (0.0, 0.0, 800.0, 10.0));
+    // The top border edge is at the bottom margin edge of the float (100), not below
+    // it by the 20px top margin: the hypothetical position was 30.
+    assert_eq!(rect(get(&t, clear)), (0.0, 100.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn clear_does_not_move_a_box_that_is_already_below_the_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let before = d.el(body, "div", sized(100.0));
+    let clear = d.el(body, "div", sized_clear(Clear::Left, 10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, before)), (0.0, 0.0, 800.0, 100.0));
+    // No clearance: the hypothetical position (100) is already past the float (50).
+    assert_eq!(rect(get(&t, clear)), (0.0, 100.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn clear_moves_a_box_below_a_float_that_moved_down() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    // 750 does not fit beside the first float: it moves below it.
+    let b = d.el(body, "div", sized_float(Float::Left, 750.0, 20.0));
+    let clear = d.el(body, "div", sized_clear(Clear::Left, 10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 100.0, 50.0));
+    assert_eq!(rect(get(&t, b)), (0.0, 50.0, 750.0, 20.0));
+    assert_eq!(rect(get(&t, clear)), (0.0, 70.0, 800.0, 10.0));
+}
+
+#[test]
+fn a_cleared_float_starts_below_the_floats_it_clears() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let a = d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let b = d.el(
+        body,
+        "div",
+        with(sized_float(Float::Left, 100.0, 20.0), |s| {
+            s.clear = Clear::Left;
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(rect(get(&t, a)), (0.0, 0.0, 100.0, 50.0));
+    // Beside the first float it would start at 0, so the clearance moves it below.
+    assert_eq!(rect(get(&t, b)), (0.0, 50.0, 100.0, 20.0));
+}
+
+#[test]
+fn clear_with_collapsed_margins_places_the_border_edge_at_the_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 100.0));
+    let before = d.el(
+        body,
+        "div",
+        with(sized(10.0), |s| s.margin = margins(0.0, 30.0)),
+    );
+    let clear = d.el(
+        body,
+        "div",
+        with(sized_clear(Clear::Left, 10.0), |s| {
+            s.margin = margins(10.0, 0.0);
+        }),
+    );
+    let t = d.layout();
+    assert_eq!(rect(get(&t, before)), (0.0, 0.0, 800.0, 10.0));
+    // The collapsed margin (30) is below the clearance, which puts the top border edge
+    // at the float's bottom.
+    assert_eq!(rect(get(&t, clear)), (0.0, 100.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn a_negative_top_margin_still_clears() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 100.0));
+    let clear = d.el(
+        body,
+        "div",
+        with(sized_clear(Clear::Left, 10.0), |s| {
+            s.margin = margins(-20.0, 0.0);
+        }),
+    );
+    let t = d.layout();
+    // The hypothetical position is -20, so the clearance is 120 and the border edge
+    // still ends up at the float's bottom.
+    assert_eq!(rect(get(&t, clear)), (0.0, 100.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn an_empty_cleared_block_makes_the_parent_tall_enough_for_the_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let f = d.el(body, "div", sized_float(Float::Left, 100.0, 50.0));
+    let clear = d.el(body, "div", sized_clear(Clear::Both, 0.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    assert_eq!(rect(get(&t, f)), (0.0, 0.0, 100.0, 50.0));
+    // The empty box collapses through but still moves down: the classic clearfix.
+    assert_eq!(rect(get(&t, clear)), (0.0, 50.0, 800.0, 0.0));
+    assert_eq!(rect(get(&t, after)), (0.0, 50.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 60.0);
+}
+
+#[test]
+fn clear_only_sees_the_floats_of_the_boxes_own_flow() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    d.el(body, "div", sized_float(Float::Left, 100.0, 100.0));
+    let nested = d.el(body, "div", block());
+    let clear = d.el(nested, "div", sized_clear(Clear::Left, 10.0));
+    let t = d.layout();
+    // The outer float does not reach the nested flow (part 1b), so there is no
+    // clearance and the nested block overlaps it (documented deviation).
+    assert_eq!(rect(get(&t, clear)), (0.0, 0.0, 800.0, 10.0));
+}
+
+#[test]
+fn hostile_clearances_stay_finite() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    for i in 0..=crate::block::MAX_FLOATS {
+        let h = if i % 2 == 0 { 1e30 } else { -1e30 };
+        d.el(
+            body,
+            "div",
+            with(sized_float(Float::Left, 1.0, h), |s| {
+                s.margin.top = LPA::Px(if i % 3 == 0 { -1e30 } else { 1e30 });
+            }),
+        );
+    }
+    let clear = d.el(
+        body,
+        "div",
+        with(sized_clear(Clear::Both, 10.0), |s| {
+            s.margin.top = LPA::Px(f32::MAX);
+        }),
+    );
+    let t = d.layout();
+    let c = get(&t, clear).dimensions.content;
+    assert!(
+        c.x.is_finite() && c.y.is_finite() && c.width.is_finite() && c.height.is_finite(),
+        "{c:?}"
+    );
+    assert!(c.width >= 0.0 && c.height >= 0.0, "{c:?}");
 }
