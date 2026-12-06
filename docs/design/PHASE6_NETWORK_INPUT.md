@@ -228,7 +228,7 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
 | Task | Content | Tests |
 |---|---|---|
 | M3.0 | `pump()`, waker, `NavigationId`; loads still synchronous inside `pump()` | Event order with ids; stale results dropped |
-| M3.1 | `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
+| M3.1 | **Done.** `lode-net`: policy, origins, `data:`, `file:` moved, `Fetcher`, `MockFetcher` | Policy tables (schemes, ports, mixed content, `file:`); `data:` cases |
 | M3.2 | Pool, async navigation, cancellation, `stop()`, limits | Barrier mock: stop → `Aborted`; new nav cancels old; view dropped mid-load; size limit |
 | M3.3 | Redirect driver, per-hop decisions, sniffing | Redirect to `file:` denied; loop; `nosniff`; text/plain |
 | M3.4 | `ureq` fetcher, shell `--allow-network` | Local `TcpListener` (no internet in CI); self-signed cert fails; no verification switch in API |

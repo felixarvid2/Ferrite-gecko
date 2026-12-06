@@ -17,6 +17,7 @@ lode-css.workspace = true
 lode-text.workspace = true
 lode-layout.workspace = true
 lode-paint.workspace = true
+lode-net.workspace = true
 url.workspace = true
 
 [dev-dependencies]

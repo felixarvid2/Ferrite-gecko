@@ -556,7 +556,7 @@ status = "supported"
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "planned"
-note = "Phase 6"
+note = "Phase 6. URL policy, origins and data: decoding exist in lode-net (not wired in); no transport yet"
 
 [[category.feature]]
 name = "Hit testing"

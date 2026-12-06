@@ -791,6 +791,7 @@ version = "0.1.0"
 dependencies = [
  "lode-css",
  "lode-html",
+ "lode-net",
  "lodestone",
 ]
 
@@ -809,6 +810,13 @@ dependencies = [
  "lode-dom",
  "lode-text",
  "unicode-bidi",
+]
+
+[[package]]
+name = "lode-net"
+version = "0.1.0"
+dependencies = [
+ "url",
 ]
 
 [[package]]
@@ -850,6 +858,7 @@ dependencies = [
  "lode-dom",
  "lode-html",
  "lode-layout",
+ "lode-net",
  "lode-paint",
  "lode-text",
  "png",

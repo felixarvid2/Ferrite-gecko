@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|css|style_attr|pipeline|decode|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|css|style_attr|pipeline|decode|data_url|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -23,6 +23,14 @@ const CSS_SNIPPETS: &[&str] = &[
 const STYLE_SNIPPETS: &[&str] = &[
     "color: red; margin: 0 auto",
     "border: 1px solid #000; padding: 1em; font-weight: bold !important",
+];
+
+const DATA_URL_SNIPPETS: &[&str] = &[
+    "text/plain;charset=utf-8,Hello%20World",
+    ";base64,SGVsbG8=",
+    "text/html ; charset = \"a\\\"b\" ;BASE64, SGVs bG8",
+    ",",
+    "image/png;base64,%00%zz%",
 ];
 
 struct Args {
@@ -97,6 +105,10 @@ fn corpus(target: &str) -> Vec<Vec<u8>> {
             }
             v
         }
+        "data_url" => DATA_URL_SNIPPETS
+            .iter()
+            .map(|s| s.as_bytes().to_vec())
+            .collect(),
         "style_attr" => STYLE_SNIPPETS
             .iter()
             .map(|s| s.as_bytes().to_vec())
@@ -117,6 +129,30 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
     match target {
         "css" => generate::css(rng, max_len),
         "style_attr" => generate::declarations(rng, 12),
+        "data_url" => {
+            // Pieces that steer the processor: separators, base64 markers, escapes, quotes.
+            const PIECES: [&str; 14] = [
+                "text/plain",
+                ";base64",
+                "; base64",
+                ";charset=",
+                "\"",
+                "\\",
+                ",",
+                "%",
+                "%41",
+                "%zz",
+                "=",
+                "AAAA",
+                " ",
+                "\u{e9}",
+            ];
+            let mut s = String::new();
+            for _ in 0..rng.below(24) {
+                s.push_str(PIECES[rng.below(PIECES.len() as u32) as usize]);
+            }
+            s.into_bytes()
+        }
         "decode" => {
             // Raw bytes, optionally behind a BOM or a meta, or generated HTML.
             let mut v: Vec<u8> = match rng.below(4) {
@@ -229,7 +265,7 @@ fn main() -> ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR]"
+                "error: {e}\nusage: lode-fuzz <html|css|style_attr|pipeline|decode|data_url|all> [--iterations N] [--seed S] [--max-len L] [--slow-ms MS] [--artifacts DIR]"
             );
             return ExitCode::from(2);
         }
