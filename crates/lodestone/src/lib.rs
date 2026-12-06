@@ -845,13 +845,15 @@ impl View {
     }
 }
 
-/// Most style + layout passes for one document with `@container` rules. Container queries need
+/// Most style + layout passes for one document with `@container` rules or container query
+/// length units (`cqw` ...). Both need
 /// the container sizes, which only exist after layout, so the first pass runs with no sizes
-/// (every `@container` rule is false), and each further pass restyles with the container
+/// (every `@container` rule is false, the units fall back to the viewport), and each further pass restyles with the container
 /// sizes of the pass before and lays out again. The loop stops as soon as the sizes stop
 /// changing; when they still change after the last pass (queries that resize their own
 /// containers' ancestors can oscillate) the final pass wins: its styles and layout are used as
-/// they are. A document without `@container` rules always takes exactly one pass.
+/// they are. A document without `@container` rules or `cq` units (see
+/// [`lode_css::needs_container_pass`]) always takes exactly one pass.
 pub const MAX_STYLE_LAYOUT_PASSES: usize = 4;
 
 /// Computes styles and layout, repeating for container queries (see
@@ -870,7 +872,7 @@ fn style_and_layout(
 ) {
     use std::time::Instant;
     let (mut style_time, mut layout_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let queries = sheets.iter().any(|s| s.has_container_queries());
+    let queries = lode_css::needs_container_pass(document, sheets);
     let mut sizes = lode_css::ContainerSizes::new();
     let mut pass = 0;
     loop {

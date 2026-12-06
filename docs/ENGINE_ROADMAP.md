@@ -107,7 +107,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `*=`, identifier or string values, `i`/`s` flags; empty values never match `^=`, `$=`, `*=`;
   names match ASCII case-insensitively on every element, no namespaces), with descendant, child,
   `+` and `~` combinators. **Implemented**.
-  - Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
+  - Pseudo-classes: `:root`, `:scope` (see `@scope`), `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
     `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
     `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with complex-selector
     arguments (descendant, `>`, `+`, `~`, nesting up to 8; each argument is matched against the
@@ -296,6 +296,41 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
+- `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
+  (<scope-end>)] { rules }` with selector lists in both preludes (no pseudo-elements), the
+  prelude-less form (scoping root = parent element of the `<style>` element, or the document
+  element for a sheet without an owner node), `:scope` (a pseudo-class `(0,1,0)`; outside
+  `@scope` it matches the document element). Style rules inside match the root and its
+  descendants minus the limit elements (and their subtrees; a root inside a limit starts a new
+  scope); selectors without `:scope` get an implicit `:scope ` descendant combinator (specificity
+  zero, so the root itself only matches through `:scope`), and a leading `>`, `+` or `~` is
+  relative to the root. The scope-start selector adds nothing to the specificity. Scope
+  proximity (generations to the nearest root the selector matches through) sorts after layers
+  and specificity and before order of appearance; unscoped rules have infinite proximity. Nests
+  in `@media`, `@supports`, `@layer`, `@container` and itself (an inner `@scope` is rooted at
+  elements in the outer scope and its start is relative to the outer root). Not supported: `&`
+  (the engine has no CSS Nesting at this point), sibling hops in proximity, CSSOM
+  (`CSSScopeRule`). Caps: 64 `@scope` blocks per sheet (256 tracked per document), 8 nested
+  levels, 8 roots remembered per scope and element, and a match/evaluation budget (see
+  `SECURITY_MODEL.md`).
+- CSS Nesting Module 1: **Implemented** (lode-css parser, no cascade changes: nested rules are
+  flattened into ordinary rules in source order). Style rules nest inside style rules
+  (`.a { & .b {} }`, the relative forms `.a { .b {} }` and `> .b`, `+ .b`, `~ .b`, `&` in any
+  position and any number of times: `.b &`, `&.c`, `& + &`), with selector lists on both levels.
+  `&` is `:is(<parent list>)` (specificity of the most specific parent selector; a single parent
+  selector is inlined, which has the same meaning); a top-level `&` is `:root`. Parent selectors
+  that end in a pseudo-element are not represented by `&` (it matches nothing for them);
+  `&::before` itself works. Declarations after nested rules (CSSNestedDeclarations) form their
+  own rule that applies like `& { ... }`, so they keep their place in the cascade relative to
+  the nested rules (`p { &.b { width: 2px } width: 3px }` gives 2px, as in the spec). `@media`,
+  `@supports`, `@container` and `@layer { }` blocks nest inside style rules (their declarations
+  apply to the parent selector, and they nest further); other at-rules (`@font-face`,
+  `@keyframes`, `@counter-style`, `@property`, `@layer` statements, unknown ones) are invalid
+  there and dropped with a diagnostic. An invalid nested selector drops only that nested rule.
+  Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
+  of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
+  Not supported: `@scope` and `@starting-style` inside style rules, the CSSOM
+  (`CSSNestedDeclarations` objects).
 - `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand
@@ -317,9 +352,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `MAX_STYLE_LAYOUT_PASSES` (4) passes have run; the last pass wins as it is. A document without
   `@container` rules takes one pass. **Deviations:** layer order declared inside `@container`
   counts whether or not the query holds; `@counter-style` inside `@container` is dropped; size
-  containment is not applied to flex, grid or table items' own sizing algorithms or to margin
-  collapsing through the container; the container query length units (`cqw`, `cqh`, `cqi`,
-  `cqb`, `cqmin`, `cqmax`) and `container-type: scroll-state` are not supported (invalid).
+  containment is not applied to table cells' own sizing algorithms or to margin
+  collapsing through the container; `container-type: scroll-state` is not supported (invalid).
+  **Container query length units** (CSS Containment 3 §6): `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`
+  and `cqmax` are valid wherever lengths are (also in `calc()`, `min()`, `max()`, `clamp()`,
+  `font-size`, custom properties and `style` attributes). 1cqw / 1cqi is 1% of the content-box
+  width of the nearest ancestor container with `container-type: inline-size | size`; 1cqh / 1cqb
+  needs the nearest `size` container; `cqmin` / `cqmax` take the smaller / larger of the two.
+  Each axis falls back to the viewport (`svw` / `svh`, which the engine does not distinguish from
+  `vw` / `vh`) when no container is eligible for it or its size is not recorded (the first pass).
+  An element never resolves the units against itself, a pseudo-element's nearest container may be
+  its originating element. The container sizes are those of the previous pass, as for
+  `@container`; a document that uses the units but has no `@container` rule is restyled when its
+  first pass shows containers (`lode_css::needs_container_pass`: the sheets' source or a `style`
+  attribute mentions `cq`; a false positive costs nothing without containers). Horizontal writing
+  mode only, so `cqi` is `cqw` and `cqb` is `cqh`. Units in an `@container` condition resolve
+  against the viewport, not the parent container. **Size containment in flex and grid:** flex
+  items' flex basis and content-based minimum size, grid items' track contributions and the
+  intrinsic inline size of a contained flex or grid container all come from the empty-box
+  intrinsic size, and a `size` container's `auto` height is 0 for flex and grid boxes too (tests
+  in `crates/lodestone/tests/container_units.rs`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
   It resets the unset subproperties (including `font-variant-caps`). System font keywords are not

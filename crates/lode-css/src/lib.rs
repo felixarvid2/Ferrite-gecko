@@ -24,6 +24,7 @@ mod media;
 mod parser;
 mod properties;
 mod registered;
+mod scope;
 mod selector;
 mod supports;
 mod tokenizer;
@@ -2239,10 +2240,17 @@ pub struct Stylesheet {
     pub(crate) layers: Vec<parser::LayerNode>,
     /// Layer occurrences in source order (they establish the layer order).
     pub(crate) layer_events: Vec<parser::LayerEvent>,
+    /// The `@scope` blocks of the sheet; style rules refer to them by index.
+    pub(crate) scopes: Vec<parser::ScopeBlock>,
+    /// The scoping root of a prelude-less `@scope`: the parent element of the `<style>` element
+    /// the sheet came from. `None` (a sheet without an owner node) means the document element.
+    pub(crate) scope_owner: Option<lode_dom::NodeId>,
     /// The `@counter-style` rules in source order.
     pub(crate) counter_styles: Vec<counter_style::SheetCounterStyle>,
     /// The valid `@property` rules in source order.
     pub(crate) properties: Vec<registered::SheetProperty>,
+    /// Whether the source may use a container query length unit (see [`mentions_cq_units`]).
+    pub(crate) cq_units: bool,
     pub(crate) diagnostics: Vec<String>,
 }
 
@@ -2254,8 +2262,11 @@ impl Default for Stylesheet {
             media: Vec::new(),
             layers: Vec::new(),
             layer_events: Vec::new(),
+            scopes: Vec::new(),
+            scope_owner: None,
             counter_styles: Vec::new(),
             properties: Vec::new(),
+            cq_units: false,
             diagnostics: Vec::new(),
         }
     }
@@ -2295,6 +2306,10 @@ impl Stylesheet {
         self.media
             .iter()
             .any(|b| matches!(b.cond, parser::BlockCond::Container(_)))
+    }
+    /// Whether the sheet's source may use a container query length unit (`cqw` ...).
+    pub fn uses_cq_units(&self) -> bool {
+        self.cq_units
     }
     /// Number of `@counter-style` rules that were kept.
     pub fn counter_style_count(&self) -> usize {
@@ -2345,10 +2360,41 @@ pub fn parse_stylesheet(source: &str, origin: Origin) -> Stylesheet {
         media: parsed.media,
         layers: parsed.layers,
         layer_events: parsed.layer_events,
+        scopes: parsed.scopes,
+        scope_owner: None,
         counter_styles: parsed.counter_styles,
         properties: parsed.properties,
+        cq_units: mentions_cq_units(source),
         diagnostics,
     }
+}
+
+/// Whether `text` contains `cq` (ASCII case-insensitive): a cheap, conservative test for the
+/// container query length units (`cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`). A false
+/// positive only costs a restyle pass when the document also has query containers.
+pub(crate) fn mentions_cq_units(text: &str) -> bool {
+    text.as_bytes()
+        .windows(2)
+        .any(|w| w[0].eq_ignore_ascii_case(&b'c') && w[1].eq_ignore_ascii_case(&b'q'))
+}
+
+/// Whether styling `doc` with `sheets` depends on the sizes of query containers, so that a
+/// first style and layout pass has to be followed by one that knows them: an `@container` rule
+/// or a container query length unit in a sheet or in a `style` attribute. A document for which
+/// this is false is styled exactly once.
+pub fn needs_container_pass(doc: &Document, sheets: &[&Stylesheet]) -> bool {
+    sheets
+        .iter()
+        .any(|s| s.has_container_queries() || s.uses_cq_units())
+        || style_attrs_use_cq_units(doc)
+}
+
+fn style_attrs_use_cq_units(doc: &Document) -> bool {
+    doc.descendants(doc.root()).any(|n| {
+        doc.element(n)
+            .and_then(|e| e.attr("style"))
+            .is_some_and(mentions_cq_units)
+    })
 }
 
 /// The built-in user-agent stylesheet (display of HTML elements, default margins, headings, ...).
@@ -2364,7 +2410,12 @@ pub fn user_agent_stylesheet() -> &'static Stylesheet {
 pub fn author_stylesheets(doc: &Document) -> Vec<Stylesheet> {
     doc.descendants(doc.root())
         .filter(|&n| doc.is_element(n, "style") && !doc.in_template_contents(n))
-        .map(|n| parse_stylesheet(&doc.text_content(n), Origin::Author))
+        .map(|n| {
+            let mut sheet = parse_stylesheet(&doc.text_content(n), Origin::Author);
+            // A prelude-less `@scope` is rooted at the parent element of its `<style>`.
+            sheet.scope_owner = doc.node(n).parent().filter(|&p| doc.element(p).is_some());
+            sheet
+        })
         .collect()
 }
 

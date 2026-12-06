@@ -166,8 +166,27 @@ In place or being built:
     at most 256 bytes. Evaluation: a block is evaluated once per element, only the nearest 256
     container ancestors are searched for a name (a farther match is not found, the query is
     false), and a document-wide budget of 4096 + 16 per node block evaluations turns later
+    ones false. The container query length units (`cqw` ...) search the same nearest 256 container
+    ancestors (no container found: the viewport) and add no budget of their own. Style + layout
+    runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a document without `@container`
+    rules or `cq` units), so the work is at most four times that of one pass.
+  - `@scope`: nesting shares the 16-level cap and is also capped at 8 `@scope` levels; 64 blocks
+    per stylesheet (later ones dropped with a diagnostic) and 256 tracked per style computation
+    (rules of the others never match). Per element and scope at most 8 scoping roots are
+    remembered (the farthest are forgotten), every scope-start / scope-end / rule selector test
+    spends from the `MatchBudget`, and root and limit tests also spend from a document-wide
+    budget of 65536 + 64 per node, after which no element becomes a root or limit. Work per
+    element is therefore at most (tracked scopes x 8 roots) selector tests, all budgeted.
     ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
     document without `@container` rules), so the work is at most four times that of one pass.
+  - CSS Nesting: style rules nest at most 16 levels (the `@media` / `@supports` / `@layer`
+    counter is shared). Expanding `&` (it becomes `:is(<parent list>)`, a copy of the parent
+    selectors) is bounded per selector (512 compounds, counting copies, and 8 levels of `:is()`,
+    checked before copying; a longer or deeper selector invalidates its nested rule) and per
+    sheet (262144 compounds added by `&`; later nested rules are dropped with one diagnostic),
+    and nested selectors count against the 65536 selectors per sheet, so `.a, .b { & &, & & { ...`
+    cannot grow exponentially. Parsing is iterative per block (recursion only per nesting
+    level, at most 16 deep).
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the

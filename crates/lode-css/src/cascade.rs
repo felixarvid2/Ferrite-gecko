@@ -22,8 +22,10 @@ use crate::properties::{
     ThicknessValue, Value,
 };
 use crate::registered::Registry;
+use crate::scope::ScopeTracker;
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
+    matches_scoped,
 };
 use crate::tokenizer::tokenize;
 use crate::transform::SpecFn;
@@ -119,6 +121,12 @@ struct RuleIndex<'a> {
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
 }
+
+/// A style rule that matches an element: `(sheet, rule, specificity, scope proximity)`.
+/// The proximity is the number of generations to the scoping root, [`NO_SCOPE`] for a rule
+/// outside `@scope` (infinite proximity).
+pub(crate) type Hit = (usize, usize, Specificity, u32);
+pub(crate) const NO_SCOPE: u32 = u32::MAX;
 
 /// Cascade-layer sort keys: `(normal, important)`. Normal declarations: a larger key wins and
 /// unlayered styles are above every layer. Important ones: the order reverses (a larger key
@@ -320,8 +328,9 @@ impl<'a> RuleIndex<'a> {
         path: &[ElementInfo<'_>],
         filter: &AncestorFilter,
         budget: &mut MatchBudget,
+        scopes: &ScopeTracker,
         pseudo: Option<PseudoElement>,
-    ) -> Vec<(usize, usize, Specificity)> {
+    ) -> Vec<Hit> {
         let b = match pseudo {
             None => &self.normal,
             Some(PseudoElement::Before) => &self.before,
@@ -348,19 +357,43 @@ impl<'a> RuleIndex<'a> {
         if let Some(v) = b.by_tag.get(data.name.to_ascii_lowercase().as_str()) {
             cands.extend_from_slice(v);
         }
-        let mut hits: Vec<(usize, usize, Specificity)> = cands
-            .into_iter()
-            .filter_map(|e| {
-                let sel = self.selector(e);
-                matches(sel, path, filter, budget).then_some((e.sheet, e.rule, sel.specificity))
-            })
-            .collect();
+        let depth = path.len() - 1;
+        let mut hits: Vec<Hit> = Vec::with_capacity(cands.len());
+        for e in cands {
+            let sel = self.selector(e);
+            match self.sheets[e.sheet].rules[e.rule].scope {
+                None => {
+                    if matches(sel, path, filter, budget) {
+                        hits.push((e.sheet, e.rule, sel.specificity, NO_SCOPE));
+                    }
+                }
+                // A scoped rule: tried against each scoping root the element is in scope of,
+                // nearest first; the first that matches gives the proximity.
+                Some(local) => {
+                    let Some(g) = scopes.global(e.sheet, local) else {
+                        continue;
+                    };
+                    for &r in scopes.roots(g).iter().rev() {
+                        let root = Some(path[r as usize].node);
+                        if matches_scoped(sel, path, filter, budget, root) {
+                            hits.push((e.sheet, e.rule, sel.specificity, depth as u32 - r));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         hits.sort_unstable();
-        // One entry per rule, with the highest specificity among its matching selectors.
-        let mut out: Vec<(usize, usize, Specificity)> = Vec::with_capacity(hits.len());
+        // One entry per rule: its most specific matching selector (the nearest root among
+        // equally specific ones, which sort first).
+        let mut out: Vec<Hit> = Vec::with_capacity(hits.len());
         for h in hits {
             match out.last_mut() {
-                Some(l) if l.0 == h.0 && l.1 == h.1 => l.2 = l.2.max(h.2),
+                Some(l) if l.0 == h.0 && l.1 == h.1 => {
+                    if h.2 > l.2 {
+                        *l = h;
+                    }
+                }
                 _ => out.push(h),
             }
         }
@@ -590,12 +623,17 @@ pub(crate) enum Resolved {
 fn linear(l: &Lin, ctx: &Ctx) -> Linear {
     let (fs, rem) = (f64::from(ctx.font_size), f64::from(ctx.rem));
     let (vw, vh) = (f64::from(ctx.vw), f64::from(ctx.vh));
+    let (cqw, cqh) = (f64::from(ctx.cqw), f64::from(ctx.cqh));
     let px = l.px
         + l.em * fs
         + l.ch * f64::from(ctx.ch)
         + l.ex * f64::from(ctx.ex)
         + l.rem * rem
-        + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0;
+        + (l.vw * vw + l.vh * vh + l.vmin * vw.min(vh) + l.vmax * vw.max(vh)) / 100.0
+        + l.cqw * cqw
+        + l.cqh * cqh
+        + l.cqmin * cqw.min(cqh)
+        + l.cqmax * cqw.max(cqh);
     Linear {
         px: clamp_length(px as f32),
         percent: clamp_length(l.pct as f32),
@@ -937,6 +975,7 @@ struct VarEnv<'a> {
     parent: &'a ComputedStyle,
     rem: f32,
     vp: Viewport,
+    cq: crate::container::CqUnits,
 }
 
 /// Computes the style of one element from its cascaded declarations and its parent's style.
@@ -946,6 +985,7 @@ fn compute_element(
     pextra: &Extra,
     rem: f32,
     vp: Viewport,
+    cq: crate::container::CqUnits,
 ) -> (ComputedStyle, Extra) {
     let mut s = ComputedStyle::default();
     let mut x = Extra::default();
@@ -957,7 +997,8 @@ fn compute_element(
         vp,
         parent.font_family,
         parent.font_weight,
-    );
+    )
+    .with_cq(cq);
     let fs = match act(cascaded, Prop::FontSize) {
         Act::Inherit => parent.font_size,
         Act::Initial => MEDIUM_FONT_SIZE,
@@ -1009,7 +1050,7 @@ fn compute_element(
         Act::Value(Value::FontFamily(v)) => *v,
         Act::Value(_) => parent.font_family,
     };
-    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight);
+    let ctx = Ctx::with_font(fs, rem, vp, s.font_family, s.font_weight).with_cq(cq);
     s.text_align = match act(cascaded, Prop::TextAlign) {
         Act::Inherit => parent.text_align,
         Act::Initial => ComputedStyle::default().text_align,
@@ -1860,9 +1901,9 @@ fn compute_element(
     (s, x)
 }
 
-/// (importance level, element-attached, layer key, specificity, sheet, rule, declaration
+/// (importance level, element-attached, layer key, specificity, inverted scope proximity, sheet, rule, declaration
 /// index): Cascade 5 §6.1 order. Element-attached styles (the `style` attribute) beat layers.
-type CascadeKey = (u8, bool, u32, Specificity, usize, usize, usize);
+type CascadeKey = (u8, bool, u32, Specificity, u32, usize, usize, usize);
 
 fn importance_level(origin: Origin, important: bool) -> u8 {
     match (origin, important) {
@@ -2027,7 +2068,7 @@ fn is_block_container(d: Display) -> bool {
 /// returns the winning value of every longhand plus the computed custom properties.
 fn cascade_declarations(
     sheets: &[&Stylesheet],
-    matched: &[(usize, usize, Specificity)],
+    matched: &[Hit],
     layer_keys: &LayerKeys,
     attr_decls: &[Declaration],
     env: &VarEnv<'_>,
@@ -2036,7 +2077,7 @@ fn cascade_declarations(
 ) -> ([Option<DeclValue>; PROP_COUNT], VarMap) {
     // (level, specificity, sheet, rule, declaration index) -> declaration
     let mut applicable: Vec<(CascadeKey, &Declaration)> = Vec::new();
-    for &(si, ri, spec) in matched {
+    for &(si, ri, spec, prox) in matched {
         let sheet = sheets[si];
         for (di, d) in sheet.rules[ri].declarations.iter().enumerate() {
             let level = importance_level(sheet.origin, d.important);
@@ -2049,13 +2090,16 @@ fn cascade_declarations(
                 None => UNLAYERED,
             };
             let layer = if d.important { key.1 } else { key.0 };
-            applicable.push(((level, false, layer, spec, si, ri, di), d));
+            applicable.push(((level, false, layer, spec, u32::MAX - prox, si, ri, di), d));
         }
     }
     for (di, d) in attr_decls.iter().enumerate() {
         let level = importance_level(Origin::Author, d.important);
         let max = (u32::MAX, u32::MAX, u32::MAX);
-        applicable.push(((level, true, 0, max, usize::MAX, usize::MAX, di), d));
+        applicable.push((
+            (level, true, 0, max, u32::MAX, usize::MAX, usize::MAX, di),
+            d,
+        ));
     }
     applicable.sort_by_key(|a| a.0);
     let mut winners: [Option<&DeclKind>; PROP_COUNT] = [None; PROP_COUNT];
@@ -2087,7 +2131,8 @@ fn cascade_declarations(
         if !env.reg.is_empty() {
             let p = env.parent;
             let parent_ctx =
-                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight);
+                Ctx::with_font(p.font_size, env.rem, env.vp, p.font_family, p.font_weight)
+                    .with_cq(env.cq);
             // A `font-size` set with `var()` is not known yet: its em is the parent's.
             let fs = match winners[Prop::FontSize as usize] {
                 Some(DeclKind::Longhand(_, DeclValue::Specified(Value::FontSize(v)))) => {
@@ -2096,13 +2141,9 @@ fn cascade_declarations(
                 Some(DeclKind::Longhand(_, DeclValue::Initial)) => MEDIUM_FONT_SIZE,
                 _ => p.font_size,
             };
-            rc.ctx = Some(Ctx::with_font(
-                fs,
-                env.rem,
-                env.vp,
-                p.font_family,
-                p.font_weight,
-            ));
+            rc.ctx = Some(
+                Ctx::with_font(fs, env.rem, env.vp, p.font_family, p.font_weight).with_cq(env.cq),
+            );
         }
         compute_element_vars(parent_vars, &base, &custom, &rc, hasher, var_budget)
     };
@@ -2175,7 +2216,8 @@ fn run_with_budget(
     let default_style = ComputedStyle::default();
     let default_extra = initial_extra();
     let mut rem = MEDIUM_FONT_SIZE;
-    let mut cq = crate::container::CqState::new(containers, sheets, doc.len());
+    let mut cq = crate::container::CqState::new(containers, sheets, doc);
+    let mut scopes = crate::scope::ScopeTracker::new(sheets, doc.len());
 
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
@@ -2220,12 +2262,13 @@ fn run_with_budget(
         cq.enter(path.len());
         let parent_vars = var_path.last().unwrap_or(&no_vars);
         path.push(ElementInfo::new(doc, el, data, &sibling_index));
+        scopes.enter(sheets, &path, &filter, &mut budget);
         let attr_decls = match data.attr("style") {
             Some(attr) => parse_declarations(&tokenize(attr), &mut Vec::new()),
             None => Vec::new(),
         };
         // (level, specificity, sheet, rule, declaration index) -> declaration
-        let mut matched = index.matching_rules(&path, &filter, &mut budget, None);
+        let mut matched = index.matching_rules(&path, &filter, &mut budget, &scopes, None);
         cq.filter(sheets, &mut matched, vp, rem);
         let (parent, pextra) = match parent_id {
             Some(p) if doc.element(p).is_some() => match out.get(p) {
@@ -2245,11 +2288,12 @@ fn run_with_budget(
                 parent,
                 rem,
                 vp,
+                cq: cq.units(vp),
             },
             &hasher,
             &mut var_budget,
         );
-        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp);
+        let (mut style, extra) = compute_element(&cascaded, parent, pextra, rem, vp, cq.units(vp));
         if Some(el) == root_el {
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
@@ -2269,8 +2313,13 @@ fn run_with_budget(
         // (their own declarations win over what the first line gives them).
         let mut own_first_line = None;
         if index.has_first_line && is_block_container(style.display) {
-            let mut matched =
-                index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::FirstLine));
+            let mut matched = index.matching_rules(
+                &path,
+                &filter,
+                &mut budget,
+                &scopes,
+                Some(PseudoElement::FirstLine),
+            );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _) = cascade_declarations(
@@ -2284,6 +2333,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2302,7 +2352,7 @@ fn run_with_budget(
                 fl_total += 1;
                 fl_used.push(1);
                 is_first_line_root = true;
-                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (fs, fx) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 Some(FirstLineFrame {
                     style: fs,
                     extra: fx,
@@ -2324,9 +2374,9 @@ fn run_with_budget(
                 fl_total += 1;
                 fl_used[pf.root] += 1;
                 let (fs, fx) = if inline {
-                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp)
+                    compute_element(&cascaded, &pf.style, &pf.extra, rem, vp, cq.units(vp))
                 } else {
-                    compute_element(&pf.decls, &style, &extra, rem, vp)
+                    compute_element(&pf.decls, &style, &extra, rem, vp, cq.units(vp))
                 };
                 Some(FirstLineFrame {
                     style: fs,
@@ -2345,7 +2395,8 @@ fn run_with_budget(
         }
         // Generated boxes: `::before` and `::after` inherit from this element's style.
         for which in [PseudoElement::Before, PseudoElement::After] {
-            let mut matched = index.matching_rules(&path, &filter, &mut budget, Some(which));
+            let mut matched =
+                index.matching_rules(&path, &filter, &mut budget, &scopes, Some(which));
             cq.filter(sheets, &mut matched, vp, rem);
             if matched.is_empty() {
                 continue;
@@ -2361,11 +2412,12 @@ fn run_with_budget(
                     parent: &style,
                     rem,
                     vp,
+                    cq: cq.units(vp),
                 },
                 &hasher,
                 &mut var_budget,
             );
-            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
+            let (ps, _) = compute_element(&pc, &style, &extra, rem, vp, cq.units(vp));
             // `content: none` (an empty list) generates no box either.
             let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
                 continue;
@@ -2380,7 +2432,7 @@ fn run_with_budget(
             }
             generated_bytes += cost;
             if let Some(f) = &frame {
-                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp);
+                let (fps, _) = compute_element(&pc, &f.style, &f.extra, rem, vp, cq.units(vp));
                 out.set_first_line_pseudo(el, which, fps);
             }
             out.set_pseudo(el, which, ps);
@@ -2388,8 +2440,13 @@ fn run_with_budget(
         // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
         // `::marker` are cascaded; it inherits from the list item.
         if style.display == Display::ListItem {
-            let mut matched =
-                index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::Marker));
+            let mut matched = index.matching_rules(
+                &path,
+                &filter,
+                &mut budget,
+                &scopes,
+                Some(PseudoElement::Marker),
+            );
             cq.filter(sheets, &mut matched, vp, rem);
             if !matched.is_empty() {
                 let (mut pc, _) = cascade_declarations(
@@ -2403,6 +2460,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2411,7 +2469,7 @@ fn run_with_budget(
                 for p in MARKER_PROPS {
                     allowed[p as usize] = pc[p as usize].take();
                 }
-                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 let cost: usize = ps
                     .content
                     .iter()
@@ -2443,6 +2501,7 @@ fn run_with_budget(
                 &path,
                 &filter,
                 &mut budget,
+                &scopes,
                 Some(PseudoElement::FirstLetter),
             );
             cq.filter(sheets, &mut matched, vp, rem);
@@ -2458,6 +2517,7 @@ fn run_with_budget(
                         parent: &style,
                         rem,
                         vp,
+                        cq: cq.units(vp),
                     },
                     &hasher,
                     &mut var_budget,
@@ -2470,11 +2530,11 @@ fn run_with_budget(
                         declared.push(*p);
                     }
                 }
-                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp, cq.units(vp));
                 // On the first line the letter inherits from the first-line style.
-                let in_line = frame
-                    .as_ref()
-                    .map(|f| compute_element(&allowed, &f.style, &f.extra, rem, vp).0);
+                let in_line = frame.as_ref().map(|f| {
+                    compute_element(&allowed, &f.style, &f.extra, rem, vp, cq.units(vp)).0
+                });
                 out.set_first_letter(el, ps, in_line, declared);
             }
         }

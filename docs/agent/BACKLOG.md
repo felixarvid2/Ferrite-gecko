@@ -901,11 +901,34 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, part 10
 
-- [ ] (claimed: claude) CSS Nesting 1: nested style rules with `&` (and the implicit relative
+- [x] CSS Nesting 1: nested style rules with `&` (and the implicit relative
   form), nested `@media` / `@supports` / `@container` / `@layer` inside style rules, specificity
   per spec, bounded nesting depth.
-- [ ] (claimed: claude) `@scope (<root>) [to (<limit>)]` (CSS Cascading 6): scoped style rules,
+  Done: the parser flattens nested rules into ordinary rules in source order (the cascade is
+  unchanged): `&` is `:is(<parent list>)` (a lone leading `&` over one parent is inlined), the
+  relative and leading-combinator forms, declarations after nested rules become their own rules
+  like `& { ... }` (CSSNestedDeclarations), nested `@media` / `@supports` / `@container` /
+  `@layer {}`; other nested at-rules and invalid nested selectors drop only that rule. Caps: 16
+  levels (shared), 512 compounds and 8 `:is()` levels per expanded selector, 262144 compounds
+  added by `&` per sheet. Not done: `@scope` / `@starting-style` inside style rules, `&` for a
+  parent ending in a pseudo-element. Tests: `lode-css/tests/nesting.rs`,
+  `crates/lodestone/tests/nesting.rs`.
+- [x] `@scope (<root>) [to (<limit>)]` (CSS Cascading 6): scoped style rules,
   `:scope`, scope proximity in the cascade, bounded matching.
-- [ ] (claimed: claude) Container query length units `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`
+  Done: `crates/lode-css/src/scope.rs`: `@scope [(start)] [to (end)]` with selector lists, donut
+  limits, the prelude-less form rooted at the `<style>` parent, `:scope`, implicit relative
+  selectors (zero specificity), nesting with `@media` / `@supports` / `@layer` / `@container` /
+  `@scope`, and scope proximity after layers and specificity. Caps: 64 blocks per sheet, 8 levels,
+  256 tracked scopes, 8 roots per scope and element, a document budget for root and limit tests.
+  Not done: `&` inside `@scope` as `:where(:scope)`, CSSOM. Tests: `lode-css/tests/scope.rs`,
+  `crates/lodestone/tests/scope.rs`.
+- [x] Container query length units `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`
   against the nearest size container (small viewport fallback), and containment in flex and grid
   item sizing.
+  Done: `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax` resolve against the nearest eligible container
+  of the previous pass (`cqh` / `cqb` need a `size` container), falling back to the viewport, in
+  every length context including `calc()`, `font-size`, custom properties and `style` attributes;
+  a document using them gets the re-cascade pass (`lode_css::needs_container_pass`). Size
+  containment of flex and grid items and containers already followed from the empty intrinsic
+  size and is now pinned by tests. Tests: `lode-css/tests/container_units.rs`,
+  `crates/lodestone/tests/container_units.rs`.
