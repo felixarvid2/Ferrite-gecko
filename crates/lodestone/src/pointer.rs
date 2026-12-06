@@ -214,10 +214,7 @@ impl View {
                 .push_back(ViewEvent::OpenInNewViewRequested { url, disposition });
             return;
         }
-        let entry = HistoryEntry {
-            url,
-            source: Source::Url,
-        };
+        let entry = HistoryEntry::new(url, Source::Url);
         self.request(NavigationCause::LinkClick, NavTarget::Push(entry));
     }
 

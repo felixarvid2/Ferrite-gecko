@@ -57,6 +57,7 @@
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
+mod fragment;
 mod images;
 mod pointer;
 mod stylesheets;
@@ -171,6 +172,7 @@ impl Engine {
             viewport: config.sanitized(),
             history: Vec::new(),
             history_index: None,
+            next_document: 1,
             page: None,
             scroll_y: 0.0,
             events: VecDeque::new(),
@@ -682,6 +684,9 @@ struct Page {
     dirty: DirtySet,
     /// The title last reported (or loaded), to emit `TitleChanged` when a mutation changes it.
     title: Option<String>,
+    /// The document's origin: that of its URL, but opaque for HTML given to
+    /// [`View::load_html`] and for error pages (see [`View::document_origin`]).
+    origin: Origin,
 }
 
 impl Page {
@@ -875,6 +880,23 @@ enum Source {
 struct HistoryEntry {
     url: Url,
     source: Source,
+    /// The document this entry shows: entries that only differ in their fragment share it, and
+    /// traversing between them does not rebuild the page (see the `fragment` module).
+    doc: u64,
+    /// The scroll position when the entry was left, restored by back and forward.
+    scroll: f32,
+}
+
+impl HistoryEntry {
+    /// A not yet committed entry; `record_history` assigns its document.
+    fn new(url: Url, source: Source) -> HistoryEntry {
+        HistoryEntry {
+            url,
+            source,
+            doc: 0,
+            scroll: 0.0,
+        }
+    }
 }
 
 /// When a queued navigation runs, see [`View::set_load_mode`].
@@ -984,6 +1006,8 @@ pub struct View {
     viewport: ViewConfig,
     history: Vec<HistoryEntry>,
     history_index: Option<usize>,
+    /// Source of `HistoryEntry::doc` numbers.
+    next_document: u64,
     page: Option<Page>,
     scroll_y: f32,
     events: VecDeque<ViewEvent>,
@@ -1030,10 +1054,7 @@ impl View {
     /// reported as `LoadFailed` with [`LoadError::InvalidUrl`] when the request runs.
     pub fn load_url(&mut self, url: &str) -> NavigationId {
         let target = match Url::parse(url) {
-            Ok(u) => NavTarget::Push(HistoryEntry {
-                url: u,
-                source: Source::Url,
-            }),
+            Ok(u) => NavTarget::Push(HistoryEntry::new(u, Source::Url)),
             Err(e) => NavTarget::Invalid {
                 url: url.to_string(),
                 error: LoadError::InvalidUrl(e.to_string()),
@@ -1045,10 +1066,7 @@ impl View {
     /// Loads `html` as a document whose URL is `base_url`. Returns the request's id; see
     /// [`LoadMode`].
     pub fn load_html(&mut self, html: &str, base_url: Url) -> NavigationId {
-        let entry = HistoryEntry {
-            url: base_url,
-            source: Source::Html(Rc::from(html)),
-        };
+        let entry = HistoryEntry::new(base_url, Source::Html(Rc::from(html)));
         self.request(NavigationCause::Embedder, NavTarget::Push(entry))
     }
 
@@ -1061,21 +1079,25 @@ impl View {
             .is_some_and(|i| i + 1 < self.history.len())
     }
 
-    /// Goes back one entry; `None` if there is none. Like reload and forward, the page is
-    /// rebuilt and the scroll position resets to the top (it is not restored). The target is
-    /// chosen when this is called, from the entries committed so far.
+    /// Goes back one entry; `None` if there is none. The entry's page is fetched and rebuilt
+    /// again (no cache), unless it only differs from the current one in its fragment (then
+    /// nothing is rebuilt and only the scroll changes); the scroll position the entry had when it
+    /// was left is restored. The target is chosen when this is called, from the entries committed
+    /// so far.
     pub fn go_back(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i > 0)?;
         Some(self.request_traverse(i - 1, NavigationCause::BackForward))
     }
 
-    /// Goes forward one entry; `None` if there is none. The scroll position resets to the top.
+    /// Goes forward one entry; `None` if there is none. Like [`View::go_back`] it restores the
+    /// entry's scroll position.
     pub fn go_forward(&mut self) -> Option<NavigationId> {
         let i = self.history_index.filter(|&i| i + 1 < self.history.len())?;
         Some(self.request_traverse(i + 1, NavigationCause::BackForward))
     }
 
-    /// Reloads the current entry (`None` without one); the scroll position resets to the top.
+    /// Reloads the current entry (`None` without one); the page is rebuilt and the scroll position
+    /// is the top, or the URL's fragment target (not the position before the reload).
     pub fn reload(&mut self) -> Option<NavigationId> {
         let i = self.history_index?;
         Some(self.request_traverse(i, NavigationCause::Reload))
@@ -1440,7 +1462,7 @@ impl View {
                 NavTarget::Invalid { .. } => continue,
             };
             match outcome {
-                LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                LoadOutcome::Committed(url) => self.record_history(target, Some(url), Some(cause)),
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                 LoadOutcome::InFlight(_) => {}
             }
@@ -1456,25 +1478,49 @@ impl View {
 
     /// Adds the committed navigation to the session history. `final_url` is the URL the page was
     /// committed under when redirects changed it: the entry stores that, not the requested URL.
-    fn record_history(&mut self, target: NavTarget, final_url: Option<Url>) {
-        match target {
+    ///
+    /// Also sets the scroll position of the committed page: back and forward restore the entry's
+    /// saved one, anything else starts at the top or at the URL's fragment target.
+    fn record_history(
+        &mut self,
+        target: NavTarget,
+        final_url: Option<Url>,
+        cause: Option<NavigationCause>,
+    ) {
+        let doc = self.next_document;
+        self.next_document += 1;
+        let restore = match target {
             NavTarget::Push(mut entry) => {
                 if let Some(url) = final_url {
                     entry.url = url;
                 }
+                entry.doc = doc;
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
                 self.history.push(entry);
                 self.history_index = Some(next);
+                None
             }
             NavTarget::Traverse { index, .. } => {
-                if let (Some(url), Some(entry)) = (final_url, self.history.get_mut(index)) {
-                    entry.url = url;
+                let index = index.min(self.history.len().saturating_sub(1));
+                if let Some(entry) = self.history.get_mut(index) {
+                    if let Some(url) = final_url {
+                        entry.url = url;
+                    }
+                    // The page was rebuilt: its same-document entries now share the new one.
+                    let old = entry.doc;
+                    for e in self.history.iter_mut().filter(|e| e.doc == old) {
+                        e.doc = doc;
+                    }
                 }
-                self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
+                self.history_index = Some(index);
+                (cause == Some(NavigationCause::BackForward))
+                    .then(|| self.history.get(index).map_or(0.0, |e| e.scroll))
             }
-            NavTarget::Invalid { .. } => {}
-        }
+            NavTarget::Invalid { .. } => return,
+        };
+        let y = restore.unwrap_or_else(|| self.fragment_scroll_y());
+        self.set_scroll(y);
     }
 
     fn request_traverse(&mut self, index: usize, cause: NavigationCause) -> NavigationId {
@@ -1519,11 +1565,16 @@ impl View {
                 });
             }
             target @ (NavTarget::Push(_) | NavTarget::Traverse { .. }) => {
+                if self.try_same_document(id, cause, &target) {
+                    return;
+                }
                 let (NavTarget::Push(entry) | NavTarget::Traverse { entry, .. }) = &target else {
                     return;
                 };
                 match self.load_entry(id, entry, cause) {
-                    LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                    LoadOutcome::Committed(url) => {
+                        self.record_history(target, Some(url), Some(cause));
+                    }
                     LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                     LoadOutcome::InFlight(cancel) => {
                         self.inflight = Some(InFlight {
@@ -1639,6 +1690,9 @@ impl View {
             html
         };
         self.commit_load(nav, url.clone(), html, encoding);
+        if matches!(entry.source, Source::Html(_)) {
+            self.mark_opaque();
+        }
         LoadOutcome::Committed(url)
     }
 
@@ -1691,7 +1745,8 @@ impl View {
             let page_url = e.url.clone();
             let html = net::error_page_html(&url, &error);
             self.commit_page(nav, page_url, Rc::from(html), Encoding::Utf8, false);
-            self.record_history(target, None);
+            self.mark_opaque();
+            self.record_history(target, None, None);
         }
     }
 
@@ -1712,6 +1767,7 @@ impl View {
         finished: bool,
     ) {
         let old_title = self.title();
+        self.save_scroll();
         let (mut page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         page.nav = Some(nav);
         let blocked = std::mem::take(&mut page.blocked_at_build);
@@ -1793,6 +1849,7 @@ impl View {
         let pointer_rules = author.iter().any(|s| s.uses_pointer_state());
         let html_errors = parsed.errors.len();
         let title = document.title();
+        let origin = Origin::of(&url);
         let mut page = Page {
             url,
             html,
@@ -1817,6 +1874,7 @@ impl View {
             pointer_rules,
             dirty: DirtySet::default(),
             title,
+            origin,
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.rebuild_paint(0.0);

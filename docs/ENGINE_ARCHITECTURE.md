@@ -133,7 +133,12 @@ Errors (`LoadError`): `InvalidUrl`, `UnsupportedScheme`, `FileAccessDisabled`, `
 delegate refused), `TooLarge`, `Io` (includes `not a regular file` for directories, devices and
 FIFOs).
 
-Back, forward and reload reset the scroll position to the top.
+Back and forward restore the scroll position each history entry had when it was left (a
+re-fetched page after layout; fragment entries without a rebuild). Reload and new navigations
+start at the top or at the URL's fragment target. A navigation that only changes the fragment
+is same-document: no fetch, no rebuild, `UrlChanged` only (no `NavigationStarted` or
+`LoadFinished`). `View::load_error_page` and `View::document_origin` are described in
+`crates/lodestone/src/fragment.rs`.
 
 Only one decision method exists so far: `EmbedderDelegate::navigation_request`. Resource and
 permission decisions come with subresource loading and permission-gated APIs (phase 6).
@@ -148,8 +153,9 @@ These are open problems. They are not decisions.
 - `navigation_request` is synchronous.
 - Inline element boxes are flattened. Hit testing finds inline elements through the paint-order hit map (per-line text and background fragments); focus rings (M3.10) would need `InlineFragment`s.
 - The display list uses absolute document coordinates with no scroll or clip nodes.
-- Any `load_html` base URL, including `file:`, becomes the document origin. Subresource `file:`
-  access must therefore be gated by configuration and the delegate, not by the document's scheme.
+- `load_html` documents report an opaque `View::document_origin()` (M3.5), but nothing consults
+  it yet: subresource requests still use the base URL as initiator. Subresource `file:`
+  access is therefore still gated by configuration and the delegate, not by the document's origin.
 - The tokenizer uses about 12 bytes of memory per input byte.
 - `NodeId` has no generation counter, and arena slots are never reused. A garbage collector that
   reuses slots would invalidate side tables indexed by `NodeId::index()` (phase 7).

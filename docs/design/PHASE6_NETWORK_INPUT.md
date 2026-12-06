@@ -1,6 +1,6 @@
 # Phase 6 design: networking, navigation, input, hit testing
 
-Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 to M3.4 are **implemented**, M3.5 partly (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
+Status: **Accepted** (2026-12-06, D10 and D12 in [../DECISIONS.md](../DECISIONS.md)); M3.0 to M3.4 are **implemented**, M3.5 (see the milestone table), the rest is not. The answered owner questions are at the end. Changes to the CONTRACT types of
 `lode-layout`, `lode-paint` and `lode-css` need the architect's agreement.
 
 ## Decisions
@@ -261,7 +261,7 @@ or raw) and br are decoded here with `flate2` (`miniz_oxide`) and `brotli-decomp
 ureq's own features (ureq has no deflate); decoding is streaming, so the caller's body limit counts
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
-| M3.5 | History scroll restore, fragments, error pages, `load_html` origin. **Partly done:** the built-in error page only (below); the rest is open | Fragment nav does not fetch; back restores scroll; error-page reload retries |
+| M3.5 | **Done**: History scroll restore, fragments, error pages, `load_html` origin (as wired: below) | Fragment nav does not fetch; back restores scroll; error-page reload retries |
 | M3.6 | **Done** (with deviations below). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
 
 **M3.6 as built** (`crates/lodestone/src/stylesheets.rs`; `lode_css::author_stylesheets_with`, `parse_stylesheet_gated`,
@@ -314,9 +314,33 @@ separately from images.
   navigation other than `Aborted`, `Denied` or an invalid URL commits a built-in page (title
   "Page failed to load", the failed URL and the error text, escaped; no subresources, no script)
   after `LoadFailed`, with the failed URL as page URL and no `LoadFinished`. The history entry
-  keeps the real URL as a normal URL entry, so reload retries it and back/forward work. Not done:
-  `View::load_error_page` for an embedder-supplied page, an opaque origin for it, scroll
-  restore, fragment navigation, `load_html` origin.
+  keeps the real URL as a normal URL entry, so reload retries it and back/forward work.
+
+**M3.5 as wired** (`crates/lodestone/src/fragment.rs`; tests in `crates/lodestone/tests/fragments.rs`):
+- `HistoryEntry` gains `doc` (entries that differ only in the fragment share a document number;
+  a re-fetch gives all entries of the old number the new one) and `scroll` (saved when the entry
+  is left, in `commit_page` and on same-document navigation).
+- **Fragments:** `run_pending_navigations` first tries `try_same_document`: a `Push` (cause
+  `Embedder` or `LinkClick`, source URL, URL has a fragment, equal to the page URL except the
+  fragment) or a `BackForward` traverse to an entry with the same `doc`. The delegate is asked
+  (deny: `LoadFailed { Denied }`); then the entry is pushed (an identical URL replaces the
+  current entry instead), `Page.url` changes, the view scrolls and `UrlChanged { nav }` is the
+  only navigation event (plus `FrameInvalidated` if the scroll moved). Nothing is rebuilt
+  (`debug_counters` unchanged). The new entry keeps the source of the current one, so a
+  `load_html` document stays a string document. Target: `id` as written, then percent-decoded,
+  then the first `a[name]`; empty, `top` and missing scroll to the top (the spec does nothing for
+  a missing target; here loading and clicking agree). Position: top of the border box, or of the
+  next box or text in tree order for an element without one.
+- **Scroll restore:** `record_history` sets the scroll after every commit: back/forward restore
+  `entry.scroll` (clamped), other navigations and reload use the fragment target or 0. Reload does
+  not keep its old position (the design is silent; it matches the earlier behaviour).
+- **`load_html` origin:** `View::document_origin()` is opaque for `load_html` documents and error
+  pages, else `Origin::of(url)`. Reported only: stylesheets and images still use the document URL
+  as initiator, so no policy outcome changed; `file:` access is still `allow_file_urls` plus the
+  delegate. No `load_html_with` / `DocumentOrigin::FromBaseUrl` yet.
+- **`View::load_error_page(html, failed_url)`:** commits at once (any `LoadMode`; no delegate
+  call, in-flight loads are cancelled), pushes an entry for `failed_url` with source URL (reload
+  and back/forward fetch the real URL), opaque origin, `UrlChanged` without `LoadFinished`.
 
 **M3.4 as wired:** `lode-shell --allow-network` (off by default) builds a
 `lode_net::HttpFetcher` and passes it as `ViewServices::fetcher`. The shell depends on `lode-net`
