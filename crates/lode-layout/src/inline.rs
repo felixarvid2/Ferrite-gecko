@@ -61,6 +61,15 @@
 //!   is that of the first-line style (its `font-size` and `line-height`), and its
 //!   `background-color` is painted as an inline box around the content of the line. The first
 //!   line is justified like any soft-wrapped line.
+//! - Floats (CSS 2.1 §9.5): the range of a line is the content box minus the margin boxes of the
+//!   left and right floats of the block formatting context that intersect the line's vertical
+//!   extent, taken from the line's top edge and the height of its strut (the line's real height
+//!   is known only once its content is placed; a line that turns out taller keeps the range of
+//!   the estimate). `text-indent`, `text-align`, justification and bidi reordering work within
+//!   that range. When the first unbreakable piece of a line does not fit beside the floats, the
+//!   line moves down to the next float bottom and tries again, until it fits or no float is
+//!   beside it (at most once per float). Emergency breaks of a long word size the following
+//!   lines by the range at the top of each, estimated with the strut height.
 //! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
 //!   out before line breaking: the used width is the specified width or
 //!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
@@ -86,8 +95,8 @@ use lode_text::{FontId, ShapedGlyph};
 
 use crate::bidi::{self, MAX_BIDI_RUNS_PER_LINE, ParaBidi};
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
-    resolve_lp, resolve_margin, width_sizes,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Floats, Flow, clamp_size,
+    horizontal_edges, resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
@@ -132,31 +141,39 @@ pub(crate) fn layout_inline<T: TextSystem>(
             _ => false,
         })
     });
-    let make = |atomics, probe| InlineContext {
-        items,
-        text: engine.text,
-        atomics,
-        fonts: vec![None; items.len() * 2],
-        shaping_open: Vec::new(),
-        open: Vec::new(),
-        carry: Vec::new(),
-        strut: vertical_metrics(engine.text, block_style),
-        first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
-        first_line,
-        probe,
-        cut: None,
-        ellipsis: ellipsis.then_some(block_style),
-        align: block_style.text_align,
-        align_last: block_style.text_align_last,
-        block: block_style,
-        rtl: block_style.direction == Direction::Rtl,
-        bidi: None,
-        open_levels: vec![0; items.len() * 2],
-        x,
-        y,
-        width,
-        indent: resolve_indent(block_style.text_indent, width),
-        lines: Vec::new(),
+    // The floats of the block formatting context the lines are in (empty without any).
+    let floats = engine.floats.borrow().clone();
+    let make = |atomics, probe| {
+        let mut cx = InlineContext {
+            items,
+            text: engine.text,
+            atomics,
+            fonts: vec![None; items.len() * 2],
+            shaping_open: Vec::new(),
+            open: Vec::new(),
+            carry: Vec::new(),
+            strut: vertical_metrics(engine.text, block_style),
+            first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
+            first_line,
+            probe,
+            cut: None,
+            ellipsis: ellipsis.then_some(block_style),
+            align: block_style.text_align,
+            align_last: block_style.text_align_last,
+            block: block_style,
+            rtl: block_style.direction == Direction::Rtl,
+            bidi: None,
+            open_levels: vec![0; items.len() * 2],
+            x,
+            y,
+            width,
+            indent: resolve_indent(block_style.text_indent, width),
+            lines: Vec::new(),
+            range: (x, finite(x + width)),
+            floats: floats.clone(),
+        };
+        cx.refresh_range();
+        cx
     };
     let mut atomics = None;
     let mut styling = Styling::default();
@@ -491,9 +508,65 @@ struct InlineContext<'a, T> {
     /// `text-indent`: applies to the first line of the context only (px, may be negative).
     indent: f32,
     lines: Vec<LineBox>,
+    /// The floats of the block formatting context (absolute coordinates).
+    floats: Floats,
+    /// The horizontal range `(left, right)` of the line being built: the content box minus the
+    /// margin boxes of the floats beside the line (see [`Self::refresh_range`]).
+    range: (f32, f32),
 }
 
 impl<T: TextSystem> InlineContext<'_, T> {
+    /// Computes the range of the line being built, at `self.y` (CSS 2.1 §9.5: the line is
+    /// shortened by the left and right floats whose margin boxes intersect its vertical
+    /// extent). The extent is the line's top edge plus the height of the line's strut, the
+    /// height the line has before its content is known; a line that turns out taller (a
+    /// bigger font, an atomic inline) keeps the range of that estimate, so a float that
+    /// starts below the estimate does not shorten it. Call after changing `self.y`.
+    fn refresh_range(&mut self) {
+        let right = finite(self.x + self.width);
+        self.range = if self.floats.is_empty() {
+            (self.x, right)
+        } else {
+            let strut = self.cur_strut();
+            self.floats
+                .range(self.y, finite(strut.above + strut.below), self.x, right)
+        };
+    }
+
+    /// The width available to a line whose top edge is at `y`, with the strut's height as its
+    /// extent (see [`Self::refresh_range`]).
+    fn width_at(&self, y: f32) -> f32 {
+        let strut = self.cur_strut();
+        let right = finite(self.x + self.width);
+        let (l, r) = self
+            .floats
+            .range(y, finite(strut.above + strut.below), self.x, right);
+        non_negative(r - l)
+    }
+
+    /// Moves the line being built, which holds no content yet, down to the next float bottom
+    /// until `need` (the width of its first unbreakable piece, with the indent not counted)
+    /// fits beside the floats, or no float is beside it any more (CSS 2.1 §9.5: "If a shortened
+    /// line box is too small to contain any content, then the line box is shifted downward
+    /// until either some content fits or there are no more floats present"). Each step passes
+    /// at least one float bottom, so it runs at most once per float.
+    fn move_below_floats(&mut self, need: f32) {
+        for _ in 0..=self.floats.len() {
+            if need <= self.line_width() + FIT_EPSILON {
+                return;
+            }
+            let strut = self.cur_strut();
+            let Some(bottom) = self
+                .floats
+                .next_bottom(self.y, finite(strut.above + strut.below))
+            else {
+                return;
+            };
+            self.y = finite(bottom);
+            self.refresh_range();
+        }
+    }
+
     /// The indent of the line being built: `text-indent` on the first line, else 0.
     fn line_indent(&self) -> f32 {
         if self.lines.is_empty() {
@@ -505,16 +578,16 @@ impl<T: TextSystem> InlineContext<'_, T> {
 
     /// Available width of the line being built (the indent is taken off the first line).
     fn line_width(&self) -> f32 {
-        non_negative(self.width - self.line_indent())
+        non_negative(self.range.1 - self.range.0 - self.line_indent())
     }
 
     /// Left edge of the line being built (the indent is at the right end in a right-to-left
     /// block).
     fn line_x(&self) -> f32 {
         if self.rtl {
-            finite(self.x)
+            finite(self.range.0)
         } else {
-            finite(self.x + self.line_indent())
+            finite(self.range.0 + self.line_indent())
         }
     }
 
@@ -730,6 +803,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     body = segment.iter().filter(|s| !s.hang).map(|s| s.width).sum();
                 }
             }
+            // A first piece that does not fit beside the floats moves the line below them.
+            if !self.floats.is_empty() && line.iter().all(|p| p.edge != Edge::None) {
+                self.move_below_floats(line_width + body + hyphen);
+            }
             if emergency
                 && let Some(open_before) = open_before
                 && body > self.line_width() + FIT_EPSILON
@@ -804,7 +881,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
         });
         let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
         let first_avail = self.line_width();
-        let next_avail = non_negative(self.width);
+        // The lines after the first are fitted against the range at the top of each, assuming
+        // the height of the strut (an approximation: they are finished with their real ones).
+        let est = {
+            let s = self.cur_strut();
+            finite(s.above + s.below)
+        };
+        let mut next_y = finite(self.y + est);
         let (mut avail, mut acc) = (first_avail, *line_width);
         let mut cuts: Vec<usize> = Vec::new();
         let (mut chunk, mut candidate, mut j) = (0usize, None, 0usize);
@@ -817,7 +900,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 && let Some(c) = candidate
             {
                 cuts.push(clusters[c].0);
-                (chunk, j, acc, avail, candidate) = (c, c, 0.0, next_avail, None);
+                (chunk, j, acc, avail, candidate) = (c, c, 0.0, self.width_at(next_y), None);
+                next_y = finite(next_y + est);
                 continue;
             }
             acc = finite(acc + clusters[j].1);
@@ -1838,6 +1922,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             inline_boxes: boxes,
         });
         self.y = finite(self.y + height);
+        self.refresh_range();
         carried
     }
 }

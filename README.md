@@ -104,9 +104,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
-- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) and
-  `clear` moves a box below the floats it clears in its own flow, but lines are not shortened
-  around floats yet, so text paints over them, and there is no float containment.
+- Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
+  context), lines are shortened around them (also in nested blocks), boxes that establish a block
+  formatting context are narrowed to fit beside them and `clear` moves a box below the floats it
+  clears; there is no float containment yet (a parent's height does not include its floats).
   (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
   replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
