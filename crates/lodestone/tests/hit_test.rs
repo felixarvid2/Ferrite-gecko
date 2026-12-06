@@ -206,3 +206,22 @@ fn outer_overflow_clip_applies_to_a_transformed_child() {
     // Inside the moved child but past the clip.
     assert_eq!(at(&v, 60.0, 20.0), "body");
 }
+
+#[test]
+fn z_index_on_grid_and_flex_items_decides_the_hit() {
+    let grid = |a: &str| {
+        view(&format!(
+            "{BASE}<style>#c{{display:grid;grid-template-columns:100px;width:100px}}\
+             #c>div{{grid-area:1/1}}</style>\
+             <div id=c><div id=a style='{a}'></div><div id=b></div></div>"
+        ))
+    };
+    assert_eq!(at(&grid(""), 50.0, 50.0), "b");
+    assert_eq!(at(&grid("z-index:1"), 50.0, 50.0), "a");
+    let flex = view(&format!(
+        "{BASE}<style>#c{{display:flex;width:200px}}#c>div{{width:100px}}\
+         #b{{margin-left:-50px}}</style>\
+         <div id=c><div id=a style='z-index:1'></div><div id=b></div></div>"
+    ));
+    assert_eq!(at(&flex, 75.0, 50.0), "a");
+}

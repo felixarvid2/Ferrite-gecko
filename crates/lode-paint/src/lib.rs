@@ -875,8 +875,10 @@ impl ListBuilder {
 /// that context in z-order rather than where it sits in the tree.
 struct Entry<'a> {
     b: &'a lode_layout::LayoutBox,
-    /// The z layer: the `z-index` of a positioned box, else 0.
+    /// The z layer: the `z-index` of a positioned box or flex / grid item, else 0.
     z: i32,
+    /// Whether the box starts a stacking context (or is a flex / grid item with a `z-index`).
+    stacking: bool,
     /// The padding-box clips of the `overflow` ancestors between the context's root and the box
     /// (outermost first); they still apply to it.
     clips: Vec<Rect>,
@@ -923,6 +925,24 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
             lode_css::Position::Sticky | lode_css::Position::Fixed
         )
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+}
+
+/// Whether `c`, a child of `parent`, is a flex or grid item that `z-index` makes a stacking
+/// context although it is not positioned (CSS Flexbox 1 §4.3, CSS Grid 1 §9.5). Out-of-flow
+/// children are not items; a positioned item is covered by the ordinary rule.
+fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
+    use lode_css::Display;
+    c.style.z_index.is_some()
+        && c.style.position == lode_css::Position::Static
+        && matches!(
+            parent.style.display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        )
+}
+
+/// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.
+fn is_layered_in(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
+    is_layered(c) || is_item_context(parent, c)
 }
 
 /// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
@@ -981,11 +1001,15 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
     // (padding box, parent index).
     let mut arena: Vec<(Rect, Option<usize>)> = Vec::new();
     let mut entries = Vec::new();
-    let mut stack: Vec<(&lode_layout::LayoutBox, Option<usize>)> =
-        content_boxes(root).map(|c| (c, None)).collect();
+    let mut stack: Vec<(
+        &lode_layout::LayoutBox,
+        Option<usize>,
+        &lode_layout::LayoutBox,
+    )> = content_boxes(root).map(|c| (c, None, root)).collect();
     stack.reverse();
-    while let Some((b, chain)) = stack.pop() {
-        if is_layered(b) {
+    while let Some((b, chain, parent)) = stack.pop() {
+        let item = is_item_context(parent, b);
+        if item || is_layered(b) {
             let mut clips = Vec::new();
             let mut at = chain;
             while let Some(i) = at {
@@ -995,10 +1019,15 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             clips.reverse();
             entries.push(Entry {
                 b,
-                z: z_layer(b),
+                z: if item {
+                    b.style.z_index.unwrap_or(0)
+                } else {
+                    z_layer(b)
+                },
+                stacking: item || is_stacking_context(b),
                 clips,
             });
-            if is_stacking_context(b) {
+            if item || is_stacking_context(b) {
                 continue;
             }
         }
@@ -1008,7 +1037,7 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             below = Some(arena.len() - 1);
         }
         let at = stack.len();
-        stack.extend(content_boxes(b).map(|c| (c, below)));
+        stack.extend(content_boxes(b).map(|c| (c, below, b)));
         stack[at..].reverse();
     }
     entries
@@ -1162,7 +1191,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                     stack.push(Work::PopClip);
                 }
                 // The clips pop after the box: the box runs first (it is on top).
-                stack.push(if is_stacking_context(e.b) {
+                stack.push(if e.stacking {
                     Work::Context(e.b)
                 } else {
                     Work::Box(e.b)
@@ -1372,7 +1401,7 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
         b.children
             .iter()
             .rev()
-            .filter(|c| !is_layered(c))
+            .filter(|c| !is_layered_in(b, c))
             .map(Work::Box),
     );
     for line in b.lines.iter().rev() {

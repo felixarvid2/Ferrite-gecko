@@ -142,7 +142,8 @@ In place or being built:
   - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
     bounded only by the layout depth cap); a layered box records the `overflow` clips between it
     and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
-    integers clamp).
+    integers clamp). Flex and grid items with a `z-index` add no new caps: they are entries in the
+    same single pass and count against the same context and layer limits.
   - Hit testing: the hit map holds one target per box, inline fragment and text fragment (bounded by
     the layout tree) plus the clip pairs of the display list; a query is `O(log n + k + c)`.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
