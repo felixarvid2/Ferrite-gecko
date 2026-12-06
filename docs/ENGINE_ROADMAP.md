@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3118 passed, 0
-  failed, 0 ignored. Per crate: lode-css 696, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 828, lode-net 98, lode-image 11, lode-paint 375, lode-text 36, lodestone 912,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3159 passed, 0
+  failed, 0 ignored. Per crate: lode-css 715, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 835, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 923,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
@@ -423,11 +423,33 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   in `crates/lodestone/tests/container_units.rs`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
-  It resets the unset subproperties (including `font-variant-caps`). System font keywords are not
-  supported.
+  It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
+  `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
+- `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
+  (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?`
+  (comma list; the string is exactly 4 printable ASCII characters; more than 32 entries makes the
+  declaration invalid), `font-variant-ligatures: normal | none | [common-ligatures |
+  no-common-ligatures] || [discretionary-ligatures | no-discretionary-ligatures] ||
+  [historical-ligatures | no-historical-ligatures] || [contextual | no-contextual]` and
+  `font-variant-numeric: normal | [lining-nums | oldstyle-nums] || [proportional-nums |
+  tabular-nums] || [diagonal-fractions | stacked-fractions] || ordinal || slashed-zero`. They
+  become OpenType features of the whole run (`liga`+`clig`, `dlig`, `hlig`, `calt`, `lnum` /
+  `onum`, `pnum` / `tnum`, `frac` / `afrc`, `ordn`, `zero`; `none` turns the first four groups
+  off) passed to harfrust in that order with `font-feature-settings` last, so it wins for a tag;
+  `ComputedStyle::font_features` builds the list. The features are part of the shaping cache key
+  and are used for line shaping, intrinsic widths, tabs, hyphens and emergency breaks alike. A
+  feature a face lacks is accepted and has no effect, as in browsers: of the bundled DejaVu
+  faces, `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st") change the glyphs, but they have
+  no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
+  already), so the numeric keywords only change text in a system or other face that has them.
+  Not supported: `font-variant-position`, `-east-asian`, `-alternates`, `-emoji`, the
+  `font-variant` shorthand's ligature and numeric values (it only sets `font-variant-caps`),
+  `font-feature-settings` ranges, `font-variation-settings` and `@font-face` feature descriptors.
+  Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
-  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid).
+  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid; use the
+  longhands below for ligatures and numerals).
   Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
   synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
   capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
@@ -1264,7 +1286,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
-  `overflow-clip-margin` is not supported.
+  `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
+  implemented for `overflow: clip` only: the clip starts from the content, padding or border edge and
+  grows outward by the length on every `clip` axis, and rounded corners (both axes `clip`) grow their
+  radius by the same amount (a square corner stays square); `hidden`/`scroll`/`auto` ignore it. The
+  computed length is clamped to 1e7 px; `calc()`, percentages and negative lengths are invalid.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
@@ -1276,8 +1302,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
   also inside the range left beside floats. Over 6 lines, `text-align: justify`, a block with
   atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
-  treated as `auto`), and so are the combined `white-space: <collapse> || <wrap-mode>` forms and
-  `white-space-collapse`.
+  treated as `auto`).
+- `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
+  (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
+  pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`: **Implemented**. The
+  longhands are what the cascade stores and layout reads (`ComputedStyle::white_space_collapse`,
+  `text_wrap_mode`); the shorthand sets both (`normal` = collapse + wrap, `pre` = preserve +
+  nowrap, `pre-wrap` = preserve + wrap, `pre-line` = preserve-breaks + wrap, `nowrap` = collapse +
+  nowrap, `break-spaces` = break-spaces + wrap) in declaration order, and the parts may come in
+  either order (`nowrap preserve`). `preserve-spaces` keeps spaces and tabs and turns each line
+  feed into a preserved space (preserved spaces hang at the end of a wrapped line, as with
+  `preserve`). `pre`, `pre-wrap`, `pre-line` and `normal` cannot be combined with another keyword;
+  a repeated or unknown keyword makes the declaration invalid. `white-space-trim` is not
+  supported.
 - `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
   (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
   lines, counted over its own lines and those of its in-flow block-level descendants in document

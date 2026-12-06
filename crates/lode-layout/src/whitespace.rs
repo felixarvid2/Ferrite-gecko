@@ -53,8 +53,8 @@
 use std::ops::Range;
 
 use lode_css::{
-    ComputedStyle, FontVariantCaps, Hyphens, LineBreak, OverflowWrap, TextTransform, WhiteSpace,
-    WordBreak,
+    ComputedStyle, FontVariantCaps, Hyphens, LineBreak, OverflowWrap, TextTransform,
+    WhiteSpaceCollapse, WordBreak,
 };
 use lode_dom::{Document, NodeData};
 
@@ -121,7 +121,7 @@ pub(crate) struct Run {
     pub wrap: bool,
     /// Spaces are collapsible (and so removed at line end).
     pub collapsible: bool,
-    /// Preserved spaces at the end of a line hang (`pre-wrap`).
+    /// Preserved spaces at the end of a line hang (`pre-wrap`, `preserve-spaces`).
     pub hang: bool,
     /// A line may break after every preserved space (`break-spaces`).
     pub break_spaces: bool,
@@ -499,9 +499,13 @@ impl Builder {
         style: &ComputedStyle,
     ) {
         let t = style.text_transform;
-        let ws = style.white_space;
-        self.hang = ws == WhiteSpace::PreWrap;
-        self.break_spaces = ws == WhiteSpace::BreakSpaces;
+        let ws = style.white_space_collapse;
+        // Preserved spaces hang at the end of a wrapping line (`pre-wrap`).
+        self.hang = matches!(
+            ws,
+            WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::PreserveSpaces
+        ) && style.wraps();
+        self.break_spaces = ws == WhiteSpaceCollapse::BreakSpaces;
         (self.word_break, self.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
         self.line_break = style.line_break;
         self.hyphens = style.hyphens;
@@ -512,11 +516,11 @@ impl Builder {
             FontVariantCaps::Normal
         };
         match ws {
-            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
+            WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
                 let wrap = style.wraps();
                 for (bi, c) in text.char_indices() {
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
-                    if c == '\n' && ws == WhiteSpace::PreLine {
+                    if c == '\n' && ws == WhiteSpaceCollapse::PreserveBreaks {
                         self.trim_collapsible_space();
                         self.forced_break();
                         continue;
@@ -534,11 +538,18 @@ impl Builder {
                     self.note(real, from, to);
                 }
             }
-            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+            WhiteSpaceCollapse::Preserve
+            | WhiteSpaceCollapse::PreserveSpaces
+            | WhiteSpaceCollapse::BreakSpaces => {
                 let wrap = style.wraps();
                 for (bi, c) in text.char_indices() {
                     let (from, to) = (base + bi, base + bi + c.len_utf8());
                     match c {
+                        // `preserve-spaces`: a segment break is a preserved space.
+                        '\n' if ws == WhiteSpaceCollapse::PreserveSpaces => {
+                            self.push_text(' ', eff, wrap, false, t);
+                            self.prev_space = false;
+                        }
                         '\n' => {
                             self.forced_break();
                             continue;
@@ -665,7 +676,7 @@ pub(crate) fn process_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lode_css::ComputedStyle;
+    use lode_css::{ComputedStyle, WhiteSpace};
 
     fn items(doc: &mut Document, parts: &[(&str, WhiteSpace)]) -> Vec<InlineItem> {
         parts
@@ -676,7 +687,7 @@ mod tests {
                 } else {
                     let node = doc.create_text(*t);
                     let style = ComputedStyle {
-                        white_space: *ws,
+                        white_space_collapse: ws.collapse(),
                         text_wrap_mode: if ws.wraps() {
                             lode_css::TextWrapMode::Wrap
                         } else {
@@ -834,7 +845,7 @@ mod tests {
         assert_eq!(texts(&ps), ["AA", "bb"]);
         assert!(!ps[0].soft_end && ps[0].forced_end);
         let pre = ComputedStyle {
-            white_space: WhiteSpace::Pre,
+            white_space_collapse: WhiteSpace::Pre.collapse(),
             text_wrap_mode: lode_css::TextWrapMode::Nowrap,
             ..ComputedStyle::default()
         };

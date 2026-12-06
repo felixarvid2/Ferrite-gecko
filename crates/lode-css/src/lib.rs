@@ -19,6 +19,7 @@ mod content;
 mod counter_style;
 mod custom;
 mod filter;
+mod font_features;
 mod gradient;
 mod logical;
 mod mask;
@@ -52,6 +53,10 @@ pub use counter_style::{
     builtin_rules as builtin_counter_style_rules,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
+pub use font_features::{
+    FontFeatureSetting, FontVariantLigatures, FontVariantNumeric, MAX_FONT_FEATURES, NumericFigure,
+    NumericFraction, NumericSpacing,
+};
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
@@ -933,6 +938,16 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
+/// The `<visual-box>` of `overflow-clip-margin` (CSS Overflow 3 §3.2): the box edge the clip
+/// starts from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum OverflowClipBox {
+    ContentBox,
+    #[default]
+    PaddingBox,
+    BorderBox,
+}
+
 /// One axis of `overflow` (`overflow-x` / `overflow-y`, CSS Overflow 3 §3.1). `scroll` and
 /// `auto` are distinct computed values, but there are no scrollbars or scrolling: they clip
 /// like `hidden`. A pair is made consistent when computed (see [`Overflow::computed_pair`]).
@@ -1185,6 +1200,47 @@ pub const MAX_BALANCE_LINES: usize = 6;
 /// Largest `line-clamp` count kept (larger values are clamped to it).
 pub const MAX_LINE_CLAMP: u32 = 1_000_000;
 
+/// `white-space-collapse` (CSS Text 4 §4.1): how spaces, tabs and segment breaks are processed.
+/// Inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum WhiteSpaceCollapse {
+    /// Sequences of white space collapse, segment breaks are spaces.
+    #[default]
+    Collapse,
+    /// Spaces, tabs and segment breaks are all preserved (a segment break forces a line break).
+    Preserve,
+    /// Spaces and tabs collapse, segment breaks are preserved (forced line breaks).
+    PreserveBreaks,
+    /// Spaces and tabs are preserved, segment breaks turn into spaces.
+    PreserveSpaces,
+    /// As `preserve`, and a line may also break after every preserved space.
+    BreakSpaces,
+}
+
+impl WhiteSpaceCollapse {
+    /// Spaces and tabs are collapsed (`collapse`, `preserve-breaks`).
+    pub fn collapses_spaces(self) -> bool {
+        matches!(
+            self,
+            WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+        )
+    }
+
+    /// Segment breaks (line feeds) force a line break (`preserve`, `preserve-breaks`,
+    /// `break-spaces`).
+    pub fn preserves_newlines(self) -> bool {
+        matches!(
+            self,
+            WhiteSpaceCollapse::Preserve
+                | WhiteSpaceCollapse::PreserveBreaks
+                | WhiteSpaceCollapse::BreakSpaces
+        )
+    }
+}
+
+/// The single keywords of the `white-space` shorthand (CSS Text 4 §4.2) that stand for a pair of
+/// `white-space-collapse` and `text-wrap-mode` values. The longhands are what is stored and
+/// read; this is a table of the legacy keywords and a convenience for tests.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -1196,23 +1252,39 @@ pub enum WhiteSpace {
 }
 
 impl WhiteSpace {
+    /// The `white-space-collapse` value the keyword sets.
+    pub fn collapse(self) -> WhiteSpaceCollapse {
+        match self {
+            WhiteSpace::Normal | WhiteSpace::Nowrap => WhiteSpaceCollapse::Collapse,
+            WhiteSpace::Pre | WhiteSpace::PreWrap => WhiteSpaceCollapse::Preserve,
+            WhiteSpace::PreLine => WhiteSpaceCollapse::PreserveBreaks,
+            WhiteSpace::BreakSpaces => WhiteSpaceCollapse::BreakSpaces,
+        }
+    }
+
+    /// The `text-wrap-mode` value the keyword sets (`pre` and `nowrap` do not wrap).
+    pub fn wrap_mode(self) -> TextWrapMode {
+        if matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap) {
+            TextWrapMode::Nowrap
+        } else {
+            TextWrapMode::Wrap
+        }
+    }
+
     /// Soft wrapping is allowed (CSS Text 3 §3: everything but `pre` and `nowrap`).
     pub fn wraps(self) -> bool {
-        !matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap)
+        self.wrap_mode() == TextWrapMode::Wrap
     }
 
     /// Spaces and tabs are collapsed (`normal`, `nowrap`, `pre-line`).
     pub fn collapses_spaces(self) -> bool {
-        matches!(
-            self,
-            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
-        )
+        self.collapse().collapses_spaces()
     }
 
     /// Segment breaks (line feeds) force a line break (`pre`, `pre-wrap`, `pre-line`,
     /// `break-spaces`).
     pub fn preserves_newlines(self) -> bool {
-        !matches!(self, WhiteSpace::Normal | WhiteSpace::Nowrap)
+        self.collapse().preserves_newlines()
     }
 }
 
@@ -1794,9 +1866,10 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
-    pub white_space: WhiteSpace,
-    /// `text-wrap-mode` (inherited): the one that decides soft wrapping, `white-space` only
-    /// decides collapsing (its shorthand sets both).
+    /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
+    /// it together with `text-wrap-mode`.
+    pub white_space_collapse: WhiteSpaceCollapse,
+    /// `text-wrap-mode` (inherited): decides soft wrapping.
     pub text_wrap_mode: TextWrapMode,
     /// `text-wrap-style` (inherited).
     pub text_wrap_style: TextWrapStyle,
@@ -1817,6 +1890,13 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
+    /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
+    pub font_variant_ligatures: FontVariantLigatures,
+    /// Inherited. `font-variant-numeric`.
+    pub font_variant_numeric: FontVariantNumeric,
+    /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
+    /// [`MAX_FONT_FEATURES`] entries.
+    pub font_feature_settings: Vec<FontFeatureSetting>,
     /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
     /// text whose family has no bold face.
     pub font_synthesis_weight: bool,
@@ -1996,6 +2076,10 @@ pub struct ComputedStyle {
     /// `overflow-x` and `overflow-y`, computed (see [`Overflow::computed_pair`]).
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `overflow-clip-margin` (not inherited): the box edge and the outward growth in px (>= 0).
+    /// Only used for an axis whose `overflow` is `clip`.
+    pub overflow_clip_box: OverflowClipBox,
+    pub overflow_clip_margin: f32,
     /// `transform` as a list of functions applied left to right in the box's local coordinate
     /// system; empty for `none`; at most [`MAX_TRANSFORM_FUNCTIONS`] (not inherited).
     pub transform: Vec<TransformFunction>,
@@ -2083,7 +2167,7 @@ impl Default for ComputedStyle {
             text_align_last: TextAlignLast::Auto,
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
-            white_space: WhiteSpace::Normal,
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
             line_clamp: None,
@@ -2095,6 +2179,9 @@ impl Default for ComputedStyle {
             cursor: Cursor::Auto,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
+            font_variant_ligatures: FontVariantLigatures::default(),
+            font_variant_numeric: FontVariantNumeric::default(),
+            font_feature_settings: Vec::new(),
             font_synthesis_weight: true,
             font_synthesis_style: true,
             font_synthesis_small_caps: true,
@@ -2185,6 +2272,8 @@ impl Default for ComputedStyle {
             align_self: None,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            overflow_clip_box: OverflowClipBox::PaddingBox,
+            overflow_clip_margin: 0.0,
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
@@ -2258,7 +2347,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
             direction: parent.direction,
-            white_space: parent.white_space,
+            white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,
@@ -2267,6 +2356,9 @@ impl ComputedStyle {
             cursor: parent.cursor,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
+            font_variant_ligatures: parent.font_variant_ligatures,
+            font_variant_numeric: parent.font_variant_numeric,
+            font_feature_settings: parent.font_feature_settings.clone(),
             font_synthesis_weight: parent.font_synthesis_weight,
             font_synthesis_style: parent.font_synthesis_style,
             font_synthesis_small_caps: parent.font_synthesis_small_caps,
@@ -2478,6 +2570,11 @@ impl StyledDocument {
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
+                Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
+                Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
+                Prop::FontFeatureSettings => {
+                    s.font_feature_settings = fl.font_feature_settings.clone()
+                }
                 Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
                 Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
                 Prop::FontSynthesisSmallCaps => {

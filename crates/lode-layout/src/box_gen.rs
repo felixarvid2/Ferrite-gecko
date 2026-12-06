@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use lode_css::{
     BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto,
-    ListStylePosition, Position, PseudoElement, StyledDocument, VerticalAlign, WhiteSpace,
+    ListStylePosition, Position, PseudoElement, StyledDocument, VerticalAlign, WhiteSpaceCollapse,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
@@ -652,7 +652,7 @@ impl Builder<'_> {
                         }
                         // A replaced element is an atomic inline.
                         Display::Inline if e.name == "img" => {
-                            let wrap = style.white_space.wraps();
+                            let wrap = style.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
                         Display::Inline => {
@@ -1147,7 +1147,8 @@ fn is_collapsible_whitespace_item(item: &InlineItem, doc: &Document) -> bool {
             generated,
             ..
         } => {
-            style.white_space == WhiteSpace::Normal
+            style.white_space_collapse == WhiteSpaceCollapse::Collapse
+                && style.wraps()
                 && match (generated, doc.data(*node)) {
                     (Some(t), _) => t.chars().all(is_collapsible_ws),
                     (None, NodeData::Text(t)) => t.chars().all(is_collapsible_ws),

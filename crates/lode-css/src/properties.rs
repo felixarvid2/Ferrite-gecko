@@ -23,13 +23,14 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
-    FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
-    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
-    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents,
+    FlexDirection, FlexWrap, Float, FontFeatureSetting, FontStyle, FontVariantCaps,
+    FontVariantLigatures, FontVariantNumeric, GenericFamily, GridAutoFlow, GridLine,
+    GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap, PointerEvents,
     Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
     TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak,
+    Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -92,7 +93,7 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     TextAlignLast,
-    WhiteSpace,
+    WhiteSpaceCollapse,
     TextWrapMode,
     TextWrapStyle,
     LineClamp,
@@ -118,9 +119,13 @@ pub(crate) enum Prop {
     Bottom,
     Left,
     OverflowX,
+    OverflowClipMargin,
     OverflowY,
     TextTransform,
     FontVariantCaps,
+    FontVariantLigatures,
+    FontVariantNumeric,
+    FontFeatureSettings,
     FontSynthesisWeight,
     FontSynthesisStyle,
     FontSynthesisSmallCaps,
@@ -284,11 +289,14 @@ impl Prop {
                 | Prop::TextAlign
                 | Prop::TextAlignLast
                 | Prop::Direction
-                | Prop::WhiteSpace
+                | Prop::WhiteSpaceCollapse
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
+                | Prop::FontVariantLigatures
+                | Prop::FontVariantNumeric
+                | Prop::FontFeatureSettings
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
@@ -416,7 +424,7 @@ pub(crate) enum Value {
     TextAlignLast(TextAlignLast),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
-    WhiteSpace(WhiteSpace),
+    WhiteSpaceCollapse(WhiteSpaceCollapse),
     TextWrapMode(TextWrapMode),
     TextWrapStyle(TextWrapStyle),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
@@ -451,6 +459,8 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
+    /// `overflow-clip-margin`: the visual box and a non-negative length.
+    OverflowClipMargin(OverflowClipBox, Length),
     TextTransform(TextTransform),
     /// `box-shadow`: empty for `none`, at most [`MAX_BOX_SHADOWS`] entries.
     BoxShadow(Vec<ShadowSpec>),
@@ -466,6 +476,9 @@ pub(crate) enum Value {
     LineBreak(LineBreak),
     Hyphens(Hyphens),
     FontVariantCaps(FontVariantCaps),
+    FontVariantLigatures(FontVariantLigatures),
+    FontVariantNumeric(FontVariantNumeric),
+    FontFeatureSettings(Vec<FontFeatureSetting>),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
     FontSynthesis(bool),
     FlexDirection(FlexDirection),
@@ -678,6 +691,17 @@ fn ident(tok: &Token) -> Option<&str> {
     }
 }
 
+fn white_space_collapse(tok: &Token) -> Option<WhiteSpaceCollapse> {
+    match kw(tok)?.as_str() {
+        "collapse" => Some(WhiteSpaceCollapse::Collapse),
+        "preserve" => Some(WhiteSpaceCollapse::Preserve),
+        "preserve-breaks" => Some(WhiteSpaceCollapse::PreserveBreaks),
+        "preserve-spaces" => Some(WhiteSpaceCollapse::PreserveSpaces),
+        "break-spaces" => Some(WhiteSpaceCollapse::BreakSpaces),
+        _ => None,
+    }
+}
+
 fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
     match kw(tok)?.as_str() {
         "wrap" => Some(TextWrapMode::Wrap),
@@ -810,6 +834,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::LineHeight,
             Prop::FontFamily,
             Prop::FontVariantCaps,
+            Prop::FontVariantLigatures,
+            Prop::FontVariantNumeric,
+            Prop::FontFeatureSettings,
         ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
@@ -820,6 +847,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
+        "font-variant-numeric" => vec![Prop::FontVariantNumeric],
+        "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-synthesis" => vec![
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
@@ -834,7 +864,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align-last" => vec![Prop::TextAlignLast],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
-        "white-space" => vec![Prop::WhiteSpace, Prop::TextWrapMode],
+        "white-space" => vec![Prop::WhiteSpaceCollapse, Prop::TextWrapMode],
+        "white-space-collapse" => vec![Prop::WhiteSpaceCollapse],
         "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
         "text-wrap-mode" => vec![Prop::TextWrapMode],
         "text-wrap-style" => vec![Prop::TextWrapStyle],
@@ -956,6 +987,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "bottom" => vec![Prop::Bottom],
         "left" => vec![Prop::Left],
         "overflow" => vec![Prop::OverflowX, Prop::OverflowY],
+        "overflow-clip-margin" => vec![Prop::OverflowClipMargin],
         "overflow-x" => vec![Prop::OverflowX],
         "overflow-y" => vec![Prop::OverflowY],
         "border-top-left-radius" => vec![Prop::BorderTopLeftRadius],
@@ -1451,6 +1483,22 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
     spec(out, Prop::FontFamily, Value::FontFamily(family, names));
+    // The shorthand resets the other font properties it covers to their initial values.
+    spec(
+        out,
+        Prop::FontVariantLigatures,
+        Value::FontVariantLigatures(FontVariantLigatures::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantNumeric,
+        Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontFeatureSettings,
+        Value::FontFeatureSettings(Vec::new()),
+    );
     Some(())
 }
 
@@ -2394,6 +2442,35 @@ fn overflow_keyword(tok: &Token) -> Option<Overflow> {
     })
 }
 
+/// `overflow-clip-margin`: `<visual-box> || <length [0,∞]>` (at most one of each, any order,
+/// at least one). Negative lengths and `calc()` are invalid.
+fn parse_overflow_clip_margin(toks: &[Token]) -> Option<(OverflowClipBox, Length)> {
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    let (mut b, mut l) = (None, None);
+    for t in toks {
+        let key = if let Token::Ident(_) = t { kw(t) } else { None };
+        match key.as_deref() {
+            Some("content-box") if b.is_none() => b = Some(OverflowClipBox::ContentBox),
+            Some("padding-box") if b.is_none() => b = Some(OverflowClipBox::PaddingBox),
+            Some("border-box") if b.is_none() => b = Some(OverflowClipBox::BorderBox),
+            Some(_) => return None,
+            None if l.is_none() => {
+                let len = parse_length(t)?;
+                if matches!(len, Length::Px(v) | Length::Em(v) | Length::Rem(v) | Length::Vw(v)
+                    | Length::Vh(v) | Length::Vmin(v) | Length::Vmax(v) if v < 0.0)
+                {
+                    return None;
+                }
+                l = Some(len);
+            }
+            None => return None,
+        }
+    }
+    Some((b.unwrap_or_default(), l.unwrap_or(Length::Px(0.0))))
+}
+
 /// `overflow`: one or two keywords, `<x> [<y>]`; a single keyword sets both axes.
 fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
     match toks {
@@ -2903,6 +2980,21 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
+        "font-variant-ligatures" => spec(
+            out,
+            Prop::FontVariantLigatures,
+            Value::FontVariantLigatures(crate::font_features::parse_variant_ligatures(toks)?),
+        ),
+        "font-variant-numeric" => spec(
+            out,
+            Prop::FontVariantNumeric,
+            Value::FontVariantNumeric(crate::font_features::parse_variant_numeric(toks)?),
+        ),
+        "font-feature-settings" => spec(
+            out,
+            Prop::FontFeatureSettings,
+            Value::FontFeatureSettings(crate::font_features::parse_feature_settings(toks)?),
+        ),
         // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
         // supported). Each keyword allows that synthesis, the others are turned off.
         "font-synthesis" => {
@@ -3033,24 +3125,50 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::UnicodeBidi, Value::UnicodeBidi(b));
         }
         "white-space" => {
-            let w = match kw(one()?)?.as_str() {
-                "normal" => WhiteSpace::Normal,
-                "pre" => WhiteSpace::Pre,
-                "nowrap" => WhiteSpace::Nowrap,
-                "pre-wrap" => WhiteSpace::PreWrap,
-                "pre-line" => WhiteSpace::PreLine,
-                "break-spaces" => WhiteSpace::BreakSpaces,
-                _ => return None,
+            // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`;
+            // an omitted part is its initial value.
+            let legacy = |t: &Token| match kw(t)?.as_str() {
+                "normal" => Some(WhiteSpace::Normal),
+                "pre" => Some(WhiteSpace::Pre),
+                "pre-wrap" => Some(WhiteSpace::PreWrap),
+                "pre-line" => Some(WhiteSpace::PreLine),
+                _ => None,
             };
-            spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
-            // The Text 4 shorthand also sets `text-wrap-mode` (`pre` and `nowrap` do not wrap).
-            let mode = if w.wraps() {
-                TextWrapMode::Wrap
+            let (collapse, mode) = if let [t] = toks
+                && let Some(w) = legacy(t)
+            {
+                (w.collapse(), w.wrap_mode())
             } else {
-                TextWrapMode::Nowrap
+                let (mut collapse, mut mode) = (None, None);
+                if toks.is_empty() || toks.len() > 2 {
+                    return None;
+                }
+                for t in toks {
+                    if let Some(m) = wrap_mode(t) {
+                        if mode.replace(m).is_some() {
+                            return None;
+                        }
+                    } else if collapse.replace(white_space_collapse(t)?).is_some() {
+                        return None;
+                    }
+                }
+                (
+                    collapse.unwrap_or(WhiteSpaceCollapse::Collapse),
+                    mode.unwrap_or(TextWrapMode::Wrap),
+                )
             };
+            spec(
+                out,
+                Prop::WhiteSpaceCollapse,
+                Value::WhiteSpaceCollapse(collapse),
+            );
             spec(out, Prop::TextWrapMode, Value::TextWrapMode(mode));
         }
+        "white-space-collapse" => spec(
+            out,
+            Prop::WhiteSpaceCollapse,
+            Value::WhiteSpaceCollapse(white_space_collapse(one()?)?),
+        ),
         "text-wrap-mode" => spec(
             out,
             Prop::TextWrapMode,
@@ -3763,6 +3881,14 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::GridColumnStart, Value::GridLine(cs));
             spec(out, Prop::GridRowEnd, Value::GridLine(re));
             spec(out, Prop::GridColumnEnd, Value::GridLine(ce));
+        }
+        "overflow-clip-margin" => {
+            let (b, l) = parse_overflow_clip_margin(toks)?;
+            spec(
+                out,
+                Prop::OverflowClipMargin,
+                Value::OverflowClipMargin(b, l),
+            );
         }
         "text-overflow" => {
             // Two values and `<string>` are unsupported, so they are invalid.

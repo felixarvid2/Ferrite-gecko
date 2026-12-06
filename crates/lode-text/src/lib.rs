@@ -27,6 +27,11 @@ use unicode_segmentation::UnicodeSegmentation;
 /// shaping calls a hostile string that alternates faces every character can cause.
 pub const MAX_FALLBACK_RUNS: usize = 64;
 
+/// The most OpenType features [`FontContext::shape_features`] passes to the shaper (the ones past
+/// it are dropped). Style computation caps `font-feature-settings` at 32 and the variants add at
+/// most 14 more.
+pub const MAX_SHAPE_FEATURES: usize = 64;
+
 /// How fallback faces are ordered, for documentation: the requested face first, then the other
 /// bundled faces in id order (sans, sans bold, serif, monospace).
 pub const FALLBACK_ORDER_NOTE: &str =
@@ -679,6 +684,25 @@ impl FontContext {
     /// (brackets) get their mirrored glyphs (UAX #9 L4). `text` must be one bidi run (one level).
     /// With font fallback, the face sub-runs are placed right to left as well.
     pub fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
+        self.shape_features(font, size_px, text, rtl, &[])
+    }
+
+    /// Shapes `text` as [`FontContext::shape_dir`] does, with OpenType `features` (tag, value)
+    /// applied to all of it, in order: when a tag is listed twice the later value wins. A feature
+    /// the face does not have has no effect. At most [`MAX_SHAPE_FEATURES`] are used.
+    pub fn shape_features(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+    ) -> ShapedRun {
+        let features: Vec<harfrust::Feature> = features
+            .iter()
+            .take(MAX_SHAPE_FEATURES)
+            .map(|&(tag, value)| harfrust::Feature::new(harfrust::Tag::new(&tag), value, ..))
+            .collect();
         let empty = ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
@@ -693,14 +717,14 @@ impl FontContext {
         };
         if runs.len() <= 1 {
             let face = runs.first().map_or(font, |r| r.1);
-            return self.shape_with(face, size_px, text, 0, rtl);
+            return self.shape_with(face, size_px, text, 0, rtl, &features);
         }
         let mut parts: Vec<ShapedRun> = runs
             .iter()
             .enumerate()
             .map(|(i, &(start, face))| {
                 let end = runs.get(i + 1).map_or(text.len(), |r| r.0);
-                self.shape_with(face, size_px, &text[start..end], start, rtl)
+                self.shape_with(face, size_px, &text[start..end], start, rtl, &features)
             })
             .collect();
         if rtl {
@@ -827,6 +851,7 @@ impl FontContext {
         text: &str,
         base: usize,
         rtl: bool,
+        features: &[harfrust::Feature],
     ) -> ShapedRun {
         let empty = ShapedRun {
             glyphs: Vec::new(),
@@ -846,7 +871,13 @@ impl FontContext {
         });
         // Shaping runs in font units; advances and offsets are scaled below.
         let shaper_font = harfrust::ShaperFont::new(&face.font);
-        if harfrust::shape(&shaper_font, &mut buffer, harfrust::ShapeOptions::new()).is_err() {
+        if harfrust::shape(
+            &shaper_font,
+            &mut buffer,
+            harfrust::ShapeOptions::new().features(features),
+        )
+        .is_err()
+        {
             return empty;
         }
         let base = u32::try_from(base).unwrap_or(u32::MAX);
@@ -1328,7 +1359,7 @@ mod tests {
         );
         // Without fallback the requested face would give .notdef.
         assert_eq!(
-            ctx.shape_with(MONO_ID, 20.0, &c.to_string(), 0, false)
+            ctx.shape_with(MONO_ID, 20.0, &c.to_string(), 0, false, &[])
                 .glyphs[0]
                 .glyph_id,
             0
@@ -1665,5 +1696,57 @@ mod tests {
             ctx.glyph_outline(bold.glyphs[1].font, bold.glyphs[1].glyph_id, 20.0)
                 .is_some()
         );
+    }
+
+    fn glyph_count(features: &[([u8; 4], u32)], text: &str) -> usize {
+        let ctx = FontContext::with_bundled_fonts();
+        ctx.shape_features(FontId(0), 20.0, text, false, features)
+            .glyphs
+            .len()
+    }
+
+    #[test]
+    fn liga_feature_controls_the_fi_ligature() {
+        // DejaVu Sans ligates "fi" by default.
+        assert_eq!(glyph_count(&[], "fi"), 1);
+        assert_eq!(glyph_count(&[(*b"liga", 1)], "fi"), 1);
+        assert_eq!(glyph_count(&[(*b"liga", 0)], "fi"), 2);
+        // The later of two values for a tag wins.
+        assert_eq!(glyph_count(&[(*b"liga", 0), (*b"liga", 1)], "fi"), 1);
+        assert_eq!(glyph_count(&[(*b"liga", 1), (*b"liga", 0)], "fi"), 2);
+        // `shape_dir` is `shape_features` without features.
+        let ctx = FontContext::with_bundled_fonts();
+        assert_eq!(
+            ctx.shape_dir(FontId(0), 20.0, "fi", false).glyphs.len(),
+            ctx.shape_features(FontId(0), 20.0, "fi", false, &[])
+                .glyphs
+                .len()
+        );
+    }
+
+    #[test]
+    fn dlig_is_off_until_asked_for() {
+        assert_eq!(glyph_count(&[], "st"), 2);
+        assert_eq!(glyph_count(&[(*b"dlig", 1)], "st"), 1);
+    }
+
+    #[test]
+    fn features_the_face_lacks_have_no_effect() {
+        // DejaVu Sans has no `tnum`, `onum` or `zero` (its numerals are tabular already).
+        let ctx = FontContext::with_bundled_fonts();
+        let plain = ctx.shape_features(FontId(0), 20.0, "0123456789", false, &[]);
+        for tag in [*b"tnum", *b"onum", *b"zero", *b"ZZZZ", *b"    "] {
+            let with = ctx.shape_features(FontId(0), 20.0, "0123456789", false, &[(tag, 1)]);
+            assert_eq!(with.glyphs, plain.glyphs, "{tag:?}");
+            assert_eq!(with.width, plain.width);
+        }
+    }
+
+    #[test]
+    fn features_are_capped_and_never_panic() {
+        let many: Vec<([u8; 4], u32)> = (0..10_000).map(|i| (*b"liga", i % 2)).collect();
+        // The cap drops the entries past it; the result is still a valid shaping.
+        assert!(glyph_count(&many, "fi") >= 1);
+        assert_eq!(glyph_count(&[(*b"liga", u32::MAX)], "fi"), 1);
     }
 }

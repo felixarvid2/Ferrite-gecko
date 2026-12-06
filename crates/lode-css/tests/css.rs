@@ -1591,20 +1591,29 @@ fn font_properties() {
         TextAlignLast::Auto
     );
     assert_eq!(
-        one("white-space: pre-wrap").white_space,
-        WhiteSpace::PreWrap
+        one("white-space: pre-wrap").white_space_collapse,
+        WhiteSpace::PreWrap.collapse()
     );
     assert_eq!(
-        one("white-space: pre-line").white_space,
-        WhiteSpace::PreLine
+        one("white-space: pre-line").white_space_collapse,
+        WhiteSpace::PreLine.collapse()
     );
     assert_eq!(
-        one("white-space: break-spaces").white_space,
-        WhiteSpace::BreakSpaces
+        one("white-space: break-spaces").white_space_collapse,
+        WhiteSpace::BreakSpaces.collapse()
     );
-    assert_eq!(one("white-space: pre").white_space, WhiteSpace::Pre);
-    assert_eq!(one("white-space: normal").white_space, WhiteSpace::Normal);
-    assert_eq!(one("white-space: nowrap").white_space, WhiteSpace::Nowrap);
+    assert_eq!(
+        one("white-space: pre").white_space_collapse,
+        WhiteSpace::Pre.collapse()
+    );
+    assert_eq!(
+        one("white-space: normal").white_space_collapse,
+        WhiteSpace::Normal.collapse()
+    );
+    assert_eq!(
+        one("white-space: nowrap").white_space_collapse,
+        WhiteSpace::Nowrap.collapse()
+    );
 }
 
 #[test]
@@ -1678,7 +1687,10 @@ fn ua_defaults() {
     assert_eq!(st.get(a).unwrap().color, Color::rgb(0, 0, 0xEE));
     assert_eq!(st.get(a_no).unwrap().color, Color::BLACK);
     assert_eq!(st.get(pre).unwrap().font_family, GenericFamily::Monospace);
-    assert_eq!(st.get(pre).unwrap().white_space, WhiteSpace::Pre);
+    assert_eq!(
+        st.get(pre).unwrap().white_space_collapse,
+        WhiteSpace::Pre.collapse()
+    );
     assert_eq!(st.get(li).unwrap().display, Display::ListItem);
     assert_eq!(st.get(hidden).unwrap().display, Display::None);
     // Elements below display:none are still styled.
@@ -3047,9 +3059,20 @@ fn white_space_values_inherit_and_reset() {
             &d,
             &format!("div {{ white-space: {kw} }} #r {{ white-space: initial }}"),
         );
-        assert_eq!(st.get(outer).unwrap().white_space, v, "{kw}");
-        assert_eq!(st.get(inner).unwrap().white_space, v, "{kw} inherits");
-        assert_eq!(st.get(reset).unwrap().white_space, WhiteSpace::Normal);
+        assert_eq!(
+            st.get(outer).unwrap().white_space_collapse,
+            v.collapse(),
+            "{kw}"
+        );
+        assert_eq!(
+            st.get(inner).unwrap().white_space_collapse,
+            v.collapse(),
+            "{kw} inherits"
+        );
+        assert_eq!(
+            st.get(reset).unwrap().white_space_collapse,
+            WhiteSpace::Normal.collapse()
+        );
     }
     // Invalid keywords are dropped; the property keeps its inherited value.
     let (mut d, _, _, body) = skeleton("");
@@ -3057,9 +3080,12 @@ fn white_space_values_inherit_and_reset() {
     let inner = el(&mut d, outer, "span", &[]);
     let st = only(
         &d,
-        "div { white-space: pre-wrap } span { white-space: preserve }",
+        "div { white-space: pre-wrap } span { white-space: preserve-all }",
     );
-    assert_eq!(st.get(inner).unwrap().white_space, WhiteSpace::PreWrap);
+    assert_eq!(
+        st.get(inner).unwrap().white_space_collapse,
+        WhiteSpace::PreWrap.collapse()
+    );
     assert!(WhiteSpace::PreLine.preserves_newlines() && WhiteSpace::PreLine.wraps());
     assert!(WhiteSpace::PreLine.collapses_spaces());
     assert!(!WhiteSpace::PreWrap.collapses_spaces() && !WhiteSpace::Pre.wraps());

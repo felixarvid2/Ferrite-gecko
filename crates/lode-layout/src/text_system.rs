@@ -35,6 +35,20 @@ pub(crate) trait TextSystem {
         let _ = rtl;
         self.shape(font, size_px, text)
     }
+    /// Shapes one bidi run with OpenType `features` (tag, value) applied to all of it, later
+    /// entries overriding earlier ones. The default ignores the features (for text systems
+    /// without OpenType support).
+    fn shape_features(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+    ) -> ShapedRun {
+        let _ = features;
+        self.shape_dir(font, size_px, text, rtl)
+    }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity>;
     /// Opportunities under `word-break: break-all` (letters and digits break like ideographs).
     fn break_opportunities_break_all(&self, text: &str) -> Vec<BreakOpportunity> {
@@ -72,6 +86,16 @@ impl TextSystem for FontContext {
     }
     fn shape_dir(&self, font: FontId, size_px: f32, text: &str, rtl: bool) -> ShapedRun {
         FontContext::shape_dir(self, font, size_px, text, rtl)
+    }
+    fn shape_features(
+        &self,
+        font: FontId,
+        size_px: f32,
+        text: &str,
+        rtl: bool,
+        features: &[([u8; 4], u32)],
+    ) -> ShapedRun {
+        FontContext::shape_features(self, font, size_px, text, rtl, features)
     }
     fn break_opportunities(&self, text: &str) -> Vec<BreakOpportunity> {
         lode_text::break_opportunities(text)
@@ -142,7 +166,8 @@ pub(crate) fn is_spacing_separator(c: char) -> bool {
 /// the last glyph of each run of glyphs sharing a cluster, and to the run's width. Painted glyph
 /// positions accumulate those advances, so measured and painted text agree. Spacing is added
 /// after the last character of a run too, as browsers do. `spacing` is `(letter, word)`: the
-/// `word-spacing` px are added on top to the cluster of every word separator.
+/// `word-spacing` px are added on top to the cluster of every word separator. `features` are
+/// the OpenType features of the style (`ComputedStyle::font_features`).
 pub(crate) fn shape_spaced<T: TextSystem>(
     text: &T,
     font: FontId,
@@ -150,10 +175,15 @@ pub(crate) fn shape_spaced<T: TextSystem>(
     s: &str,
     spacing: (f32, f32),
     rtl: bool,
+    features: &[([u8; 4], u32)],
 ) -> ShapedRun {
     let mut run = {
         let _t = crate::timing::scope(crate::timing::Stage::Shaping);
-        text.shape_dir(font, size_px, s, rtl)
+        if features.is_empty() {
+            text.shape_dir(font, size_px, s, rtl)
+        } else {
+            text.shape_features(font, size_px, s, rtl, features)
+        }
     };
     let (spacing, word) = (finite(spacing.0), finite(spacing.1));
     if spacing == 0.0 && word == 0.0 {

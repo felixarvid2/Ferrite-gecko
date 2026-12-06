@@ -228,6 +228,8 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `overflow-clip-margin`: the computed length is clamped to 1e7 px (non-negative, NaN is 0), so the
+    grown clip rectangle and corner radii stay finite; no loops or allocation.
   - `word-spacing` (like `letter-spacing`): the computed length is clamped to +-1e9 px
     (`MAX_LENGTH`), and every shaped advance and run width is clamped to the layout coordinate
     limit afterwards, so hostile values keep geometry finite. It adds one per-cluster check, no
@@ -330,6 +332,11 @@ In place or being built:
   one display item per box with a bounded extent. The outline rings of inline elements (one per
   line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
   fragments get no outline. The fragments themselves are bounded by the line count.
+- `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
+  list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
+  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
+  Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
+  list is cloned per style and per shaped run, so its cost is bounded by those caps.
 - Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
   outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
   cached like any glyph path; the added advance is a constant fraction of the font size, so no

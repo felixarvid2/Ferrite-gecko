@@ -426,7 +426,7 @@ fn ellipsis_block(width: f32, d: Direction) -> ComputedStyle {
         s.direction = d;
         s.overflow_x = Overflow::Hidden;
         s.overflow_y = Overflow::Hidden;
-        s.white_space = WhiteSpace::Nowrap;
+        s.white_space_collapse = WhiteSpace::Nowrap.collapse();
         s.text_overflow = TextOverflow::Ellipsis;
     })
 }

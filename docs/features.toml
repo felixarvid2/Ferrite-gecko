@@ -279,6 +279,11 @@ note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like 
 demo = "effects"
 
 [[category.feature]]
+name = "`overflow-clip-margin`"
+status = "partial"
+note = "`<visual-box> || <length>` (content/padding/border-box, default padding-box; negative lengths, percentages and `calc()` are invalid), not inherited; applies only to `overflow: clip` (grows the clip outward on each clip axis and grows rounded-corner radii by the same amount), ignored for `hidden`/`scroll`/`auto`; computed length clamped to 1e7 px"
+
+[[category.feature]]
 name = "`text-overflow`: `clip`, `ellipsis`"
 status = "partial"
 note = "Lines overflowing a block with `overflow` other than `visible` end in U+2026 (whole clusters, atomic inlines removed if they do not fit; inline backgrounds end with the text); right-to-left blocks truncate at the left end; no two-value syntax or `<string>`, no ellipsis decoration"
@@ -375,7 +380,7 @@ demo = "paint"
 [[category.feature]]
 name = "`white-space`"
 status = "supported"
-note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; the Text 4 `white-space-collapse` longhand and the combined `<collapse> || <wrap-mode>` syntax are not supported"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
 demo = "text"
 
 [[category.feature]]
@@ -419,6 +424,12 @@ name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
 status = "partial"
 note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; `petite-caps`, `unicase`, `titling-caps` and other `font-variant` values are invalid"
 demo = "color"
+
+[[category.feature]]
+name = "`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`"
+status = "partial"
+note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, calt, lnum/onum, pnum/tnum, frac/afrc, ordn, zero), `font-feature-settings` applied last so it wins, at most 32 settings (more is invalid), part of the shaping cache key; features a face lacks have no effect (the bundled DejaVu faces ligate fi/fl/ffi, and st with dlig, but have no tnum/onum/frac/zero); no `font-variant` shorthand values for them, no -position/-east-asian/-alternates/-emoji, no `font-variation-settings`"
+demo = "typography"
 
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"

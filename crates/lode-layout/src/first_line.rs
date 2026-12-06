@@ -22,7 +22,7 @@
 //!   background, see [`crate::box_gen::FirstLine`].
 //! - The search visits at most [`MAX_WORK`] boxes and items per block with rules.
 
-use lode_css::{Display, Float, StyledDocument, WhiteSpace};
+use lode_css::{Display, Float, StyledDocument};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
@@ -150,10 +150,7 @@ fn has_line_content(doc: &Document, items: &[InlineItem], work: &mut usize) -> O
                     (None, NodeData::Text(t)) => t,
                     _ => continue,
                 };
-                let collapses = matches!(
-                    style.white_space,
-                    WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
-                );
+                let collapses = style.white_space_collapse.collapses_spaces();
                 let content = if collapses {
                     text.chars().any(|c| !is_collapsible_ws(c))
                 } else {
