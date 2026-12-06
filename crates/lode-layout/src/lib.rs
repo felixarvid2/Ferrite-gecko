@@ -388,6 +388,8 @@ pub(crate) fn layout_with<T: TextSystem>(
             text,
             cache,
             abs_count: std::cell::Cell::new(0),
+            floats: Default::default(),
+            float_relayouts: std::cell::Cell::new(block::MAX_FLOAT_RELAYOUTS),
             flex_budget: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUTS),
             block_layouts: std::cell::Cell::new(0),
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),

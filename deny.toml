@@ -3,6 +3,17 @@
 
 [graph]
 all-features = true
+# Only the desktop targets Lodestone builds for. rustls-platform-verifier pulls in
+# webpki-root-certs (CDLA-Permissive-2.0, not on the allowlist) for wasm32 only, which is never
+# built; see D10 in docs/DECISIONS.md.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
 
 [licenses]
 allow = [

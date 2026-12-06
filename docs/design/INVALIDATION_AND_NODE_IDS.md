@@ -1,6 +1,6 @@
 # Design: invalidation and node ids (preparing for JavaScript, phase 7)
 
-Status: **Proposal** (2026-12-05); steps 0, 1 and 3 of the migration plan are **implemented**
+Status: **Proposal** (2026-12-05); steps 0, 1, 2 and 3 of the migration plan are **implemented**
 (2026-12-06, see below), the rest is not. It addresses four known design risks in
 [../ENGINE_ARCHITECTURE.md](../ENGINE_ARCHITECTURE.md): no `NodeId` generation, no dirty tracking,
 publicly mutable node data, and (indirectly) absolute layout coordinates. Changes to CONTRACT types
@@ -202,6 +202,47 @@ Full relayout stays the fallback and the reference: every incremental path is te
 Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the 5.4 MB page under
 1 s. Interactive resize coalesces to the last size per `pump()`.
 
+**As built (step 2).**
+
+- `lode-dom`: `Document::enable_mutation_log()` (off after `Document::new()`; `lodestone` turns it
+  on right after the parse), `take_mutations() -> MutationBatch { records, overflowed }`,
+  `has_pending_mutations()`, `mutation_log_cap() = max(1024, nodes / 8)`. `Mutation` is
+  `#[non_exhaustive]`: `Attribute { node, name: String }` (no `LocalName` type exists),
+  `Text { node }`, `Children { parent, added: Vec<NodeId>, removed: Vec<NodeId> }` (a `Vec`, not a
+  `SmallList`; the log is bounded). `set_attribute`, `remove_attribute`, `set_text`,
+  `append_child`, `insert_before` and `detach` record; moving a node records the old and the new
+  parent separately. Setting an attribute or text to the value it already has, removing an absent
+  attribute and a failed insertion record nothing. Past the cap the records are freed and the batch
+  says `overflowed`: the consumer marks everything dirty. The mutation methods and `detach` no
+  longer panic on an id outside the arena; `Document::get` and `Document::id_at(index)` are the
+  checked accessors. Generations do not exist yet (step 4), so an in-range id from another
+  document is not detected.
+- `lodestone` (`dirty.rs`): `DirtySet` with the bits from the design (`STYLE_SELF`,
+  `STYLE_SUBTREE`, `STYLE_DESCENDANT`, `BOX_TREE`, `LAYOUT_SELF`, `LAYOUT_DESCENDANT`) and the
+  mapping table. Mutations of nodes outside the document tree (a detached subtree) and of
+  comments are ignored. A `<style>` or `<link>` (attribute change, text change, insertion or
+  removal of one or of a subtree containing one) sets "everything dirty" and re-collects the author
+  sheets; text changes mark `LAYOUT_SELF` on the parent element (not the containing block: layout
+  reruns for the whole document anyway).
+- `View::flush_rendering()` (private) runs in `pump()` and `render()` (and before a `resize`): it
+  absorbs the log, and if nothing is dirty it returns without work. Otherwise, with any style bit
+  (or a container-query document) it restyles the whole document and lays out, once however many
+  mutations arrived; with layout bits only (text changed) it keeps the styles and runs layout
+  alone. Either way the display list is rebuilt once. There is no paint-only flush: no mutation
+  maps to "paint only" before step 6 (a change to `color` is only known to be paint-only after a
+  restyle). A `TitleChanged` event is queued when a mutation changes the title.
+- `LayoutCache` is kept across flushes (as across a resize). Its entries are verified by text
+  equality, so a stale entry can never be used, and so keeping it is safe whatever the log says;
+  `LayoutCache::forget_nodes` drops the entries of the nodes whose text changed to free memory (the
+  arenas keep their bytes, which still count against the 64 MiB cap).
+- `View::mutate(|editor| ...)` is the embedder and test interface: `DomEditor` takes and returns
+  `NodeHandle`s (arena indices) and offers lookup (`element_by_id`, `elements_by_tag`, `children`,
+  `text_content`), `create_element`, `create_text`, `set_attribute`, `remove_attribute`,
+  `set_text`, `append_child`, `insert_before` and `detach`. A bad handle makes a call fail and never
+  panics. After the closure the view is marked dirty and the waker called. `render()` is `&mut self`.
+- `View::debug_counters()` returns `DebugCounters { restyles, relayouts, display_list_builds }`
+  (`#[non_exhaustive]`), counting what the view ran for a load, a resize or a flush.
+
 ### Coalescing (I8)
 
 Mutations and resource arrivals only mark dirty state. One **rendering update** (restyle, box
@@ -240,7 +281,7 @@ untrusted content.
 |---|---|---|
 | 0 (**done**) | Timing breakdown of the resize path (`lode-shell --timings`, or a bench) on the 540 KB and 5.4 MB pages | Numbers recorded in ENGINE_TESTING; decides step 3's priority. Done: `lode-shell --timings` (generated pages, `lode_layout::LayoutTimings`, `Engine::time_resize`); shaping is 80 percent of a resize, so step 3 is the priority |
 | 1 (**smallest first step**, **done**) | Make `Node.data` private; `data_mut`/`element_mut` crate-private; add `set_attribute`, `remove_attribute`, `set_text`; `merge_attrs` became the public `merge_attrs_if_absent` (and `append_text_data` serves the parser). No behaviour change. | Existing 226 tests pass; unit tests for the new methods |
-| 2 | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters) |
+| 2 (**done**) | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters). Done, see "As built (step 2)" below; the sheet and image arrivals will use it when M3.6 and M3.7 land |
 | 3 (**done**, shaping only) | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run. Done: `lode_layout::LayoutCache` (64 MiB cap) caches shaped slices, owned by the `View`'s page, kept on resize, dropped on rebuild; 540 KB resize 514 to 175 ms; all 17 demo pages byte-identical with `--png`. White-space processing is not cached: it is 1.5 percent of a resize |
 | 4 | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components |
 | 5 | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported |

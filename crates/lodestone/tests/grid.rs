@@ -162,7 +162,7 @@ fn inline_grid_sits_in_a_line_and_nested_grids_work() {
 fn order_decides_paint_and_hit_test_order() {
     // Two items placed in the same cell overlap; the one with the larger `order` is later in
     // the layout tree, so it paints on top and wins the hit test.
-    let v = load(
+    let mut v = load(
         "<div style='display:grid;grid-template-columns:50px;grid-template-rows:50px'>\
          <div id=a class=r style='grid-column:1;grid-row:1;order:2'></div>\
          <div id=b class=g style='grid-column:1;grid-row:1;order:1'></div></div>",
@@ -172,7 +172,7 @@ fn order_decides_paint_and_hit_test_order() {
     let f = v.render();
     assert_eq!(px(&f, 25, 25), RED, "order 2 paints last");
     assert_eq!(name(v.hit_test(25.0, 25.0)), "a");
-    let v = load(
+    let mut v = load(
         "<div style='display:grid;grid-template-columns:50px;grid-template-rows:50px'>\
          <div id=a class=r style='grid-column:1;grid-row:1;order:1'></div>\
          <div id=b class=g style='grid-column:1;grid-row:1;order:2'></div></div>",

@@ -101,7 +101,20 @@ delegate. The delegate is consulted again on back, forward and reload. Other sch
 
 Events for a successful load, in order: `NavigationStarted`, `UrlChanged`, `TitleChanged` (only if
 the title changed), `Diagnostics` (only if there were HTML or CSS errors), `FrameInvalidated`,
-`LoadFinished`. A failed load emits `LoadFailed { url, error }`.
+`LoadFinished`. A failed load emits `LoadFailed { nav, url, error }`. The navigation events carry
+the `NavigationId` that `load_url`, `load_html`, `reload`, `go_back` and `go_forward` return.
+
+View lifecycle: a load request queues a navigation. `View::pump(now)` performs the newest queued
+navigation (older ones are dropped with `LoadFailed { error: Aborted }`) and then runs one coalesced
+rendering update for all document changes made since the last pump (`View::mutate`, the
+embedder and test interface for what scripts will do): at most one restyle, relayout and display
+list build, and no work at all when nothing changed. `View::render(&mut self)` runs the same
+rendering update before it rasterizes, so a frame is never stale. `LoadMode::Immediate` (default)
+runs a queued navigation before the request call returns; `LoadMode::Deferred` leaves it to
+`pump()`, which is how an embedder with an event loop uses it (with `View::set_waker` to learn
+when to pump, and `PumpStatus::wants_frame` to learn when to render). Accessors such as `title()`
+and `hit_test()` show the state of the last navigation or update. `View::debug_counters()` counts
+restyles, relayouts and display-list builds for tests.
 
 Errors (`LoadError`): `InvalidUrl`, `UnsupportedScheme`, `FileAccessDisabled`, `Denied` (the
 delegate refused), `TooLarge`, `Io` (includes `not a regular file` for directories, devices and
@@ -119,7 +132,6 @@ closures.
 
 These are open problems. They are not decisions.
 
-- Events carry no navigation id. This is needed once loads are async (phase 6).
 - `navigation_request` is synchronous.
 - Inline element boxes are flattened. Links and focus rings need inline fragments for hit testing.
 - The display list uses absolute document coordinates with no scroll or clip nodes.
@@ -131,8 +143,11 @@ These are open problems. They are not decisions.
 - No dirty tracking: every change means a full restyle and relayout. A resize of a 5.4 MB page
   measured 6.9 s.
 - Node data is no longer publicly mutable: `Node.data` is private and all mutation goes through
-  `Document` methods (`set_attribute`, `remove_attribute`, `set_text`, ...). There is still no
-  invalidation hook or mutation log (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`).
+  `Document` methods (`set_attribute`, `remove_attribute`, `set_text`, ...), which append to a
+  bounded mutation log (on after the parse); `lodestone` turns it into dirty bits and runs one
+  coalesced rendering update (step 2 of `design/INVALIDATION_AND_NODE_IDS.md`). The update is
+  still a full restyle and relayout (steps 6 and 7), and `NodeId`s are not generation-checked
+  (step 4).
 
 ## Future integration with Ferrite
 

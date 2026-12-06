@@ -60,12 +60,23 @@ In place or being built:
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
   iterative DOM traversal. **Implemented**
 - Bounded style and layout:
-  - Floats: at most 128 floats laid out per block (`lode_layout::block::MAX_FLOATS`); further
+  - Floats: at most 128 floats laid out per block formatting context (`lode_layout::block::MAX_FLOATS`); further
     ones are laid out in flow like a block. Each float is placed by scanning the floats laid out
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
     skips at least one of them, which bounds the retries. Float widths, heights and margins are
     clamped finite like all layout coordinates.
-  - `clear`: a cleared box scans the floats of its own flow once (at most 128) for the lowest
+  - Lines beside floats: the range of a line is a scan of the context's floats (at most 128),
+    so inline layout costs at most 128 steps per line; a line that does not fit beside the
+    floats moves to the next float bottom, which passes at least one float, so at most 128
+    moves per line start. A block that establishes a formatting context beside floats does the
+    same bounded scan once per float bottom. Emergency word breaking sizes the following lines
+    with one scan each. The work is therefore bounded by 128 x lines (plus 128 x 128 per
+    placed block). A float after text is laid out ahead and the text laid out a second time to
+    put the float beside its last line, at most `MAX_FLOAT_RELAYOUTS` (256) times per layout
+    pass; further floats go below the text. Heights, widths and negative margins of floats are
+    finite and non-negative in the rectangles used, so a huge float only moves lines to a huge
+    but finite y. Pathological tests: 128 floats with 10 000 lines, huge heights, negative margins.
+  - `clear`: a cleared box scans the floats of its block formatting context once (at most 128) for the lowest
     bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
     the bounded float scan. Clearances are clamped finite like all layout coordinates.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
@@ -480,10 +491,32 @@ Known limits of these controls:
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer
   uses about 12 bytes of memory per input byte.
 
-### URL policy and limits (`lode-net`, phase 6 M3.1)
+### Mutation log and rendering updates (`lode-dom`, `lodestone`)
+
+- The mutation log holds at most `max(1024, nodes / 8)` records
+  (`Document::mutation_log_cap`). The next record frees them all and sets `overflowed`, which
+  `lodestone` treats as "everything dirty", so a script that edits the tree in a loop cannot grow
+  the log, and the cost of a flush after any number of edits is at most one full restyle and
+  relayout. The log is off while the parser builds the tree, so a document costs nothing until it
+  is edited. A record is two ids and, for an attribute, a name; a `Children` record holds the ids
+  of the nodes inserted or removed by that one call.
+- Dirty bits are one byte per node, allocated when the first mutation of a flush is absorbed;
+  marking a node walks its ancestors and stops at the first one already marked, so a flush costs
+  at most the cap times the tree depth.
+- The mutation methods and the embedder's `DomEditor` never panic on an id outside the arena (the
+  call fails); ids are not generation-checked yet (step 4), so a stale id that is in range acts
+  on whatever node has that index. Nodes created through the editor are never freed before the
+  document is (no collection yet), so an embedder that creates nodes in a loop grows the arena.
+- Entries of `LayoutCache` are verified by text equality, so keeping the cache across mutation
+  flushes cannot show stale text; it stays bounded by the same 64 MiB cap.
+- `View::pump` and `View::render` do the rendering update on the caller's thread; the waker is
+  called from the thread that queued the work and must only schedule a pump.
+
+### URL policy and limits (`lode-net`, phase 6 M3.1, M3.3, M3.4)
 
 Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
-is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket code.
+is M3.2, the shell's `--allow-network` flag is not built). Without the cargo feature
+`http-client`, `lode-net` has no HTTP client, TLS or socket code.
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -508,6 +541,25 @@ is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket
   checked before each read. A blocking `read` cannot be interrupted, so transports must apply
   their own read timeout. A `Content-Length` over the limit fails without reading.
 
+- Redirects (`redirect::fetch_with_redirects`): the fetcher never follows them. Per hop the driver
+  resolves `Location`, inherits the fragment, accepts only `http(s)` targets (a redirect to `file:`
+  is denied for every initiator), re-runs the full URL policy (bad ports, mixed content upgrade or
+  block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
+  (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
+- MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and
+  requires `text/css` for stylesheets and a matching `image/*` type for images; `text/plain` is
+  never sniffed as HTML; only the first 1445 bytes are examined; only a missing or unknown type
+  is sniffed for documents. Images are decided by signature (PNG, JPEG, GIF, WebP, BMP).
+- TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
+  verifier (OS trust store). There is no API to disable verification, add roots or accept
+  certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
+  cookies, no cache, no proxy, no client certificates, URL credentials and `Cookie` and
+  `Authorization` request headers are never sent. Timeouts: connect 30 s, read 30 s, total 120 s.
+- Decompression (`HttpFetcher`): `gzip`, `deflate` and `br`, streaming, at most 4 stacked layers,
+  unknown codings are an error. The decoded size counts against the body limit, so a compression
+  bomb stops at the limit (read in 16 KiB chunks, never fully expanded). The brotli window is
+  bounded by the decoder (at most 16 MiB).
+
 Limits (constants in `lode_net::limits`; starting values accepted by the owner, answered question 6):
 
 | Limit | Value |
@@ -525,14 +577,13 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
-The image, subresource-total, concurrency, redirect and time limits are defined now and enforced
-by later milestones (M3.2, M3.3, M3.7).
+The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
+enforced in `lode-net`; the image, subresource-total and concurrency limits are enforced by later
+milestones (M3.2, M3.7).
 
 Planned, for the phases that need them:
 
-- Applying the URL policy in the engine (phase 6, M3.2 and M3.3)
-- TLS verification using rustls with the platform verifier, when networking arrives (phase 6)
-- Redirect, size and time limits (phase 6)
+- Applying the URL policy, the redirect driver and the fetcher in the engine (phase 6, M3.2)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
   (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)

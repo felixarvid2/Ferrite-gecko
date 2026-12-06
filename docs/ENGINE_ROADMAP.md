@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2668 passed, 0
-  failed, 0 ignored. Per crate: lode-css 657, lode-dom 16, lode-fuzz 21, lode-html 95,
-  lode-layout 772, lode-net 42, lode-paint 365, lode-text 35, lodestone 648, lode-shell 17.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2766 passed, 0
+  failed, 0 ignored. Per crate: lode-css 657, lode-dom 23, lode-fuzz 21, lode-html 95,
+  lode-layout 796, lode-net 79, lode-paint 365, lode-text 35, lodestone 678, lode-shell 17.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -19,7 +19,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1 done: `lode-net` policy, origins, `data:`, `file:` loader, `Fetcher` trait and `MockFetcher`; no transport and no engine wiring yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; no engine wiring (M3.2) and no shell `--allow-network` yet, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -541,8 +541,9 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `inline-block`, flex items and containers, table cells and out-of-flow boxes (and
   the root) do not collapse margins with their in-flow children and are never collapsed
   through. Floats themselves establish one (`float` other than `none` in
-  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). Limits: a BFC still
-  neither contains nor avoids floats (float containment is part 2 of the floats work); `contain`
+  `establishes_bfc` in `lode-layout`'s `block.rs`, and `Flow::Float`). A BFC box in flow
+  avoids the floats beside it (see Floats below) but does not contain them (float containment is
+  part 2b of the floats work); `contain`
   does not exist yet. `transform` and `filter` do not establish one (they make a stacking
   context and a containing block), so margins collapse through them as in browsers.
 - Inline text, greedy line breaking, whitespace processing, `text-align`: **Implemented**
@@ -684,14 +685,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   extra height from a `top` / `bottom` box is added below the baseline. In table cells
   `vertical-align` aligns the cell's content (see Tables, part 2).
 - Floats (`float: left | right`, CSS 2.1 §9.5) and `clear` (CSS 2.1 §9.5.2): **Partial**
-  (part 1a and part 2a; part 1b shortens lines, part 2b adds float containment).
+  (parts 1a, 1b and 2a; part 2b adds float containment).
   `float: left | right | none` (not inherited; `inline-start`/`inline-end` invalid) blockifies
   `display` per §9.7 and computes to `none` on absolute/fixed boxes. A float is generated in its
   parent's flow order like a block, with its §10.3.5 width (shrink-to-fit when `auto`, auto
   margins 0), placed at the flow position (the top of the next line box) against the left or right
   content edge and below the floats laid out before it that it does not fit beside. Its margins do
   not collapse, it takes no flow space, it does not advance the parent's height and it adds nothing
-  to the parent's intrinsic widths; at most 128 floats are laid out per block
+  to the parent's intrinsic widths; at most 128 floats are laid out per block formatting context
   (`MAX_FLOATS`), further ones stay in flow. A float is a block formatting context root, paints
   in tree order with the in-flow content and is not a containing block. `clear: none | left | right |
   both` (not inherited; `inline-start`/`inline-end` invalid) moves a block-level box or a float so
@@ -699,11 +700,31 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   its hypothetical position (where it would be with `clear: none`, after its top margin collapsed
   with the preceding margins); the clearance is above the top margin edge, so the collapsed margins
   stay below it and the top border edge ends at the float's bottom, and the parent's height includes
-  the clearance. Deviations (part 1a and 2a): lines are not shortened around floats yet, so text
-  paints over their place in the flow; a float and a cleared box only reach the block containers
-  laid out directly in their parent's flow, so an ancestor's floats do not move them; only
-  block-level block boxes float (a floated flex container, grid or table is laid out in flow); float
-  containment is not implemented (part 2b).
+  the clearance.
+  Part 1b: the floats of a block formatting context are shared (absolute coordinates, `BlockLayout::floats`)
+  by the in-flow blocks nested in it that do not establish one (a box that does, such as
+  `overflow` other than `visible`, `flow-root`, an inline-block, flex item, table cell, absolutely
+  positioned box or float, gets an empty set and its floats stay inside it), so a float reaches the
+  blocks after it at any depth and `clear` sees an ancestor's floats. A line starts after the
+  left floats and ends before the right floats whose margin box intersects its vertical extent
+  (its top edge plus the height of its strut, the height it has before its content is known: a
+  line that turns out taller keeps that range, so a float that starts below the estimate does not
+  shorten it); `text-indent`, `text-align` (also `start`/`end` in `rtl` blocks), justification
+  and bidi reordering work within the shortened range. A line whose first unbreakable piece (word
+  or atomic inline) does not fit beside the floats moves down to the next float bottom and tries
+  again, until it fits or no float is beside it (at most one step per float). A float that follows
+  text in the same paragraph is placed beside the last line of that text when it fits next to the
+  text on it (the text is laid out again around it, at most 256 times per layout pass), otherwise
+  below it at the flow position. An in-flow block that establishes a block formatting context
+  (and a flex, grid or table container) is narrowed to the space beside the floats at its top edge
+  (its margin box does not overlap them), or moved below them to the next float bottom where
+  its definite width (plus margins) fits; an `auto` width fills the space beside the floats and
+  does not go beside a float that leaves none. Deviations: only the floats at the top edge
+  (not ones starting lower in the box) are avoided by such a box, and percentage margins resolve
+  against the narrowed width; text after a float in the same paragraph starts a new line (box
+  generation splits the paragraph into anonymous blocks around the float); only
+  block-level block boxes float (a floated flex container, grid or table is laid out in flow);
+  float containment is not implemented (part 2b).
 - Not supported: float containment, `float` drop caps.
 - `position: relative` with `top`/`left`/`right`/`bottom` (lengths, percentages, calc; `left` wins over
   `right` and `top` over `bottom`): **Implemented**. The box and its descendants are offset after
@@ -1206,16 +1227,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
   returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
 - Pointer and keyboard input, event dispatch: **Planned** (phase 6)
+- `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
+  M3.0; loads are still synchronous, `stop()` does nothing yet).
+- Document mutation log, `DirtySet`, one coalesced rendering update per `pump()`/`render()`,
+  `View::mutate`, debug counters: **Implemented** (step 2 of the invalidation design). Any style
+  change still restyles and relays out the whole document (once per flush); text-only changes
+  skip the restyle. Incremental restyle and relayout are **Planned** (steps 6 and 7).
 
 ### Later phases
 
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. Not built yet: the redirect driver (M3.3), async navigation and wiring into `View`
-  (M3.2), any HTTP transport (M3.4).
+  `MockFetcher`. M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
+  policy and an embedder hook per hop) and a MIME sniffing subset (`nosniff`, HTML and image
+  signatures). M3.4 is **Implemented** as library code: `HttpFetcher` (ureq 3, rustls with ring and
+  the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`, no way to
+  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy. Not built yet: async
+  navigation and wiring into `View` (M3.2), the shell's `--allow-network` flag.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
-  yet applied by the engine. TLS verification: **Planned** (M3.4, see
-  [SECURITY_MODEL.md](SECURITY_MODEL.md)). The `file:` gate and size limit are **Implemented**.
+  yet applied by the engine. TLS verification: **Implemented** in `HttpFetcher` (platform verifier,
+  no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)), not yet reachable from `View`. The `file:` gate and size limit are **Implemented**.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 
@@ -1230,13 +1261,15 @@ Milestone 2 so far:
 - **Done**: vendor the web-platform-tests html5lib-derived parsing tests and record the pass rate.
 - **Done**: cargo-fuzz targets (`fuzz/`) and a stable grammar-aware fuzzer (`lode-fuzz`, 1M+
   iterations, 0 failures).
-- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)).
-  Not implemented yet: every change still means a full restyle and relayout.
+- **Done**: dirty-tracking design ([design/INVALIDATION_AND_NODE_IDS.md](design/INVALIDATION_AND_NODE_IDS.md)),
+  and its step 2: a bounded mutation log, dirty bits and one coalesced rendering update per
+  `pump()`. Every style change still means a full restyle and relayout (steps 6 and 7).
 - **Done**: resize performance, steps 0 and 3 of that design. `lode-shell --timings` prints the
   time per layout stage; shaping was 80 percent of a resize. A `LayoutCache` (shaped text, 64 MiB
   cap, kept by the view across resizes, output identical) takes the resize of a generated 540 KB
   page from 514 to 175 ms; a 5.4 MB page only from 5.0 to 4.1 s because of the cap. White-space
   processing is not cached (1.5 percent). See ENGINE_TESTING "Resize timings".
 
-Next: phase A of the long-term plan (invalidation, node ids, text), then phase 6 (networking and
-input, [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)).
+Next: phase A of the long-term plan (node ids with generations, parent-relative layout, incremental
+restyle, text), then phase 6 from M3.2 (async navigation and cancellation, networking and input,
+[design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md); M3.0 and M3.1 are done).

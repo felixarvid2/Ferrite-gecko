@@ -83,17 +83,26 @@ fn load_html_event_sequence_with_title() {
     let e = engine();
     let mut v = view(&e);
     let url = u("https://example.test/page");
-    v.load_html("<!DOCTYPE html><title>Hello</title><p>hi", url.clone());
+    let nav = v.load_html("<!DOCTYPE html><title>Hello</title><p>hi", url.clone());
     assert_eq!(
         v.drain_events(),
         vec![
-            ViewEvent::NavigationStarted { url: url.clone() },
-            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::NavigationStarted {
+                nav,
+                url: url.clone()
+            },
+            ViewEvent::UrlChanged {
+                nav,
+                url: url.clone()
+            },
             ViewEvent::TitleChanged {
                 title: Some("Hello".into())
             },
             ViewEvent::FrameInvalidated,
-            ViewEvent::LoadFinished { url: url.clone() },
+            ViewEvent::LoadFinished {
+                nav,
+                url: url.clone()
+            },
         ]
     );
     assert_eq!(v.title().as_deref(), Some("Hello"));
@@ -164,16 +173,25 @@ fn clean_document_has_no_diagnostics() {
 fn about_blank_loads() {
     let e = engine();
     let mut v = view(&e);
-    v.load_url("about:blank");
+    let nav = v.load_url("about:blank");
     let ev = v.drain_events();
     let url = u("about:blank");
     assert_eq!(
         ev,
         vec![
-            ViewEvent::NavigationStarted { url: url.clone() },
-            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::NavigationStarted {
+                nav,
+                url: url.clone()
+            },
+            ViewEvent::UrlChanged {
+                nav,
+                url: url.clone()
+            },
             ViewEvent::FrameInvalidated,
-            ViewEvent::LoadFinished { url: url.clone() },
+            ViewEvent::LoadFinished {
+                nav,
+                url: url.clone()
+            },
         ]
     );
     assert_eq!(v.url(), Some(&url));
@@ -186,10 +204,11 @@ fn http_is_unsupported_and_history_unchanged() {
     let mut v = view(&e);
     v.load_url("about:blank");
     v.drain_events();
-    v.load_url("http://example.com");
+    let nav = v.load_url("http://example.com");
     assert_eq!(
         v.drain_events(),
         vec![ViewEvent::LoadFailed {
+            nav,
             url: "http://example.com/".into(),
             error: LoadError::UnsupportedScheme("http".into())
         }]
@@ -207,7 +226,7 @@ fn unparsable_url_is_invalid() {
     let ev = v.drain_events();
     assert_eq!(ev.len(), 1);
     match &ev[0] {
-        ViewEvent::LoadFailed { url, error } => {
+        ViewEvent::LoadFailed { url, error, .. } => {
             assert_eq!(url, "not a url");
             assert!(matches!(error, LoadError::InvalidUrl(_)), "{error:?}");
         }
@@ -222,10 +241,11 @@ fn file_urls_disabled_by_default() {
     let e = engine();
     let mut v = view(&e);
     let url = Url::from_file_path(&path).unwrap();
-    v.load_url(url.as_str());
+    let nav = v.load_url(url.as_str());
     assert_eq!(
         v.drain_events(),
         vec![ViewEvent::LoadFailed {
+            nav,
             url: url.to_string(),
             error: LoadError::FileAccessDisabled
         }]
@@ -240,17 +260,26 @@ fn file_urls_load_when_enabled() {
     let e = file_engine(1 << 20);
     let mut v = view(&e);
     let url = Url::from_file_path(&path).unwrap();
-    v.load_url(url.as_str());
+    let nav = v.load_url(url.as_str());
     assert_eq!(
         v.drain_events(),
         vec![
-            ViewEvent::NavigationStarted { url: url.clone() },
-            ViewEvent::UrlChanged { url: url.clone() },
+            ViewEvent::NavigationStarted {
+                nav,
+                url: url.clone()
+            },
+            ViewEvent::UrlChanged {
+                nav,
+                url: url.clone()
+            },
             ViewEvent::TitleChanged {
                 title: Some("From file".into())
             },
             ViewEvent::FrameInvalidated,
-            ViewEvent::LoadFinished { url: url.clone() },
+            ViewEvent::LoadFinished {
+                nav,
+                url: url.clone()
+            },
         ]
     );
     assert_eq!(
@@ -266,11 +295,12 @@ fn file_larger_than_limit_is_too_large() {
     let e = file_engine(50);
     let mut v = view(&e);
     let url = Url::from_file_path(&path).unwrap();
-    v.load_url(url.as_str());
+    let nav = v.load_url(url.as_str());
     let ev = v.drain_events();
     assert_eq!(
         ev.last(),
         Some(&ViewEvent::LoadFailed {
+            nav,
             url: url.to_string(),
             error: LoadError::TooLarge { limit: 50 }
         })
@@ -326,10 +356,11 @@ fn denying_delegate_commits_nothing() {
         ..Default::default()
     };
     let mut v = e.create_view(ViewConfig::default(), Box::new(rec.clone()));
-    v.load_html("<p>no", u("https://example.test/"));
+    let nav = v.load_html("<p>no", u("https://example.test/"));
     assert_eq!(
         v.drain_events(),
         vec![ViewEvent::LoadFailed {
+            nav,
             url: "https://example.test/".into(),
             error: LoadError::Denied
         }]
@@ -543,7 +574,7 @@ fn invalid_resize_values_do_not_panic() {
         assert!(vp.scale_factor.is_finite() && vp.scale_factor > 0.0);
     }
     // Zero-size creation also copes.
-    let v2 = view_with(&e, 0, 0, f32::NAN);
+    let mut v2 = view_with(&e, 0, 0, f32::NAN);
     assert_eq!((v2.viewport().width, v2.viewport().height), (1, 1));
     let _ = v2.render();
 }
@@ -646,11 +677,11 @@ fn rendering_after_scroll_moves_content() {
 #[test]
 fn frame_size_matches_viewport_device_pixels() {
     let e = engine();
-    let v = view_with(&e, 320, 200, 1.0);
+    let mut v = view_with(&e, 320, 200, 1.0);
     let f = v.render();
     assert_eq!((f.width, f.height), (320, 200));
     assert_eq!(f.rgba.len(), 320 * 200 * 4);
-    let v2 = view_with(&e, 320, 200, 2.0);
+    let mut v2 = view_with(&e, 320, 200, 2.0);
     let f2 = v2.render();
     assert_eq!((f2.width, f2.height), (320, 200));
 }
@@ -696,7 +727,7 @@ fn red_body_renders_exact_pixels() {
 #[test]
 fn empty_view_renders_white() {
     let e = engine();
-    let v = view(&e);
+    let mut v = view(&e);
     let f = v.render();
     assert!(f.rgba.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
 }
@@ -717,7 +748,7 @@ fn about_blank_renders_white() {
 #[test]
 fn frame_to_png_has_signature() {
     let e = engine();
-    let v = view_with(&e, 16, 16, 1.0);
+    let mut v = view_with(&e, 16, 16, 1.0);
     let png = v.render().to_png();
     assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
 }

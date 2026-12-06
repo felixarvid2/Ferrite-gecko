@@ -260,10 +260,52 @@ impl fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
+/// One recorded change to a document's tree or data, see [`Document::take_mutations`].
+///
+/// Records name nodes, not rules: deciding what a change invalidates is the consumer's job
+/// (`lodestone` maps them to dirty bits). Ids are the arena ids the mutation methods were given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mutation {
+    /// An attribute of the element `node` was set (to a different value), added or removed.
+    /// `name` is the attribute's local name as passed to the mutation method, lower-cased.
+    Attribute { node: NodeId, name: String },
+    /// The character data of the text or comment node `node` changed.
+    Text { node: NodeId },
+    /// `added` were inserted into, and `removed` were taken out of, the children of `parent`.
+    /// Moving a node produces one record for the old parent and one for the new one.
+    Children {
+        parent: NodeId,
+        added: Vec<NodeId>,
+        removed: Vec<NodeId>,
+    },
+}
+
+/// What [`Document::take_mutations`] returns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MutationBatch {
+    /// The records in the order the changes happened. Empty when `overflowed`.
+    pub records: Vec<Mutation>,
+    /// More than [`Document::mutation_log_cap`] records piled up since the last take: the log was
+    /// dropped and the consumer must treat the whole document as changed.
+    pub overflowed: bool,
+}
+
+/// Fewest records the log keeps before it collapses to "everything changed".
+pub const MIN_MUTATION_LOG_CAP: usize = 1024;
+
+#[derive(Clone, Debug, Default)]
+struct MutationLog {
+    enabled: bool,
+    records: Vec<Mutation>,
+    overflowed: bool,
+}
+
 /// A document: the arena of nodes plus its root (the document node).
 #[derive(Clone, Debug)]
 pub struct Document {
     nodes: Vec<Node>,
+    log: MutationLog,
 }
 
 impl Default for Document {
@@ -277,6 +319,7 @@ impl Document {
     pub fn new() -> Self {
         Document {
             nodes: vec![Self::raw(NodeData::Document)],
+            log: MutationLog::default(),
         }
     }
 
@@ -311,12 +354,71 @@ impl Document {
         &self.nodes[id.index()]
     }
 
+    /// The node `id`, or `None` if `id` is out of range for this document (an id from another
+    /// document, or a document that was rebuilt). Ids are not generation-checked yet (see
+    /// `docs/design/INVALIDATION_AND_NODE_IDS.md`, step 4), so an in-range id that was meant for
+    /// another document is not detected: holding ids across documents is the caller's job.
+    pub fn get(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())
+    }
+
+    /// The id of the node at arena position `index`, if there is one (the inverse of
+    /// [`NodeId::index`]; for embedders that keep indices, see `lodestone::NodeHandle`).
+    pub fn id_at(&self, index: usize) -> Option<NodeId> {
+        (index < self.nodes.len())
+            .then(|| u32::try_from(index).ok().map(NodeId))
+            .flatten()
+    }
+
     pub fn data(&self, id: NodeId) -> &NodeData {
         &self.node(id).data
     }
 
-    pub(crate) fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
-        &mut self.nodes[id.index()].data
+    // ---- mutation log ----
+
+    /// Starts recording mutations (they are not recorded before: the parser builds the tree
+    /// without a log, and a document nobody observes pays nothing). `lodestone` turns it on once
+    /// the initial parse is done. Idempotent.
+    pub fn enable_mutation_log(&mut self) {
+        self.log.enabled = true;
+    }
+
+    /// Whether mutations are being recorded.
+    pub fn mutation_log_enabled(&self) -> bool {
+        self.log.enabled
+    }
+
+    /// Most records the log keeps for this document right now: `max(1024, nodes / 8)`. One more
+    /// record collapses the log (see [`MutationBatch::overflowed`]), so a script that changes
+    /// the tree in a loop cannot make the log grow without bound.
+    pub fn mutation_log_cap(&self) -> usize {
+        MIN_MUTATION_LOG_CAP.max(self.nodes.len() / 8)
+    }
+
+    /// Whether there is anything for [`Document::take_mutations`] to return.
+    pub fn has_pending_mutations(&self) -> bool {
+        self.log.overflowed || !self.log.records.is_empty()
+    }
+
+    /// Takes the recorded mutations and starts a new log.
+    pub fn take_mutations(&mut self) -> MutationBatch {
+        let overflowed = std::mem::take(&mut self.log.overflowed);
+        MutationBatch {
+            records: std::mem::take(&mut self.log.records),
+            overflowed,
+        }
+    }
+
+    fn record(&mut self, m: Mutation) {
+        if !self.log.enabled || self.log.overflowed {
+            return;
+        }
+        if self.log.records.len() >= self.mutation_log_cap() {
+            self.log.records = Vec::new();
+            self.log.overflowed = true;
+        } else {
+            self.log.records.push(m);
+        }
     }
 
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
@@ -326,36 +428,44 @@ impl Document {
         }
     }
 
-    pub(crate) fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
-        match self.data_mut(id) {
-            NodeData::Element(e) => Some(e),
-            _ => None,
-        }
-    }
-
     /// Sets or replaces the unqualified attribute `name` on the element `id`
     /// (ASCII lower-cased, like [`ElementData::set_attr`]). Returns false and
     /// changes nothing if `id` is not an element.
     pub fn set_attribute(&mut self, id: NodeId, name: &str, value: impl Into<String>) -> bool {
-        match self.element_mut(id) {
-            Some(e) => {
-                e.set_attr(name, value);
-                true
-            }
-            None => false,
+        let value = value.into();
+        let lowered = name.to_ascii_lowercase();
+        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
+            return false;
+        };
+        // Setting the value an attribute already has changes nothing and logs nothing.
+        let unchanged = e
+            .attrs
+            .iter()
+            .any(|a| a.prefix.is_none() && a.name.eq_ignore_ascii_case(name) && a.value == value);
+        if !unchanged {
+            e.set_attr(name, value);
+            self.record(Mutation::Attribute {
+                node: id,
+                name: lowered,
+            });
         }
+        true
     }
 
     /// Removes the attribute `name` (ASCII case-insensitive; may be a qualified
     /// name such as `xlink:href`) from the element `id`. Returns true if an
     /// attribute was removed; false if there was none or `id` is not an element.
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> bool {
-        let Some(e) = self.element_mut(id) else {
+        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
             return false;
         };
         match e.attrs.iter().position(|a| a.matches(name)) {
             Some(i) => {
-                e.attrs.remove(i);
+                let removed = e.attrs.remove(i);
+                self.record(Mutation::Attribute {
+                    node: id,
+                    name: removed.name.to_ascii_lowercase(),
+                });
                 true
             }
             None => false,
@@ -372,35 +482,50 @@ impl Document {
         attrs: impl IntoIterator<Item = (String, String)>,
         max_attrs: usize,
     ) -> bool {
-        let Some(e) = self.element_mut(id) else {
+        let Some(NodeData::Element(e)) = self.nodes.get_mut(id.index()).map(|n| &mut n.data) else {
             return false;
         };
+        let mut added = Vec::new();
         for (n, v) in attrs {
             if e.attr(&n).is_none() && e.attrs.len() < max_attrs {
-                e.attrs.push(Attribute::new(n, v));
+                let a = Attribute::new(n, v);
+                added.push(a.name.clone());
+                e.attrs.push(a);
             }
+        }
+        for name in added {
+            self.record(Mutation::Attribute { node: id, name });
         }
         true
     }
 
     /// Replaces the character data of a text or comment node. Returns false
     /// and changes nothing for any other node kind.
+    ///
+    /// Setting text equal to the current text succeeds and logs nothing.
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
-        match &mut self.nodes[id.index()].data {
-            NodeData::Text(t) | NodeData::Comment(t) => {
-                *t = text.into();
-                true
-            }
-            _ => false,
+        let text = text.into();
+        let Some(NodeData::Text(t) | NodeData::Comment(t)) =
+            self.nodes.get_mut(id.index()).map(|n| &mut n.data)
+        else {
+            return false;
+        };
+        if *t != text {
+            *t = text;
+            self.record(Mutation::Text { node: id });
         }
+        true
     }
 
     /// Appends to the character data of a text node. Returns false and changes
     /// nothing if `id` is not a text node.
     pub fn append_text_data(&mut self, id: NodeId, text: &str) -> bool {
-        match &mut self.nodes[id.index()].data {
-            NodeData::Text(t) => {
+        match self.nodes.get_mut(id.index()).map(|n| &mut n.data) {
+            Some(NodeData::Text(t)) => {
                 t.push_str(text);
+                if !text.is_empty() {
+                    self.record(Mutation::Text { node: id });
+                }
                 true
             }
             _ => false,
@@ -515,13 +640,25 @@ impl Document {
     }
 
     /// Removes `id` from its parent. The node (and its subtree) stays in the arena.
-    /// Detaching a node without a parent does nothing.
+    /// Detaching a node without a parent (or an id outside the arena) does nothing.
     pub fn detach(&mut self, id: NodeId) {
+        let Some(parent) = self.unlink(id) else {
+            return;
+        };
+        self.record(Mutation::Children {
+            parent,
+            added: Vec::new(),
+            removed: vec![id],
+        });
+    }
+
+    /// Unlinks `id` from its parent without logging; returns the old parent.
+    fn unlink(&mut self, id: NodeId) -> Option<NodeId> {
         let (parent, prev, next) = {
-            let n = self.node(id);
+            let n = self.get(id)?;
             (n.parent, n.prev_sibling, n.next_sibling)
         };
-        let Some(parent) = parent else { return };
+        let parent = parent?;
         match prev {
             Some(p) => self.nodes[p.index()].next_sibling = next,
             None => self.nodes[parent.index()].first_child = next,
@@ -534,6 +671,7 @@ impl Document {
         n.parent = None;
         n.prev_sibling = None;
         n.next_sibling = None;
+        Some(parent)
     }
 
     /// Appends `child` as the last child of `parent`, detaching it first.
@@ -551,6 +689,9 @@ impl Document {
         if child == self.root() {
             return Err(DomError::InvalidNode);
         }
+        if self.get(child).is_none() || self.get(parent).is_none() {
+            return Err(DomError::NotFound);
+        }
         // A node without children can only be an ancestor of `parent` by being it;
         // this keeps parser-style appends of fresh nodes O(1) in deep trees.
         let cycle = if self.node(child).first_child.is_none() {
@@ -562,14 +703,20 @@ impl Document {
             return Err(DomError::HierarchyRequest);
         }
         if let Some(r) = reference {
-            if self.node(r).parent != Some(parent) {
+            if self.get(r).is_none_or(|n| n.parent != Some(parent)) {
                 return Err(DomError::NotFound);
             }
             if r == child {
                 return Ok(());
             }
         }
-        self.detach(child);
+        if let Some(old) = self.unlink(child) {
+            self.record(Mutation::Children {
+                parent: old,
+                added: Vec::new(),
+                removed: vec![child],
+            });
+        }
         let prev = match reference {
             Some(r) => self.node(r).prev_sibling,
             None => self.node(parent).last_child,
@@ -588,6 +735,11 @@ impl Document {
             Some(r) => self.nodes[r.index()].prev_sibling = Some(child),
             None => self.nodes[parent.index()].last_child = Some(child),
         }
+        self.record(Mutation::Children {
+            parent,
+            added: vec![child],
+            removed: Vec::new(),
+        });
         Ok(())
     }
 
@@ -598,6 +750,9 @@ impl Document {
             && let NodeData::Text(t) = &mut self.nodes[last.index()].data
         {
             t.push_str(text);
+            if !text.is_empty() {
+                self.record(Mutation::Text { node: last });
+            }
             return;
         }
         let t = self.create_text(text);
@@ -1075,5 +1230,172 @@ mod tests {
         assert_eq!(d.data(t), &NodeData::Text("ab".into()));
         assert!(!d.append_text_data(c, "b"));
         assert_eq!(d.data(c), &NodeData::Comment("a".into()));
+    }
+
+    fn tree() -> (Document, NodeId, NodeId, NodeId) {
+        let mut d = Document::new();
+        let html = el(&mut d, "html");
+        let body = el(&mut d, "body");
+        let p = el(&mut d, "p");
+        d.append_child(d.root(), html).unwrap();
+        d.append_child(html, body).unwrap();
+        d.append_child(body, p).unwrap();
+        (d, html, body, p)
+    }
+
+    #[test]
+    fn log_is_off_until_enabled() {
+        let (mut d, _, body, p) = tree();
+        assert!(!d.mutation_log_enabled());
+        d.set_attribute(p, "class", "a");
+        d.append_text(p, "x");
+        d.detach(p);
+        d.append_child(body, p).unwrap();
+        assert!(!d.has_pending_mutations());
+        assert_eq!(d.take_mutations(), MutationBatch::default());
+    }
+
+    #[test]
+    fn mutation_methods_log_records() {
+        let (mut d, _, body, p) = tree();
+        d.enable_mutation_log();
+        assert!(d.set_attribute(p, "CLASS", "a"));
+        assert!(
+            d.set_attribute(p, "class", "a"),
+            "same value: ok, no record"
+        );
+        assert!(d.remove_attribute(p, "class"));
+        assert!(!d.remove_attribute(p, "class"), "absent: false, no record");
+        let t = d.create_text("hi");
+        d.append_child(p, t).unwrap();
+        assert!(d.set_text(t, "yo"));
+        assert!(d.set_text(t, "yo"), "same text: ok, no record");
+        d.detach(p);
+        d.insert_before(body, p, None).unwrap();
+        let b = d.take_mutations();
+        assert!(!b.overflowed);
+        assert_eq!(
+            b.records,
+            vec![
+                Mutation::Attribute {
+                    node: p,
+                    name: "class".into()
+                },
+                Mutation::Attribute {
+                    node: p,
+                    name: "class".into()
+                },
+                Mutation::Children {
+                    parent: p,
+                    added: vec![t],
+                    removed: vec![]
+                },
+                Mutation::Text { node: t },
+                Mutation::Children {
+                    parent: body,
+                    added: vec![],
+                    removed: vec![p]
+                },
+                Mutation::Children {
+                    parent: body,
+                    added: vec![p],
+                    removed: vec![]
+                },
+            ]
+        );
+        assert!(!d.has_pending_mutations(), "taking starts a new log");
+    }
+
+    #[test]
+    fn moving_a_node_logs_old_and_new_parent() {
+        let (mut d, html, body, p) = tree();
+        d.enable_mutation_log();
+        d.append_child(html, p).unwrap();
+        let b = d.take_mutations();
+        assert_eq!(
+            b.records,
+            vec![
+                Mutation::Children {
+                    parent: body,
+                    added: vec![],
+                    removed: vec![p]
+                },
+                Mutation::Children {
+                    parent: html,
+                    added: vec![p],
+                    removed: vec![]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_mutations_log_nothing() {
+        let (mut d, html, _, p) = tree();
+        d.enable_mutation_log();
+        assert_eq!(d.append_child(p, p), Err(DomError::HierarchyRequest));
+        assert_eq!(d.append_child(p, html), Err(DomError::HierarchyRequest));
+        assert_eq!(d.append_child(p, d.root()), Err(DomError::InvalidNode));
+        assert!(!d.set_text(p, "x"));
+        assert!(!d.set_attribute(d.root(), "a", "b"));
+        d.detach(html);
+        d.detach(html); // second detach: no parent
+        assert_eq!(d.take_mutations().records.len(), 1, "only the first detach");
+    }
+
+    #[test]
+    fn log_overflow_collapses() {
+        let (mut d, _, _, p) = tree();
+        d.enable_mutation_log();
+        let cap = d.mutation_log_cap();
+        assert_eq!(cap, MIN_MUTATION_LOG_CAP);
+        for i in 0..cap {
+            d.set_attribute(p, "data-i", i.to_string());
+        }
+        assert!(!d.take_mutations().overflowed, "exactly the cap still fits");
+        for i in 0..=cap {
+            d.set_attribute(p, "data-i", format!("v{i}"));
+        }
+        let b = d.take_mutations();
+        assert!(b.overflowed);
+        assert!(b.records.is_empty(), "memory is released on overflow");
+        assert!(!d.has_pending_mutations());
+        d.set_attribute(p, "x", "y");
+        assert_eq!(d.take_mutations().records.len(), 1, "logging resumes");
+    }
+
+    #[test]
+    fn log_cap_grows_with_the_document() {
+        let mut d = Document::new();
+        for _ in 0..16_000 {
+            el(&mut d, "i");
+        }
+        assert_eq!(d.mutation_log_cap(), d.len() / 8);
+    }
+
+    #[test]
+    fn bad_ids_never_panic() {
+        let (mut d, _, _, p) = tree();
+        let (mut other, ..) = tree();
+        for _ in 0..50 {
+            el(&mut other, "x");
+        }
+        let far = other.id_at(other.len() - 1).unwrap();
+        assert!(d.get(far).is_none());
+        assert!(d.id_at(d.len()).is_none());
+        assert_eq!(d.id_at(p.index()), Some(p));
+        assert!(!d.set_attribute(far, "a", "b"));
+        assert!(!d.remove_attribute(far, "a"));
+        assert!(!d.set_text(far, "x"));
+        assert!(!d.append_text_data(far, "x"));
+        assert!(!d.merge_attrs_if_absent(far, [], 8));
+        d.detach(far);
+        assert_eq!(d.append_child(p, far), Err(DomError::NotFound));
+        assert_eq!(d.append_child(far, p), Err(DomError::NotFound));
+        let fresh = el(&mut d, "b");
+        assert_eq!(
+            d.insert_before(p, fresh, Some(far)),
+            Err(DomError::NotFound)
+        );
     }
 }
