@@ -101,7 +101,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import`,
-  `@font-face`, `@property`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
+  `@font-face`, `url()` background and border images (only gradient backgrounds and gradient `border-image` sources exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
   has no color or resolution features and no `<link media>`. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block) but

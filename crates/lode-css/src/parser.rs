@@ -15,6 +15,7 @@ use crate::custom::{
 };
 use crate::media::{MediaQueryList, parse_media_query_list};
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
+use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
 use crate::selector::{Selector, parse_selector_list};
 use crate::supports::evaluate_supports;
 use crate::tokenizer::{Token, tokenize};
@@ -65,6 +66,7 @@ pub(crate) struct ParsedRules {
     pub layers: Vec<LayerNode>,
     pub layer_events: Vec<LayerEvent>,
     pub counter_styles: Vec<SheetCounterStyle>,
+    pub properties: Vec<SheetProperty>,
 }
 
 /// `toks[i]` must open a block (`{`, `(`, `[` or a function). Returns the index just after the
@@ -281,6 +283,8 @@ struct RuleParser<'a> {
     layer_rules_dropped: usize,
     counter_styles: Vec<SheetCounterStyle>,
     counter_styles_dropped: usize,
+    properties: Vec<SheetProperty>,
+    properties_dropped: usize,
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
     selector_count: usize,
@@ -309,6 +313,9 @@ impl RuleParser<'_> {
                 }
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("counter-style") => {
                     i = self.parse_counter_style(toks, i, parent);
+                }
+                Token::AtKeyword(name) if name.eq_ignore_ascii_case("property") => {
+                    i = self.parse_property(toks, i, parent);
                 }
                 Token::AtKeyword(name) => {
                     self.diags
@@ -521,6 +528,37 @@ impl RuleParser<'_> {
         end
     }
 
+    /// Handles the `@property` at `toks[i]`; returns the index after it.
+    fn parse_property(&mut self, toks: &[Token], i: usize, parent: Option<usize>) -> usize {
+        let mut j = i + 1;
+        while j < toks.len() && toks[j] != Token::LBrace && toks[j] != Token::Semicolon {
+            j = if opens_block(&toks[j]) {
+                skip_block(toks, j).0
+            } else {
+                j + 1
+            };
+        }
+        if j >= toks.len() || toks[j] == Token::Semicolon {
+            self.diags
+                .push("@property rule without a block dropped".into());
+            return (j + 1).min(toks.len());
+        }
+        let (end, closed) = skip_block(toks, j);
+        if self.properties.len() >= MAX_PROPERTY_RULES {
+            self.properties_dropped += 1;
+            return end;
+        }
+        let body = &toks[j + 1..if closed { end - 1 } else { end }];
+        if let Some((name, reg)) = parse_property_rule(&toks[i + 1..j], body, self.diags) {
+            self.properties.push(SheetProperty {
+                name,
+                reg,
+                media: parent,
+            });
+        }
+        end
+    }
+
     /// Handles the `@supports` at `toks[i]`; returns the index after it. The condition is
     /// static, so a true one parses its rules into the enclosing list (same `parent`, source
     /// order, normal cascade) and a false one skips the block.
@@ -630,6 +668,8 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         layer_rules_dropped: 0,
         counter_styles: Vec::new(),
         counter_styles_dropped: 0,
+        properties: Vec::new(),
+        properties_dropped: 0,
         layer: None,
         selector_count: 0,
         over_budget: 0,
@@ -661,8 +701,15 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
             p.counter_styles_dropped
         ));
     }
+    if p.properties_dropped > 0 {
+        p.diags.push(format!(
+            "{} @property rule(s) dropped: the stylesheet exceeds {MAX_PROPERTY_RULES} of them",
+            p.properties_dropped
+        ));
+    }
     ParsedRules {
         counter_styles: p.counter_styles,
+        properties: p.properties,
         rules: p.rules,
         media: p.media,
         layers: p.layers,

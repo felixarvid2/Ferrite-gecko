@@ -56,10 +56,19 @@
 //! The budgets bound the time and the memory of everything else, including many elements that
 //! each re-declare many variables.
 //!
+//! # Registered properties
+//!
+//! `@property` registrations (see `registered.rs`) change three things here. A registered
+//! property that no element sets has its initial value (`var()` finds it when the map has no
+//! entry), a non-inheriting one is reset to its initial value in the map handed to children,
+//! and a declared value is matched against the syntax once it is substituted: it is stored as
+//! its computed value (lengths in px, ...) or, when it does not match (or is in a cycle, or too
+//! long), as `unset` would give it (the inherited value, or the initial one when the property
+//! does not inherit). Unregistered properties are untyped, inherited and initially
+//! guaranteed-invalid.
+//!
 //! # Not supported
 //!
-//! - `@property` registration (the at-rule is skipped like other unsupported at-rules), so
-//!   every custom property is unregistered: untyped, inherited, guaranteed-invalid initially.
 //! - `env()`, `attr()` and other substitution functions.
 //!
 //! `var()` works anywhere in a value, including inside `calc()`, `min()`, `max()` and
@@ -73,7 +82,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use crate::properties::{DeclValue, Prop, parse_property};
+use crate::registered::{Registry, Syntax, compute};
 use crate::tokenizer::Token;
+use crate::values::Ctx;
 use crate::varmap::{Slot, VarMap};
 
 /// Most tokens one value may hold after `var()` substitution. A longer custom property value
@@ -481,11 +492,97 @@ struct Local<'a> {
     depth: u32,
 }
 
+/// The registered properties and what typed values resolve against.
+pub(crate) struct RegCtx<'a> {
+    pub(crate) reg: &'a Registry,
+    /// The element's lengths context; `None` when no registration can be typed here.
+    pub(crate) ctx: Option<Ctx>,
+}
+
+impl RegCtx<'_> {
+    /// The initial value of `name`: its registration's, else guaranteed-invalid.
+    fn initial(&self, name: &str) -> Slot {
+        self.reg.get(name).and_then(|r| r.initial.clone())
+    }
+
+    /// The value `name` inherits from `parent` (the initial value when `parent` has no entry).
+    fn inherited(&self, parent: &VarMap, hash: u64, name: &str) -> Slot {
+        match parent.get(hash, name) {
+            Some(s) => s.clone(),
+            None => self.initial(name),
+        }
+    }
+
+    /// What `unset` gives `name`.
+    fn unset(&self, parent: &VarMap, hash: u64, name: &str) -> Slot {
+        if self.reg.get(name).is_none_or(|r| r.inherits) {
+            self.inherited(parent, hash, name)
+        } else {
+            self.initial(name)
+        }
+    }
+
+    /// The computed value of `name` for the substituted value `resolved` (`None`: invalid).
+    /// Unregistered names keep `resolved`; a registered one is matched against its syntax and
+    /// is `unset` when it does not match.
+    fn finish(
+        &self,
+        parent: &VarMap,
+        hash: u64,
+        name: &str,
+        resolved: Slot,
+        budget: &mut Budget,
+    ) -> Slot {
+        let Some(r) = self.reg.get(name) else {
+            return resolved;
+        };
+        let typed = resolved.and_then(|toks| {
+            if r.syntax == Syntax::Universal {
+                return Some(toks);
+            }
+            if !budget.charge(toks.len() as u64) {
+                return None;
+            }
+            let stripped: Vec<Token> = toks
+                .iter()
+                .filter(|t| **t != Token::Whitespace)
+                .cloned()
+                .collect();
+            compute(&r.syntax, &stripped, self.ctx.as_ref()).map(Arc::from)
+        });
+        typed.or_else(|| self.unset(parent, hash, name))
+    }
+}
+
+/// Resets the registered properties that do not inherit to their initial values in `parent`'s
+/// map, giving the map children inherit from. Costs one lookup per non-inheriting
+/// registration (at most [`crate::MAX_REGISTRATIONS`]) and shares `parent`'s map when nothing
+/// needs to change.
+pub(crate) fn reset_non_inherited(
+    parent: &VarMap,
+    rc: &RegCtx<'_>,
+    hasher: &RandomState,
+    budget: &mut Budget,
+) -> VarMap {
+    let mut map = parent.clone();
+    for name in rc.reg.non_inheriting() {
+        let hash = hasher.hash_one(&**name);
+        let initial = rc.initial(name);
+        if matches!(parent.get(hash, name), Some(s) if *s != initial) && budget.charge(INSERT_COST)
+        {
+            budget.map_inserts += 1;
+            map.insert(hash, name.clone(), initial, &mut budget.map_nodes);
+        }
+    }
+    map
+}
+
 struct LocalLookup<'a, 'b> {
     locals: &'b [Local<'a>],
     index: &'b HashMap<&'a str, usize>,
     parent: &'b VarMap,
     hasher: &'b RandomState,
+    rc: &'b RegCtx<'b>,
 }
 
 impl Lookup for LocalLookup<'_, '_> {
@@ -494,19 +591,23 @@ impl Lookup for LocalLookup<'_, '_> {
             let l = self.locals.get(j)?;
             return l.slot.clone().map(|v| (v, l.depth));
         }
-        match self.parent.get(self.hasher.hash_one(name), name) {
-            Some(Some(v)) => Some((v.clone(), 0)),
-            _ => None,
-        }
+        let slot = match self.parent.get(self.hasher.hash_one(name), name) {
+            Some(s) => s.clone(),
+            None => self.rc.initial(name),
+        };
+        slot.map(|v| (v, 0))
     }
 }
 
-/// Computes an element's custom properties from its parent's and its own cascaded custom
-/// declarations (`declared`, in increasing cascade priority; later entries for the same name
-/// win).
+/// Computes an element's custom properties from its own cascaded custom declarations
+/// (`declared`, in increasing cascade priority; later entries for the same name win).
+/// `parent` is the parent's map and `base` the map the element's own values are layered on
+/// (`parent` with the non-inheriting registered properties reset, see [`reset_non_inherited`]).
 pub(crate) fn compute_element_vars(
     parent: &VarMap,
+    base: &VarMap,
     declared: &[(&Arc<str>, &CustomValue)],
+    rc: &RegCtx<'_>,
     hasher: &RandomState,
     budget: &mut Budget,
 ) -> VarMap {
@@ -537,11 +638,10 @@ pub(crate) fn compute_element_vars(
     let mut templates: Vec<usize> = Vec::new();
     for (i, l) in locals.iter_mut().enumerate() {
         l.slot = match l.value {
-            CustomValue::Inherit | CustomValue::Unset => {
-                parent.get(l.hash, l.name).cloned().flatten()
-            }
-            CustomValue::Initial => None,
-            CustomValue::Tokens(t) => capped(t),
+            CustomValue::Inherit => rc.inherited(parent, l.hash, l.name),
+            CustomValue::Unset => rc.unset(parent, l.hash, l.name),
+            CustomValue::Initial => rc.initial(l.name),
+            CustomValue::Tokens(t) => rc.finish(parent, l.hash, l.name, capped(t), budget),
             CustomValue::Template(_) => {
                 templates.push(i);
                 None
@@ -571,7 +671,13 @@ pub(crate) fn compute_element_vars(
             _ => true,
         };
         if cyclic {
-            // Every property in a cycle is guaranteed-invalid (already `None`).
+            // Every property in a cycle is guaranteed-invalid (already `None`); a registered
+            // one is invalid at computed-value time and so `unset`.
+            for &v in &scc {
+                if let Some(l) = locals.get_mut(v) {
+                    l.slot = rc.finish(parent, l.hash, l.name, None, budget);
+                }
+            }
             continue;
         }
         let Some(&v) = scc.first() else { continue };
@@ -584,26 +690,29 @@ pub(crate) fn compute_element_vars(
             let src = LocalLookup {
                 locals: &locals,
                 index: &index,
-                parent,
+                parent: base,
                 hasher,
+                rc,
             };
             expand(t, &t.pieces, &src, &mut out, budget, &mut depth)
         };
         let depth = depth.saturating_add(1);
-        if let Some(l) = locals.get_mut(v)
-            && ok
-            && depth <= MAX_REFERENCE_CHAIN
-        {
-            l.slot = Some(Arc::from(out));
-            l.depth = depth;
+        let valid = ok && depth <= MAX_REFERENCE_CHAIN;
+        if let Some(l) = locals.get_mut(v) {
+            let resolved: Slot = valid.then(|| Arc::from(out));
+            l.slot = rc.finish(parent, l.hash, l.name, resolved, budget);
+            if valid {
+                l.depth = depth;
+            }
         }
     }
 
-    let mut map = parent.clone();
+    let mut map = base.clone();
     for l in locals {
-        let unchanged = match (parent.get(l.hash, l.name), &l.slot) {
-            (None | Some(None), None) => true,
+        let unchanged = match (base.get(l.hash, l.name), &l.slot) {
+            (None | Some(None), None) => rc.initial(l.name).is_none(),
             (Some(Some(a)), Some(b)) => Arc::ptr_eq(a, b),
+            (None, Some(b)) => rc.initial(l.name).is_some_and(|i| Arc::ptr_eq(&i, b)),
             _ => false,
         };
         if unchanged || !budget.charge(INSERT_COST) {
@@ -679,14 +788,16 @@ fn strongly_connected_components(adj: &[Vec<usize>], roots: &[usize]) -> Vec<Vec
 struct MapLookup<'a> {
     vars: &'a VarMap,
     hasher: &'a RandomState,
+    rc: &'a RegCtx<'a>,
 }
 
 impl Lookup for MapLookup<'_> {
     fn lookup(&self, name: &str) -> Option<(Arc<[Token]>, u32)> {
-        match self.vars.get(self.hasher.hash_one(name), name) {
-            Some(Some(v)) => Some((v.clone(), 0)),
-            _ => None,
-        }
+        let slot = match self.vars.get(self.hasher.hash_one(name), name) {
+            Some(s) => s.clone(),
+            None => self.rc.initial(name),
+        };
+        slot.map(|v| (v, 0))
     }
 }
 
@@ -700,6 +811,7 @@ pub(crate) fn resolve_pending(
     prop: Prop,
     pending: &Arc<PendingValue>,
     vars: &VarMap,
+    rc: &RegCtx<'_>,
     hasher: &RandomState,
     budget: &mut Budget,
     cache: &mut PendingCache,
@@ -707,7 +819,7 @@ pub(crate) fn resolve_pending(
     let pos = match cache.iter().position(|(p, _)| Arc::ptr_eq(p, pending)) {
         Some(pos) => pos,
         None => {
-            let parsed = substitute_and_parse(pending, vars, hasher, budget);
+            let parsed = substitute_and_parse(pending, vars, rc, hasher, budget);
             cache.push((pending.clone(), parsed));
             cache.len() - 1
         }
@@ -722,6 +834,7 @@ pub(crate) fn resolve_pending(
 fn substitute_and_parse(
     pending: &PendingValue,
     vars: &VarMap,
+    rc: &RegCtx<'_>,
     hasher: &RandomState,
     budget: &mut Budget,
 ) -> Option<Vec<(Prop, DeclValue)>> {
@@ -734,7 +847,7 @@ fn substitute_and_parse(
     if !expand(
         t,
         &t.pieces,
-        &MapLookup { vars, hasher },
+        &MapLookup { vars, hasher, rc },
         &mut out,
         budget,
         &mut depth,

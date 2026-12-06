@@ -320,6 +320,13 @@ In place or being built:
   looked up in a hash map by name (O(1) per operation) and removed in creation order when their
   frame ends, so the work is O(elements x 192 counter operations + output bytes). Elements below
   the depth limit are not visited and generate no counters.
+- `@property` (`lode-css` `registered.rs`): at most 256 rules per stylesheet (`MAX_PROPERTY_RULES`,
+  more are dropped with one diagnostic) and 256 registered properties in a document
+  (`MAX_REGISTRATIONS`, rules for further names are ignored); a `syntax` over 256 bytes
+  (`MAX_SYNTAX_BYTES`) or an `initial-value` over 1024 tokens (`MAX_INITIAL_TOKENS`) makes the rule
+  invalid. Syntax matching is linear in the value; each typed value is charged one `var()`
+  substitution budget unit per token, and resetting non-inheriting properties costs one lookup
+  per such registration per element (at most 256).
 - Counter styles (`lode-css` `counter_style.rs`): at most 256 `@counter-style` rules per stylesheet
   (`MAX_COUNTER_STYLE_RULES`, more are dropped with one diagnostic) and 1024 author styles in a
   document's registry (`MAX_COUNTER_STYLES_TOTAL`); at most 256 symbols or additive tuples per
