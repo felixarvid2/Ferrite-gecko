@@ -568,7 +568,7 @@ status = "supported"
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "planned"
-note = "Phase 6. URL policy, origins and data: decoding exist in lode-net (not wired in); no transport yet"
+note = "Phase 6. lode-net has URL policy, origins, data: decoding, a redirect driver, MIME sniffing and an HTTP/1.1 fetcher (ureq, rustls; feature http-client). Not wired into View yet (M3.2); no cookies, cache or proxy"
 
 [[category.feature]]
 name = "Hit testing"

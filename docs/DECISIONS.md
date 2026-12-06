@@ -165,6 +165,10 @@ architecture: a `lode-net` crate with the URL policy, origins and limits, and an
   `aws-lc-rs` is rejected because it needs CMake and a C build and brings no benefit here.
 - Certificates: `rustls-platform-verifier` (MIT OR Apache-2.0), so the OS trust store and its
   revocation data apply. There is no API to turn verification off.
+  Note (M3.4): `cargo deny check licenses` reports `webpki-root-certs` (CDLA-Permissive-2.0), a
+  dependency of `rustls-platform-verifier` that is compiled only for `wasm32`; it is not in any
+  desktop build. `deny.toml` therefore checks only the desktop targets (`[graph] targets`),
+  which keeps the licence allowlist unchanged; a wasm32 build would need this revisited.
 - URLs: the `url` crate (WHATWG URL Standard, MIT OR Apache-2.0). URL parsing is security
   critical and well covered by that crate. D2 (own HTML and CSS parsers) is about the rendering
   pipeline, not this.

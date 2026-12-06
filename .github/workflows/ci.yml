@@ -45,6 +45,8 @@ jobs:
         run: rustup show
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (lode-net with the http-client feature)
+        run: cargo clippy -p lode-net --all-targets --features http-client -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -55,6 +57,8 @@ jobs:
         run: rustup show
       - name: Test
         run: cargo test --workspace
+      - name: Test lode-net with the http-client feature (local sockets only)
+        run: cargo test -p lode-net --features http-client
 
   deny:
     runs-on: ubuntu-latest

@@ -25,6 +25,8 @@ pub enum BlockReason {
     DataNavigation,
     /// Blockable mixed content: an `http:` stylesheet on an `https:` page.
     MixedContent,
+    /// The embedder vetoed a redirect hop (the `navigation_request` / `ResourcePolicy` stand-in).
+    Embedder,
 }
 
 impl fmt::Display for BlockReason {
@@ -35,6 +37,7 @@ impl fmt::Display for BlockReason {
             BlockReason::FileAccess => "file: access from this initiator is not allowed",
             BlockReason::DataNavigation => "data: navigation from page content is not allowed",
             BlockReason::MixedContent => "mixed content",
+            BlockReason::Embedder => "blocked by the embedder",
         })
     }
 }

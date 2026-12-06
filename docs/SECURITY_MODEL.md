@@ -512,10 +512,11 @@ Known limits of these controls:
 - `View::pump` and `View::render` do the rendering update on the caller's thread; the waker is
   called from the thread that queued the work and must only schedule a pump.
 
-### URL policy and limits (`lode-net`, phase 6 M3.1)
+### URL policy and limits (`lode-net`, phase 6 M3.1, M3.3, M3.4)
 
 Implemented as library code with tests; **not yet applied by the engine** (the wiring into `View`
-is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket code.
+is M3.2, the shell's `--allow-network` flag is not built). Without the cargo feature
+`http-client`, `lode-net` has no HTTP client, TLS or socket code.
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -540,6 +541,25 @@ is M3.2, the redirect driver M3.3). `lode-net` has no HTTP client, TLS or socket
   checked before each read. A blocking `read` cannot be interrupted, so transports must apply
   their own read timeout. A `Content-Length` over the limit fails without reading.
 
+- Redirects (`redirect::fetch_with_redirects`): the fetcher never follows them. Per hop the driver
+  resolves `Location`, inherits the fragment, accepts only `http(s)` targets (a redirect to `file:`
+  is denied for every initiator), re-runs the full URL policy (bad ports, mixed content upgrade or
+  block), asks the embedder hook (which can veto), and recomputes `Referer`. At most 20 hops
+  (`TooManyRedirects`, which also ends loops). A missing, empty or unparsable `Location` is an error.
+- MIME sniffing (`sniff`, WHATWG subset): `X-Content-Type-Options: nosniff` disables sniffing and
+  requires `text/css` for stylesheets and a matching `image/*` type for images; `text/plain` is
+  never sniffed as HTML; only the first 1445 bytes are examined; only a missing or unknown type
+  is sniffed for documents. Images are decided by signature (PNG, JPEG, GIF, WebP, BMP).
+- TLS (`HttpFetcher`, feature `http-client`): rustls with the ring provider and the platform
+  verifier (OS trust store). There is no API to disable verification, add roots or accept
+  certificates; the test suite includes a self-signed server that must fail. HTTP/1.1 only, no
+  cookies, no cache, no proxy, no client certificates, URL credentials and `Cookie` and
+  `Authorization` request headers are never sent. Timeouts: connect 30 s, read 30 s, total 120 s.
+- Decompression (`HttpFetcher`): `gzip`, `deflate` and `br`, streaming, at most 4 stacked layers,
+  unknown codings are an error. The decoded size counts against the body limit, so a compression
+  bomb stops at the limit (read in 16 KiB chunks, never fully expanded). The brotli window is
+  bounded by the decoder (at most 16 MiB).
+
 Limits (constants in `lode_net::limits`; starting values accepted by the owner, answered question 6):
 
 | Limit | Value |
@@ -557,14 +577,13 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
-The image, subresource-total, concurrency, redirect and time limits are defined now and enforced
-by later milestones (M3.2, M3.3, M3.7).
+The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
+enforced in `lode-net`; the image, subresource-total and concurrency limits are enforced by later
+milestones (M3.2, M3.7).
 
 Planned, for the phases that need them:
 
-- Applying the URL policy in the engine (phase 6, M3.2 and M3.3)
-- TLS verification using rustls with the platform verifier, when networking arrives (phase 6)
-- Redirect, size and time limits (phase 6)
+- Applying the URL policy, the redirect driver and the fetcher in the engine (phase 6, M3.2)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
   (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)

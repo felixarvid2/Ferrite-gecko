@@ -14,19 +14,31 @@
 //! - The `strict-origin-when-cross-origin` referrer computation ([`referrer`]).
 //! - The limits table of `docs/design/PHASE6_NETWORK_INPUT.md` as constants ([`limits`]).
 //!
-//! Not here yet: the redirect driver (M3.3) and the wiring into `lodestone::View` (M3.2).
-//! Nothing in the engine calls the [`Fetcher`] today.
+//! - The redirect driver ([`redirect::fetch_with_redirects`], M3.3) and the MIME sniffing
+//!   subset ([`sniff`]).
+//! - With the cargo feature `http-client` (not a default feature): `HttpFetcher` (M3.4), a
+//!   [`Fetcher`] on ureq 3 and rustls (ring provider, platform certificate verifier) with
+//!   gzip/deflate/br decoding. Certificate verification cannot be disabled.
+//!
+//! Not here yet: the wiring into `lodestone::View` (M3.2) and the shell's `--allow-network`
+//! flag. Nothing in the engine calls the [`Fetcher`] today.
 
 pub mod body;
 pub mod data_url;
 pub mod file;
+#[cfg(feature = "http-client")]
+mod http;
 pub mod limits;
 mod mock;
 mod origin;
 pub mod policy;
+pub mod redirect;
 pub mod referrer;
 mod request;
+pub mod sniff;
 
+#[cfg(feature = "http-client")]
+pub use http::HttpFetcher;
 pub use mock::MockFetcher;
 pub use origin::{Origin, Site};
 pub use policy::{BlockReason, Initiator, Verdict};
