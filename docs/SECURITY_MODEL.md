@@ -161,7 +161,9 @@ In place or being built:
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.
-  - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()` or `clamp()`.
+  - Math functions: nesting 16 and 64 operands per `calc()`, `min()`, `max()`, `clamp()`, `round()`,
+    `mod()`, `rem()`, `abs()` or `sign()`; the extra `round()`/`mod()`/`rem()`/`abs()` term of a
+    length is one boxed node (no recursion), NaN and infinite results are clamped where used.
     Division by zero is invalid.
   - Custom properties and `var()`:
     - 65 536 tokens per substituted value;

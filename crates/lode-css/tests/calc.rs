@@ -388,7 +388,7 @@ fn invalid_expressions_drop_the_declaration() {
         "min(1%, 2%+1px, 3%+2px, 4%+3px)",
         "calc(1px + [2px])",
         "calc(1px + {2px})",
-        "calc(infinity * 1px)",
+        "calc(inf * 1px)",
     ] {
         assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
     }
@@ -510,4 +510,214 @@ fn calc_next_to_other_values_and_important() {
     );
     assert_eq!(one("margin: calc(1px + 1px calc(2px)").margin.top, px(0.0));
     assert_eq!(one("width: inherit").width, LengthPercentageAuto::Auto);
+}
+
+// ---------- round(), mod(), rem(), abs(), sign() and the constants ----------
+
+/// The number `decl` evaluates to, read back as a `margin-left` of `calc(({decl}) * 1px)`.
+fn num(decl: &str) -> f32 {
+    match one(&format!("margin-left: calc(({decl}) * 1px)"))
+        .margin
+        .left
+    {
+        LengthPercentageAuto::Px(p) => p,
+        other => panic!("{decl}: expected px, got {other:?}"),
+    }
+}
+
+#[test]
+fn round_modes_on_numbers_and_lengths() {
+    assert_eq!(num("round(2.5, 1)"), 3.0);
+    assert_eq!(num("round(-2.5, 1)"), -2.0); // a tie goes up
+    assert_eq!(num("round(nearest, 2.4, 1)"), 2.0);
+    assert_eq!(num("round(up, 2.1, 1)"), 3.0);
+    assert_eq!(num("round(up, -2.9, 1)"), -2.0);
+    assert_eq!(num("round(down, 2.9, 1)"), 2.0);
+    assert_eq!(num("round(down, -2.1, 1)"), -3.0);
+    assert_eq!(num("round(to-zero, 2.9, 1)"), 2.0);
+    assert_eq!(num("round(to-zero, -2.9, 1)"), -2.0);
+    assert_eq!(num("round(to-zero, -4, 2)"), -4.0);
+    assert_eq!(num("round(up, 4, 2)"), 4.0);
+    assert_eq!(num("round(-7, 4)"), -8.0);
+    assert_eq!(num("round(7, -4)"), 8.0); // the sign of the step does not matter
+    assert_eq!(num("ROUND(Up, 1.5)"), 2.0); // the step is optional for numbers
+    assert_eq!(num("round(2.7)"), 3.0);
+    assert_eq!(w("round(up, 33px, 10px)"), px(40.0));
+    assert_eq!(w("round(down, 33px, 10px)"), px(30.0));
+    assert_eq!(
+        one("margin-left: round(-33px, 10px)").margin.left,
+        px(-30.0)
+    );
+    assert_eq!(w("round(up, 1.1em, 1em)"), px(32.0));
+    assert_eq!(w("round(nearest, 1.4em, 1em)"), px(16.0));
+    // A step of zero is NaN (0 at use); an infinite step follows css-values-4.
+    assert_eq!(num("round(5, 0)"), 0.0);
+    assert!(num("round(up, 5, infinity)") > 1e4);
+    assert_eq!(num("round(down, 5, infinity)"), 0.0);
+    assert_eq!(num("round(nearest, 5, infinity)"), 0.0);
+    assert!(num("round(down, -5, infinity)") < -1e4);
+    assert_eq!(w("round(up, 5px, 0px)"), px(0.0));
+    assert_eq!(w("round(up, 5em, 0px)"), px(0.0));
+}
+
+#[test]
+fn mod_and_rem_have_different_sign_rules() {
+    assert_eq!(num("mod(7, 4)"), 3.0);
+    assert_eq!(num("rem(7, 4)"), 3.0);
+    assert_eq!(num("mod(-7, 4)"), 1.0);
+    assert_eq!(num("rem(-7, 4)"), -3.0);
+    assert_eq!(num("mod(7, -4)"), -1.0);
+    assert_eq!(num("rem(7, -4)"), 3.0);
+    assert_eq!(num("mod(-7, -4)"), -3.0);
+    assert_eq!(num("rem(-7, -4)"), -3.0);
+    assert_eq!(num("mod(7, 0)"), 0.0); // NaN becomes 0
+    assert_eq!(num("rem(7, 0)"), 0.0);
+    assert_eq!(num("mod(5, infinity)"), 5.0);
+    assert_eq!(num("mod(-5, infinity)"), 0.0); // NaN
+    assert_eq!(num("rem(-5, infinity)"), -5.0);
+    assert_eq!(num("mod(infinity, 5)"), 0.0);
+    assert_eq!(w("mod(18px, 5px)"), px(3.0));
+    assert_eq!(w("mod(-18px, 5px)"), px(2.0));
+    assert_eq!(one("margin-left: rem(-18px, 5px)").margin.left, px(-3.0));
+    assert_eq!(w("mod(3em, 5px)"), px(3.0));
+}
+
+#[test]
+fn abs_sign_and_constants() {
+    assert_eq!(num("abs(-3)"), 3.0);
+    assert_eq!(num("sign(-3)"), -1.0);
+    assert_eq!(num("sign(0)"), 0.0);
+    assert_eq!(num("sign(4.5)"), 1.0);
+    assert_eq!(w("abs(-5px)"), px(5.0));
+    assert_eq!(w("calc(abs(-5px) + 1px)"), px(6.0));
+    assert_eq!(num("calc(sign(-5px) * 2)"), -2.0);
+    assert_eq!(num("sign(3em)"), 1.0);
+    assert!((num("calc(pi)") - std::f32::consts::PI).abs() < 1e-6);
+    assert!((num("calc(e)") - std::f32::consts::E).abs() < 1e-6);
+    assert!((num("calc(PI * 2)") - 2.0 * std::f32::consts::PI).abs() < 1e-5);
+    assert!(num("calc(infinity)") > 1e4);
+    assert!(num("calc(-infinity)") < -1e4);
+    assert_eq!(num("calc(NaN)"), 0.0);
+    assert_eq!(num("calc(nan + 5)"), 0.0);
+    assert_eq!(num("max(NaN, 5)"), 0.0);
+    assert_eq!(num("calc(infinity - infinity)"), 0.0);
+    // Constants are only valid inside a math function.
+    assert_eq!(one("line-height: pi").line_height, LineHeight::Normal);
+    // Infinite lengths clamp to a huge length; NaN lengths to 0.
+    match w("calc(infinity * 1px)") {
+        LengthPercentageAuto::Px(v) => assert!(v.is_finite() && v > 1e6),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(w("calc(NaN * 1px)"), px(0.0));
+}
+
+#[test]
+fn round_with_percentages_resolves_at_layout_time() {
+    let c = calc_of(w("round(up, 33%, 10px)"));
+    assert_eq!(c.resolve(100.0), 40.0); // 33px -> 40px
+    assert_eq!(c.resolve(200.0), 70.0); // 66px -> 70px
+    assert_eq!(c.resolve(10.0), 10.0); // 3.3px -> 10px
+    let c = calc_of(w("round(down, 33%, 10px)"));
+    assert_eq!((c.resolve(100.0), c.resolve(200.0)), (30.0, 60.0));
+    let c = calc_of(w("round(to-zero, 7px - 50%, 5px)"));
+    assert_eq!((c.resolve(100.0), c.resolve(0.0)), (-40.0, 5.0));
+    let c = calc_of(w("mod(100%, 30px)"));
+    assert_eq!((c.resolve(100.0), c.resolve(250.0)), (10.0, 10.0));
+    let c = calc_of(w("mod(10px - 100%, 30px)"));
+    assert_eq!(c.resolve(100.0), 0.0); // -90 mod 30
+    assert_eq!(c.resolve(125.0), 5.0); // -115 mod 30
+    let c = calc_of(w("rem(10px - 100%, 30px)"));
+    assert_eq!(c.resolve(125.0), -25.0); // -115 rem 30
+    let c = calc_of(w("abs(10px - 50%)"));
+    assert_eq!((c.resolve(100.0), c.resolve(0.0)), (40.0, 10.0));
+    // Units in the step resolve at style time, the percentage at layout.
+    let c = calc_of(w("round(up, 100px, 10% + 1em)"));
+    assert_eq!(c.resolve(100.0), 104.0); // step 26px
+    assert_eq!(c.resolve(0.0), 112.0); // step 16px
+    // Shifted and scaled like other bounded values.
+    let c = calc_of(w("calc(round(up, 33%, 10px) * 2 - 5px)"));
+    assert_eq!(c.resolve(100.0), 75.0);
+    let c = calc_of(w("calc(-1 * round(up, 33%, 10px))"));
+    assert_eq!(c.resolve(100.0), -40.0);
+    let c = calc_of(w("calc(round(up, 33%, 10px) / 2 + 1px)"));
+    assert_eq!(c.resolve(100.0), 21.0);
+    // A zero step is NaN, which counts as 0.
+    let c = calc_of(w("round(33%, 0px)"));
+    assert_eq!(c.resolve(100.0), 0.0);
+    let c = calc_of(w("round(33%, 10% - 10% )"));
+    assert_eq!(c.resolve(100.0), 0.0);
+}
+
+#[test]
+fn round_family_in_other_contexts() {
+    assert_eq!(
+        one("margin-left: round(up, 1.2em, 1em)").margin.left,
+        px(32.0)
+    );
+    assert_eq!(
+        one("padding-left: mod(17px, 5px)").padding.left,
+        LengthPercentage::Px(2.0)
+    );
+    assert_eq!(one("font-size: round(up, 13.5px, 2px)").font_size, 14.0);
+    assert_eq!(
+        one("border-style: solid; border-width: round(2.6px, 1px)").border_width,
+        Edges::all(3.0)
+    );
+    // Percentages are not allowed where lengths only are.
+    assert_eq!(
+        one("border-style: solid; border-width: round(2%, 1px)").border_width,
+        Edges::all(3.0)
+    );
+}
+
+#[test]
+fn invalid_round_family_expressions() {
+    for bad in [
+        "round()",
+        "round(up)",
+        "round(up,)",
+        "round(sideways, 1px, 1px)",
+        "round(up 1px, 1px)",
+        "round(1px, 1)",
+        "round(1, 1px)",
+        "round(1px)",
+        "round(1%)",
+        "round(1px, 2px, 3px)",
+        "round(nearest, up, 1px, 1px)",
+        "mod(1px)",
+        "mod(1px, 2px, 3px)",
+        "mod(1px, 2)",
+        "rem(1, 2px)",
+        "rem(up, 1px, 2px)",
+        "abs()",
+        "abs(1px, 2px)",
+        "abs(up, 1px)",
+        "sign(1px, 2px)",
+        "sign(10% - 3px)",
+        "sign(-5px)", // a number, not a length
+        // Nested non-linear terms and bounds inside the arguments, two terms in one sum.
+        "round(up, abs(5% - 1px), 1px)",
+        "round(up, min(5%, 1px), 1px)",
+        "calc(round(up, 5%, 1px) + abs(5% - 1px))",
+        "min(round(up, 5%, 1px), 10px)",
+        "calc(round(up, 5%, 1px) + min(5%, 1px))",
+        "calc(e)",
+        "calc(foo + 1px)",
+    ] {
+        assert_eq!(w(bad), LengthPercentageAuto::Auto, "{bad}");
+    }
+}
+
+#[test]
+fn nested_round_family_is_bounded() {
+    let mut s = String::from("1px");
+    for _ in 0..40 {
+        s = format!("abs({s})");
+    }
+    assert_eq!(w(&s), LengthPercentageAuto::Auto);
+    let many = vec!["1"; 100].join(", ");
+    assert_eq!(
+        one(&format!("line-height: round({many})")).line_height,
+        LineHeight::Normal
+    );
 }

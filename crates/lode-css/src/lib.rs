@@ -227,12 +227,49 @@ pub struct Calc {
     pub value: Linear,
     pub lo: [Option<Linear>; 2],
     pub hi: [Option<Linear>; 2],
+    /// An extra term added to `value` before the bounds apply.
+    pub nl: Option<Nl>,
+}
+
+/// The operation of an [`Nl`] term.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NlOp {
+    /// `round(nearest, a, b)`; a tie rounds up.
+    RoundNearest,
+    RoundUp,
+    RoundDown,
+    RoundToZero,
+    /// `mod(a, b)`: the result has the sign of `b`.
+    Mod,
+    /// `rem(a, b)`: the result has the sign of `a`.
+    Rem,
+    /// `abs(a)`; `b` is unused.
+    Abs,
+}
+
+/// `k * op(a, b)`, a `round()`, `mod()`, `rem()` or `abs()` of length-percentages: the basis
+/// is only known at layout time. A NaN result counts as 0 and an infinite one as the largest
+/// length, as for the rest of a [`Calc`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Nl {
+    pub op: NlOp,
+    pub k: f32,
+    pub a: Linear,
+    pub b: Linear,
+}
+
+impl Nl {
+    fn at(&self, base: f32) -> f32 {
+        let (a, b) = (f64::from(self.a.at(base)), f64::from(self.b.at(base)));
+        let r = calc::eval_nl(self.op, a, b) * f64::from(self.k);
+        if r.is_nan() { 0.0 } else { r as f32 }
+    }
 }
 
 impl Calc {
     /// The value in px for a percentage basis of `base` px, clamped to `±1e7`; never NaN.
     pub fn resolve(&self, base: f32) -> f32 {
-        let mut v = self.value.at(base);
+        let mut v = self.value.at(base) + self.nl.map_or(0.0, |n| n.at(base));
         for h in self.hi.iter().flatten() {
             v = v.min(h.at(base));
         }

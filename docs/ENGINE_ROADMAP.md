@@ -285,8 +285,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `calc()`, `min()`, `max()` and `clamp()` for lengths, percentages and numbers, in width, height,
   min/max sizes, margin, padding, border widths, font-size, line-height and border-radius.
   **Implemented**. Caps: nesting 16, 64 operands; division by zero is invalid. Not supported: adding
-  two min/max results, nested bounded functions as arguments, constants (`pi`, `infinity`), and
-  calc in non-length properties.
+  two min/max results, nested bounded functions as arguments, and calc in non-length properties.
+- Math functions part 2 (CSS Values 4 §10): `round()` (`nearest` default, `up`, `down`, `to-zero`; the
+  step is optional only for numbers), `mod()`, `rem()`, `abs()`, `sign()` and the constants `e`, `pi`,
+  `infinity`, `-infinity`, `NaN`, in every context that takes `calc()`. **Implemented** with limits:
+  arguments must have the same type (number or length-percentage), otherwise the declaration is
+  invalid. Number arguments and all-px arguments fold at parse time; with em/vw/... units they fold at
+  computed-value time, and with a percentage the operation is evaluated at layout (`Calc::nl`).
+  Arguments of a length `round()`/`mod()`/`rem()`/`abs()` must be plain sums (no nested
+  `min()`/`round()`/...), only one such term fits in a sum, and it cannot be an argument of
+  `min()`/`max()`/`clamp()` (all invalid). `sign()` of a length is accepted only for a single unit
+  (e.g. `sign(-3em)`; `sign(10% - 3px)` is invalid). NaN becomes 0 and infinity the largest length where a
+  value is used; `calc(1 / 0)` stays invalid. Not supported: trig, `pow()`, `sqrt()`, `hypot()`, `log()`,
+  `exp()`.
 - Custom properties and `var()`: **Implemented**. Cascade and inheritance, fallback, cycle detection
   (Tarjan; every property in a cycle is guaranteed-invalid), invalid at computed-value time,
   `initial`, `inherit`, `unset`, and `var()` inside calc and shorthands. `revert` and `revert-layer`
