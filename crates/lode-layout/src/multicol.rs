@@ -36,6 +36,9 @@ use crate::{BoxKind, Dimensions, EdgeSizes, LayoutBox, LineBox, Rect, translate}
 
 /// The most columns a container lays out, overflow columns included.
 pub(crate) const MAX_COLUMNS: usize = MAX_COLUMN_COUNT as usize;
+/// The most `column-span: all` children of one container that split its columns; further ones
+/// act as `column-span: none`.
+pub(crate) const MAX_SPANNERS: usize = 64;
 /// Boxes nested deeper than this inside a container are not cut across columns.
 const MAX_FRAG_DEPTH: usize = 64;
 /// Bisection steps of the balancing search.

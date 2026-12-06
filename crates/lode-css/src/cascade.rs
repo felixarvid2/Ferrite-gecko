@@ -1475,6 +1475,11 @@ fn compute_element(
         Act::Value(Value::ColumnFill(v)) => *v,
         Act::Initial | Act::Value(_) => crate::ColumnFill::Balance,
     };
+    s.column_span = match act(cascaded, Prop::ColumnSpan) {
+        Act::Inherit => parent.column_span,
+        Act::Value(Value::ColumnSpan(v)) => *v,
+        Act::Initial | Act::Value(_) => crate::ColumnSpan::None,
+    };
     s.column_rule_style = match act(cascaded, Prop::ColumnRuleStyle) {
         Act::Inherit => parent.column_rule_style,
         Act::Value(Value::BorderStyle(v)) => *v,

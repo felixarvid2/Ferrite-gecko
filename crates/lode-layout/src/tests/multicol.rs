@@ -524,3 +524,111 @@ fn an_empty_container_and_a_percentage_gap_do_not_panic() {
     // 420 * 50% = 210 gaps: no room left for columns, they have width 0 but still lay out.
     assert!(get(&t, c).dimensions.content.height.is_finite());
 }
+
+/// A block of height `h` with `column-span: all`.
+fn spanner(d: &mut Doc, parent: NodeId, h: f32) -> NodeId {
+    let mut s = sized(h);
+    s.column_span = lode_css::ColumnSpan::All;
+    d.el(parent, "div", s)
+}
+
+#[test]
+fn a_spanner_splits_the_columns_into_two_balanced_segments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let before = blocks(&mut d, c, 4, 50.0);
+    let sp = spanner(&mut d, c, 30.0);
+    let after = blocks(&mut d, c, 2, 40.0);
+    let t = d.layout();
+    // Before: four 50px blocks balanced over two columns (100px tall), stride 220.
+    for (i, k) in before.iter().enumerate() {
+        assert_eq!(
+            xy(&t, *k),
+            ((i / 2) as f32 * 220.0, (i % 2) as f32 * 50.0),
+            "{i}"
+        );
+    }
+    // The spanner is as wide as the container, below the first segment.
+    let s = get(&t, sp).dimensions.border_box();
+    assert_eq!((s.x, s.y, s.width, s.height), (0.0, 100.0, 420.0, 30.0));
+    // After: two 40px blocks balanced, one per column, below the spanner.
+    assert_eq!(xy(&t, after[0]), (0.0, 130.0));
+    assert_eq!(xy(&t, after[1]), (220.0, 130.0));
+    assert_eq!(get(&t, after[0]).dimensions.content.width, 200.0);
+    assert_eq!(get(&t, c).dimensions.content.height, 170.0);
+    assert_eq!(column_boxes(&t, c).len(), 4);
+}
+
+#[test]
+fn two_spanners_make_three_segments() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let a = blocks(&mut d, c, 2, 20.0);
+    let s1 = spanner(&mut d, c, 10.0);
+    let b = blocks(&mut d, c, 2, 30.0);
+    let s2 = spanner(&mut d, c, 10.0);
+    let e = blocks(&mut d, c, 2, 40.0);
+    let t = d.layout();
+    assert_eq!(xy(&t, a[1]), (220.0, 0.0));
+    assert_eq!(get(&t, s1).dimensions.border_box().y, 20.0);
+    assert_eq!(xy(&t, b[0]), (0.0, 30.0));
+    assert_eq!(xy(&t, b[1]), (220.0, 30.0));
+    assert_eq!(get(&t, s2).dimensions.border_box().y, 60.0);
+    assert_eq!(get(&t, s2).dimensions.border_box().width, 420.0);
+    assert_eq!(xy(&t, e[0]), (0.0, 70.0));
+    assert_eq!(xy(&t, e[1]), (220.0, 70.0));
+    assert_eq!(get(&t, c).dimensions.content.height, 110.0);
+}
+
+#[test]
+fn a_spanner_as_first_or_last_child() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let first = spanner(&mut d, c, 25.0);
+    let kids = blocks(&mut d, c, 2, 40.0);
+    let last = spanner(&mut d, c, 15.0);
+    let t = d.layout();
+    assert_eq!(get(&t, first).dimensions.border_box().y, 0.0);
+    assert_eq!(get(&t, first).dimensions.border_box().width, 420.0);
+    assert_eq!(xy(&t, kids[0]), (0.0, 25.0));
+    assert_eq!(xy(&t, kids[1]), (220.0, 25.0));
+    assert_eq!(get(&t, last).dimensions.border_box().y, 65.0);
+    assert_eq!(get(&t, c).dimensions.content.height, 80.0);
+}
+
+#[test]
+fn a_spanner_in_a_nested_block_is_not_promoted() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let wrap = d.el(c, "div", block());
+    let a = d.el(wrap, "div", sized(50.0));
+    let sp = spanner(&mut d, wrap, 50.0);
+    let t = d.layout();
+    // Limitation: no effect, the nested spanner stays in its column (50 + 50 balanced).
+    assert_eq!(xy(&t, a), (0.0, 0.0));
+    assert_eq!(get(&t, sp).dimensions.border_box().width, 200.0);
+    assert_eq!(xy(&t, sp).0, 220.0);
+}
+
+#[test]
+fn spanners_beyond_the_cap_act_as_none() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let c = container(&mut d, body, |s| s.column_count = Some(2));
+    let mut all = Vec::new();
+    for _ in 0..crate::multicol::MAX_SPANNERS + 1 {
+        all.push(spanner(&mut d, c, 1.0));
+    }
+    let t = d.layout();
+    let w = |i: usize| get(&t, all[i]).dimensions.border_box().width;
+    assert_eq!(w(crate::multicol::MAX_SPANNERS - 1), 420.0);
+    assert_eq!(
+        w(crate::multicol::MAX_SPANNERS),
+        200.0,
+        "the 65th is a normal box"
+    );
+}

@@ -864,7 +864,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   columns in all; the rest stays in the last one and is clipped). A box cut across a break is sliced like
   `box-decoration-break: slice`: the cut edge loses its border, padding, margin and rounded corners; the margin at a break
   and the last margin of the content are truncated; a list marker stays with the first fragment. Hit testing follows the
-  painted slices. Not supported: `column-span`, `break-before / after / inside`, `orphans` / `widows` (unknown properties,
+  painted slices. `column-span: none | all` (not inherited): a block-level in-flow direct child of a multicol container with `all` is a spanner that splits the content: the children before it are laid out in columns and balanced on their own, the spanner takes the full content width, and the children after it form a new, separately balanced column set below it (at most 64 spanners per container, further ones act as `none`; a fixed `height` does not apply to the segments). Limitation: a `column-span: all` element nested inside a block child (or a float, or out of flow) is NOT promoted (browsers do promote it): it stays in its column. Not supported: `break-before / after / inside`, `orphans` / `widows` (unknown properties,
   dropped), fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
   box-shadow or outline per fragment (they use the fragment's box), and the static position of an absolutely positioned child
   with auto offsets (computed against the single column). Percentage `height`s inside a container with an auto height
