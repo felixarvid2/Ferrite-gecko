@@ -32,12 +32,19 @@
 //! Deviations: the uppercase mapping is used where Unicode has a distinct titlecase (`ǆ` becomes
 //! `Ǆ`, not `ǅ`), and a capital sigma is lowercased to `σ` even at the end of a word.
 //!
+//! `font-variant-caps: small-caps | all-small-caps` is synthesized here too (there is no OpenType
+//! `smcp` / `c2sc` support): after `text-transform`, every lowercase letter (and, for
+//! `all-small-caps`, every uppercase letter) is uppercased and its run is marked `small`, so inline
+//! layout draws it at [`SMALL_CAPS_SCALE`] of the font size on the same baseline. Small and full
+//! size characters of a word stay in one paragraph text, so there is no break opportunity between
+//! them. Characters without case, and spaces, keep the full size.
+//!
 //! The output is a list of paragraphs (text between forced breaks), each one
 //! string with runs mapping byte ranges back to their inline item.
 
 use std::ops::Range;
 
-use lode_css::{Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak};
+use lode_css::{FontVariantCaps, Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -46,6 +53,10 @@ use crate::box_gen::InlineItem;
 pub(crate) fn is_collapsible_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
+
+/// The size of synthesized small capitals relative to the font size (CSS Fonts 4 §6.5 leaves the
+/// factor to the UA; 0.7 is the usual synthesis).
+pub(crate) const SMALL_CAPS_SCALE: f32 = 0.7;
 
 /// A run of processed text from one inline item.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +73,8 @@ pub(crate) struct Run {
     pub hang: bool,
     /// A line may break after every preserved space (`break-spaces`).
     pub break_spaces: bool,
+    /// Synthesized small capitals: the run is drawn at [`SMALL_CAPS_SCALE`] of the item's size.
+    pub small: bool,
     /// The run is the U+FFFC standing for an atomic inline item.
     pub atomic: bool,
     /// `word-break` of the run's style (`break-word` is folded into `overflow_wrap`).
@@ -181,6 +194,8 @@ struct Builder {
     overflow_wrap: OverflowWrap,
     /// `hyphens` of the text being pushed.
     hyphens: Hyphens,
+    /// `font-variant-caps` of the text being pushed.
+    caps: FontVariantCaps,
 }
 
 impl Builder {
@@ -217,7 +232,23 @@ impl Builder {
         }
     }
 
+    /// Pushes `c`, synthesizing small capitals when `font-variant-caps` asks for them.
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
+        let small = match self.caps {
+            FontVariantCaps::Normal => false,
+            FontVariantCaps::SmallCaps => c.is_lowercase(),
+            FontVariantCaps::AllSmallCaps => c.is_lowercase() || c.is_uppercase(),
+        };
+        if small {
+            for u in c.to_uppercase() {
+                self.push_raw(u, item, wrap, collapsible, true);
+            }
+        } else {
+            self.push_raw(c, item, wrap, collapsible, false);
+        }
+    }
+
+    fn push_raw(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, small: bool) {
         let p = &mut self.current;
         if c == SOFT_HYPHEN {
             // Never part of the text: a wrap opportunity under `hyphens: manual`, else dropped.
@@ -231,12 +262,15 @@ impl Builder {
         p.text.push(c);
         let end = p.text.len();
         match p.runs.last_mut() {
-            Some(r) if r.item == item && r.range.end == start => r.range.end = end,
+            Some(r) if r.item == item && r.small == small && r.range.end == start => {
+                r.range.end = end
+            }
             _ => p.runs.push(Run {
                 range: start..end,
                 item,
                 wrap,
                 collapsible,
+                small,
                 hang: self.hang,
                 break_spaces: self.break_spaces,
                 atomic: false,
@@ -325,6 +359,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         word_break: WordBreak::Normal,
         overflow_wrap: OverflowWrap::Normal,
         hyphens: Hyphens::Manual,
+        caps: FontVariantCaps::Normal,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -336,6 +371,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 b.break_spaces = false;
                 b.word_break = WordBreak::Normal;
                 b.overflow_wrap = OverflowWrap::Normal;
+                b.caps = FontVariantCaps::Normal;
                 b.push_char(OBJECT_REPLACEMENT, index, a.wrap, false);
                 if let Some(r) = b.current.runs.last_mut() {
                     r.atomic = true;
@@ -359,6 +395,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 b.break_spaces = ws == WhiteSpace::BreakSpaces;
                 (b.word_break, b.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
                 b.hyphens = style.hyphens;
+                b.caps = style.font_variant_caps;
                 match ws {
                     WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
                         let wrap = ws.wraps();

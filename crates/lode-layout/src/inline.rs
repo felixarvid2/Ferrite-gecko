@@ -81,7 +81,7 @@ use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
 };
-use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
+use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, process};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
     Point, Rect, TextFragment, translate,
@@ -355,6 +355,8 @@ struct Piece {
     text: String,
     glyphs: Vec<ShapedGlyph>,
     width: f32,
+    /// Synthesized small capitals: shaped and drawn at `SMALL_CAPS_SCALE` of the item's size.
+    small: bool,
     /// A space at the end of a segment that does not count towards fitting at the end of a line.
     hang: bool,
     /// With `hang`: preserved (`pre-wrap`), so it stays on the line, only excluded from
@@ -655,6 +657,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             text,
             width: non_negative(shaped.width),
             glyphs: shaped.glyphs,
+            small: false,
             hang: false,
             keep: false,
             hung: false,
@@ -717,13 +720,17 @@ impl<T: TextSystem> InlineContext<'_, T> {
                         text: OBJECT_REPLACEMENT.to_string(),
                         glyphs: Vec::new(),
                         width,
+                        small: false,
                         hang,
                         keep: false,
                         hung: false,
                     });
                     continue;
                 }
-                let f = self.item_font(run.item);
+                let mut f = self.item_font(run.item);
+                if run.small {
+                    f.size *= SMALL_CAPS_SCALE;
+                }
                 let (spacing, tab) = self
                     .item_style(run.item)
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
@@ -748,6 +755,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             text: body.to_string(),
                             glyphs: shaped.glyphs,
                             width,
+                            small: run.small,
                             hang,
                             keep: !run.collapsible,
                             hung: false,
@@ -762,6 +770,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             text: "\t".to_string(),
                             glyphs: vec![ctx.glyph(width)],
                             width,
+                            small: false,
                             hang,
                             keep: !run.collapsible,
                             hung: false,
@@ -794,6 +803,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             text: String::new(),
             glyphs: Vec::new(),
             width,
+            small: false,
             hang: false,
             keep: false,
             hung: false,
@@ -873,7 +883,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// `bottom` aligned element) and the resulting line box height. `runs` are the merged runs
     /// of the line; the elements in `self.open` are open at its start. Linear in the number of
     /// runs and open elements.
-    fn align_line(&mut self, runs: &[(usize, String, Vec<ShapedGlyph>, f32)]) -> LineAlign {
+    fn align_line(&mut self, runs: &[(usize, String, Vec<ShapedGlyph>, f32, bool)]) -> LineAlign {
         let strut = self.strut;
         let mut frames = vec![Frame {
             top_bottom: None,
@@ -1139,12 +1149,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         if align == TextAlign::Justify {
             justify(&mut pieces, avail);
         }
-        // (item, text, glyphs, width)
-        let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32)> = Vec::new();
+        // (item, text, glyphs, width, small capitals)
+        let mut runs: Vec<(usize, String, Vec<ShapedGlyph>, f32, bool)> = Vec::new();
         for piece in pieces {
             let piece_text = piece.text;
             match runs.last_mut() {
-                Some(last) if last.0 == piece.item => {
+                Some(last) if last.0 == piece.item && last.4 == piece.small => {
                     let offset = u32::try_from(last.1.len()).unwrap_or(u32::MAX);
                     last.1.push_str(&piece_text);
                     last.2.extend(piece.glyphs.into_iter().map(|mut g| {
@@ -1153,7 +1163,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     }));
                     last.3 += piece.width;
                 }
-                _ => runs.push((piece.item, piece_text, piece.glyphs, piece.width)),
+                _ => runs.push((
+                    piece.item,
+                    piece_text,
+                    piece.glyphs,
+                    piece.width,
+                    piece.small,
+                )),
             }
         }
         let content_width = non_negative(finite(runs.iter().map(|r| r.3).sum::<f32>() - hanging));
@@ -1182,7 +1198,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 boxes.len() - 1
             }));
         }
-        for (run_index, (item, text, glyphs, width)) in runs.into_iter().enumerate() {
+        for (run_index, (item, text, glyphs, width, small)) in runs.into_iter().enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
             match self.items.get(item) {
                 Some(InlineItem::Open(_)) => {
@@ -1236,7 +1252,11 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 node: *node,
                 text,
                 font: f.font,
-                font_size: f.size,
+                font_size: if small {
+                    f.size * SMALL_CAPS_SCALE
+                } else {
+                    f.size
+                },
                 color: style.color,
                 origin: Point { x: pen, y: base },
                 glyphs,
@@ -1468,7 +1488,10 @@ pub(crate) fn cluster_widths<T: TextSystem>(
         let Some(slice) = p.text.get(lo..hi).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let (font, size, spacing, atomic) = info(run.item);
+        let (font, mut size, spacing, atomic) = info(run.item);
+        if run.small {
+            size *= SMALL_CAPS_SCALE;
+        }
         if run.atomic {
             out.push((lo, non_negative(atomic.unwrap_or(0.0))));
             continue;

@@ -691,10 +691,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   lode-css and `crates/lodestone/tests/soft_hyphens.rs` (line texts via the layout tree, `&shy;`
   entity). Not done: the hyphen is not painted-checked by pixel; no hyphen for `overflow-wrap`
   emergency breaks. No new caps.
-- [ ] `font-variant-caps: normal | small-caps | all-small-caps` and the `small-caps` value in the
+- [x] `font-variant-caps: normal | small-caps | all-small-caps` and the `small-caps` value in the
   `font` / `font-variant` shorthands, synthesized by uppercasing lowercase letters at 0.7em when the
   font has no `smcp` feature. Tests for widths, mixed-case text, `text-transform` interaction and
   invalid values.
+  Done: `font-variant-caps` (inherited) and a `font-variant` shorthand accepting only those three
+  values; `font` takes `small-caps` and resets the property otherwise. Always synthesized (no `smcp`
+  support): `whitespace.rs` uppercases after `text-transform` and marks the runs `small`; inline
+  layout shapes and paints them at 0.7x on the item's baseline (`SMALL_CAPS_SCALE`), in one
+  paragraph text so a word never breaks between the sizes; intrinsic widths and cluster breaking use
+  the small size. `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` and `none` are
+  invalid. Also allowed on `::first-letter` and `::marker`. Tests in lode-css, lode-layout
+  (`tests/small_caps.rs`), `crates/lodestone/tests/small_caps.rs` (real-font widths and a pixel
+  test) and the fuzz generator. No new caps.
 - [x] `text-underline-offset` (`auto`, lengths, percentages of 1em) and
   `text-underline-position: auto | under`. Pixel tests that the underline moves and that
   overlines and line-throughs do not. Done: both properties are inherited; the decorating

@@ -332,6 +332,12 @@ note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity u
 demo = "typography"
 
 [[category.feature]]
+name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
+status = "partial"
+note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; `petite-caps`, `unicase`, `titling-caps` and other `font-variant` values are invalid"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"

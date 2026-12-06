@@ -239,9 +239,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
-- `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
-  weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
-  subproperties. System font keywords are not supported.
+- `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
+  `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
+  It resets the unset subproperties (including `font-variant-caps`). System font keywords are not
+  supported.
+- `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
+  small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
+  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid).
+  Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
+  synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
+  capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
+  baseline; `all-small-caps` also shrinks uppercase letters. Digits, punctuation, spaces and
+  caseless letters keep the full size. The small and full size parts of a word are one text, so
+  there is no break opportunity between them; widths (also min/max-content) use the small size.
+  Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
+  small-cap glyphs, bold/italic synthesis adjustments, and an outside `::marker` (inside markers
+  and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
   applied after white-space processing and before shaping with Rust's full Unicode case mappings
   (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit

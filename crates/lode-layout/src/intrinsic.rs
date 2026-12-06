@@ -40,7 +40,7 @@ use crate::inline::{
     break_cuts, cluster_widths, edge_widths, hyphen_run, resolve_indent, tabbed_width,
 };
 use crate::text_system::{MAX_COORD, TextSystem, finite, font_query, font_size, non_negative};
-use crate::whitespace::{Paragraph, process};
+use crate::whitespace::{Paragraph, SMALL_CAPS_SCALE, process};
 use lode_css::{
     ComputedStyle, Display, FlexDirection, FlexWrap, Gap, LengthPercentage, OverflowWrap,
 };
@@ -358,7 +358,10 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                         (o.min, o.max)
                     }
                     Some(InlineItem::Text { style, .. }) => {
-                        let (font, size) = self.font(run.item, style);
+                        let (font, mut size) = self.font(run.item, style);
+                        if run.small {
+                            size *= SMALL_CAPS_SCALE;
+                        }
                         let width = match p.text.get(lo..hi) {
                             Some(slice) => {
                                 let spacing = (style.letter_spacing, style.word_spacing);

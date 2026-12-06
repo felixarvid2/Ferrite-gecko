@@ -6123,3 +6123,124 @@ fn decoration_offset_comes_from_the_decorating_element() {
         TextUnderlineOffset::Px(5.0)
     );
 }
+
+// ---------- font-variant-caps / font-variant / font shorthand ----------
+
+#[test]
+fn font_variant_caps_values_and_inheritance() {
+    assert_eq!(one("").font_variant_caps, FontVariantCaps::Normal);
+    for (v, want) in [
+        ("normal", FontVariantCaps::Normal),
+        ("small-caps", FontVariantCaps::SmallCaps),
+        ("ALL-SMALL-CAPS", FontVariantCaps::AllSmallCaps),
+    ] {
+        assert_eq!(
+            one(&format!("font-variant-caps: {v}")).font_variant_caps,
+            want,
+            "{v}"
+        );
+        assert_eq!(one(&format!("font-variant: {v}")).font_variant_caps, want);
+    }
+    // Inherited, and `initial` resets it.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-variant: small-caps")],
+    );
+    let inner = el(&mut d, outer, "p", &[]);
+    let reset = el(
+        &mut d,
+        outer,
+        "p",
+        &[("style", "font-variant-caps: initial")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(inner).unwrap().font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
+    assert_eq!(
+        st.get(reset).unwrap().font_variant_caps,
+        FontVariantCaps::Normal
+    );
+}
+
+#[test]
+fn font_variant_caps_invalid_values_are_rejected() {
+    for prop in ["font-variant-caps", "font-variant"] {
+        for bad in [
+            "petite-caps",
+            "all-petite-caps",
+            "unicase",
+            "titling-caps",
+            "none",
+            "small-caps small-caps",
+            "small-caps normal",
+            "10px",
+            "ligatures",
+            "",
+        ] {
+            assert_eq!(
+                one(&format!("{prop}: small-caps; {prop}: {bad}")).font_variant_caps,
+                FontVariantCaps::SmallCaps,
+                "{prop}: {bad}"
+            );
+        }
+    }
+}
+
+#[test]
+fn font_shorthand_sets_and_resets_small_caps() {
+    let s = one("font: small-caps bold 16px serif");
+    assert_eq!(s.font_variant_caps, FontVariantCaps::SmallCaps);
+    assert_eq!(s.font_weight, 700);
+    assert_eq!(s.font_size, 16.0);
+    // Any order of the optional prefix.
+    assert_eq!(
+        one("font: italic small-caps 700 12px serif").font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
+    // The shorthand resets font-variant-caps when it has no variant.
+    assert_eq!(
+        one("font-variant: small-caps; font: 16px serif").font_variant_caps,
+        FontVariantCaps::Normal
+    );
+    assert_eq!(
+        one("font-variant: all-small-caps; font: normal 16px serif").font_variant_caps,
+        FontVariantCaps::Normal
+    );
+    // A later longhand wins over the shorthand.
+    assert_eq!(
+        one("font: 16px serif; font-variant-caps: small-caps").font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
+    // `font-variant` does not touch the other font properties.
+    let s = one("font: bold 20px serif; font-variant: small-caps");
+    assert_eq!((s.font_weight, s.font_size), (700, 20.0));
+    // The font shorthand only knows `normal` and `small-caps` for the variant slot: the invalid
+    // declarations are dropped and the earlier value stays.
+    assert_eq!(
+        one("font-variant: small-caps; font: all-small-caps 16px serif").font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
+    assert_eq!(
+        one("font-variant: small-caps; font: normal 16px serif; font: small-caps small-caps 16px serif")
+            .font_variant_caps,
+        FontVariantCaps::Normal
+    );
+    // `font: inherit` takes the parent's value.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-variant: small-caps")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font: inherit")]);
+    assert_eq!(
+        styled_only_style(&d).get(inner).unwrap().font_variant_caps,
+        FontVariantCaps::SmallCaps
+    );
+}
