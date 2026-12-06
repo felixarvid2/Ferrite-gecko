@@ -1668,9 +1668,6 @@ impl View {
             page.dirty.relayout(&page.document);
         }
         self.queue_blocked_images();
-        if self.pending_subresources() == 0 {
-            self.release_load_finished();
-        }
     }
 
     /// Queues `LoadFinished` if it was held back for images.

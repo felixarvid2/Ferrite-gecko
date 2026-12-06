@@ -1087,10 +1087,25 @@ changes, so these items are for Claude sessions; DeepSeek agents skip them.
   offsets, Tab and fragment scroll-into-view through containers, `View::scroll_offset_of` /
   `set_scroll_offset_of`. Not done: scrollbars, `scroll-behavior`, snap, `overscroll-behavior`,
   drag scrolling, start-side overflow, container offsets in back/forward.
-- [ ] (claimed: claude) `@font-face`, part 1: `src: url()` (with `format()`) and `local()`,
+- [x] `@font-face`, part 1: `src: url()` (with `format()`) and `local()`,
   `font-family`, `font-weight`, `font-style`, `unicode-range` and `font-display` descriptors; TTF/OTF
   and WOFF2 from `data:`, `file:` and the view's `Fetcher` (asynchronous, relayout on arrival, size
   and count caps); matching before the bundled and system fonts.
+  Done: `lode_css::font_face` parses the rule and descriptors; `lode-text` loads TTF/OTF and WOFF1
+  (flate2) web faces with size and count caps and matches them before bundled and system fonts;
+  `data:`/`file:` faces are there for the first layout, `http(s)` faces load on the worker pool and
+  relayout on arrival; `stop()` and navigation cancel. Not done: WOFF2 (part 2 below), font collections, `local()`
+  (parsed and skipped), variable axes, `font-stretch` matching, metric overrides, `font-display`
+  timing, synthetic bold and italic for web faces.
+- [ ] (claimed: claude) Form controls, part 2 (editing and toggling): per-page form state over the
+  attributes, checkbox and radio toggling (click, Space, radio groups), text editing with a caret in
+  inputs and textareas (`maxlength`, `readonly`, `disabled`), `<select>` arrow keys, `View` accessors.
+- [ ] (claimed: claude) Text selection and copy: pointer drag, double-click word and select-all,
+  highlight painting with `::selection`, `View::selected_text()` and a copy event for the embedder.
+- [ ] (claimed: claude) `@font-face`, part 2: WOFF2 (Brotli, transformed `glyf`/`loca`/`hmtx`) with
+  caps and a fuzz target.
+- [ ] (claimed: claude) M3.11: display-list bin index for raster (identical pixels with and without)
+  and raster timings at 1920x1080.
 - [x] Asynchronous `<link rel=stylesheet>`: render without waiting for sheets that
   arrive after a deadline, restyle on arrival, keep cascade order by document position, and
   `LoadFinished` after pending sheets (no flash of unstyled content inside the first budget).
