@@ -352,6 +352,17 @@ In place or being built:
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
   target surface (clipped to it), so its work and memory are bounded by the surface size per
   layer (at most 16 layers); the other kinds are shader-based.
+- `border-image` (gradient sources only): a region of a border image (one of the four edges or
+  the `fill` middle) in the `repeat`, `round` or `space` modes paints at most
+  `lode_paint::MAX_BORDER_IMAGE_TILES` (64) tiles (the middle: 64 in total over both axes); a
+  region that would need more is stretched instead, so tiny slices on a huge box cost at most
+  8 x 64 + 4 fills per item. Nothing is rasterised at the image's size: linear and radial
+  sources are shaders mapped onto each piece, a conic source is evaluated per pixel into a
+  scratch pixmap no larger than the target surface per piece (the pieces do not overlap, so the
+  total stays about the surface size). Slice offsets are clamped to the image, widths that
+  overflow the area are scaled down together (§6.4), outsets and widths are clamped to 10^7 px
+  like every computed length, a non-finite or empty area paints nothing, `url()` and other
+  image functions are invalid at parse time and `calc()` takes the usual `calc()` limits.
 
 - Out-of-flow boxes: at most `MAX_ABS_BOXES` (10 000) `position: absolute | fixed` boxes are laid
   out per document (later ones generate no box); each is laid out once, so the work stays linear

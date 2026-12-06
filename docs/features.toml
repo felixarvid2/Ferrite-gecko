@@ -485,6 +485,12 @@ note = "radial-gradient() (circle/ellipse, side/corner keywords or explicit size
 demo = "tables"
 
 [[category.feature]]
+name = "`border-image` with gradient sources"
+status = "partial"
+note = "border-image-source (none or a gradient; url() is invalid), -slice (with fill), -width, -outset, -repeat (stretch, repeat, round, space) and the shorthand; nine-slice drawing per CSS Backgrounds 3 §6.5 with width scaling, not clipped by border-radius; max 64 tiles per region (then stretched). No image sources, not painted on inline elements or ::first-letter"
+demo = "paint"
+
+[[category.feature]]
 name = "Images (`<img>`, background images)"
 status = "unsupported"
 note = "Needs resource loading (phase 6)"
