@@ -9,7 +9,7 @@
 #   unsupported - not implemented and not planned for the current milestone
 # `demo` names a page in .github/pages/demo/ that shows the feature, rendered by Lodestone in CI.
 
-updated = "2026-12-05"
+updated = "2026-12-06"
 
 [[category]]
 name = "HTML parsing"
@@ -22,7 +22,7 @@ note = "All states, including script-data escapes and processing instructions; 2
 [[category.feature]]
 name = "WHATWG tree construction"
 status = "supported"
-note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby; scripting flag; html5lib: 1577 passed, 0 failed"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby, SVG/MathML foreign content; scripting flag; html5lib: 1877 passed, 0 failed"
 
 [[category.feature]]
 name = "`<template>`"
@@ -32,12 +32,12 @@ note = "Parsed with the \"in template\" insertion mode; contents are a separate 
 [[category.feature]]
 name = "Fragment parsing (`innerHTML`-style)"
 status = "supported"
-note = "`parse_fragment(context, html)` for HTML context elements: the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; SVG/MathML contexts are not supported"
+note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix and optional start-tag attributes): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; an `annotation-xml` context with an `encoding` attribute is an HTML integration point"
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"
-status = "planned"
-note = "`<![CDATA[` is a bogus comment until then"
+status = "partial"
+note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name adjustments, breakout tags, integration points, `<![CDATA[` and NULL handling; laid out and painted as ordinary boxes (no SVG or MathML rendering)"
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"

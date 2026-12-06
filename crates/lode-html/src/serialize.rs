@@ -1,6 +1,6 @@
 //! The html5lib-tests tree dump format.
 
-use lode_dom::{Document, NodeData, NodeId};
+use lode_dom::{Document, Namespace, NodeData, NodeId};
 use std::fmt::Write;
 
 /// Serializes `doc` the way the html5lib tree-construction tests expect:
@@ -61,11 +61,34 @@ fn serialize_children(doc: &Document, parent: NodeId) -> String {
                 let _ = write!(out, "| {indent}\"{t}\"");
             }
             NodeData::Element(e) => {
-                let _ = write!(out, "| {indent}<{}>", e.name);
-                let mut attrs: Vec<_> = e.attrs.iter().collect();
-                attrs.sort_by(|a, b| a.name.cmp(&b.name));
-                for a in attrs {
-                    let _ = write!(out, "\n| {indent}  {}=\"{}\"", a.name, a.value);
+                // Foreign elements are dumped with their namespace prefix.
+                match e.namespace {
+                    Namespace::Html => {
+                        let _ = write!(out, "| {indent}<{}>", e.name);
+                    }
+                    Namespace::Svg => {
+                        let _ = write!(out, "| {indent}<svg {}>", e.name);
+                    }
+                    Namespace::MathMl => {
+                        let _ = write!(out, "| {indent}<math {}>", e.name);
+                    }
+                }
+                // An attribute with a namespace prefix is dumped as
+                // `prefix local`; the list is sorted by that name.
+                let mut attrs: Vec<(String, &str)> = e
+                    .attrs
+                    .iter()
+                    .map(|a| {
+                        let name = match &a.prefix {
+                            Some(p) => format!("{p} {}", a.name),
+                            None => a.name.clone(),
+                        };
+                        (name, a.value.as_str())
+                    })
+                    .collect();
+                attrs.sort_by(|a, b| a.0.cmp(&b.0));
+                for (name, value) in attrs {
+                    let _ = write!(out, "\n| {indent}  {name}=\"{value}\"");
                 }
             }
         }

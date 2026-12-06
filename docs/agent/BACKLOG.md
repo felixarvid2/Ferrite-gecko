@@ -40,10 +40,27 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `input` and `select` start tags ("fragment case"). The 120 `#document-fragment` cases with an HTML
   context element run; the 49 foreign-context cases stay skipped (no foreign content). `BASELINE` is
   1577, 0 failed, 298 skipped, plus 9 robustness tests for fragment parsing.
-- [ ] Foreign content, part 1: SVG and MathML insertion in the tree builder, namespaces in the DOM,
-  attribute and tag-name adjustments, and `<![CDATA[` in foreign content. Run the matching
-  html5lib cases and raise `BASELINE`.
-- [ ] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
+- [x] Foreign content, part 1 (split into 1a and 1b below; earlier attempts were closed for spec
+  bugs that part 1a now fixes).
+- [x] Foreign content, part 1a: namespaces in the DOM, `<![CDATA[` and NULL tokens in the tokenizer,
+  and the foreign rules in the tree builder: SVG and MathML insertion, the SVG tag-name and attribute
+  and MathML `definitionurl` adjustments, the adjusted foreign attributes, breakout start tags (and
+  `br`/`p` end tags), the foreign end-tag walk and the MathML text and HTML integration points.
+  Run the matching html5lib cases and raise `BASELINE`.
+  Done: new `Namespace`, `ElementData::new_in`, `Document::create_element_in`, `is_html_element` and
+  `namespace`, prefixed and qualified attributes; `Tokenizer::set_foreign` with the CDATA section
+  states and `Token::Null`; the dispatcher, `insert_foreign`, `adjust_attrs`, `adjusted_svg_tag`, the
+  integration points, breakout and the single-pass end-tag walk; scope, implied-end and special
+  helpers respect namespaces; the dump prints `<svg name>`/`<math name>` and `prefix local`.
+  `BASELINE` is 1875, 0 failed, 0 skipped (was 1577 with 298 skipped); lode-html has 64 tests
+  and lode-dom 9.
+- [x] Foreign content, part 1b: fragment context attributes, so an `annotation-xml` context element
+  with an `encoding` attribute is an HTML integration point (the API passes only its namespace and
+  local name). Done: the context string may carry start-tag attributes (`math annotation-xml
+  encoding="text/html"`), tokenized like a start tag; `Context::is_html_integration_point` shares
+  the encoding check with DOM elements, 2 new `.dat` cases and 3 robustness tests, `BASELINE` 1877.
+- [x] Foreign content, part 2: breakout tags, `annotation-xml` and HTML integration points.
+  Done: covered by part 1a; the html5lib foreign cases need the full algorithm.
 
 ## CSS
 

@@ -119,6 +119,32 @@ fn nested_relative_float_inline_block() {
 }
 
 #[test]
+fn nested_wrapping_flex_measures_each_box_once() {
+    // 150 nested wrapping flex containers around 600 nested flex spans: intrinsic sizing
+    // re-measured every subtree once per nesting level before, so this page (179 DOM
+    // nodes) took seconds; each box now memoizes its content measure.
+    let spans = nest(
+        "span",
+        "display:flex;flex:1 1 0%;align-items:baseline;margin:auto",
+        600,
+        "x",
+    );
+    let body = nest(
+        "div",
+        "display:flex;flex-wrap:wrap;gap:1e30px 5%;align-content:space-evenly;height:1e7px",
+        150,
+        &spans,
+    );
+    let start = Instant::now();
+    run_all("nested wrapping flex", &page("", &body));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "nested wrapping flex: took {elapsed:?} (intrinsic measures must be memoized)"
+    );
+}
+
+#[test]
 fn huge_border_radius() {
     let css = "div{width:50px;height:50px;border:3px solid red;\
                border-radius:1e30px;background:#00f;overflow:hidden}\
