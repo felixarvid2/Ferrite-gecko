@@ -24,6 +24,14 @@
 //! it spreads the content) and composites the result; clips of ancestors apply to the result.
 //! The group is a stacking context, like a transform group.
 //!
+//! Clip paths: a box with a `clip-path` other than `none` is wrapped in
+//! `PushClipPath`/`PopClipPath` (inside its transform group, outside its filter group, so the
+//! filtered result is what is clipped). The rasterizer paints the group into an offscreen
+//! surface limited to the shape's bounding box and multiplies the surface by the shape's
+//! anti-aliased coverage (see [`ClipShape`]) before compositing it. A group that does not fit the
+//! layer caps paints nothing: the safe fallback is to lose the element, never to show it outside
+//! its shape. Hit testing treats the shape as a clip. The group is a stacking context.
+//!
 //! Blending: a box with `mix-blend-mode` other than `normal`, or with `isolation: isolate`, is
 //! wrapped in `PushBlend`/`PopBlend` (outermost: outside its opacity layer, transform and filter
 //! groups, so the faded, moved and filtered result is what blends). The group is painted into
@@ -40,11 +48,13 @@
 //! block's own content and in-flow children.
 
 mod background;
+mod clip_path;
 mod filter;
 mod gradient;
 pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
+pub use clip_path::ClipShape;
 pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
     filter_bounds, filter_growth,
@@ -422,6 +432,17 @@ pub enum DisplayItem {
     },
     /// Ends the innermost open [`DisplayItem::PushBlend`] (groups share one stack).
     PopBlend,
+    /// Starts a clip-path group: everything painted until the matching
+    /// [`DisplayItem::PopClipPath`] is painted into an offscreen surface (covering `bounds`
+    /// limited to the shape's bounding box and the visible region), multiplied by the coverage
+    /// of `shape` (anti-aliased, in document px) and composited. A group that would exceed
+    /// [`MAX_LAYER_PIXELS`] or [`MAX_LAYER_DEPTH`] paints nothing.
+    PushClipPath {
+        bounds: Rect,
+        shape: Box<ClipShape>,
+    },
+    /// Ends the innermost open [`DisplayItem::PushClipPath`] (groups share one stack).
+    PopClipPath,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -652,6 +673,22 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a clip-path group. Hit testing sees the shape as a clip around the group.
+    fn push_clip_path(&mut self, shape: ClipShape) {
+        if self.record_hits {
+            self.hits.push(DisplayItem::PushClipPath {
+                bounds: Rect::default(),
+                shape: Box::new(shape.clone()),
+            });
+            self.hit_owners.push(None);
+        }
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushClipPath {
+            bounds: Rect::default(),
+            shape: Box::new(shape),
+        });
+    }
+
     fn push_transform(&mut self, matrix: [f32; 6]) {
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
@@ -724,6 +761,29 @@ impl ListBuilder {
         };
         let transform = matches!(self.items.get(idx), Some(DisplayItem::PushTransform { .. }));
         let filter = matches!(self.items.get(idx), Some(DisplayItem::PushFilter { .. }));
+        if matches!(self.items.get(idx), Some(DisplayItem::PushClipPath { .. })) {
+            self.hit_clip(DisplayItem::PopClipPath);
+            let bounds = match self.items.get(idx) {
+                Some(DisplayItem::PushClipPath { shape, .. }) => shape.bounds(),
+                _ => None,
+            };
+            // The group only paints inside the shape's bounding box.
+            let visible = extent
+                .zip(bounds.and_then(Extent::of_rect))
+                .and_then(|(e, b)| e.intersect(b));
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushClipPath { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = visible.rect();
+            }
+            self.items.push(DisplayItem::PopClipPath);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
         // The hit group, if any: where it starts and the extent of its targets.
         let mut hit_group = None;
         if transform || filter {
@@ -840,6 +900,7 @@ enum Work<'a> {
     PopLayer,
     PopTransform,
     PopFilter,
+    PopClipPath,
     PopBlend,
     PopClip,
 }
@@ -847,13 +908,14 @@ enum Work<'a> {
 /// Whether `b` starts a stacking context: a positioned box with an integer `z-index`, a
 /// `position: fixed` or `sticky` box (CSS Positioned Layout 3 §3.4, §4), or any box with `opacity < 1` or a
 /// `transform` other than `none` (CSS Transforms 1 §3), or a `filter` other than `none`
-/// (Filter Effects 1 §2), or `mix-blend-mode` other than `normal` or `isolation: isolate`
+/// (Filter Effects 1 §2), or a `clip-path` other than `none` (CSS Masking 1 §5), or `mix-blend-mode` other than `normal` or `isolation: isolate`
 /// (Compositing and Blending 1 §3). Neither of those two is a containing block for positioned
 /// descendants (unlike `filter` and `transform`), so layout is unaffected.
 fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
     sane_opacity(b.style.opacity) < 1.0
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
+        || b.style.clip_path.is_some()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
         || matches!(
@@ -1040,7 +1102,19 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 // The blend group is outermost: the faded, transformed and filtered result is
                 // what blends. An `isolate` box that already has a group of its own isolates
                 // its content without another surface.
-                let grouped = opacity < 1.0 || matrix.is_some() || !b.style.filter.is_empty();
+                // A clip that resolves to nothing hides the box and everything inside it.
+                let clip_shape = b
+                    .style
+                    .clip_path
+                    .as_deref()
+                    .map(|c| clip_path::resolve(c, &b.style.border_radius, &b.dimensions));
+                if clip_shape.as_ref().is_some_and(|s| s.bounds().is_none()) {
+                    continue;
+                }
+                let grouped = opacity < 1.0
+                    || matrix.is_some()
+                    || !b.style.filter.is_empty()
+                    || clip_shape.is_some();
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
                     out.push_blend(mode);
@@ -1055,6 +1129,11 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if let Some(m) = matrix {
                     out.push_transform(m.to_f32());
                     stack.push(Work::PopTransform);
+                }
+                // The clip applies to the filtered result (Filter Effects 1 §2, Masking 1 §5).
+                if let Some(shape) = clip_shape {
+                    out.push_clip_path(shape);
+                    stack.push(Work::PopClipPath);
                 }
                 // The filter is innermost: it runs in the box's own coordinates, before the
                 // transform moves the result and the opacity fades it (Filter Effects 1 §2).
@@ -1129,9 +1208,11 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 };
                 out.push(item, extent);
             }
-            Work::PopLayer | Work::PopTransform | Work::PopFilter | Work::PopBlend => {
-                out.pop_group()
-            }
+            Work::PopLayer
+            | Work::PopTransform
+            | Work::PopFilter
+            | Work::PopClipPath
+            | Work::PopBlend => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
     }
@@ -2264,6 +2345,9 @@ struct Surface {
     filter: Option<(Vec<FilterFunction>, f32)>,
     /// How the surface is composited onto the one below (`SourceOver` except for blend groups).
     blend: tiny_skia::BlendMode,
+    /// Set for the surface of a clip-path group: the shape (document px) its content is cut to
+    /// before compositing, and the device px per CSS px and scroll it is placed with.
+    clip_path: Option<(ClipShape, f32, (f32, f32))>,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -2387,6 +2471,7 @@ impl LayerStack {
                 composite: None,
                 filter: None,
                 blend: tiny_skia::BlendMode::SourceOver,
+                clip_path: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2464,11 +2549,82 @@ impl LayerStack {
                 composite: None,
                 filter: None,
                 blend: blend_mode(mode),
+                clip_path: None,
             });
             self.groups.push(Group::Layer);
         } else {
             self.groups.push(Group::Flat(self.flat));
         }
+    }
+
+    /// Opens a clip-path group: a surface covering `bounds` inside the surface below and the
+    /// clip, cut to `shape` when it closes. A group that does not fit the layer caps (or lies
+    /// wholly outside the visible region) paints nothing, never unclipped content.
+    fn push_clip_path(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        shape: &ClipShape,
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite {
+            self.skip();
+            return;
+        }
+        let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+        let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+        let (x0, y0, x1, y1) = (
+            (dx(bounds.x).floor() as i32).max(px0),
+            (dy(bounds.y).floor() as i32).max(py0),
+            (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+            (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            self.skip();
+            return;
+        };
+        self.live_pixels += pixels;
+        self.surfaces.push(Surface {
+            pm,
+            ox: x0,
+            oy: y0,
+            opacity: 1.0,
+            composite: None,
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: Some((shape.clone(), scale, scroll)),
+        });
+        self.groups.push(Group::Layer);
     }
 
     /// Opens a transform group: allocates its untransformed surface (the group's bounds
@@ -2569,6 +2725,7 @@ impl LayerStack {
             }),
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2656,6 +2813,7 @@ impl LayerStack {
             }),
             filter: Some((filters.to_vec(), scale)),
             blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -2690,6 +2848,13 @@ impl LayerStack {
                 if let Some(mut layer) = self.surfaces.pop() {
                     if let Some((filters, scale)) = layer.filter.take() {
                         filter::apply(&mut layer.pm, &filters, scale);
+                    }
+                    if let Some((shape, scale, (sx, sy))) = layer.clip_path.take() {
+                        // Document px to the surface's pixels.
+                        let ts = Transform::from_scale(scale, scale)
+                            .pre_translate(-sx, -sy)
+                            .post_translate(-(layer.ox as f32), -(layer.oy as f32));
+                        shape.apply(&mut layer.pm, ts);
                     }
                     self.live_pixels = self
                         .live_pixels
@@ -3665,7 +3830,14 @@ impl HitMap {
                         depth += 1;
                     }
                 }
-                DisplayItem::PopClip => {
+                DisplayItem::PushClipPath { shape, .. } => {
+                    if out > 0 || !point.is_some_and(|(px, py)| shape.contains(px, py)) {
+                        out += 1;
+                    } else {
+                        depth += 1;
+                    }
+                }
+                DisplayItem::PopClip | DisplayItem::PopClipPath => {
                     if out > 0 {
                         out -= 1;
                     } else {
@@ -3814,6 +3986,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopFilter
         | DisplayItem::PushBlend { .. }
         | DisplayItem::PopBlend
+        | DisplayItem::PushClipPath { .. }
+        | DisplayItem::PopClipPath
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -4128,9 +4302,15 @@ fn rasterize_inner(
                 layers.push_blend(&pm, *bounds, *mode, scale, (sx, sy), clip);
                 continue;
             }
+            DisplayItem::PushClipPath { bounds, shape } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_clip_path(&pm, *bounds, shape, scale, (sx, sy), clip);
+                continue;
+            }
             DisplayItem::PopLayer
             | DisplayItem::PopTransform
             | DisplayItem::PopFilter
+            | DisplayItem::PopClipPath
             | DisplayItem::PopBlend => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
@@ -4214,6 +4394,8 @@ fn rasterize_inner(
             | DisplayItem::PopFilter
             | DisplayItem::PushBlend { .. }
             | DisplayItem::PopBlend
+            | DisplayItem::PushClipPath { .. }
+            | DisplayItem::PopClipPath
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -4767,6 +4949,8 @@ mod tests {
                 DisplayItem::PopFilter => "popfilter".into(),
                 DisplayItem::PushBlend { .. } => "pushblend".into(),
                 DisplayItem::PopBlend => "popblend".into(),
+                DisplayItem::PushClipPath { .. } => "pushclippath".into(),
+                DisplayItem::PopClipPath => "popclippath".into(),
             })
             .collect();
         assert_eq!(
@@ -8354,3 +8538,6 @@ mod oblique_tests;
 
 #[cfg(test)]
 mod background_tests;
+
+#[cfg(test)]
+mod clip_path_tests;

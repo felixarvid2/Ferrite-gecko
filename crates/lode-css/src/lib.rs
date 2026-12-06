@@ -10,6 +10,7 @@ mod aspect;
 mod background;
 mod calc;
 mod cascade;
+mod clip_path;
 mod content;
 mod custom;
 mod filter;
@@ -28,6 +29,7 @@ mod var_tests;
 mod varmap;
 
 pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
+pub use clip_path::MAX_CLIP_PATH_POINTS;
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
     MAX_QUOTE_PAIRS, Quotes,
@@ -882,6 +884,66 @@ impl TransformOrigin {
     };
 }
 
+/// The `<geometry-box>` a `clip-path` shape is resolved against (CSS Masking 1 §5.1). The SVG
+/// boxes (`fill-box`, `stroke-box`, `view-box`) are not supported and make the value invalid.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GeometryBox {
+    MarginBox,
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+/// A `<shape-radius>` of `circle()` / `ellipse()` (CSS Shapes 1 §3.1). A percentage is of the
+/// reference box (see the paint stage for the basis).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum ShapeRadius {
+    Length(LengthPercentage),
+    ClosestSide,
+    FarthestSide,
+}
+
+/// A computed `<basic-shape>` of `clip-path`. Percentages are of the reference box and resolve
+/// at paint time; `x` and `y` of `circle()` / `ellipse()` are the centre, from the box's
+/// top-left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BasicShape {
+    /// `inset()`: the offsets from the reference box's top, right, bottom and left edges, and the
+    /// optional `round` radii (zero without it).
+    Inset {
+        top: LengthPercentage,
+        right: LengthPercentage,
+        bottom: LengthPercentage,
+        left: LengthPercentage,
+        radius: Box<BorderRadius>,
+    },
+    Circle {
+        radius: ShapeRadius,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    Ellipse {
+        rx: ShapeRadius,
+        ry: ShapeRadius,
+        x: LengthPercentage,
+        y: LengthPercentage,
+    },
+    /// `polygon()`: at most [`MAX_CLIP_PATH_POINTS`] vertices; `evenodd` is the fill rule.
+    Polygon {
+        evenodd: bool,
+        points: Vec<(LengthPercentage, LengthPercentage)>,
+    },
+}
+
+/// The computed `clip-path` other than `none` (CSS Masking 1 §5): a basic shape, or only a
+/// `geometry_box` (`shape` is `None`: clip to the box's rectangle, without its rounded corners).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPath {
+    pub shape: Option<BasicShape>,
+    /// The reference box; `border-box` when not given.
+    pub geometry_box: GeometryBox,
+}
+
 /// One computed `filter` function (Filter Effects 1 §5). Amounts are already validated and
 /// clamped by the parser: never negative, and at most 1 for `grayscale`, `sepia`, `invert` and
 /// `opacity`. Lengths are in px.
@@ -1255,6 +1317,8 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
+    pub clip_path: Option<Arc<ClipPath>>,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -1379,6 +1443,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
             aspect_ratio: None,

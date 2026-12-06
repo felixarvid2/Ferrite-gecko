@@ -145,6 +145,13 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
+    the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
+    and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen
+    surface of at most the visible region, counted against the 32-deep layer stack and the 2^27
+    live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
+    pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
+    hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
   - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
     invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
     visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared
