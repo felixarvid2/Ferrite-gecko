@@ -866,13 +866,35 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 9
 
-- [ ] (claimed: claude) `@property` (CSS Properties and Values API 1): `syntax`, `inherits` and
+- [x] `@property` (CSS Properties and Values API 1): `syntax`, `inherits` and
   `initial-value`, typed computed values (lengths absolutized before inheritance), invalid values
   falling back to the initial value, `inherits: false`. Capped registrations and syntax length.
-- [ ] (claimed: claude) Size container queries (CSS Containment 3): `container-type`,
+  Done: `crates/lode-css/src/registered.rs` parses `@property` (`syntax` with `*`, `<length>`,
+  `<number>`, `<percentage>`, `<length-percentage>`, `<color>`, `<integer>`, `<angle>`,
+  `<custom-ident>`, `+`, `#` and `|`; other syntax strings, relative or `var()` initial values
+  invalidate the rule). Unset registered properties take the initial value, `inherits: false`
+  resets children, typed values are computed (em to px, colours resolved) before inheritance, a
+  non-matching value acts as `unset`; the last rule wins, also inside `@media` / `@supports`. Caps:
+  256 rules per sheet and per document, 256-byte syntax, 1024-token initial value. Not done:
+  `CSS.registerProperty`, keyword components, `calc()` in percentage, angle and integer values.
+  Tests: `lode-css/tests/property_rule.rs`, `crates/lodestone/tests/property_rule.rs`.
+- [x] Size container queries (CSS Containment 3): `container-type`,
   `container-name`, the `container` shorthand, `@container` with size features and range syntax,
   size containment in intrinsic sizing, and a bounded re-cascade after layout. Documents without
   `@container` pay nothing extra.
-- [ ] (claimed: claude) `text-align: match-parent | justify-all | start | end`, and
+  Done: `container-type`, `container-name`, `container`, `@container [name] <condition>` (the
+  `@media` condition parser with `inline-size` / `block-size`, range syntax, and/or/not; `style()`
+  and `scroll-state()` are false), nearest-container matching in `crates/lode-css/src/container.rs`,
+  inline-size and size containment in intrinsic sizing, and a re-cascade after layout in
+  `lodestone` (at most 4 style and layout passes, exactly one without `@container`). Caps: the
+  `@media` caps, 16 names, 256 container ancestors scanned, a per-document evaluation budget. Not
+  done: `cq*` units, containment in flex, grid and table item sizing. Tests:
+  `lode-css/tests/container.rs`, `crates/lodestone/tests/container_queries.rs`.
+- [x] `text-align: match-parent | justify-all | start | end`, and
   `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)` with complex selectors in S, bounded on
   large sibling lists.
+  Done: `match-parent` (the parent's computed value; start/end are left/right, ltr only) and
+  `justify-all` (shorthand for `justify` plus `text-align-last: justify`; a later
+  `text-align-last` wins; `<string>` stays invalid). `of S` takes an unforgiving complex selector
+  list matched with the `:is()` code (specificity: the pseudo-class plus the most specific selector
+  in S), under the existing sibling and complex-argument budgets; a 2000-sibling timing test.

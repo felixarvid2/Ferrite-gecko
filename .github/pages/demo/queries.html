@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Container queries, @property and selectors</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.wrap{container:card / inline-size;margin-bottom:10px}
+.narrow{width:260px}.wide{width:620px}
+.card{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:10px;background:#fff;border:2px solid #a8dadc}
+.card .pic{height:60px;border-radius:8px;background:linear-gradient(135deg,#457b9d,#2a9d8f)}
+.card p{margin:0}
+@container card (width > 400px){
+  .card{flex-direction:row;align-items:center;border-color:#e63946}
+  .card .pic{flex:0 0 140px;height:80px}
+}
+@container card (width <= 400px){ .card p{font-size:12px} }
+@property --pad{syntax:"<length>";inherits:false;initial-value:6px}
+@property --accent{syntax:"<color>";inherits:true;initial-value:#2a9d8f}
+.reg{--pad:24px;--accent:#e63946;width:620px;background:#fff;border-radius:10px;padding:var(--pad)}
+.reg div{padding:var(--pad);margin-top:6px;border-radius:6px;background:var(--accent);color:#fff}
+.reg .bad{--accent:12px}
+.txt{width:620px;background:#fff;border-radius:10px;padding:10px 14px}
+.ja{text-align:justify-all;margin:0 0 8px}
+.mp-outer{text-align:end}.mp{text-align:match-parent;margin:0}
+ul.rows{list-style:none;margin:0;padding:0;width:620px}
+ul.rows li{padding:5px 10px;background:#fff;border-bottom:1px solid #e3e8f0}
+ul.rows li:nth-child(odd of :not(.hidden):has(> b)){background:#ffe8a3}
+ul.rows li.hidden{color:#9aa6b8}
+</style></head><body>
+<h1>Container queries, @property and selectors</h1>
+<p class="cap">Size container queries, registered custom properties, text-align: justify-all and match-parent, and :nth-child(An+B of S) with complex selectors, rendered by Lodestone.</p>
+<h2>@container: the same card in a 260px and a 620px container</h2>
+<div class="wrap narrow"><div class="card"><div class="pic"></div><p>Below 400px the card stacks its picture above the text, in smaller type.</p></div></div>
+<div class="wrap wide"><div class="card"><div class="pic"></div><p>Above 400px the container query puts the picture beside the text and turns the border red.</p></div></div>
+<h2>@property: --pad does not inherit (6px initial value), --accent is a typed color</h2>
+<div class="reg">The outer box sets --pad: 24px and --accent: red.
+<div>A child: --pad falls back to its 6px initial value, --accent is inherited.</div>
+<div class="bad">--accent: 12px does not match &lt;color&gt;, so it is inherited instead.</div></div>
+<h2>text-align: justify-all and match-parent</h2>
+<div class="txt"><p class="ja">With justify-all the last line is justified too. Lodestone stretches the word spaces of every line, so even this short last line reaches both edges.</p>
+<div class="mp-outer"><p class="mp">match-parent takes the parent's end alignment.</p></div></div>
+<h2>:nth-child(odd of :not(.hidden):has(&gt; b)): only rows with bold text that are not hidden count</h2>
+<ul class="rows"><li><b>one</b></li><li>plain</li><li><b>two</b></li><li class="hidden"><b>hidden</b></li><li><b>three</b></li><li>plain</li><li><b>four</b></li><li><b>five</b></li></ul>
+</body></html>
