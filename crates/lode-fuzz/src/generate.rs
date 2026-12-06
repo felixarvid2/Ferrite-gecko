@@ -694,6 +694,12 @@ const PROPS: &[&str] = &[
     "transform",
     "transform-origin",
     "filter",
+    "border-image",
+    "border-image-source",
+    "border-image-slice",
+    "border-image-width",
+    "border-image-outset",
+    "border-image-repeat",
 ];
 const VALUES: &[&str] = &[
     "balance",
@@ -893,6 +899,23 @@ const VALUES: &[&str] = &[
     "1em",
     "-1e30px",
     "5em 1e30px",
+    "linear-gradient(red, blue) 30 / 10px / 5px round stretch",
+    "conic-gradient(red, blue) 1 fill / 1px / 0 repeat",
+    "repeating-radial-gradient(red, blue 3px) 50% 10% 1e9 0 / 1e9 auto 10% 1px / 1e30px round space",
+    "url(a.png) 30",
+    "linear-gradient(red, blue) 10 / / 5px",
+    "linear-gradient(red, blue) fill 10 fill",
+    "30 / 10px / 5px / 1px",
+    "10 20 30 40 50",
+    "1 fill",
+    "fill 25%",
+    "round space",
+    "stretch repeat round",
+    "1 / auto 2 10% 3px",
+    "// 5px",
+    "0 0 0 0",
+    "calc(1px + 1%) calc(2px)",
+    "linear-gradient(to right, red 50%, blue 50%) 0.5 fill / 2 / 0.5 space round",
 ];
 
 fn declarations_str(rng: &mut Rng, n: u32) -> String {

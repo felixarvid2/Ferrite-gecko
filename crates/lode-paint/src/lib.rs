@@ -48,12 +48,14 @@
 //! block's own content and in-flow children.
 
 mod background;
+mod border_image;
 mod clip_path;
 mod filter;
 mod gradient;
 pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
+pub use border_image::MAX_BORDER_IMAGE_TILES;
 pub use clip_path::ClipShape;
 pub use filter::{
     MAX_FILTER_BLUR, MAX_FILTER_BLURS, MAX_FILTER_OFFSET, MAX_FILTER_PIXELS, MAX_FILTER_WORK,
@@ -329,6 +331,25 @@ pub enum DisplayItem {
         radii: CornerRadii,
         shape: GradientShape,
         repeat: bool,
+        stops: Vec<ColorStop>,
+    },
+    /// A `border-image` with a gradient source (CSS Backgrounds 3 §6). `rect` is the border
+    /// image area (the border box grown by `border-image-outset`), the size of the gradient
+    /// image. `slice` are the slice offsets into that image (px; top, right, bottom, left; each
+    /// within the image) and `widths` the used border-image widths of the four sides (px, in
+    /// the same order, already scaled to fit). The nine parts are drawn per §6.5: the corners
+    /// stretched, the edges and (with `fill`) the middle per `repeat` (horizontal, vertical);
+    /// a region that would need more than [`MAX_BORDER_IMAGE_TILES`] tiles is stretched.
+    /// `shape`, `gradient_repeat` and `stops` describe the gradient as for
+    /// [`DisplayItem::Gradient`], with the image at `rect`. Not clipped by `border-radius`.
+    BorderImage {
+        rect: Rect,
+        slice: [f32; 4],
+        widths: [f32; 4],
+        fill: bool,
+        repeat: [lode_css::BorderImageRepeat; 2],
+        shape: GradientShape,
+        gradient_repeat: bool,
         stops: Vec<ColorStop>,
     },
     /// A list bullet inside `rect`: a filled circle, a hollow circle (stroked
@@ -1325,7 +1346,19 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     let w = b.style.border_width;
     let styles = b.style.border_style;
     let solid = |wd: f32, st: BorderStyle| wd > 0.0 && st.paints();
-    if has_area
+    // A gradient border image replaces the border styles' painting (the widths still lay out).
+    let border_image = if has_area {
+        border_image_item(b, rect)
+    } else {
+        None
+    };
+    if let Some(item) = border_image {
+        let extent = match &item {
+            DisplayItem::BorderImage { rect, .. } => Extent::of_rect(*rect),
+            _ => None,
+        };
+        out.push(item, extent);
+    } else if has_area
         && (solid(w.top, styles.top)
             || solid(w.right, styles.right)
             || solid(w.bottom, styles.bottom)
@@ -1527,6 +1560,25 @@ fn gradient_layer_item(
         shape: r.shape.translated(p.tile.x, p.tile.y),
         repeat: r.repeat,
         stops: r.stops,
+    })
+}
+
+/// The [`DisplayItem::BorderImage`] of a box with border box `rect`, if its `border-image-source`
+/// is a gradient that has a size. It ignores `border-radius`.
+fn border_image_item(b: &lode_layout::LayoutBox, rect: Rect) -> Option<DisplayItem> {
+    let style = &b.style.border_image;
+    let source = style.source.as_ref()?;
+    let g = border_image::geometry(style, rect, b.dimensions.border)?;
+    let (shape, gradient_repeat, stops) = border_image::resolve_source(source, &g)?;
+    Some(DisplayItem::BorderImage {
+        rect: g.area,
+        slice: g.slice,
+        widths: g.widths,
+        fill: g.fill,
+        repeat: g.repeat,
+        shape,
+        gradient_repeat,
+        stops,
     })
 }
 
@@ -3719,18 +3771,7 @@ impl GradientDraw<'_> {
                 let uy = inv.ky * dx + inv.sy * dy + inv.ty - origin.y;
                 let turns = (ux - cx).atan2(cy - uy) / std::f32::consts::TAU - from_turns;
                 let u = (turns.rem_euclid(1.0) / period).rem_euclid(1.0);
-                let k = stops.partition_point(|s| s.0 <= u);
-                let rgba = match (k.checked_sub(1).map(|i| &stops[i]), stops.get(k)) {
-                    (None, Some(s)) | (Some(s), None) => s.1,
-                    (Some(a), Some(b)) => {
-                        let t = (u - a.0) / (b.0 - a.0);
-                        std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
-                    }
-                    (None, None) => [0.0; 4],
-                };
-                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-                *px = tiny_skia::ColorU8::from_rgba(q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3]))
-                    .premultiply();
+                *px = gradient::conic_pixel(&stops, u);
             }
         }
         let shader = tiny_skia::Pattern::new(
@@ -4094,6 +4135,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedRect { rect, .. }
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
+        | DisplayItem::BorderImage { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
             rect,
@@ -4742,6 +4784,43 @@ fn rasterize_inner(
                     }),
                 }
             }
+            DisplayItem::BorderImage {
+                rect,
+                slice,
+                widths,
+                fill,
+                repeat,
+                shape,
+                gradient_repeat,
+                stops,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let g = border_image::BorderImageDraw {
+                    geometry: border_image::Geometry {
+                        area: *rect,
+                        slice: *slice,
+                        widths: *widths,
+                        fill: *fill,
+                        repeat: *repeat,
+                    },
+                    shape: *shape,
+                    repeat: *gradient_repeat,
+                    stops,
+                    flat,
+                };
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => g.draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        g.draw(pm, ts);
+                    }),
+                }
+            }
             DisplayItem::RoundedBorder {
                 rect,
                 widths,
@@ -5041,6 +5120,7 @@ mod tests {
                 DisplayItem::Bullet { .. } => "bullet".into(),
                 DisplayItem::BoxShadow { .. } => "shadow".into(),
                 DisplayItem::Gradient { .. } => "gradient".into(),
+                DisplayItem::BorderImage { .. } => "border-image".into(),
                 DisplayItem::PushTransform { .. } => "pushtransform".into(),
                 DisplayItem::PopTransform => "poptransform".into(),
                 DisplayItem::PushFilter { .. } => "pushfilter".into(),
@@ -8374,6 +8454,8 @@ mod index_tests {
     }
 }
 
+#[cfg(test)]
+mod border_image_tests;
 #[cfg(test)]
 mod border_tests;
 

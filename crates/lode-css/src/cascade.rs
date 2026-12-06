@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::hash::RandomState;
 use std::sync::Arc;
 
+use crate::border_image::{SpecOutset, SpecWidth};
 use crate::calc::{Lin, SCalc};
 use crate::clip_path::{SpecClipPath, SpecRadius, SpecShape};
 use crate::custom::{Budget, CustomValue, PendingCache, compute_element_vars, resolve_pending};
@@ -27,15 +28,16 @@ use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
-    BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
-    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
-    GridPlacement, Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight,
-    Linear, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction,
-    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
+    BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges, EmptyCells,
+    FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, Gap,
+    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
+    TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
+    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -497,6 +499,76 @@ fn resolve_lp(v: &Lp, ctx: &Ctx) -> LengthPercentage {
             Resolved::Calc(c) => LengthPercentage::Calc(c),
         },
     }
+}
+
+/// The computed `border-image-*` longhands (CSS Backgrounds 3 §6): lengths in px (percentages
+/// of the border image area stay for the paint stage), the gradient with `currentcolor`
+/// resolved.
+fn compute_border_image(
+    cascaded: &[Option<DeclValue>; PROP_COUNT],
+    parent: &ComputedStyle,
+    ctx: &Ctx,
+    color: Color,
+) -> BorderImage {
+    let mut b = BorderImage::default();
+    match act(cascaded, Prop::BorderImageSource) {
+        Act::Inherit => b.source = parent.border_image.source.clone(),
+        Act::Value(Value::BorderImageSource(g)) => {
+            b.source = g.as_ref().map(|g| g.compute(ctx, color));
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageSlice) {
+        Act::Inherit => {
+            b.slice = parent.border_image.slice;
+            b.fill = parent.border_image.fill;
+        }
+        Act::Value(Value::BorderImageSlice(v)) => {
+            b.slice = v.sides.map(|n| match n {
+                BorderImageSlice::Number(v) => BorderImageSlice::Number(clamp_non_negative(v)),
+                BorderImageSlice::Percent(v) => BorderImageSlice::Percent(clamp_non_negative(v)),
+            });
+            b.fill = v.fill;
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageWidth) {
+        Act::Inherit => b.width = parent.border_image.width,
+        Act::Value(Value::BorderImageWidth(v)) => {
+            b.width = v.each_ref().map(|w| match w {
+                SpecWidth::Number(n) => BorderImageWidth::Number(clamp_non_negative(*n)),
+                SpecWidth::Auto => BorderImageWidth::Auto,
+                SpecWidth::Lp(l) => BorderImageWidth::Length(match resolve_lp(l, ctx) {
+                    LengthPercentage::Px(p) => LengthPercentage::Px(clamp_non_negative(p)),
+                    LengthPercentage::Percent(p) => {
+                        LengthPercentage::Percent(clamp_non_negative(p))
+                    }
+                    c => c,
+                }),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageOutset) {
+        Act::Inherit => b.outset = parent.border_image.outset,
+        Act::Value(Value::BorderImageOutset(v)) => {
+            b.outset = v.each_ref().map(|o| match o {
+                SpecOutset::Number(n) => BorderImageOutset::Number(clamp_non_negative(*n)),
+                SpecOutset::Len(l) => BorderImageOutset::Px(clamp_non_negative(l.resolve(ctx))),
+                SpecOutset::Calc(Lp::Calc(c)) => {
+                    BorderImageOutset::Px(clamp_non_negative(calc_px(c, ctx, 0.0)))
+                }
+                SpecOutset::Calc(_) => BorderImageOutset::Px(0.0),
+            });
+        }
+        _ => {}
+    }
+    match act(cascaded, Prop::BorderImageRepeat) {
+        Act::Inherit => b.repeat = parent.border_image.repeat,
+        Act::Value(Value::BorderImageRepeat(v)) => b.repeat = *v,
+        _ => {}
+    }
+    b
 }
 
 /// A computed `clip-path`: lengths resolved to px, percentages kept for the paint stage (they
@@ -1436,6 +1508,7 @@ fn compute_element(
         Act::Value(Value::BorderWidth(l)) => clamp_length(resolve_border_width(l, &ctx)),
         _ => 0.0,
     };
+    s.border_image = compute_border_image(cascaded, parent, &ctx, s.color);
     s.box_shadow = match act(cascaded, Prop::BoxShadow) {
         Act::Inherit => parent.box_shadow.clone(),
         Act::Value(Value::BoxShadow(list)) => {

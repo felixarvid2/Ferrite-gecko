@@ -8,6 +8,7 @@
 
 mod aspect;
 mod background;
+mod border_image;
 mod calc;
 mod cascade;
 mod clip_path;
@@ -1264,6 +1265,72 @@ pub enum BackgroundBox {
     ContentBox,
 }
 
+/// One `border-image-slice` offset (CSS Backgrounds 3 §6.2): image px (a gradient image is
+/// sized in CSS px) or a percentage of the image's height (top, bottom) or width (left, right).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BorderImageSlice {
+    Number(f32),
+    Percent(f32),
+}
+
+/// One `border-image-width` side (CSS Backgrounds 3 §6.3).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BorderImageWidth {
+    /// A multiple of the side's `border-width`.
+    Number(f32),
+    /// A length or a percentage of the border image area's width (left, right) or height (top,
+    /// bottom).
+    Length(LengthPercentage),
+    /// The size of the image slice; a gradient has no intrinsic size, so the `border-width`.
+    Auto,
+}
+
+/// One `border-image-outset` side (CSS Backgrounds 3 §6.4), non-negative.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum BorderImageOutset {
+    /// A multiple of the side's `border-width`.
+    Number(f32),
+    Px(f32),
+}
+
+/// One axis of `border-image-repeat` (CSS Backgrounds 3 §6.5).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BorderImageRepeat {
+    Stretch,
+    Repeat,
+    Round,
+    Space,
+}
+
+/// The computed `border-image-*` properties (not inherited). Side arrays are in top, right,
+/// bottom, left order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImage {
+    /// `border-image-source`; `None` is `none`. Gradients are the only image type.
+    pub source: Option<Gradient>,
+    pub slice: [BorderImageSlice; 4],
+    /// The `fill` keyword of `border-image-slice`.
+    pub fill: bool,
+    pub width: [BorderImageWidth; 4],
+    pub outset: [BorderImageOutset; 4],
+    /// Horizontal and vertical `border-image-repeat`.
+    pub repeat: [BorderImageRepeat; 2],
+}
+
+impl Default for BorderImage {
+    /// The initial values: `none 100% / 1 / 0 stretch`.
+    fn default() -> BorderImage {
+        BorderImage {
+            source: None,
+            slice: [BorderImageSlice::Percent(100.0); 4],
+            fill: false,
+            width: [BorderImageWidth::Number(1.0); 4],
+            outset: [BorderImageOutset::Number(0.0); 4],
+            repeat: [BorderImageRepeat::Stretch; 2],
+        }
+    }
+}
+
 /// One axis of `background-repeat` (CSS Backgrounds 3 §3.4).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BackgroundRepeatStyle {
@@ -1430,6 +1497,9 @@ pub struct ComputedStyle {
     pub border_style: Edges<BorderStyle>,
     pub border_color: Edges<Color>,
     pub border_radius: BorderRadius,
+    /// `border-image-*` (not inherited): painted instead of the border styles when the source
+    /// is a gradient; `border-width` still takes part in layout.
+    pub border_image: BorderImage,
     /// `outline-width` in px (not inherited, not zeroed by `outline-style: none`: the outline
     /// is only painted when the style is not `none`; it never affects layout).
     pub outline_width: f32,
@@ -1642,6 +1712,7 @@ impl Default for ComputedStyle {
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(Color::BLACK),
             border_radius: BorderRadius::ZERO,
+            border_image: BorderImage::default(),
             outline_width: 3.0,
             outline_style: BorderStyle::None,
             outline_color: Color::BLACK,

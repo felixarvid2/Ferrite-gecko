@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::background::{self, SpecBgSize};
+use crate::border_image::{self, SpecOutset, SpecSlice, SpecWidth};
 use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::custom::{CustomValue, PendingValue};
@@ -173,9 +174,23 @@ pub(crate) enum Prop {
     ClipPath,
     TextUnderlineOffset,
     TextUnderlinePosition,
+    BorderImageSource,
+    BorderImageSlice,
+    BorderImageWidth,
+    BorderImageOutset,
+    BorderImageRepeat,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextUnderlinePosition as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::BorderImageRepeat as usize + 1;
+
+/// The `border-image` longhands.
+pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
+    Prop::BorderImageSource,
+    Prop::BorderImageSlice,
+    Prop::BorderImageWidth,
+    Prop::BorderImageOutset,
+    Prop::BorderImageRepeat,
+];
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -367,6 +382,13 @@ pub(crate) enum Value {
     /// `None` is `auto`.
     TextUnderlineOffset(Option<Lp>),
     TextUnderlinePosition(crate::TextUnderlinePosition),
+    /// `border-image-source`: `None` is `none`.
+    BorderImageSource(Option<SpecGradient>),
+    BorderImageSlice(SpecSlice),
+    BorderImageWidth([SpecWidth; 4]),
+    BorderImageOutset([SpecOutset; 4]),
+    /// Horizontal and vertical `border-image-repeat`.
+    BorderImageRepeat([crate::BorderImageRepeat; 2]),
     /// Already clamped to `0..=1`.
     Opacity(f32),
     Position(Position),
@@ -629,7 +651,18 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::ColumnRuleColor,
         ],
         "column-fill" => vec![Prop::ColumnFill],
-        "border" => border_all(),
+        "border" => {
+            // `border` resets the `border-image-*` longhands too (CSS Backgrounds 3 §4.4).
+            let mut v = border_all();
+            v.extend(BORDER_IMAGE_PROPS);
+            v
+        }
+        "border-image-source" => vec![Prop::BorderImageSource],
+        "border-image-slice" => vec![Prop::BorderImageSlice],
+        "border-image-width" => vec![Prop::BorderImageWidth],
+        "border-image-outset" => vec![Prop::BorderImageOutset],
+        "border-image-repeat" => vec![Prop::BorderImageRepeat],
+        "border-image" => BORDER_IMAGE_PROPS.to_vec(),
         "border-top" => one_side(Side::Top),
         "border-right" => one_side(Side::Right),
         "border-bottom" => one_side(Side::Bottom),
@@ -2425,6 +2458,59 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             let p = longhands_of(name)?[0];
             spec(out, p, Value::Color(parse_single_color(toks)?));
         }
+        "border-image-source" => spec(
+            out,
+            Prop::BorderImageSource,
+            Value::BorderImageSource(border_image::parse_source(toks)?),
+        ),
+        "border-image-slice" => spec(
+            out,
+            Prop::BorderImageSlice,
+            Value::BorderImageSlice(border_image::parse_slice(toks)?),
+        ),
+        "border-image-width" => spec(
+            out,
+            Prop::BorderImageWidth,
+            Value::BorderImageWidth(border_image::parse_width(toks)?),
+        ),
+        "border-image-outset" => spec(
+            out,
+            Prop::BorderImageOutset,
+            Value::BorderImageOutset(border_image::parse_outset(toks)?),
+        ),
+        "border-image-repeat" => spec(
+            out,
+            Prop::BorderImageRepeat,
+            Value::BorderImageRepeat(border_image::parse_repeat(toks)?),
+        ),
+        "border-image" => {
+            let b = border_image::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::BorderImageSource,
+                Value::BorderImageSource(b.source),
+            );
+            spec(
+                out,
+                Prop::BorderImageSlice,
+                Value::BorderImageSlice(b.slice),
+            );
+            spec(
+                out,
+                Prop::BorderImageWidth,
+                Value::BorderImageWidth(b.width),
+            );
+            spec(
+                out,
+                Prop::BorderImageOutset,
+                Value::BorderImageOutset(b.outset),
+            );
+            spec(
+                out,
+                Prop::BorderImageRepeat,
+                Value::BorderImageRepeat(b.repeat),
+            );
+        }
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let (w, s, c) = border_components(toks)?;
             let sides: &[Side] = match name {
@@ -2438,6 +2524,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 spec(out, Prop::border_width(side), Value::BorderWidth(w.clone()));
                 spec(out, Prop::border_style(side), Value::BorderStyle(s));
                 spec(out, Prop::border_color(side), Value::Color(c));
+            }
+            if name == "border" {
+                // The `border` shorthand also resets `border-image` (CSS Backgrounds 3 §4.4).
+                for p in BORDER_IMAGE_PROPS {
+                    out.push((p, DeclValue::Initial));
+                }
             }
         }
         "outline" => {

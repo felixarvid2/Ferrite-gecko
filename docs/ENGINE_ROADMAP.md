@@ -874,6 +874,20 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
+- `border-image` (CSS Backgrounds 3 §6): **Partial**. `border-image-source` (`none | <gradient>`: linear, radial,
+  conic and the `repeating-` forms; `url()` and other images are invalid, as Lodestone loads no images),
+  `-slice` (1 to 4 numbers or percentages, `fill`), `-width` (lengths, percentages, numbers as multiples of
+  the border width, `auto` = the border width because a gradient has no intrinsic size; 1 to 4 values),
+  `-outset` (lengths and numbers, 1 to 4), `-repeat` (`stretch | repeat | round | space`, 1 or 2 values) and
+  the `border-image` shorthand (any order, `/` forms); not inherited; the `border` shorthand resets it.
+  A gradient is sized to the border image area (the border box grown by the outset) and cut into nine slices;
+  corners stretch, the edges and the `fill` middle follow the repeat modes (`repeat` centres a tile, `round`
+  rescales to a whole number, `space` shares the leftover space around whole tiles), widths that do not fit
+  are scaled down together (§6.4). It replaces the border styles' painting (border widths still lay out), is
+  not clipped by `border-radius` (box-shadow and background still use it) and follows `opacity`. Limits: at
+  most 64 tiles per region (more: stretched), `calc()` not accepted for the plain numbers of the slice, width
+  and outset, no `url()`/image sources, not painted on inline (non-atomic) elements or `::first-letter`,
+  collapsed table borders ignore it; pieces are snapped to device pixels (no anti-aliasing).
 - `border-radius` (all longhands, the shorthand with `/`, §5.5 overlap scaling, calc): **Implemented**.
   Rounded backgrounds and solid borders. Mixed side colours are clipped per side. Children are not
   clipped to the rounded shape.

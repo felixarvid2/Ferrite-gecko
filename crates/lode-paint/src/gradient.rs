@@ -586,6 +586,22 @@ pub(crate) fn resolve(g: &Gradient, w: f32, h: f32) -> Option<Resolved> {
     }
 }
 
+/// The premultiplied pixel of a conic gradient at stop offset `u` in `0..1`: `stops` are
+/// straight RGBA floats in non-decreasing offset order, interpolated linearly.
+pub(crate) fn conic_pixel(stops: &[(f32, [f32; 4])], u: f32) -> tiny_skia::PremultipliedColorU8 {
+    let k = stops.partition_point(|s| s.0 <= u);
+    let rgba = match (k.checked_sub(1).map(|i| &stops[i]), stops.get(k)) {
+        (None, Some(s)) | (Some(s), None) => s.1,
+        (Some(a), Some(b)) => {
+            let t = (u - a.0) / (b.0 - a.0);
+            std::array::from_fn(|i| a.1[i] + (b.1[i] - a.1[i]) * t)
+        }
+        (None, None) => [0.0; 4],
+    };
+    let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    tiny_skia::ColorU8::from_rgba(q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3])).premultiply()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
