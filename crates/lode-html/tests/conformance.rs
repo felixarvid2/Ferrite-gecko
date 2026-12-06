@@ -5,8 +5,9 @@
 //! README); `tests/conformance/*.dat` holds hand-written cases in the same format. Any
 //! upstream `.dat` file dropped into `tests/conformance/` or
 //! `tests/html5lib/` is picked up automatically. `#document-fragment` cases are
-//! parsed with the context element (its namespace prefix and local name), and
-//! `#script-on` cases are parsed with the scripting flag set. Cases whose
+//! parsed with the context element (its namespace prefix, local name and
+//! attributes), and `#script-on` cases are parsed with the scripting flag set.
+//! Cases whose
 //! expected tree contains SVG or MathML elements run too.
 
 use lode_html::{
@@ -16,7 +17,7 @@ use lode_html::{
 use std::path::PathBuf;
 
 /// Non-regression floor: the number of cases that pass today.
-const BASELINE: usize = 1875;
+const BASELINE: usize = 1877;
 
 struct Case {
     data: String,

@@ -12,13 +12,13 @@ Progress page: <https://felixarvid2.github.io/Lodestone/> (backlog, tests, agent
 
 ## Status
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope; see the
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1142 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1145 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -26,7 +26,7 @@ Last updated: 2026-12-05
 | Crate | Purpose | Status |
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (64 tests: 27 unit, 36 robustness, 1 html5lib conformance harness) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (67 tests: 27 unit, 39 robustness, 1 html5lib conformance harness) |
 | `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 293 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 12 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox | **Implemented** (minimal scope; 350 tests) |
@@ -90,10 +90,10 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
   ordinary boxes. No encoding sniffing (input is UTF-8, invalid bytes become U+FFFD). Fragment
-  parsing (section 13.4) is implemented for HTML and foreign context elements; a context element's
-  attributes are not available, so an `annotation-xml` context is never an HTML integration point.
-  A `template` element's contents are an arena node in the document tree, not a fragment with its
-  own owner document.
+  parsing (section 13.4) is implemented for HTML and foreign context elements, including their
+  attributes (an `annotation-xml` context with an `encoding` attribute is an HTML integration
+  point). A `template` element's contents are an arena node in the document tree, not a fragment
+  with its own owner document.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
   inside those functions, `:has`, other pseudo-classes and pseudo-elements (only `::before` and
@@ -113,8 +113,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) are implemented; gradients and images are not supported. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of
-  html5lib tree-construction tests (vendored from web-platform-tests, plus 46 hand-written cases
-  in the same format: 1875 passed, 0 failed, 0 skipped; see the testing document). No other
+  html5lib tree-construction tests (vendored from web-platform-tests, plus 48 hand-written cases
+  in the same format: 1877 passed, 0 failed, 0 skipped; see the testing document). No other
   WPT tests are run yet.
 
 ## Security

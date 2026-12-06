@@ -4,11 +4,11 @@
 
 Last updated: 2026-12-06
 
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1142 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1145 passed,
   0 failed, 0 ignored.
   - lode-css 293 (75 unit, 133 in `tests/css.rs`, 22 in `tests/calc.rs`, 40 in
     `tests/custom_properties.rs`, 13 in `tests/layer.rs`, 10 in `tests/pseudo.rs`), lode-dom 9,
-    lode-fuzz 19 (3 unit, 16 in `tests/regressions.rs`), lode-html 64 (27 unit, 36 robustness, 1
+    lode-fuzz 19 (3 unit, 16 in `tests/regressions.rs`), lode-html 67 (27 unit, 39 robustness, 1
     html5lib conformance harness), lode-layout 350, lode-paint 190, lode-text 12, lode-shell 13 (6
     unit, 7 CLI), lodestone 192 (64 API tests, 6 in `tests/absolute_position.rs`, 12 in
     `tests/borders.rs`, 8 in `tests/box_shadow.rs`, 3 in `tests/font_units.rs`, 7 in
@@ -19,9 +19,9 @@ Last updated: 2026-12-06
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo deny check bans licenses sources` pass on the same date.
 - html5lib-tests (tree construction): **Implemented**. Upstream files vendored from
-  web-platform-tests, plus 46 hand-written cases. Result: 1875 passed, 0 failed, 0 skipped.
+  web-platform-tests, plus 48 hand-written cases. Result: 1877 passed, 0 failed, 0 skipped.
 - Reftests (rendered PNG vs committed reference): **Implemented** (5 pages)
-- Robustness tests (random and malformed input, deep nesting): **Implemented** (36 tests in
+- Robustness tests (random and malformed input, deep nesting): **Implemented** (39 tests in
   `lode-html`, including fragment parsing and foreign content; see Robustness below)
 - Fuzzing: **Implemented**. cargo-fuzz targets in `fuzz/`; `lode-fuzz` grammar-aware fuzzer
   (1M+ iterations, 0 failures). CI jobs `fuzz-smoke` and `fuzz-libfuzzer`.
@@ -42,21 +42,23 @@ Each crate has unit tests for its own behaviour. Run with `cargo test --workspac
 The harness in `crates/lode-html/tests/conformance.rs` runs every `.dat` file in
 `tests/conformance/` and `tests/html5lib/`. The upstream tree-construction files (55 `.dat` files from web-platform-tests
 `html/syntax/parsing/resources/`) are vendored in `crates/lode-html/tests/html5lib/` (see its
-README), with 46 hand-written cases in `crates/lode-html/tests/conformance/`.
+README), with 48 hand-written cases in `crates/lode-html/tests/conformance/`.
 
-Result: 1875 passed, 0 failed, 0 skipped. Cases whose expected tree contains SVG or MathML
+Result: 1877 passed, 0 failed, 0 skipped. Cases whose expected tree contains SVG or MathML
 elements run, and so do `#document-fragment` cases whose context element is an SVG or MathML
-element (an optional `svg`/`math` prefix, section 13.2.6.5). `#document-fragment` cases run through
+element (an optional `svg`/`math` prefix, section 13.2.6.5, with optional attributes such as
+`encoding="text/html"`). `#document-fragment` cases run through
 `parse_fragment_with_options`, serialized with `serialize_html5lib_fragment`. `#script-on` cases are
 parsed with `ParserOptions { scripting: true }`. The processing-instruction cases that used to fail
 now pass; see `crates/lode-html/tests/html5lib/FAILURES.md`.
 
-The tree builder is checked with a pass-count floor (`BASELINE = 1875`): the number of passing cases
+The tree builder is checked with a pass-count floor (`BASELINE = 1877`): the number of passing cases
 must not drop below the recorded value. The floor is raised when the count rises. History: 951, then
 1017, then 1319, then 1325, then 1337, then 1457 (the `template.dat` cases and one `tests18.dat`
 template case now run), then 1577 (the 120 `#document-fragment` cases with an HTML context element
 run), then 1875 (the 298 SVG/MathML foreign-content cases, including the foreign fragment
-contexts, now run). This is a non-regression check, not a claim of conformance. No other WPT
+contexts, now run), then 1877 (two hand-written `annotation-xml` context cases with and without
+an `encoding` attribute). This is a non-regression check, not a claim of conformance. No other WPT
 tests are run yet.
 
 ### Reftests

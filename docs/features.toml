@@ -22,7 +22,7 @@ note = "All states, including script-data escapes and processing instructions; 2
 [[category.feature]]
 name = "WHATWG tree construction"
 status = "supported"
-note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby, SVG/MathML foreign content; scripting flag; html5lib: 1875 passed, 0 failed"
+note = "Quirks modes, adoption agency, tables and foster parenting, select, frameset, ruby, SVG/MathML foreign content; scripting flag; html5lib: 1877 passed, 0 failed"
 
 [[category.feature]]
 name = "`<template>`"
@@ -32,7 +32,7 @@ note = "Parsed with the \"in template\" insertion mode; contents are a separate 
 [[category.feature]]
 name = "Fragment parsing (`innerHTML`-style)"
 status = "supported"
-note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; a context element's attributes are not available, so an `annotation-xml` context is never an HTML integration point"
+note = "`parse_fragment(context, html)` for HTML and foreign context elements (an optional `svg`/`math` prefix and optional start-tag attributes): the context sets the tokenizer state and the insertion mode; a template context keeps nested forms; a `select` context ignores `input` and `select`; an `annotation-xml` context with an `encoding` attribute is an HTML integration point"
 
 [[category.feature]]
 name = "SVG and MathML (foreign content)"

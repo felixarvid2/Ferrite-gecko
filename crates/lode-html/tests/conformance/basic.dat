@@ -509,3 +509,19 @@ x<html lang=en><body class=a>
 |     <noscript>
 |       "<b>x"
 |   <body>
+
+#data
+<figure></figure>
+#errors
+#document-fragment
+math annotation-xml encoding="text/html"
+#document
+| <figure>
+
+#data
+<figure></figure>
+#errors
+#document-fragment
+math annotation-xml
+#document
+| <math figure>
