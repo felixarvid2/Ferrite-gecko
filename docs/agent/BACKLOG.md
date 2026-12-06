@@ -137,11 +137,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   absolute/fixed boxes, which never use it); `Floats::clearance` in lode-layout returns
   `max(0, lowest cleared bottom - hypothetical top border edge)` for the floats of the box's own
   flow, and `flow_blocks` shifts an in-flow box or a float by it (the first in-flow content of a
-  non-separated parent starts above the clearance, so the parent's height includes it). Deviation:
-  only the floats of the box's own flow are seen (an ancestor's floats reach it with part 2b).
+  non-separated parent starts above the clearance, so the parent's height includes it). The
+  floats of the whole block formatting context are seen, its ancestors' included (part 1b).
   13 layout tests, 4 CSS tests, fuzz styles.
-- [ ] Floats, part 2b: float containment (a block formatting context's height includes its
+- [x] Floats, part 2b: float containment (a block formatting context's height includes its
   floats) and `clear` against a float of an ancestor's flow once floats reach nested blocks.
+  Done: `Floats::lowest_bottom` and `close_block` grow the auto content height of a BFC to the
+  bottom margin edge of the lowest float of its own flow (unless the height is definite or
+  size-contained; `min-height`/`max-height` clamp it); `clear` against an ancestor's flow was
+  already delivered by part 1b (`clear_sees_the_floats_of_an_ancestors_flow`). 7 new layout
+  tests, and the nested-float test now expects the outer float to contain the inner one.
 - [x] `text-indent` and `letter-spacing`. Done: first-line indent (length, percentage, calc, negative)
   and per-cluster spacing in layout widths and painted advances; `hanging` and `each-line` are invalid.
 

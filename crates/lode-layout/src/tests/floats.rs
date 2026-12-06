@@ -1,11 +1,12 @@
-//! Floats, part 1a: the placement of block boxes with `float: left | right` and their effect
-//! on the flow. Lines are not shortened around them yet (part 1b). `clear` moves a box below
-//! the floats it clears (part 2).
+//! Floats: the placement of block boxes with `float: left | right` and their effect on the
+//! flow. Lines are shortened around them (part 1b), `clear` moves a box below the floats it
+//! clears (part 2a), and a box that establishes a block formatting context is as tall as its
+//! floats (part 2b, CSS 2.1 §10.6.7).
 //!
 //! Fake metrics at 16px: 8px per character, a line is 19.2px tall.
 
 use lode_css::{
-    Clear, ComputedStyle, Display, Float, LengthPercentageAuto as LPA, SizeKeyword as K,
+    Clear, ComputedStyle, Display, Float, LengthPercentageAuto as LPA, Overflow, SizeKeyword as K,
 };
 
 use super::*;
@@ -232,8 +233,125 @@ fn a_float_inside_a_float_is_placed_in_its_parent() {
     let t = d.layout();
     assert_eq!(rect(get(&t, inner)), (0.0, 0.0, 100.0, 40.0));
     // The outer float's margins do not collapse with the inner box's (it is a formatting
-    // context root), but it does not contain the inner float yet (part 2).
-    assert_eq!(get(&t, outer).dimensions.content.height, 0.0);
+    // context root) and it is as tall as the inner float (CSS 2.1 §10.6.7).
+    assert_eq!(get(&t, outer).dimensions.content.height, 40.0);
+}
+
+/// A block that establishes a block formatting context through `overflow: hidden`.
+fn hidden() -> ComputedStyle {
+    with(block(), |s| {
+        s.overflow_x = Overflow::Hidden;
+        s.overflow_y = Overflow::Hidden;
+    })
+}
+
+#[test]
+fn a_box_that_establishes_a_block_formatting_context_contains_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(body, "div", hidden());
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 50.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    // The wrapper grows to the bottom margin edge of its float.
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 50.0);
+    // The content after it starts below the float, not level with it.
+    assert_eq!(rect(get(&t, after)), (0.0, 50.0, 800.0, 10.0));
+    assert_eq!(get(&t, body).dimensions.content.height, 60.0);
+}
+
+#[test]
+fn flow_root_contains_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(
+        body,
+        "div",
+        with(block(), |s| s.display = Display::FlowRoot),
+    );
+    d.el(wrapper, "div", sized_float(Float::Right, 80.0, 30.0));
+    let t = d.layout();
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 30.0);
+}
+
+#[test]
+fn containment_includes_the_bottom_margin_edge_of_the_float() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(body, "div", hidden());
+    d.el(
+        wrapper,
+        "div",
+        with(sized_float(Float::Left, 100.0, 50.0), |s| {
+            s.margin = margins(0.0, 10.0);
+        }),
+    );
+    let t = d.layout();
+    // 50 of border box plus the 10px bottom margin.
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 60.0);
+}
+
+#[test]
+fn taller_in_flow_content_still_decides_the_height() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(body, "div", hidden());
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 30.0));
+    d.el(wrapper, "div", sized(80.0));
+    let t = d.layout();
+    // The in-flow content is taller than the float.
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 80.0);
+}
+
+#[test]
+fn a_definite_height_ignores_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(
+        body,
+        "div",
+        with(sized(20.0), |s| {
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+        }),
+    );
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 50.0));
+    let after = d.el(body, "div", sized(10.0));
+    let t = d.layout();
+    // The float overflows the 20px-tall wrapper; the content after it follows the wrapper.
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 20.0);
+    assert_eq!(rect(get(&t, after)), (0.0, 20.0, 800.0, 10.0));
+}
+
+#[test]
+fn max_height_clamps_the_height_of_the_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(
+        body,
+        "div",
+        with(hidden(), |s| s.max_height = LPA::Px(30.0)),
+    );
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 50.0));
+    let t = d.layout();
+    // The floats overflow the wrapper, which is capped by `max-height`.
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 30.0);
+}
+
+#[test]
+fn size_containment_ignores_its_floats() {
+    let mut d = Doc::new();
+    let (_, body) = d.html_body();
+    let wrapper = d.el(
+        body,
+        "div",
+        with(hidden(), |s| {
+            s.container_type = lode_css::ContainerType::Size
+        }),
+    );
+    d.el(wrapper, "div", sized_float(Float::Left, 100.0, 50.0));
+    let t = d.layout();
+    assert_eq!(get(&t, wrapper).dimensions.content.height, 0.0);
 }
 
 /// A block `h` tall that fills the width, with `clear`.
