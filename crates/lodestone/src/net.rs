@@ -12,10 +12,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
-use lode_net::limits::TOTAL_TIMEOUT;
-use lode_net::{CancelToken, Destination, FetchError, FetchRequest, Fetcher, Origin, Url};
+use lode_net::redirect::{FetchLimits, HopDecision, PolicyContext, fetch_with_redirects};
+use lode_net::sniff::{DocumentType, sniff_document};
+use lode_net::{
+    CancelToken, Destination, FetchError, FetchRequest, Fetcher, Initiator, Origin, Url,
+};
 
 use crate::{EmbedderDelegate, Encoding, LoadError, NavigationId, Waker};
 
@@ -200,7 +202,10 @@ impl WakeHub {
 /// A fetched document body, before decoding.
 #[derive(Debug)]
 pub(crate) struct FetchedDocument {
-    pub content_type: Option<String>,
+    /// The URL of the final response (after redirects, fragment inherited): the page URL.
+    pub url: Url,
+    /// What the response is, after sniffing.
+    pub kind: DocumentType,
     pub body: Vec<u8>,
 }
 
@@ -275,40 +280,36 @@ impl NetState {
     }
 }
 
-/// REDIRECT DRIVER PLUG-IN POINT (M3.3): the one place a document request is performed. Today it
-/// is a single `fetcher.fetch` and a 3xx response is returned to the caller unfollowed, where
-/// [`fetch_document`] fails it with [`LoadError::RedirectNotSupported`]. The redirect driver
-/// (`lode_net::fetch_with_redirects`, with the per-hop policy and `navigation_request` checks)
-/// replaces the body of this function.
-fn fetch_document_response(
-    fetcher: &dyn Fetcher,
-    request: &FetchRequest,
-    cancel: &CancelToken,
-) -> Result<lode_net::FetchResponse, FetchError> {
-    fetcher.fetch(request, cancel)
-}
-
-/// Fetches a document and reads its body under `limit`, the total deadline and `cancel`. Runs on
-/// a worker (deferred loads) or inline (`LoadMode::Immediate`).
+/// Fetches a document through the redirect driver ([`fetch_with_redirects`]) and reads its body
+/// under `limit`, the total deadline and `cancel`. Runs on a worker (deferred loads) or inline
+/// (`LoadMode::Immediate`).
+///
+/// URL policy runs on every hop (scheme, bad ports, `file:`/`data:` gating, mixed content) with
+/// destination `Document`, 20 hops at most. The delegate is `!Send`, so it cannot be asked per
+/// hop on a worker: it decides the first URL before the fetch and the final URL after it (see
+/// `View::finish_fetched`). The type is sniffed ([`sniff_document`]) from the final response.
 pub(crate) fn fetch_document(
     fetcher: &dyn Fetcher,
     request: &FetchRequest,
     limit: u64,
     cancel: &CancelToken,
 ) -> Result<FetchedDocument, LoadError> {
-    let deadline = Instant::now() + TOTAL_TIMEOUT;
-    let mut response =
-        fetch_document_response(fetcher, request, cancel).map_err(load_error_of_fetch)?;
-    if (300..400).contains(&response.status) {
-        return Err(LoadError::RedirectNotSupported {
-            status: response.status,
-        });
-    }
-    let content_type = response.header("content-type").map(str::to_owned);
-    let body = response
-        .read_limited(limit, deadline, cancel)
-        .map_err(load_error_of_fetch)?;
-    Ok(FetchedDocument { content_type, body })
+    let limits = FetchLimits::new(limit, cancel.clone());
+    let mut response = fetch_with_redirects(
+        fetcher,
+        request.clone(),
+        PolicyContext::new(Initiator::Embedder),
+        &mut |_hop| HopDecision::Follow,
+        &limits,
+    )
+    .map_err(load_error_of_fetch)?;
+    let body = response.read_body().map_err(load_error_of_fetch)?;
+    let kind = sniff_document(response.content_type(), response.nosniff(), &body);
+    Ok(FetchedDocument {
+        url: response.url.clone(),
+        kind,
+        body,
+    })
 }
 
 pub(crate) fn load_error_of_fetch(e: FetchError) -> LoadError {
@@ -319,24 +320,79 @@ pub(crate) fn load_error_of_fetch(e: FetchError) -> LoadError {
         FetchError::Network(m) => LoadError::Network(m),
         FetchError::Io(m) => LoadError::Io(m),
         FetchError::Blocked(r) => LoadError::Blocked(r.to_string()),
+        FetchError::TooManyRedirects => LoadError::TooManyRedirects,
+        FetchError::BadRedirect(m) => LoadError::Network(format!("bad redirect: {m}")),
         other => LoadError::Network(other.to_string()),
     }
 }
 
-/// Decodes a fetched document. Only `text/html` and `application/xhtml+xml` (or no
-/// `Content-Type`) render for now; sniffing and `text/plain` are M3.3. The charset parameter of
-/// the header is not used yet: the encoding is sniffed from the bytes as for `file:`.
-pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {
-    if let Some(ct) = &doc.content_type {
-        let essence = ct
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if essence != "text/html" && essence != "application/xhtml+xml" {
-            return Err(LoadError::NotRenderable { mime: essence });
+/// Plain text as a document: `text/plain` is rendered as the HTML Standard's "plain text file"
+/// does, a `<pre>` with the text. This is built as an escaped HTML string that goes through the
+/// normal parser (not as a hand-built DOM), so every later step is the same as for HTML. A
+/// leading line feed is doubled because the parser drops the first one after `<pre>`. Long lines
+/// wrap (`pre-wrap`), as in browsers.
+pub(crate) fn plain_text_document(text: &str) -> String {
+    let mut html = String::with_capacity(text.len() + 256);
+    html.push_str(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <style>pre{margin:0;white-space:pre-wrap;overflow-wrap:break-word}</style></head><body><pre>",
+    );
+    if text.starts_with(['\n', '\r']) {
+        html.push('\n');
+    }
+    escape_html_into(text, &mut html);
+    html.push_str("</pre></body></html>");
+    html
+}
+
+/// Escapes `&`, `<`, `>`, `"` and `'`.
+pub(crate) fn escape_html_into(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
         }
     }
-    Ok(lode_html::decode(&doc.body))
+}
+
+/// The built-in error page (decision 5): no subresources, no script, every dynamic value escaped
+/// as text.
+pub(crate) fn error_page_html(failed_url: &str, error: &LoadError) -> String {
+    let mut html = String::from(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Page failed to load</title>\
+         <style>body{font-family:sans-serif;margin:48px auto;max-width:640px;color:#333}\
+         h1{font-size:24px}code{word-break:break-all}</style></head>\
+         <body><h1>This page could not be loaded</h1><p><code>",
+    );
+    escape_html_into(failed_url, &mut html);
+    html.push_str("</code></p><p>");
+    escape_html_into(&error.to_string(), &mut html);
+    html.push_str("</p></body></html>");
+    html
+}
+
+/// Decodes a fetched document by its sniffed type: HTML renders as is, plain text becomes a
+/// `<pre>` document, everything else (images as documents included) is `NotRenderable`. The
+/// charset parameter of the header is not used yet: the encoding is sniffed from the bytes (BOM,
+/// then `<meta>` prescan, then UTF-8) as for `file:`.
+pub(crate) fn decode_document(doc: &FetchedDocument) -> Result<(String, Encoding), LoadError> {
+    match &doc.kind {
+        DocumentType::Html => Ok(lode_html::decode(&doc.body)),
+        DocumentType::PlainText => {
+            let (text, encoding) = lode_html::decode(&doc.body);
+            Ok((plain_text_document(&text), encoding))
+        }
+        DocumentType::Other(mime) if mime == "application/xhtml+xml" => {
+            Ok(lode_html::decode(&doc.body))
+        }
+        DocumentType::Other(mime) => Err(LoadError::NotRenderable { mime: mime.clone() }),
+        // `DocumentType` is non_exhaustive.
+        _ => Err(LoadError::NotRenderable {
+            mime: "unknown".into(),
+        }),
+    }
 }

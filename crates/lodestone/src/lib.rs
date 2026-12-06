@@ -40,15 +40,19 @@
 //! Networking is transport-free: an embedder passes an `Arc<dyn Fetcher>` in [`ViewServices`]
 //! ([`Engine::create_view_with`]); without one `http(s)` fails with
 //! [`LoadError::UnsupportedScheme`]. A new navigation, [`View::stop`] and dropping the view set
-//! the cancel token of the load in flight. Redirects are not followed yet (M3.3): a 3xx answer
-//! fails with [`LoadError::RedirectNotSupported`].
+//! the cancel token of the load in flight. Document redirects are followed by the redirect
+//! driver of `lode-net` (20 hops, URL policy per hop, a redirect to `file:` or a blocked scheme
+//! fails with [`LoadError::Blocked`]); the final URL becomes the page URL and the history entry.
+//! The response type is sniffed: `text/html` renders, `text/plain` renders as a `<pre>`
+//! document, anything else fails with [`LoadError::NotRenderable`].
 //!
 //! # Status
 //!
 //! Implemented: loading HTML strings, `file:` URLs (when allowed) and
 //! `about:blank`; session history (back/forward/reload); resizing; vertical
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
-//! an embedder [`Fetcher`] (no redirects yet). Not yet: event dispatch, pointer and keyboard input,
+//! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
+//! ([`EngineConfig::error_pages`]). Not yet: event dispatch, pointer and keyboard input,
 //! JavaScript, subresources (images, external stylesheets).
 
 mod images;
@@ -92,6 +96,13 @@ pub struct EngineConfig {
     /// faces and renders the same on every machine. The generic families keep their bundled
     /// faces; system fonts are tried for named families and for characters no loaded face has.
     pub system_fonts: bool,
+    /// Whether a failed top-level navigation shows the built-in error page (a document that
+    /// names the failed URL and the reason, no subresources, no script) in place of the current
+    /// page. `LoadFailed` is queued either way. Off by default: the current document then stays,
+    /// as before. Not shown for `Aborted` (superseded or stopped), `Denied` (the embedder's own
+    /// decision) or an unparsable URL. The page takes the failed URL and a history entry whose
+    /// reload retries the real URL; no `LoadFinished` is queued for it.
+    pub error_pages: bool,
 }
 
 impl Default for EngineConfig {
@@ -100,6 +111,7 @@ impl Default for EngineConfig {
             allow_file_urls: false,
             max_document_bytes: 16 * 1024 * 1024,
             system_fonts: false,
+            error_pages: false,
         }
     }
 }
@@ -465,10 +477,8 @@ pub enum LoadError {
     NotRenderable {
         mime: String,
     },
-    /// The server answered with a redirect (3xx) and redirects are not followed yet (M3.3).
-    RedirectNotSupported {
-        status: u16,
-    },
+    /// More than 20 redirects (a loop, or a very long chain).
+    TooManyRedirects,
 }
 
 impl fmt::Display for LoadError {
@@ -485,9 +495,7 @@ impl fmt::Display for LoadError {
             LoadError::Network(e) => write!(f, "network error: {e}"),
             LoadError::TimedOut => f.write_str("timed out"),
             LoadError::NotRenderable { mime } => write!(f, "cannot render content of type {mime}"),
-            LoadError::RedirectNotSupported { status } => {
-                write!(f, "redirect (HTTP {status}) not followed")
-            }
+            LoadError::TooManyRedirects => f.write_str("too many redirects (limit 20)"),
         }
     }
 }
@@ -856,16 +864,18 @@ struct PendingNavigation {
 /// A navigation committed by `pump()` when its worker result arrives.
 struct InFlight {
     id: NavigationId,
+    cause: NavigationCause,
     target: NavTarget,
     cancel: CancelToken,
 }
 
 /// What `load_entry` did.
 enum LoadOutcome {
-    /// A page was committed.
-    Committed,
-    /// The load failed (`LoadFailed` was queued); the page and history are unchanged.
-    Failed,
+    /// A page was committed; this is its URL (the final URL after redirects), which becomes the
+    /// history entry's URL.
+    Committed(Url),
+    /// The load failed; the caller reports it ([`View::fail_navigation`]).
+    Failed(LoadError),
     /// The document is being fetched on a worker.
     InFlight(CancelToken),
 }
@@ -1319,17 +1329,22 @@ impl View {
             if self.inflight.as_ref().is_none_or(|f| f.id != result.nav) {
                 continue;
             }
-            let Some(InFlight { id, target, .. }) = self.inflight.take() else {
+            let Some(InFlight {
+                id, cause, target, ..
+            }) = self.inflight.take()
+            else {
                 continue;
             };
-            let committed = match &target {
+            let outcome = match &target {
                 NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. } => {
-                    self.finish_fetched(id, &e.url.clone(), result.outcome)
+                    self.finish_fetched(id, &e.url.clone(), cause, result.outcome)
                 }
-                NavTarget::Invalid { .. } => false,
+                NavTarget::Invalid { .. } => continue,
             };
-            if committed {
-                self.record_history(target);
+            match outcome {
+                LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
+                LoadOutcome::InFlight(_) => {}
             }
         }
     }
@@ -1341,16 +1356,23 @@ impl View {
         false
     }
 
-    /// Adds the committed navigation to the session history.
-    fn record_history(&mut self, target: NavTarget) {
+    /// Adds the committed navigation to the session history. `final_url` is the URL the page was
+    /// committed under when redirects changed it: the entry stores that, not the requested URL.
+    fn record_history(&mut self, target: NavTarget, final_url: Option<Url>) {
         match target {
-            NavTarget::Push(entry) => {
+            NavTarget::Push(mut entry) => {
+                if let Some(url) = final_url {
+                    entry.url = url;
+                }
                 let next = self.history_index.map_or(0, |i| i + 1);
                 self.history.truncate(next);
                 self.history.push(entry);
                 self.history_index = Some(next);
             }
             NavTarget::Traverse { index, .. } => {
+                if let (Some(url), Some(entry)) = (final_url, self.history.get_mut(index)) {
+                    entry.url = url;
+                }
                 self.history_index = Some(index.min(self.history.len().saturating_sub(1)));
             }
             NavTarget::Invalid { .. } => {}
@@ -1403,10 +1425,15 @@ impl View {
                     return;
                 };
                 match self.load_entry(id, entry, cause) {
-                    LoadOutcome::Committed => self.record_history(target),
-                    LoadOutcome::Failed => {}
+                    LoadOutcome::Committed(url) => self.record_history(target, Some(url)),
+                    LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                     LoadOutcome::InFlight(cancel) => {
-                        self.inflight = Some(InFlight { id, target, cancel });
+                        self.inflight = Some(InFlight {
+                            id,
+                            cause,
+                            target,
+                            cancel,
+                        });
                     }
                 }
             }
@@ -1426,10 +1453,6 @@ impl View {
         cause: NavigationCause,
     ) -> LoadOutcome {
         let url = entry.url.clone();
-        let fail = |this: &mut Self, error: LoadError| {
-            this.fail_load(nav, url.to_string(), error);
-            LoadOutcome::Failed
-        };
         // Strings are already text: UTF-8. Files are decoded below.
         let mut encoding = Encoding::Utf8;
         let mut network: Option<Arc<dyn Fetcher>> = None;
@@ -1438,12 +1461,14 @@ impl View {
             Source::Url => match url.scheme() {
                 "about" if url.path() == "blank" => Rc::from(""),
                 "file" if !self.engine_config.allow_file_urls => {
-                    return fail(self, LoadError::FileAccessDisabled);
+                    return LoadOutcome::Failed(LoadError::FileAccessDisabled);
                 }
                 "file" => Rc::from(String::new()), // read below, after the delegate allowed it
                 scheme @ ("http" | "https") => {
                     let Some(fetcher) = self.net.fetcher.clone() else {
-                        return fail(self, LoadError::UnsupportedScheme(scheme.to_string()));
+                        return LoadOutcome::Failed(LoadError::UnsupportedScheme(
+                            scheme.to_string(),
+                        ));
                     };
                     // Pure and instant, so it runs here and a refused request never reaches the
                     // pool or the fetcher.
@@ -1454,16 +1479,18 @@ impl View {
                     ) {
                         lode_net::Verdict::Allow => {}
                         lode_net::Verdict::Block(reason) => {
-                            return fail(self, LoadError::Blocked(reason.to_string()));
+                            return LoadOutcome::Failed(LoadError::Blocked(reason.to_string()));
                         }
                         other => {
-                            return fail(self, LoadError::Blocked(format!("{other:?}")));
+                            return LoadOutcome::Failed(LoadError::Blocked(format!("{other:?}")));
                         }
                     }
                     network = Some(fetcher);
                     Rc::from(String::new()) // fetched below, after the delegate allowed it
                 }
-                other => return fail(self, LoadError::UnsupportedScheme(other.to_string())),
+                other => {
+                    return LoadOutcome::Failed(LoadError::UnsupportedScheme(other.to_string()));
+                }
             },
         };
         let request = NavigationRequest {
@@ -1471,7 +1498,7 @@ impl View {
             cause,
         };
         if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
-            return fail(self, LoadError::Denied);
+            return LoadOutcome::Failed(LoadError::Denied);
         }
         self.events.push_back(ViewEvent::NavigationStarted {
             nav,
@@ -1489,11 +1516,7 @@ impl View {
             return match self.load_mode {
                 LoadMode::Immediate => {
                     let outcome = net::fetch_document(&*fetcher, &fetch, limit, &cancel);
-                    if self.finish_fetched(nav, &url, outcome) {
-                        LoadOutcome::Committed
-                    } else {
-                        LoadOutcome::Failed
-                    }
+                    self.finish_fetched(nav, &url, cause, outcome)
                 }
                 LoadMode::Deferred => {
                     match self
@@ -1501,7 +1524,7 @@ impl View {
                         .spawn_document_fetch(nav, fetcher, fetch, limit, cancel.clone())
                     {
                         Ok(()) => LoadOutcome::InFlight(cancel),
-                        Err(e) => fail(self, e),
+                        Err(e) => LoadOutcome::Failed(e),
                     }
                 }
             };
@@ -1512,34 +1535,84 @@ impl View {
                     encoding = enc;
                     Rc::from(text)
                 }
-                Err(e) => return fail(self, e),
+                Err(e) => return LoadOutcome::Failed(e),
             }
         } else {
             html
         };
-        self.commit_load(nav, url, html, encoding);
-        LoadOutcome::Committed
+        self.commit_load(nav, url.clone(), html, encoding);
+        LoadOutcome::Committed(url)
     }
 
-    /// The end of a network load: decodes the body and commits the page, or reports the failure.
-    /// Returns whether a page was committed.
+    /// The end of a network load: asks the delegate about the final URL if redirects led
+    /// elsewhere (the delegate cannot be asked per hop: the fetch ran on a worker), decodes the
+    /// body (HTML, plain text as a `<pre>` document, else `NotRenderable`) and commits the page
+    /// under the final URL.
     fn finish_fetched(
         &mut self,
         nav: NavigationId,
-        url: &Url,
+        requested: &Url,
+        cause: NavigationCause,
         outcome: Result<net::FetchedDocument, LoadError>,
-    ) -> bool {
-        match outcome.and_then(|doc| net::decode_document(&doc)) {
-            Ok((text, encoding)) => {
-                self.commit_load(nav, url.clone(), Rc::from(text), encoding);
-                true
+    ) -> LoadOutcome {
+        let doc = match outcome {
+            Ok(doc) => doc,
+            Err(e) => return LoadOutcome::Failed(e),
+        };
+        if doc.url != *requested {
+            let request = NavigationRequest {
+                url: doc.url.clone(),
+                cause,
+            };
+            if self.delegate.navigation_request(&request) == NavigationDecision::Deny {
+                return LoadOutcome::Failed(LoadError::Denied);
             }
-            Err(e) => self.fail_load(nav, url.to_string(), e),
+        }
+        match net::decode_document(&doc) {
+            Ok((text, encoding)) => {
+                self.commit_load(nav, doc.url.clone(), Rc::from(text), encoding);
+                LoadOutcome::Committed(doc.url)
+            }
+            Err(e) => LoadOutcome::Failed(e),
         }
     }
 
-    /// Builds and installs the page for `nav` and queues the commit events.
+    /// Reports a failed navigation: queues `LoadFailed`, and with
+    /// [`EngineConfig::error_pages`] commits the built-in error page for the failed URL (the
+    /// history entry keeps the real URL, so reload retries it).
+    fn fail_navigation(&mut self, nav: NavigationId, target: NavTarget, error: LoadError) {
+        let url = target.url();
+        self.fail_load(nav, url.clone(), error.clone());
+        let shown = self.engine_config.error_pages
+            && !matches!(
+                error,
+                LoadError::Aborted | LoadError::Denied | LoadError::InvalidUrl(_)
+            );
+        if let (true, NavTarget::Push(e) | NavTarget::Traverse { entry: e, .. }) = (shown, &target)
+        {
+            let page_url = e.url.clone();
+            let html = net::error_page_html(&url, &error);
+            self.commit_page(nav, page_url, Rc::from(html), Encoding::Utf8, false);
+            self.record_history(target, None);
+        }
+    }
+
+    /// Builds and installs the page for `nav` and queues the commit events, ending with
+    /// `LoadFinished`.
     fn commit_load(&mut self, nav: NavigationId, url: Url, html: Rc<str>, encoding: Encoding) {
+        self.commit_page(nav, url, html, encoding, true);
+    }
+
+    /// [`View::commit_load`]; `finished` is false for an error page, which is not a finished
+    /// load.
+    fn commit_page(
+        &mut self,
+        nav: NavigationId,
+        url: Url,
+        html: Rc<str>,
+        encoding: Encoding,
+        finished: bool,
+    ) {
         let old_title = self.title();
         let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         // Browsers create about:blank without running the HTML parser, so the
@@ -1564,7 +1637,9 @@ impl View {
             });
         }
         self.invalidate_frame();
-        self.events.push_back(ViewEvent::LoadFinished { nav, url });
+        if finished {
+            self.events.push_back(ViewEvent::LoadFinished { nav, url });
+        }
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.

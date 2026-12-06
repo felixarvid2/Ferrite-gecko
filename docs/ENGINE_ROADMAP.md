@@ -20,7 +20,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.7 part 1 done: `<img>` from `data:` and `file:`; the redirect driver and `HttpFetcher` are not wired into `View` yet and there is no shell `--allow-network`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -1295,18 +1295,28 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
   `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not
   consulted until subresources, M3.6), the fixed worker pool, async document navigation,
-  cancellation and limits; redirects are not followed yet (3xx fails with
-  `LoadError::RedirectNotSupported`), only `text/html` renders (M3.3 adds sniffing and
-  `text/plain`). M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
-  policy and an embedder hook per hop) and a MIME sniffing subset (`nosniff`, HTML and image
-  signatures). M3.4 is **Implemented** as library code: `HttpFetcher` (ureq 3, rustls with ring and
-  the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`, no way to
-  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy.
-  Not built yet: the redirect driver and `HttpFetcher` wired into `View`, the shell's
-  `--allow-network` flag.
+  cancellation and limits. M3.3 is **Implemented** and wired into `View`: document navigation goes
+  through the redirect driver (20 hops, URL policy per hop with destination `Document`; a redirect
+  to `file:` or another blocked scheme fails with `LoadError::Blocked`, a loop with
+  `LoadError::TooManyRedirects`), the final URL becomes the page URL and the history entry, and the
+  response type is sniffed (`nosniff`, HTML and image signatures): `text/html` renders, `text/plain`
+  renders as an escaped `<pre>` document, other types (images as documents included) fail with
+  `NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
+  elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
+  there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
+  ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
+  no way to disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy;
+  `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
+  binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
+  (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
+  URL and reason escaped as text, no subresources); reload retries the real URL. Still missing from
+  M3.5: scroll restore on back/forward, fragment navigation without a fetch, `load_error_page`
+  for embedder-supplied pages, opaque `load_html` origin. `http(s)` `<img>` is not loaded:
+  images are decoded synchronously during the page build and the fetcher must not block there.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
-  yet applied by the engine. TLS verification: **Implemented** in `HttpFetcher` (platform verifier,
-  no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)), not yet reachable from `View`. The `file:` gate and size limit are **Implemented**.
+  applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
+  `HttpFetcher` (platform verifier, no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)),
+  reachable from `View` through an embedder-supplied fetcher and the shell's `--allow-network`. The `file:` gate and size limit are **Implemented**.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

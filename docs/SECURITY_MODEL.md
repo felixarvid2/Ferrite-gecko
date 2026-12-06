@@ -522,10 +522,17 @@ Known limits of these controls:
 
 ### URL policy and limits (`lode-net`, phase 6 M3.1, M3.3, M3.4)
 
-Implemented as library code with tests; applied by the engine to `<img>` requests only (M3.7
-part 1, below). The wiring of navigation into `View` is M3.2, and the shell's `--allow-network`
-flag is not built. Without the cargo feature `http-client`, `lode-net` has no HTTP client, TLS or
-socket code.
+Applied by the engine to document navigation (M3.2, M3.3: URL policy and the redirect driver per
+hop, sniffing of the final response) and to `<img>` requests (M3.7 part 1, below). Networking is
+reachable from `View` only when the embedder passes a `Fetcher` in `ViewServices`; without one
+`http(s)` fails with `UnsupportedScheme` and no socket is opened. The library has no HTTP client,
+TLS or socket code unless the cargo feature `http-client` of `lode-net` is on (not a default
+feature; `lodestone` does not enable it). `lode-shell` compiles it in but builds an `HttpFetcher`
+only with `--allow-network` (off by default; the shell then refuses `http(s)` URLs before any
+connection). Document redirects: the delegate (`!Send`) is asked about the first URL and, when
+redirects led elsewhere, about the final URL after the fetch, so a vetoed redirect target has
+already been requested by the fetcher; per hop only URL policy runs (a `ResourcePolicy` for
+documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -613,15 +620,15 @@ for M3.2.
   `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
   when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL
   while file access is off, cannot read local files through an image). `data:` images are decoded
-  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (no
-  transport), so they are broken images and no request leaves the process.
+  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (decoding is synchronous in the page
+  build, which must not block on a fetcher), so they are broken images and no image request leaves
+  the process.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
   clipped to the surface. A replaced element's size comes from its image and the style, clamped
   to the layout coordinate bound like every other length.
 
 Planned, for the phases that need them:
 
-- Applying the URL policy, the redirect driver and the fetcher in the engine (phase 6, M3.2)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
   (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
@@ -648,8 +655,15 @@ Planned, for the phases that need them:
 - The body is read under `max_document_bytes` (`LoadError::TooLarge`), the 120 s total deadline
   and the cancel token (checked per 16 KiB chunk). Document URL policy (scheme, bad ports) runs
   before the delegate and the fetcher.
-- Redirects are not followed yet (3xx fails with `RedirectNotSupported`), so a redirect cannot lead
-  to `file:` or to a tracker; the per-hop policy comes with M3.3.
+- Redirects are followed by `lode_net::redirect::fetch_with_redirects` on the worker (20 hops,
+  `LoadError::TooManyRedirects`), with URL policy per hop: a redirect to `file:`, `data:`,
+  `javascript:` or a bad port fails with `LoadError::Blocked` before the target is requested. The
+  fragment is inherited when `Location` has none.
+- The response type is sniffed from the first 1445 bytes (`nosniff` honoured). `text/plain` is
+  rendered by escaping the text into a `<pre>` document (`&`, `<`, `>`, `"`, `'`), so its markup
+  never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
+- The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
+  it has no subresources and no script, and uses only the document's own inline style.
 
 ## Review checklist (planned)
 

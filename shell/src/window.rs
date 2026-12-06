@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use lodestone::{InputEvent, View, ViewConfig};
 use winit::application::ApplicationHandler;
@@ -15,8 +16,15 @@ use winit::window::{Window, WindowId};
 const LINE_PX: f32 = 40.0;
 
 pub fn run(view: View, print_events: bool) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| format!("cannot create event loop: {e}"))?;
+    let event_loop =
+        EventLoop::<()>::new().map_err(|e| format!("cannot create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    // A network load finishes on a worker thread: the waker wakes the event loop, which pumps.
+    let proxy = event_loop.create_proxy();
+    let mut view = view;
+    view.set_waker(Arc::new(move || {
+        let _ = proxy.send_event(());
+    }));
     let mut app = App {
         view,
         print_events,
@@ -141,6 +149,10 @@ impl App {
 }
 
 impl ApplicationHandler for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        self.sync_events();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
