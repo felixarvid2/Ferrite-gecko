@@ -630,6 +630,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
   it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
   clipped by ancestors beyond their own `overflow` clips.
+- Colour functions beyond `rgb()`/`hsl()` (CSS Color 4/5): **Implemented** (partial). `hwb()`, `lab()`,
+  `lch()`, `oklab()`, `oklch()` in the modern space-separated syntax (`none`, percentages with the
+  spec's reference ranges, hue units deg/rad/grad/turn, `/ alpha`) and `color-mix(in <space>, ...)`
+  for srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb (percentage normalisation, alpha
+  premultiplication, `shorter|longer|increasing|decreasing hue`, nesting up to 8 levels). They go
+  through the shared colour parser, so they work in every colour property, gradient stops and
+  shadows. Lab/LCH use D50 with Bradford adaptation, OKLab goes through LMS (CSS Color 4 sample code).
+  **Deviations:** an out-of-gamut colour is simply clipped per channel to [0, 1] (the spec's CSS gamut
+  mapping is not implemented); colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
+  `none` component carries over only when the operand is already in the mixing space (otherwise it
+  reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
+  cannot defer it), the `color()` function, relative colour syntax (`from`), the legacy comma syntax
+  for the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` inside them.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset

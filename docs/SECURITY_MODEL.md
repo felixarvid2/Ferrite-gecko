@@ -181,6 +181,9 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
+    takes exactly two operands, so parsing stays linear per level; all components are checked finite
+    or clamped before conversion, which is a fixed number of matrix products with no loops.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
     the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
     and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen

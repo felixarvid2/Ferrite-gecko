@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::calc::{CalcValue, Lin, SCalc, parse_math};
+use crate::color4::{Raw, parse_raw};
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::{Color, GenericFamily, font_unit_ratios};
@@ -518,7 +519,7 @@ fn hue_to_rgb(t1: f64, t2: f64, mut h: f64) -> f64 {
     }
 }
 
-fn parse_hue(tok: &Token) -> Option<f64> {
+pub(crate) fn parse_hue(tok: &Token) -> Option<f64> {
     match tok {
         Token::Number { value, .. } => Some(*value),
         Token::Dimension { value, unit, .. } => match unit.to_ascii_lowercase().as_str() {
@@ -621,19 +622,18 @@ fn parse_color_function(name: &str, inner: &[Token]) -> Option<Color> {
     }
 }
 
-/// Parses a colour at the start of `toks`; returns it and the number of tokens consumed.
-pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
+/// Parses a named, hex or legacy-function (`rgb()`, `hsl()`) colour, `transparent` included.
+pub(crate) fn parse_legacy_or_named(toks: &[Token]) -> Option<(Raw, usize)> {
+    let raw = |c: Color| Raw::srgb8(c.r, c.g, c.b, c.a);
     match toks.first()? {
         Token::Ident(i) => {
-            if i.eq_ignore_ascii_case("currentcolor") {
-                Some((ColorValue::CurrentColor, 1))
-            } else if i.eq_ignore_ascii_case("transparent") {
-                Some((ColorValue::Color(Color::TRANSPARENT), 1))
+            if i.eq_ignore_ascii_case("transparent") {
+                Some((raw(Color::TRANSPARENT), 1))
             } else {
-                named_color(i).map(|c| (ColorValue::Color(c), 1))
+                named_color(i).map(|c| (raw(c), 1))
             }
         }
-        Token::Hash { value, .. } => parse_hex(value).map(|c| (ColorValue::Color(c), 1)),
+        Token::Hash { value, .. } => parse_hex(value).map(|c| (raw(c), 1)),
         Token::Function(name) => {
             let end = toks.iter().position(|t| matches!(t, Token::RParen))?;
             let inner = &toks[1..end];
@@ -646,10 +646,20 @@ pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
                 return None;
             }
             let c = parse_color_function(&name.to_ascii_lowercase(), inner)?;
-            Some((ColorValue::Color(c), end + 1))
+            Some((raw(c), end + 1))
         }
         _ => None,
     }
+}
+
+/// Parses a colour at the start of `toks`; returns it and the number of tokens consumed.
+pub(crate) fn parse_color(toks: &[Token]) -> Option<(ColorValue, usize)> {
+    if matches!(toks.first()?, Token::Ident(i) if i.eq_ignore_ascii_case("currentcolor")) {
+        return Some((ColorValue::CurrentColor, 1));
+    }
+    let (raw, n) = parse_raw(toks, 0)?;
+    let [r, g, b, a] = raw.to_rgba8();
+    Some((ColorValue::Color(Color { r, g, b, a }), n))
 }
 
 /// Parses a value that must be exactly one colour.

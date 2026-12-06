@@ -11,6 +11,7 @@ mod background;
 mod calc;
 mod cascade;
 mod clip_path;
+mod color4;
 mod content;
 mod custom;
 mod filter;
