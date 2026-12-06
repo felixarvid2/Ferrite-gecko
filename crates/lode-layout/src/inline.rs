@@ -100,7 +100,7 @@ use crate::block::{
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
-use crate::cache::ShapeKey;
+use crate::cache::{ShapeKey, features_key};
 use crate::ellipsis::{Ellipsis, apply_ellipsis};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, font_size, non_negative, select_font, shape_spaced,
@@ -977,7 +977,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 .get(item)
                 .and_then(|a| a.as_ref())
                 .map(|a| a.advance);
-            (f.font, f.size, spacing, atomic)
+            let features = self
+                .item_style(item)
+                .map_or_else(Vec::new, |s| s.font_features());
+            (f.font, f.size, spacing, atomic, features)
         });
         let allowed: Vec<bool> = clusters.iter().map(|c| emergency_allowed(p, c.0)).collect();
         let first_avail = self.line_width();
@@ -1033,7 +1036,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
         let spacing = self
             .item_style(item)
             .map_or((0.0, 0.0), |s| (s.letter_spacing, s.word_spacing));
-        let (text, shaped) = hyphen_run(self.text, f.font, f.size, spacing);
+        let features = self
+            .item_style(item)
+            .map_or_else(Vec::new, |s| s.font_features());
+        let (text, shaped) = hyphen_run(self.text, f.font, f.size, spacing, &features);
         Piece {
             edge: Edge::None,
             item,
@@ -1121,9 +1127,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     .map_or(((0.0, 0.0), TabSize::Count(8.0)), |s| {
                         ((s.letter_spacing, s.word_spacing), s.tab_size)
                     });
+                let features = self
+                    .item_style(run.item)
+                    .map_or_else(Vec::new, |s| s.font_features());
                 let tab_ctx = p.text[lo..hi]
                     .contains('\t')
-                    .then(|| TabContext::new(self.text, f.font, f.size, spacing));
+                    .then(|| TabContext::new(self.text, f.font, f.size, spacing, &features));
                 // One level at a time: a run is shaped in the direction of its level.
                 let mut at = lo;
                 while at < hi {
@@ -1145,7 +1154,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                                 body,
                                 (f.font, f.size),
                                 spacing,
-                                level % 2 == 1,
+                                (level % 2 == 1, &features),
                             );
                             let width = non_negative(shaped.width);
                             x = finite(x + width);
@@ -1198,7 +1207,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         body: &str,
         (font, size): (FontId, f32),
         spacing: (f32, f32),
-        rtl: bool,
+        (rtl, features): (bool, &[([u8; 4], u32)]),
     ) -> lode_text::ShapedRun {
         let key = match (self.cache, self.items.get(real_item(self.items, item))) {
             (Some(cache), Some(InlineItem::Text { node, .. })) => u32::try_from(node.index())
@@ -1215,18 +1224,19 @@ impl<T: TextSystem> InlineContext<'_, T> {
                             letter_spacing_bits: spacing.0.to_bits(),
                             word_spacing_bits: spacing.1.to_bits(),
                             rtl,
+                            features: features_key(features),
                         },
                     )
                 }),
             _ => None,
         };
         let Some((cache, key)) = key else {
-            return shape_spaced(self.text, font, size, body, spacing, rtl);
+            return shape_spaced(self.text, font, size, body, spacing, rtl, features);
         };
         if let Some(hit) = cache.get(&key, body) {
             return hit;
         }
-        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl);
+        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl, features);
         cache.put(key, body, &shaped);
         shaped
     }
@@ -1959,8 +1969,9 @@ impl TabContext {
         font: FontId,
         size: f32,
         spacing: (f32, f32),
+        features: &[([u8; 4], u32)],
     ) -> Self {
-        let shaped = shape_spaced(text, font, size, " ", spacing, false);
+        let shaped = shape_spaced(text, font, size, " ", spacing, false, features);
         let glyph = shaped.glyphs.first().copied().unwrap_or(ShapedGlyph {
             font,
             glyph_id: 0,
@@ -2009,24 +2020,26 @@ impl TabContext {
 /// The width of `s` laid out from distance `x` from the content edge, tabs included.
 pub(crate) fn tabbed_width<T: TextSystem>(
     text: &T,
-    font: FontId,
-    size: f32,
+    (font, size): (FontId, f32),
     spacing: (f32, f32),
     tab: TabSize,
     s: &str,
     x: f32,
+    features: &[([u8; 4], u32)],
 ) -> f32 {
     if !s.contains('\t') {
-        return non_negative(shape_spaced(text, font, size, s, spacing, false).width);
+        return non_negative(shape_spaced(text, font, size, s, spacing, false, features).width);
     }
-    let ctx = TabContext::new(text, font, size, spacing);
+    let ctx = TabContext::new(text, font, size, spacing, features);
     let mut at = x;
     for chunk in s.split_inclusive('\t') {
         let body = chunk.strip_suffix('\t');
         let plain = body.unwrap_or(chunk);
         if !plain.is_empty() {
             at = finite(
-                at + non_negative(shape_spaced(text, font, size, plain, spacing, false).width),
+                at + non_negative(
+                    shape_spaced(text, font, size, plain, spacing, false, features).width,
+                ),
             );
         }
         if body.is_some() {
@@ -2036,9 +2049,9 @@ pub(crate) fn tabbed_width<T: TextSystem>(
     non_negative(at - x)
 }
 
-/// What [`cluster_widths`] needs to know about an inline item: font, size, (letter, word) spacing and, for
-/// an atomic inline, its advance.
-pub(crate) type RunInfo = (FontId, f32, (f32, f32), Option<f32>);
+/// What [`cluster_widths`] needs to know about an inline item: font, size, (letter, word) spacing,
+/// for an atomic inline its advance, and the OpenType features.
+pub(crate) type RunInfo = (FontId, f32, (f32, f32), Option<f32>, Vec<([u8; 4], u32)>);
 
 /// The grapheme clusters of `range` of the paragraph as (start offset, width px), in text order:
 /// the shaper's clusters per run, one cluster per atomic inline. A run boundary is a cluster
@@ -2060,7 +2073,7 @@ pub(crate) fn cluster_widths<T: TextSystem>(
         let Some(slice) = p.text.get(lo..hi).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let (font, mut size, spacing, atomic) = info(run.item);
+        let (font, mut size, spacing, atomic, features) = info(run.item);
         if run.small {
             size *= SMALL_CAPS_SCALE;
         }
@@ -2068,7 +2081,7 @@ pub(crate) fn cluster_widths<T: TextSystem>(
             out.push((lo, non_negative(atomic.unwrap_or(0.0))));
             continue;
         }
-        let shaped = shape_spaced(text, font, size, slice, spacing, false);
+        let shaped = shape_spaced(text, font, size, slice, spacing, false, &features);
         let mut run_clusters: Vec<(usize, f32)> = Vec::new();
         for g in &shaped.glyphs {
             let at = lo.saturating_add(usize::try_from(g.cluster).unwrap_or(usize::MAX));
@@ -2167,14 +2180,15 @@ pub(crate) fn hyphen_run<T: TextSystem>(
     font: FontId,
     size_px: f32,
     spacing: (f32, f32),
+    features: &[([u8; 4], u32)],
 ) -> (String, lode_text::ShapedRun) {
-    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false);
+    let first = shape_spaced(text, font, size_px, "\u{2010}", spacing, false, features);
     if !first.glyphs.is_empty() && first.glyphs.iter().all(|g| g.glyph_id != 0) {
         return ("\u{2010}".to_string(), first);
     }
     (
         "-".to_string(),
-        shape_spaced(text, font, size_px, "-", spacing, false),
+        shape_spaced(text, font, size_px, "-", spacing, false, features),
     )
 }
 

@@ -421,6 +421,12 @@ note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesiz
 demo = "color"
 
 [[category.feature]]
+name = "`font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`"
+status = "partial"
+note = "Inherited; become OpenType features of the run (liga/clig, dlig, hlig, calt, lnum/onum, pnum/tnum, frac/afrc, ordn, zero), `font-feature-settings` applied last so it wins, at most 32 settings (more is invalid), part of the shaping cache key; features a face lacks have no effect (the bundled DejaVu faces ligate fi/fl/ffi, and st with dlig, but have no tnum/onum/frac/zero); no `font-variant` shorthand values for them, no -position/-east-asian/-alternates/-emoji, no `font-variation-settings`"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"

@@ -37,15 +37,16 @@ use crate::{
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
     BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Cursor, Direction,
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
-    GridPlacement, Hyphens, ImageRendering, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    LineBreak, LineHeight, Linear, MaskComposite, MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin,
-    Overflow, OverflowWrap, PointerEvents, Position, PseudoElement, SizeKeyword, StyledDocument,
-    Stylesheet, TabSize, TableLayout, TemplateExtra, TextAlign, TextDecoration, TextDecorationLine,
-    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
-    TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
-    Visibility, WordBreak, accumulate_decorations,
+    FontStyle, FontVariantCaps, FontVariantLigatures, FontVariantNumeric, Gap, Gradient,
+    GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens, ImageRendering, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineBreak, LineHeight, Linear, MaskComposite,
+    MaskLayerStyle, MaskMode, Nl, ObjectFit, Origin, Overflow, OverflowWrap, PointerEvents,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextAlign, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
+    TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth, TrackSize, TransformFunction,
+    TransformOrigin, UnicodeBidi, VerticalAlign, Viewport, Visibility, WordBreak,
+    accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1055,6 +1056,24 @@ fn compute_element(
         Act::Initial => FontVariantCaps::Normal,
         Act::Value(Value::FontVariantCaps(v)) => *v,
         Act::Value(_) => parent.font_variant_caps,
+    };
+    s.font_variant_ligatures = match act(cascaded, Prop::FontVariantLigatures) {
+        Act::Inherit => parent.font_variant_ligatures,
+        Act::Initial => FontVariantLigatures::default(),
+        Act::Value(Value::FontVariantLigatures(v)) => *v,
+        Act::Value(_) => parent.font_variant_ligatures,
+    };
+    s.font_variant_numeric = match act(cascaded, Prop::FontVariantNumeric) {
+        Act::Inherit => parent.font_variant_numeric,
+        Act::Initial => FontVariantNumeric::default(),
+        Act::Value(Value::FontVariantNumeric(v)) => *v,
+        Act::Value(_) => parent.font_variant_numeric,
+    };
+    s.font_feature_settings = match act(cascaded, Prop::FontFeatureSettings) {
+        Act::Inherit => parent.font_feature_settings.clone(),
+        Act::Initial => Vec::new(),
+        Act::Value(Value::FontFeatureSettings(v)) => v.clone(),
+        Act::Value(_) => parent.font_feature_settings.clone(),
     };
     s.font_synthesis_weight = match act(cascaded, Prop::FontSynthesisWeight) {
         Act::Inherit => parent.font_synthesis_weight,
@@ -2090,12 +2109,15 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 15] = [
+const MARKER_PROPS: [Prop; 18] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontVariantLigatures,
+    Prop::FontVariantNumeric,
+    Prop::FontFeatureSettings,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
@@ -2112,12 +2134,15 @@ const MARKER_PROPS: [Prop; 15] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 53] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 56] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontVariantLigatures,
+    Prop::FontVariantNumeric,
+    Prop::FontFeatureSettings,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
@@ -2173,12 +2198,15 @@ pub(crate) const FIRST_LETTER_PROPS: [Prop; 53] = [
 /// `text-decoration` and its longhands, `text-transform`, `line-height` and `text-shadow`. The
 /// other background properties and `vertical-align` are not supported on the first line
 /// (the first-line wrapper paints a background colour only), so they are ignored there.
-pub(crate) const FIRST_LINE_PROPS: [Prop; 20] = [
+pub(crate) const FIRST_LINE_PROPS: [Prop; 23] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
     Prop::FontVariantCaps,
+    Prop::FontVariantLigatures,
+    Prop::FontVariantNumeric,
+    Prop::FontFeatureSettings,
     Prop::FontSynthesisWeight,
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,

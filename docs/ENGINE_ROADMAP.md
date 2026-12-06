@@ -423,11 +423,33 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   in `crates/lodestone/tests/container_units.rs`).
 - `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
   `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
-  It resets the unset subproperties (including `font-variant-caps`). System font keywords are not
-  supported.
+  It resets the unset subproperties (including `font-variant-caps`, `font-variant-ligatures`,
+  `font-variant-numeric` and `font-feature-settings`). System font keywords are not supported.
+- `font-feature-settings`, `font-variant-ligatures`, `font-variant-numeric`: **Implemented**
+  (partial; inherited). `font-feature-settings: normal | <string> [<integer >= 0> | on | off]?`
+  (comma list; the string is exactly 4 printable ASCII characters; more than 32 entries makes the
+  declaration invalid), `font-variant-ligatures: normal | none | [common-ligatures |
+  no-common-ligatures] || [discretionary-ligatures | no-discretionary-ligatures] ||
+  [historical-ligatures | no-historical-ligatures] || [contextual | no-contextual]` and
+  `font-variant-numeric: normal | [lining-nums | oldstyle-nums] || [proportional-nums |
+  tabular-nums] || [diagonal-fractions | stacked-fractions] || ordinal || slashed-zero`. They
+  become OpenType features of the whole run (`liga`+`clig`, `dlig`, `hlig`, `calt`, `lnum` /
+  `onum`, `pnum` / `tnum`, `frac` / `afrc`, `ordn`, `zero`; `none` turns the first four groups
+  off) passed to harfrust in that order with `font-feature-settings` last, so it wins for a tag;
+  `ComputedStyle::font_features` builds the list. The features are part of the shaping cache key
+  and are used for line shaping, intrinsic widths, tabs, hyphens and emergency breaks alike. A
+  feature a face lacks is accepted and has no effect, as in browsers: of the bundled DejaVu
+  faces, `liga`/`clig` (e.g. "fi", "fl", "ffi") and `dlig` ("st") change the glyphs, but they have
+  no `tnum`, `onum`, `lnum`, `pnum`, `frac`, `afrc`, `ordn` or `zero` (their numerals are tabular
+  already), so the numeric keywords only change text in a system or other face that has them.
+  Not supported: `font-variant-position`, `-east-asian`, `-alternates`, `-emoji`, the
+  `font-variant` shorthand's ligature and numeric values (it only sets `font-variant-caps`),
+  `font-feature-settings` ranges, `font-variation-settings` and `@font-face` feature descriptors.
+  Ligatures are not disabled for non-zero `letter-spacing` (see below).
 - `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
   small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
-  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid).
+  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid; use the
+  longhands below for ligatures and numerals).
   Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
   synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
   capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same

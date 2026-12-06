@@ -23,13 +23,14 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
-    FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
-    GridLine, GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition,
-    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents,
-    Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle,
-    TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign,
-    Visibility, WhiteSpace, WordBreak,
+    FlexDirection, FlexWrap, Float, FontFeatureSetting, FontStyle, FontVariantCaps,
+    FontVariantLigatures, FontVariantNumeric, GenericFamily, GridAutoFlow, GridLine,
+    GridTemplateAreas, Hyphens, JustifyContent, LineBreak, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents, Position,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
+    TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -121,6 +122,9 @@ pub(crate) enum Prop {
     OverflowY,
     TextTransform,
     FontVariantCaps,
+    FontVariantLigatures,
+    FontVariantNumeric,
+    FontFeatureSettings,
     FontSynthesisWeight,
     FontSynthesisStyle,
     FontSynthesisSmallCaps,
@@ -289,6 +293,9 @@ impl Prop {
                 | Prop::TextWrapStyle
                 | Prop::TextTransform
                 | Prop::FontVariantCaps
+                | Prop::FontVariantLigatures
+                | Prop::FontVariantNumeric
+                | Prop::FontFeatureSettings
                 | Prop::FontSynthesisWeight
                 | Prop::FontSynthesisStyle
                 | Prop::FontSynthesisSmallCaps
@@ -466,6 +473,9 @@ pub(crate) enum Value {
     LineBreak(LineBreak),
     Hyphens(Hyphens),
     FontVariantCaps(FontVariantCaps),
+    FontVariantLigatures(FontVariantLigatures),
+    FontVariantNumeric(FontVariantNumeric),
+    FontFeatureSettings(Vec<FontFeatureSetting>),
     /// A `font-synthesis-*` longhand: `true` is `auto`, `false` is `none`.
     FontSynthesis(bool),
     FlexDirection(FlexDirection),
@@ -810,6 +820,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::LineHeight,
             Prop::FontFamily,
             Prop::FontVariantCaps,
+            Prop::FontVariantLigatures,
+            Prop::FontVariantNumeric,
+            Prop::FontFeatureSettings,
         ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
@@ -820,6 +833,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
         "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
+        "font-variant-ligatures" => vec![Prop::FontVariantLigatures],
+        "font-variant-numeric" => vec![Prop::FontVariantNumeric],
+        "font-feature-settings" => vec![Prop::FontFeatureSettings],
         "font-synthesis" => vec![
             Prop::FontSynthesisWeight,
             Prop::FontSynthesisStyle,
@@ -1451,6 +1467,22 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
     );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
     spec(out, Prop::FontFamily, Value::FontFamily(family, names));
+    // The shorthand resets the other font properties it covers to their initial values.
+    spec(
+        out,
+        Prop::FontVariantLigatures,
+        Value::FontVariantLigatures(FontVariantLigatures::default()),
+    );
+    spec(
+        out,
+        Prop::FontVariantNumeric,
+        Value::FontVariantNumeric(FontVariantNumeric::default()),
+    );
+    spec(
+        out,
+        Prop::FontFeatureSettings,
+        Value::FontFeatureSettings(Vec::new()),
+    );
     Some(())
 }
 
@@ -2903,6 +2935,21 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             };
             spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
         }
+        "font-variant-ligatures" => spec(
+            out,
+            Prop::FontVariantLigatures,
+            Value::FontVariantLigatures(crate::font_features::parse_variant_ligatures(toks)?),
+        ),
+        "font-variant-numeric" => spec(
+            out,
+            Prop::FontVariantNumeric,
+            Value::FontVariantNumeric(crate::font_features::parse_variant_numeric(toks)?),
+        ),
+        "font-feature-settings" => spec(
+            out,
+            Prop::FontFeatureSettings,
+            Value::FontFeatureSettings(crate::font_features::parse_feature_settings(toks)?),
+        ),
         // `none | [ weight || style || small-caps ]` (no `auto`; `font-synthesis-position` is not
         // supported). Each keyword allows that synthesis, the others are turned off.
         "font-synthesis" => {
