@@ -152,8 +152,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
     text-decoration, text-shadow, vertical-align, background, margin, padding, border and
     border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised. Not supported: `::first-line`, `::selection` and
-    `::placeholder`.
+    and fullwidth forms is not recognised.
+    `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
+    formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
+    `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
+    recursively (floats, empty and white-space-only children skipped; tables, flex/grid, list items
+    and `flow-root` children end the search); not the text inside inline-blocks, tables, floats
+    or out-of-flow boxes. **Partial:** the allowed properties are the font properties, `color`,
+    `background-color`, `line-height`, `text-transform`, letter/word-spacing, `text-decoration*`
+    and `text-shadow` (other background properties, `vertical-align` and everything else are
+    ignored; custom properties are used by the rule's own `var()`s but not inherited by the
+    line's elements). Elements on the line inherit from the first-line style, their own
+    declarations win (a second cascade for the subtrees of blocks with rules); the nearest
+    block with rules is used (it does not combine with the rules of outer blocks). Layout lays
+    the first line out with the first-line styles (a bigger font moves the break), finds where it
+    ends and lays the rest out with the normal ones; the first line's strut has the first-line
+    `font-size` and `line-height`; the line is justified like any wrapped line; its
+    `background-color` is one box behind the content of the line (font-ascent to descent of the
+    first-line font). Approximations: `min-content` / `max-content` sizing ignores first-line
+    styles; when the first line ends inside a word (`overflow-wrap`), `text-transform:
+    capitalize` starts a new word at the cut; a marker with `::marker` rules and the text of
+    flex/grid items keep their own style on the first line; `::first-letter` on the same block
+    inherits from the first-line style (its relative sizes resolve against it).
+    Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
+    elements keep their normal style on the line; later blocks with rules get none); the search
+    for the block of the first line visits at most 100 000 boxes and items.
+    Not supported: `::selection` and `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -686,8 +710,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
   at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
   painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
-  **Deviations:** the box blur is an approximation; `::first-line` does not exist
-  here.
+  **Deviations:** the box blur is an approximation; `text-shadow` is a first-line property too
+  (see `::first-line`).
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. `text-decoration-style` (`solid`, `double`,

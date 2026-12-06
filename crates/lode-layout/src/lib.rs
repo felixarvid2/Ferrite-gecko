@@ -60,6 +60,7 @@ mod block;
 mod box_gen;
 mod counters;
 mod first_letter;
+mod first_line;
 mod flex;
 mod grid;
 mod inline;

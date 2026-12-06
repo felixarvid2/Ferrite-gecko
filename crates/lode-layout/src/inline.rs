@@ -50,6 +50,17 @@
 //!   vertical padding and border; none of that changes the line height (CSS 2.1 §10.6.1), and an
 //!   element's own font or `line-height` does not enlarge the line either. Deviations:
 //!   `border-radius` is ignored on inline fragments (they stay rectangular).
+//! - `::first-line` (see [`crate::first_line`]): when the block has a first-line style, the first
+//!   line is found first. The paragraphs are processed with the first-line styles of the items
+//!   ([`crate::whitespace::Styling::probe`]), laid out until the first line is finished, and the
+//!   end of that line is taken back to a source position (item, byte). Then the paragraphs are
+//!   processed again with the first-line styles up to that position only, and the paragraph is
+//!   ended there, so the first line is laid out with the first-line styles and the rest with
+//!   the normal ones. A first-line styled item or element is referred to as `items.len() +
+//!   index` in runs, marks and pieces (see [`InlineContext::real`]). The strut of the first line
+//!   is that of the first-line style (its `font-size` and `line-height`), and its
+//!   `background-color` is painted as an inline box around the content of the line. The first
+//!   line is justified like any soft-wrapped line.
 //! - Atomic inlines (`inline-block`, CSS 2.1 §10.3.9, §10.6.6, §10.8.1) are laid
 //!   out before line breaking: the used width is the specified width or
 //!   shrink-to-fit `min(max(min-content, available), max-content)` (available =
@@ -77,11 +88,12 @@ use crate::block::{
     BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
     resolve_lp, resolve_margin, width_sizes,
 };
+use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
 };
-use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, process};
+use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
     Point, Rect, TextFragment, translate,
@@ -104,26 +116,34 @@ const FIT_EPSILON: f32 = 1e-3;
 pub(crate) fn layout_inline<T: TextSystem>(
     items: &[InlineItem],
     block_style: &ComputedStyle,
+    first_line: Option<&FirstLine>,
     ellipsis: bool,
     engine: &BlockLayout<'_, T>,
     (x, y, width): (f32, f32, f32),
     cb_height: Option<f32>,
 ) -> Vec<LineBox> {
-    let text = engine.text;
-    let paragraphs = process(items, engine.doc);
-    if paragraphs.is_empty() {
-        return Vec::new();
-    }
     let width = non_negative(width);
-    let atomics = layout_atomics(engine, items, width, cb_height);
-    let mut cx = InlineContext {
+    // A first-line style matters only when an item has a style of its own for the first line.
+    let first_line = first_line.filter(|_| {
+        items.iter().any(|i| match i {
+            InlineItem::Text { first_line, .. } => first_line.is_some(),
+            InlineItem::Open(o) => o.first_line.is_some(),
+            _ => false,
+        })
+    });
+    let make = |atomics, probe| InlineContext {
         items,
-        text,
+        text: engine.text,
         atomics,
-        fonts: vec![None; items.len()],
+        fonts: vec![None; items.len() * 2],
         shaping_open: Vec::new(),
         open: Vec::new(),
-        strut: vertical_metrics(text, block_style),
+        carry: Vec::new(),
+        strut: vertical_metrics(engine.text, block_style),
+        first_strut: first_line.map(|f| vertical_metrics(engine.text, &f.style)),
+        first_line,
+        probe,
+        cut: None,
         ellipsis: ellipsis.then_some(block_style),
         align: block_style.text_align,
         align_last: block_style.text_align_last,
@@ -133,10 +153,60 @@ pub(crate) fn layout_inline<T: TextSystem>(
         indent: resolve_indent(block_style.text_indent, width),
         lines: Vec::new(),
     };
+    let mut atomics = None;
+    let mut styling = Styling::default();
+    if first_line.is_some() {
+        // Find where the first line ends with the first-line styles on everything.
+        let probe = process_with(items, engine.doc, Styling::probe());
+        if probe.is_empty() {
+            return Vec::new();
+        }
+        let mut cx = make(layout_atomics(engine, items, width, cb_height), true);
+        let mut end = (items.len(), 0);
+        for p in &probe {
+            cx.layout_paragraph(p);
+            if let Some(cut) = cx.cut {
+                end = p.source_after(cut).unwrap_or(end);
+                break;
+            }
+        }
+        atomics = Some(std::mem::take(&mut cx.atomics));
+        styling = Styling::until(end);
+    }
+    let paragraphs = process_with(items, engine.doc, styling);
+    if paragraphs.is_empty() {
+        return Vec::new();
+    }
+    let atomics = atomics.unwrap_or_else(|| layout_atomics(engine, items, width, cb_height));
+    let mut cx = make(atomics, false);
     for p in &paragraphs {
         cx.layout_paragraph(p);
     }
     cx.lines
+}
+
+/// The index of the item behind `item`, which is `items.len() + index` for the first-line style
+/// of item `index`.
+fn real_item(items: &[InlineItem], item: usize) -> usize {
+    if item >= items.len() {
+        item - items.len()
+    } else {
+        item
+    }
+}
+
+/// The style of the text item `item` (a first-line item has the first-line style).
+fn text_style(items: &[InlineItem], item: usize) -> Option<&ComputedStyle> {
+    match items.get(real_item(items, item)) {
+        Some(InlineItem::Text {
+            style, first_line, ..
+        }) => Some(if item >= items.len() {
+            first_line.as_deref().unwrap_or(style)
+        } else {
+            style
+        }),
+        _ => None,
+    }
 }
 
 /// The atomic inlines among `items` laid out by item index (empty when there are none). A plain
@@ -378,7 +448,18 @@ struct InlineContext<'a, T> {
     shaping_open: Vec<usize>,
     /// `Open` items of the elements open at the end of the lines finished so far.
     open: Vec<usize>,
+    /// Start edges of the line finished last that belong on the next one (see
+    /// [`Self::finish_line`]), for the next paragraph when the line ended its paragraph.
+    carry: Vec<Piece>,
     strut: ItemFont,
+    /// The first-line style of the block (see the module docs) and the strut it gives the
+    /// first line.
+    first_line: Option<&'a FirstLine>,
+    first_strut: Option<ItemFont>,
+    /// Only the first line is wanted, as far as where it ends (`cut`: the paragraph offset
+    /// where it ended): nothing is placed.
+    probe: bool,
+    cut: Option<usize>,
     /// The block's style when `text-overflow: ellipsis` is in effect (see [`Self::apply_ellipsis`]).
     ellipsis: Option<&'a ComputedStyle>,
     align: TextAlign,
@@ -411,10 +492,32 @@ impl<T: TextSystem> InlineContext<'_, T> {
         finite(self.x + self.line_indent())
     }
 
+    /// The strut of the line being built.
+    fn cur_strut(&self) -> ItemFont {
+        match (self.lines.is_empty(), self.first_strut) {
+            (true, Some(f)) => f,
+            _ => self.strut,
+        }
+    }
+
+    /// The item behind `item`, which is `items.len() + index` for the first-line style of
+    /// item `index` (see the module docs).
+    fn real(&self, item: usize) -> usize {
+        real_item(self.items, item)
+    }
+
     fn item_style(&self, item: usize) -> Option<&ComputedStyle> {
-        match self.items.get(item) {
-            Some(InlineItem::Text { style, .. }) => Some(style),
-            _ => None,
+        text_style(self.items, item)
+    }
+
+    /// In probe mode, notes that the first line ended at paragraph offset `at` if a line is
+    /// finished; true when it did.
+    fn probe_hit(&mut self, at: usize) -> bool {
+        if self.probe && self.cut.is_none() && !self.lines.is_empty() {
+            self.cut = Some(at);
+            true
+        } else {
+            false
         }
     }
 
@@ -424,7 +527,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         let f = match self.item_style(item) {
             Some(style) => vertical_metrics(self.text, style),
-            None => self.strut,
+            None => self.cur_strut(),
         };
         if let Some(slot) = self.fonts.get_mut(item) {
             *slot = Some(f);
@@ -511,8 +614,8 @@ impl<T: TextSystem> InlineContext<'_, T> {
             return;
         }
         let cuts = break_cuts(self.text, p);
-        let mut line: Vec<Piece> = Vec::new();
-        let mut line_width = 0.0f32;
+        let mut line: Vec<Piece> = std::mem::take(&mut self.carry);
+        let mut line_width = line.iter().map(|p| p.width).sum::<f32>();
         let mut start = 0;
         // The item of a soft hyphen the line built so far ends at: shown when the line breaks.
         let mut pending_hyphen: Option<usize> = None;
@@ -542,6 +645,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 // Start edges left dangling at the end of the line move to the next one.
                 line = self.finish_line(std::mem::take(&mut line), true);
+                if self.probe_hit(start) {
+                    return;
+                }
                 line_width = line.iter().map(|p| p.width).sum();
                 if tabs && let Some(before) = open_before.clone() {
                     self.shaping_open = before;
@@ -560,6 +666,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 {
                     segment = last;
                 }
+                if self.cut.is_some() {
+                    return;
+                }
             }
             start = end;
             let full: f32 = segment.iter().map(|s| s.width).sum();
@@ -568,11 +677,24 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pending_hyphen = shy_item;
             if mandatory {
                 self.finish_line(std::mem::take(&mut line), false);
+                if self.probe_hit(end) {
+                    return;
+                }
                 line_width = 0.0;
             }
         }
         if !line.is_empty() || p.forced_end {
-            self.finish_line(line, false);
+            // The end of the first line shows the hyphen of a soft hyphen it ends at.
+            let len = p.text.len();
+            if p.soft_end
+                && p.ends_at_shy()
+                && let Some(item) = p.run_at(len.saturating_sub(1)).map(|r| r.item)
+            {
+                let h = self.hyphen_piece(item);
+                insert_hyphen(&mut line, h);
+            }
+            self.carry = self.finish_line(line, p.soft_end);
+            self.probe_hit(len);
         }
     }
 
@@ -636,6 +758,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
             let origin = self.origin_after(line);
             line.extend(self.shape_segment(p, from..cut, origin));
             *line = self.finish_line(std::mem::take(line), true);
+            if self.probe_hit(cut) {
+                return None;
+            }
             from = cut;
         }
         *line_width = line.iter().map(|p| p.width).sum();
@@ -789,13 +914,13 @@ impl<T: TextSystem> InlineContext<'_, T> {
     fn edge_piece(&mut self, item: usize, open: bool) -> Piece {
         let width = if open {
             self.shaping_open.push(item);
-            self.open_item(item)
-                .map_or(0.0, |o| edge_widths(&o.style, self.width).0)
+            self.open_style(item)
+                .map_or(0.0, |s| edge_widths(s, self.width).0)
         } else {
             self.shaping_open
                 .pop()
-                .and_then(|i| self.open_item(i))
-                .map_or(0.0, |o| edge_widths(&o.style, self.width).1)
+                .and_then(|i| self.open_style(i))
+                .map_or(0.0, |s| edge_widths(s, self.width).1)
         };
         Piece {
             edge: if open { Edge::Open } else { Edge::Close },
@@ -811,10 +936,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
     }
 
     fn open_item(&self, item: usize) -> Option<&OpenItem> {
-        match self.items.get(item) {
+        match self.items.get(self.real(item)) {
             Some(InlineItem::Open(o)) => Some(o),
             _ => None,
         }
+    }
+
+    /// The style of the element opened by `item`: its first-line style for a first-line item.
+    fn open_style(&self, item: usize) -> Option<&ComputedStyle> {
+        self.open_item(item).map(|o| {
+            if item >= self.items.len() {
+                o.first_line.as_deref().unwrap_or(&o.style)
+            } else {
+                &o.style
+            }
+        })
     }
 
     /// The fragment of the element opened by item `open` on the line being finished, if it
@@ -829,7 +965,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         first: bool,
     ) -> Option<InlineBoxFragment> {
         let o = self.open_item(open)?;
-        let s = &o.style;
+        let s = self.open_style(open)?;
         let bw = s.border_width;
         let has_border = [bw.top, bw.right, bw.bottom, bw.left]
             .iter()
@@ -884,7 +1020,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
     /// of the line; the elements in `self.open` are open at its start. Linear in the number of
     /// runs and open elements.
     fn align_line(&mut self, runs: &[(usize, String, Vec<ShapedGlyph>, f32, bool)]) -> LineAlign {
-        let strut = self.strut;
+        let strut = self.cur_strut();
         let mut frames = vec![Frame {
             top_bottom: None,
             extent: Some((strut.above, strut.below)),
@@ -900,7 +1036,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
         }
         let mut placed_runs = Vec::with_capacity(runs.len());
         for (item, ..) in runs {
-            let (frame, dy) = match self.items.get(*item) {
+            let (frame, dy) = match self.items.get(self.real(*item)) {
                 Some(InlineItem::Open(_)) => {
                     let placed = self.enter_element(*item, &stack, &mut frames);
                     stack.push(placed);
@@ -978,12 +1114,12 @@ impl<T: TextSystem> InlineContext<'_, T> {
         stack: &[(ItemFont, usize, f32)],
         frames: &mut Vec<Frame>,
     ) -> (ItemFont, usize, f32) {
-        let Some(o) = self.open_item(item) else {
-            return stack.last().copied().unwrap_or((self.strut, 0, 0.0));
+        let Some(style) = self.open_style(item) else {
+            return stack.last().copied().unwrap_or((self.cur_strut(), 0, 0.0));
         };
-        let own = vertical_metrics(self.text, &o.style);
-        let parent = stack.last().copied().unwrap_or((self.strut, 0, 0.0));
-        match place_box(o.style.vertical_align, &own, &parent) {
+        let own = vertical_metrics(self.text, style);
+        let parent = stack.last().copied().unwrap_or((self.cur_strut(), 0, 0.0));
+        match place_box(style.vertical_align, &own, &parent) {
             Place::Shift(frame, dy) => (own, frame, dy),
             Place::Aligned(kind) => {
                 frames.push(Frame {
@@ -1198,9 +1334,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 boxes.len() - 1
             }));
         }
+        let first_pen = pen;
         for (run_index, (item, text, glyphs, width, small)) in runs.into_iter().enumerate() {
             let base = align.baseline(align.runs.get(run_index).copied());
-            match self.items.get(item) {
+            match self.items.get(self.real(item)) {
                 Some(InlineItem::Open(_)) => {
                     self.open.push(item);
                     active.push(
@@ -1216,13 +1353,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 Some(InlineItem::Close) => {
                     if let (Some(open), Some(slot)) = (self.open.pop(), active.pop())
                         && let Some(b) = slot.and_then(|i| boxes.get_mut(i))
-                        && let Some(o) = self.items.get(open).and_then(|i| match i {
-                            InlineItem::Open(o) => Some(o),
-                            _ => None,
-                        })
+                        && let Some(os) = self.open_style(open)
                     {
-                        let right = non_negative(o.style.border_width.right);
-                        let pad = resolve_lp(o.style.padding.right, self.width);
+                        let right = non_negative(os.border_width.right);
+                        let pad = resolve_lp(os.padding.right, self.width);
                         b.border.right = right;
                         b.rect.width = finite(pen + pad + right - b.rect.x);
                     }
@@ -1231,7 +1365,10 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 }
                 _ => {}
             }
-            let Some(InlineItem::Text { node, style, .. }) = self.items.get(item) else {
+            let Some(InlineItem::Text { node, .. }) = self.items.get(self.real(item)) else {
+                if self.probe {
+                    continue;
+                }
                 if let Some(mut placed) = self.atomics.get_mut(item).and_then(Option::take) {
                     translate(&mut placed.layout, pen, finite(base - placed.above));
                     atomics.push(AtomicInline {
@@ -1240,6 +1377,9 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     });
                 }
                 pen = finite(pen + width);
+                continue;
+            };
+            let Some(style) = text_style(self.items, item) else {
                 continue;
             };
             let f = self.item_font(item);
@@ -1275,6 +1415,34 @@ impl<T: TextSystem> InlineContext<'_, T> {
             if let Some(b) = boxes.get_mut(slot) {
                 b.rect.width = finite(pen - b.rect.x);
             }
+        }
+        // The background of the `::first-line` wrapper: an inline box around the whole line.
+        if self.lines.is_empty()
+            && !self.probe
+            && let Some(fl) = self.first_line
+            && !fl.style.background_color.is_transparent()
+            && pen > first_pen
+        {
+            let f = vertical_metrics(self.text, &fl.style);
+            boxes.insert(
+                0,
+                InlineBoxFragment {
+                    node: fl.node,
+                    before_fragment: 0,
+                    rect: Rect {
+                        x: first_pen,
+                        y: finite(baseline - f.ascent),
+                        width: finite(pen - first_pen),
+                        height: finite(f.ascent + f.descent),
+                    },
+                    border: EdgeSizes::default(),
+                    background_color: fl.style.background_color,
+                    border_color: fl.style.border_color,
+                    border_style: fl.style.border_style,
+                    opacity: 1.0,
+                    visible: fl.style.visibility == lode_css::Visibility::Visible,
+                },
+            );
         }
         if let Some(style) = self.ellipsis {
             self.apply_ellipsis(

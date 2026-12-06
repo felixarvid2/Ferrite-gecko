@@ -215,6 +215,18 @@ In place or being built:
     (O(1) per tab, the tab count is bounded by the text), so a huge value only makes a wide line,
     never loops. A segment holding tabs is shaped again at most once when it moves to a new line.
   - Boxes deeper than 256 levels are dropped.
+  - `::first-line`: the cascade makes at most 1024 first-line styles for the subtree of a block
+    with `::first-line` rules (`MAX_FIRST_LINE_PER_ROOT`, the block and its elements in tree order)
+    and 16 384 per document (`MAX_FIRST_LINE_TOTAL`, counted over all such blocks: later blocks
+    get no first-line style); elements past the cap keep their normal style on the first line, so
+    memory stays at most 16 384 computed styles whatever the document. Box generation looks for
+    the block that holds the first line among at most 100 000 boxes and items per block with
+    rules (`first_line::MAX_WORK`), recursing only through the block children it enters (at most the
+    depth cap of 256 deep). Layout of a block with a first-line style processes and breaks its
+    inline content twice (the first pass stops after the first line), so text work for such a
+    block is at most twice linear in its text; atomic inlines are laid out once and shared by both
+    passes, so nested first-line blocks do not multiply the work. A 100 000 character unbreakable
+    first line and a first line that is many blocks deep are covered by tests.
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
     1..=1000; larger values are rejected before any page is generated (local test tool).
