@@ -37,7 +37,7 @@
 
 use std::ops::Range;
 
-use lode_css::{OverflowWrap, TextTransform, WhiteSpace, WordBreak};
+use lode_css::{Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -97,6 +97,9 @@ pub(crate) struct Mark {
     pub left: bool,
 }
 
+/// U+00AD SOFT HYPHEN, kept out of [`Paragraph::text`] (see [`Paragraph::shy`]).
+pub(crate) const SOFT_HYPHEN: char = '\u{AD}';
+
 /// The character standing for an atomic inline in a [`Paragraph`].
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
 
@@ -109,6 +112,9 @@ pub(crate) struct Paragraph {
     pub forced_end: bool,
     /// Inline element boundaries in tree order (offsets non-decreasing).
     pub marks: Vec<Mark>,
+    /// Offsets in `text` of soft hyphens (U+00AD) that are soft wrap opportunities (`hyphens:
+    /// manual`, wrapping text), increasing. U+00AD itself is never part of `text`.
+    pub shy: Vec<usize>,
 }
 
 impl Paragraph {
@@ -122,6 +128,18 @@ impl Paragraph {
                 || (m.offset == start && (start == 0 || !m.left))
                 || (m.offset == end && (end == len || m.left))
         })
+    }
+
+    /// Whether a line break at `offset` is at a soft hyphen, i.e. shows a hyphen. A soft hyphen
+    /// next to white space or to a hyphen character is not a hyphenation point.
+    pub fn is_shy_cut(&self, offset: usize) -> bool {
+        if self.shy.binary_search(&offset).is_err() {
+            return false;
+        }
+        let before = self.text.get(..offset).and_then(|t| t.chars().next_back());
+        let after = self.text.get(offset..).and_then(|t| t.chars().next());
+        matches!((before, after), (Some(b), Some(a))
+            if !b.is_whitespace() && !a.is_whitespace() && !matches!(b, '-' | '\u{2010}'))
     }
 
     /// Where the trailing spaces of the segment `start..end` begin: the spaces that hang at the
@@ -161,6 +179,8 @@ struct Builder {
     /// The `Run::word_break` / `Run::overflow_wrap` of the characters being pushed.
     word_break: WordBreak,
     overflow_wrap: OverflowWrap,
+    /// `hyphens` of the text being pushed.
+    hyphens: Hyphens,
 }
 
 impl Builder {
@@ -199,6 +219,14 @@ impl Builder {
 
     fn push_char(&mut self, c: char, item: usize, wrap: bool, collapsible: bool) {
         let p = &mut self.current;
+        if c == SOFT_HYPHEN {
+            // Never part of the text: a wrap opportunity under `hyphens: manual`, else dropped.
+            let at = p.text.len();
+            if wrap && self.hyphens == Hyphens::Manual && at > 0 && p.shy.last() != Some(&at) {
+                p.shy.push(at);
+            }
+            return;
+        }
         let start = p.text.len();
         p.text.push(c);
         let end = p.text.len();
@@ -296,6 +324,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         break_spaces: false,
         word_break: WordBreak::Normal,
         overflow_wrap: OverflowWrap::Normal,
+        hyphens: Hyphens::Manual,
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -329,6 +358,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 b.hang = ws == WhiteSpace::PreWrap;
                 b.break_spaces = ws == WhiteSpace::BreakSpaces;
                 (b.word_break, b.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
+                b.hyphens = style.hyphens;
                 match ws {
                     WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
                         let wrap = ws.wraps();
@@ -341,6 +371,8 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                                     b.push_text(' ', index, wrap, true, t);
                                     b.prev_space = true;
                                 }
+                            } else if c == SOFT_HYPHEN {
+                                b.push_text(c, index, wrap, true, t);
                             } else {
                                 b.push_text(c, index, wrap, true, t);
                                 b.prev_space = false;
@@ -353,6 +385,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                             match c {
                                 '\n' => b.forced_break(),
                                 '\r' => {}
+                                SOFT_HYPHEN => b.push_text(c, index, wrap, false, t),
                                 c => {
                                     b.push_text(c, index, wrap, false, t);
                                     b.prev_space = false;

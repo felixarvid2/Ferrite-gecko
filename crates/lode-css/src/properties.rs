@@ -20,11 +20,12 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
-    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, JustifyContent, ListStylePosition,
-    ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES,
-    MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position,
-    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent,
+    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
+    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
+    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    TextDecorationStyle, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub(crate) enum Prop {
     BoxShadow,
     WordBreak,
     OverflowWrap,
+    Hyphens,
     BackgroundImage,
     VerticalAlign,
     Content,
@@ -239,6 +241,7 @@ impl Prop {
                 | Prop::Visibility
                 | Prop::WordBreak
                 | Prop::OverflowWrap
+                | Prop::Hyphens
                 | Prop::TextShadow
                 | Prop::BorderSpacing
                 | Prop::BorderCollapse
@@ -373,6 +376,7 @@ pub(crate) enum Value {
     TableLayout(TableLayout),
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
+    Hyphens(Hyphens),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
     Number(f32),
@@ -676,6 +680,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "grid-row" => vec![Prop::GridRowStart, Prop::GridRowEnd],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
+        "hyphens" => vec![Prop::Hyphens],
         "list-style-type" => vec![Prop::ListStyleType],
         "list-style-position" => vec![Prop::ListStylePosition],
         "list-style" => vec![Prop::ListStyleType, Prop::ListStylePosition],
@@ -2617,6 +2622,15 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::OverflowWrap, Value::OverflowWrap(w));
+        }
+        // `auto` needs hyphenation dictionaries: invalid.
+        "hyphens" => {
+            let h = match kw(one()?)?.as_str() {
+                "manual" => Hyphens::Manual,
+                "none" => Hyphens::None,
+                _ => return None,
+            };
+            spec(out, Prop::Hyphens, Value::Hyphens(h));
         }
         "text-indent" => spec(out, Prop::TextIndent, Value::Lp(lp_one(true)?)),
         "vertical-align" => {

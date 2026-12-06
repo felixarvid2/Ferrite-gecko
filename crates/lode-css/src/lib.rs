@@ -836,6 +836,17 @@ pub enum OverflowWrap {
     Anywhere,
 }
 
+/// `hyphens` (CSS Text 3 §5.4). `auto` is not supported (no hyphenation dictionaries) and is
+/// rejected by the parser.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Hyphens {
+    /// U+00AD is a soft wrap opportunity that shows a hyphen when the line breaks there.
+    #[default]
+    Manual,
+    /// U+00AD is invisible and never a break opportunity.
+    None,
+}
+
 /// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
 /// and flex items, which do not exist here.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -1336,6 +1347,8 @@ pub struct ComputedStyle {
     pub word_break: WordBreak,
     /// Inherited.
     pub overflow_wrap: OverflowWrap,
+    /// Inherited.
+    pub hyphens: Hyphens,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
     /// `word-spacing` in px, added to every word separator (inherited; `normal` is 0).
@@ -1551,6 +1564,7 @@ impl Default for ComputedStyle {
             text_transform: TextTransform::None,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            hyphens: Hyphens::Manual,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             tab_size: TabSize::Count(8.0),
@@ -1659,6 +1673,7 @@ impl ComputedStyle {
             text_transform: parent.text_transform,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
+            hyphens: parent.hyphens,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
             tab_size: parent.tab_size,

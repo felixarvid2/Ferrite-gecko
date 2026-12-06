@@ -186,8 +186,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     removes the breaks between two letters/digits, which this line breaker only has between
     ideographs, kana and Hangul. Deviations: chunks of a broken word are chosen from single-cluster
     widths (kerning ignored when deciding), edge widths of inline boxes inside the word are not
-    counted when choosing breaks, hyphens are not inserted, and nothing breaks when `white-space`
+    counted when choosing breaks, and nothing breaks when `white-space`
     is `nowrap` or `pre`.
+  - `hyphens: manual | none` (inherited; initial `manual`; `auto` is invalid, there are no
+    hyphenation dictionaries) and soft hyphens (CSS Text 3 §5.4). U+00AD never stays in the
+    text. Under `manual` it is a soft wrap opportunity (not for `nowrap`/`pre`, not next to white
+    space or a hyphen character, not at the start or end of a paragraph): a line broken there ends
+    in U+2010 (U+002D when the font has no glyph for it), shaped in the font of the preceding text
+    and counted in the fit (so a word part only fits if its hyphen does); otherwise it is
+    invisible and zero-width, also in max-content. Min-content includes the hyphen of a part that
+    ends at a soft hyphen. Under `none` it is dropped. Deviations: no hyphen is added by
+    `overflow-wrap` emergency breaks.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
     excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
     `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
