@@ -191,6 +191,49 @@ Second run: total min 152.05 ms, median 167.16 ms (layout 114.98 / 122.77, style
 Layout dominates (about three quarters of the total); raster is cheap because only the viewport
 is drawn.
 
+### Resize timings
+
+`lode-shell --timings [BYTES] [--resize-width px] [--timings-iterations n] [--width px]` (or
+`--timings FILE.html`) times a full style + layout + display list pass and then a resize to
+another width, by stage, as `View::load_html` and `View::resize` run them (a resize recomputes
+styles, lays out again and rebuilds the display list). Without a file it generates a deterministic
+text-heavy page of about BYTES (default 540 000): headings, paragraphs with `em`, `strong`, `a` and
+`code`, lists, quotes and a table every 40 blocks, from a 69-word vocabulary (the generator is in
+`shell/src/timings.rs`; the original 540 KB and 5.4 MB pages are not in the repository). The
+stages are leaf timers inside layout (`lode_layout::LayoutTimings`): box generation, white-space
+processing, shaping, line break opportunities; "block/inline/flex/grid" is the rest of layout
+(line filling, boxes, tables, intrinsic sizing). The minimum over the runs is printed per stage.
+
+Command: `cargo build --release -p lode-shell && target/release/lode-shell --timings 540000` and
+`--timings 5400000`. Measured 2026-12-06, 4-core Intel Xeon @ 2.30GHz container (shared, so
+variation of 10 to 30 percent between runs; before and after were run back to back), release
+build, 800 px to 640 px, 3 iterations, minimum per stage, ms:
+
+| Stage | 540 KB full | 540 KB resize, before | 540 KB resize, after | 5.4 MB full | 5.4 MB resize, before | 5.4 MB resize, after |
+|---|---|---|---|---|---|---|
+| cascade | 44 | 36 | 34 | 393 | 337 | 348 |
+| box generation | 15 | 11 | 12 | 138 | 122 | 122 |
+| white-space | 8 | 8 | 7 | 75 | 72 | 77 |
+| shaping | 367 | 380 | 8 | 3670 | 3590 | 2150 |
+| line break opportunities | 7 | 6 | 6 | 69 | 65 | 67 |
+| block/inline/flex/grid | 62 | 60 | 98 | 649 | 601 | 1199 |
+| layout total | 461 | 466 | 131 | 4601 | 4489 | 3615 |
+| display list + index | 11 | 13 | 10 | 122 | 134 | 132 |
+| style + layout + display list | 516 | 514 | 175 | 5115 | 4959 | 4095 |
+
+"Full" is the first pass of the binary before the layout cache (the first pass with the cache is
+slower by the cost of filling it: 540 KB layout 461 to 520 ms). Findings: shaping is 80 percent of
+a resize (366 of 466 ms, 3590 of 4489 ms); the cascade is 7 to 8 percent, everything else small.
+The 6.9 s and 0.5 s figures of the design review are reproduced (5.0 s and 0.51 s on this
+machine for pages of about these sizes, so the generated pages are a fair stand-in, though not the
+same). With the `LayoutCache` (design step 3) the 540 KB resize drops from 514 to 175 ms (2.9
+times) and shaping from 380 to 8 ms. The 5.4 MB page is only partly helped: its shaped text needs
+about 160 MiB and the cache is capped at 64 MiB (`lode_layout::MAX_CACHE_BYTES`), so about 40
+percent of the document is cached (the start), shaping falls from 3590 to 2150 ms and the resize
+from 4959 to 4095 ms. A hit costs about 0.2 microseconds (hash, text compare, glyph copy), which
+is the rise of "block/inline/flex/grid". What remains on a resize of the 540 KB page: cascade 34,
+layout 98 (line filling, boxes), display list 10 ms.
+
 ## Commands
 
 ```sh
@@ -200,6 +243,7 @@ cargo test --workspace
 cargo deny check bans licenses sources
 cargo run -p lode-shell -- <file.html> --png out.png
 cargo run --release -p lode-shell -- --bench
+cargo run --release -p lode-shell -- --timings 540000
 ```
 
 Independence check (CI job, M1.11): `cargo tree` must not contain any browser engine or WebView

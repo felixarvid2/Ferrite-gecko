@@ -539,6 +539,8 @@ pub(crate) struct BlockResult<'b> {
 pub(crate) struct BlockLayout<'a, T> {
     pub doc: &'a Document,
     pub text: &'a T,
+    /// Shaped text kept between layouts of the document (see [`crate::LayoutCache`]).
+    pub cache: Option<&'a crate::LayoutCache>,
     /// Flex item re-layouts still allowed in this layout pass (see
     /// [`crate::flex::MAX_FLEX_RELAYOUTS`]).
     pub flex_budget: std::cell::Cell<usize>,

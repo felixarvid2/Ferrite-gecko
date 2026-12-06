@@ -91,13 +91,14 @@ use crate::block::{
 };
 use crate::box_gen::FirstLine;
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
+use crate::cache::ShapeKey;
 use crate::text_system::{
     MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
 };
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, SMALL_CAPS_SCALE, Styling, process_with};
 use crate::{
-    AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
-    Point, Rect, TextFragment, translate,
+    AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox,
+    LayoutCache, LineBox, Point, Rect, TextFragment, translate,
 };
 
 /// Largest `text-decoration-thickness` kept, px.
@@ -135,6 +136,7 @@ pub(crate) fn layout_inline<T: TextSystem>(
     let make = |atomics, probe| InlineContext {
         items,
         text: engine.text,
+        cache: engine.cache,
         atomics,
         fonts: vec![None; items.len() * 2],
         shaping_open: Vec::new(),
@@ -452,6 +454,8 @@ struct Piece {
 struct InlineContext<'a, T> {
     items: &'a [InlineItem],
     text: &'a T,
+    /// Shaped text kept across layouts, if the caller passed one (see [`crate::LayoutCache`]).
+    cache: Option<&'a LayoutCache>,
     /// Laid-out atomic inlines by item index (empty when there are none);
     /// taken when placed on a line.
     atomics: Vec<Option<Box<PlacedAtomic>>>,
@@ -945,18 +949,21 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 while at < hi {
                     let (end, level) = self.level_span(at, hi);
                     let slice = &p.text[at..end];
+                    let mut chunk_at = at;
                     at = end;
                     for chunk in slice.split_inclusive('\t') {
+                        let body_at = chunk_at;
+                        chunk_at += chunk.len();
                         let (body, is_tab) = match chunk.strip_suffix('\t') {
                             Some(b) => (b, true),
                             None => (chunk, false),
                         };
                         if !body.is_empty() {
-                            let shaped = shape_spaced(
-                                self.text,
-                                f.font,
-                                f.size,
+                            let shaped = self.shape_cached(
+                                run.item,
+                                body_at,
                                 body,
+                                (f.font, f.size),
                                 spacing,
                                 level % 2 == 1,
                             );
@@ -999,6 +1006,49 @@ impl<T: TextSystem> InlineContext<'_, T> {
             pieces.push(self.edge_piece(item, open, offset));
         }
         pieces
+    }
+
+    /// [`shape_spaced`] through the page's [`LayoutCache`]. `at` is the offset of `body` in the
+    /// paragraph text and `item` the inline item it belongs to; the key is the item's text node,
+    /// so nothing is cached for text without one.
+    fn shape_cached(
+        &self,
+        item: usize,
+        at: usize,
+        body: &str,
+        (font, size): (FontId, f32),
+        spacing: (f32, f32),
+        rtl: bool,
+    ) -> lode_text::ShapedRun {
+        let key = match (self.cache, self.items.get(real_item(self.items, item))) {
+            (Some(cache), Some(InlineItem::Text { node, .. })) => u32::try_from(node.index())
+                .ok()
+                .zip(u32::try_from(at).ok())
+                .map(|(node, offset)| {
+                    (
+                        cache,
+                        ShapeKey {
+                            node,
+                            offset,
+                            font,
+                            size_bits: size.to_bits(),
+                            letter_spacing_bits: spacing.0.to_bits(),
+                            word_spacing_bits: spacing.1.to_bits(),
+                            rtl,
+                        },
+                    )
+                }),
+            _ => None,
+        };
+        let Some((cache, key)) = key else {
+            return shape_spaced(self.text, font, size, body, spacing, rtl);
+        };
+        if let Some(hit) = cache.get(&key, body) {
+            return hit;
+        }
+        let shaped = shape_spaced(self.text, font, size, body, spacing, rtl);
+        cache.put(key, body, &shaped);
+        shaped
     }
 
     /// The zero-text piece for the start (`open`) or end edge of an inline element.
@@ -2040,6 +2090,7 @@ fn insert_hyphen(line: &mut Vec<Piece>, h: Piece) {
 /// The cuts of a paragraph: allowed break offsets in increasing order (`true`
 /// marks a mandatory break), ending with the paragraph end.
 pub(crate) fn break_cuts<T: TextSystem>(text: &T, p: &Paragraph) -> Vec<(usize, bool)> {
+    let _t = crate::timing::scope(crate::timing::Stage::LineBreaking);
     let len = p.text.len();
     let mut cuts: Vec<(usize, bool)> = Vec::new();
     for bo in text.break_opportunities(&p.text) {

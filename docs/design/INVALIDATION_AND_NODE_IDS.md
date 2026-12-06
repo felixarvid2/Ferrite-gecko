@@ -1,6 +1,7 @@
 # Design: invalidation and node ids (preparing for JavaScript, phase 7)
 
-Status: **Proposal** (2026-12-05), nothing implemented. It addresses four known design risks in
+Status: **Proposal** (2026-12-05); steps 0 and 3 of the migration plan are **implemented**
+(2026-12-06, see below), the rest is not. It addresses four known design risks in
 [../ENGINE_ARCHITECTURE.md](../ENGINE_ARCHITECTURE.md): no `NodeId` generation, no dirty tracking,
 publicly mutable node data, and (indirectly) absolute layout coordinates. Changes to CONTRACT types
 in `lode-dom`, `lode-css` and `lode-layout` need the architect's agreement.
@@ -34,9 +35,10 @@ in `lode-dom`, `lode-css` and `lode-layout` need the architect's agreement.
 - Layout coordinates are absolute document pixels (`crates/lode-layout/src/lib.rs`), and inline
   layout reshapes every segment on every layout (`shape_segment` in `inline.rs`).
 
-**Measured baseline** (2026-12-05 review, not re-measured for this document): resize relayout of a
-5.4 MB page took **6.9 s**; a 540 KB page **0.5 s**. Because resize skips the cascade, this is
-layout plus display-list build alone. Ten times the input cost about fourteen times the time. Where
+**Measured baseline** (2026-12-05 review; re-measured by step 0 on 2026-12-06, see
+[../ENGINE_TESTING.md](../ENGINE_TESTING.md) "Resize timings": shaping is 80 percent of a resize): resize relayout of a
+5.4 MB page took **6.9 s**; a 540 KB page **0.5 s**. (Correction from step 0: `View::resize` does recompute styles, because viewport units and media queries
+depend on the size; the cascade is 7 to 8 percent of a resize.) Ten times the input cost about fourteen times the time. Where
 the time goes (box generation, whitespace, shaping, line breaking, block layout, display list) has
 not been measured; step 0 below does that before any optimisation is chosen.
 
@@ -184,8 +186,17 @@ does not help. What should help is caching work that does not depend on width: s
 whitespace processing per text node. Line breaking then sums cached widths. A
 `LayoutCache` owned by the page and passed to `layout` holds them, keyed by `(NodeId, gen, font,
 size)` with text-change invalidation from the log. Kerning is already lost across break points
-(roadmap, Text), so caching per segment changes no output. This is a hypothesis until step 0
-confirms shaping is a large share of the 6.9 s.
+(roadmap, Text), so caching per segment changes no output. Step 0 confirmed it: shaping is 80
+percent of a resize.
+
+**As built (step 3).** The key is `(node index, offset of the slice in its paragraph, font, size,
+letter-spacing, word-spacing, direction)` and an entry is used only when its stored text equals the
+text being shaped, so correctness does not depend on invalidation (there is no `gen` and no
+mutation log yet; a rebuilt document gets a new empty cache, a resize keeps it). Only shaping is
+cached; white-space processing (1.5 percent) is not. The cache is capped at 64 MiB, so a 5.4 MB
+page is cached only for its first 40 percent and its resize is 4.1 s instead of 5.0 s; reaching
+the 1 s target there needs a smaller per-word footprint (or a larger cap), and then the remaining
+cascade (0.35 s) and line filling (1.2 s) dominate.
 
 Full relayout stays the fallback and the reference: every incremental path is tested against it.
 Targets, to confirm after step 0: resize of the 540 KB page under 100 ms; of the 5.4 MB page under
@@ -227,10 +238,10 @@ untrusted content.
 
 | Step | Change | Tests / evidence |
 |---|---|---|
-| 0 | Timing breakdown of the resize path (`lode-shell --timings`, or a bench) on the 540 KB and 5.4 MB pages | Numbers recorded in ENGINE_TESTING; decides step 3's priority |
+| 0 (**done**) | Timing breakdown of the resize path (`lode-shell --timings`, or a bench) on the 540 KB and 5.4 MB pages | Numbers recorded in ENGINE_TESTING; decides step 3's priority. Done: `lode-shell --timings` (generated pages, `lode_layout::LayoutTimings`, `Engine::time_resize`); shaping is 80 percent of a resize, so step 3 is the priority |
 | 1 (**smallest first step**) | Make `Node.data` private; `data_mut`/`element_mut` crate-private; add `set_attribute`, `remove_attribute`, `set_text`; move `merge_attrs` to a crate-private parser hook. No behaviour change. | Existing 226 tests pass; unit tests for the new methods |
 | 2 | Mutation log (off during parse, bounded); `DirtySet` in `lodestone`; one coalesced rendering update per `pump()`; phase 6 sheet/image arrivals use it | Two arrivals in one pump → one restyle (debug counters) |
-| 3 | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run |
+| 3 (**done**, shaping only) | `LayoutCache` for shaping and whitespace; resize uses it | Pixel-identical reftests; step 0 timing re-run. Done: `lode_layout::LayoutCache` (64 MiB cap) caches shaped slices, owned by the `View`'s page, kept on resize, dropped on rebuild; 540 KB resize 514 to 175 ms; all 17 demo pages byte-identical with `--png`. White-space processing is not cached: it is 1.5 percent of a resize |
 | 4 | `NodeId { index, gen }`, free list, checked `get`, generation-tagged `StyledDocument`; `Document::collect()` with engine pins | Stale id after free reads `None`; reused slot never shows the old style; collection keeps pinned components |
 | 5 | Parent-relative layout coordinates (contract change) | Reftests byte-identical; layout tests ported |
 | 6 | Incremental restyle with change kinds; paint-only fast path skips layout | Differential test: random mutation sequences, incremental styles equal full restyle |

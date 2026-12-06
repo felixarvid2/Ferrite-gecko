@@ -6,6 +6,7 @@
 
 mod bench;
 mod cli;
+mod timings;
 mod window;
 
 use std::process::ExitCode;
@@ -50,6 +51,27 @@ fn run(options: &Options) -> Result<(), String> {
             options.bench_iterations,
             options.width,
             options.height,
+        )?;
+        print!("{report}");
+        return Ok(());
+    }
+    if let Some(bytes) = options.timings {
+        let html = if options.target.is_empty() {
+            timings::generate(bytes)
+        } else {
+            let url = cli::resolve_target(&options.target)?;
+            let path = url
+                .to_file_path()
+                .map_err(|()| format!("--timings needs a file, not {url}"))?;
+            std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+        };
+        let report = timings::run(
+            &html,
+            options.timings_iterations,
+            options.width,
+            options.height,
+            options.resize_width,
         )?;
         print!("{report}");
         return Ok(());
