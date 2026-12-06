@@ -898,3 +898,14 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `text-align-last` wins; `<string>` stays invalid). `of S` takes an unforgiving complex selector
   list matched with the `:is()` code (specificity: the pseudo-class plus the most specific selector
   in S), under the existing sibling and complex-argument budgets; a 2000-sibling timing test.
+
+## CSS, part 10
+
+- [ ] (claimed: claude) CSS Nesting 1: nested style rules with `&` (and the implicit relative
+  form), nested `@media` / `@supports` / `@container` / `@layer` inside style rules, specificity
+  per spec, bounded nesting depth.
+- [ ] (claimed: claude) `@scope (<root>) [to (<limit>)]` (CSS Cascading 6): scoped style rules,
+  `:scope`, scope proximity in the cascade, bounded matching.
+- [ ] (claimed: claude) Container query length units `cqw`, `cqh`, `cqi`, `cqb`, `cqmin`, `cqmax`
+  against the nearest size container (small viewport fallback), and containment in flex and grid
+  item sizing.
