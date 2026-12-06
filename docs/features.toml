@@ -423,6 +423,11 @@ status = "supported"
 note = "inset() (with round), circle(), ellipse(), polygon() (at most 1024 points) and a geometry box (border/padding/content/margin-box, alone or with a shape); anti-aliased, clips descendants and hit testing; a stacking context, not a containing block; no url()/path()/SVG boxes, no edge-offset positions, ignored on non-atomic inline elements; past the layer limits the element paints nothing"
 
 [[category.feature]]
+name = "`mask-image` and the `mask-*` properties (gradient masks)"
+status = "partial"
+note = "mask-image (none or gradients, up to 16 layers), mask-mode, -repeat, -position, -size, -origin, -clip (incl. no-clip), -composite and the mask shorthand; alpha and luminance masks multiply the element and its descendants through an offscreen group; a stacking context, does not affect hit testing; no url() or SVG <mask> references (invalid), no SVG boxes, mask-border, mask-type or -webkit-mask aliases; groups over 2^24 pixels paint nothing"
+
+[[category.feature]]
 name = "`mix-blend-mode` and `isolation`"
 status = "supported"
 note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated box is a stacking context (not a containing block) painted through an offscreen group that also isolates its descendants; a group past the layer limits is painted with normal blending"

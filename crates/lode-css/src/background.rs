@@ -47,7 +47,7 @@ impl SpecBgSize {
     }
 }
 
-fn ident_lc(t: &Token) -> Option<String> {
+pub(crate) fn ident_lc(t: &Token) -> Option<String> {
     match t {
         Token::Ident(s) => Some(s.to_ascii_lowercase()),
         _ => None,
@@ -55,7 +55,7 @@ fn ident_lc(t: &Token) -> Option<String> {
 }
 
 /// `auto | <length-percentage [0,∞)>`.
-fn parse_dim(t: &Token) -> Option<SpecDim> {
+pub(crate) fn parse_dim(t: &Token) -> Option<SpecDim> {
     if ident_lc(t).as_deref() == Some("auto") {
         return Some(SpecDim::Auto);
     }
@@ -71,7 +71,7 @@ fn parse_dim(t: &Token) -> Option<SpecDim> {
 }
 
 /// One layer of `background-size`: `cover | contain | <dim>{1,2}`.
-fn parse_size_layer(toks: &[Token]) -> Option<SpecBgSize> {
+pub(crate) fn parse_size_layer(toks: &[Token]) -> Option<SpecBgSize> {
     match toks {
         [t] => match ident_lc(t).as_deref() {
             Some("cover") => Some(SpecBgSize::Cover),
@@ -83,7 +83,7 @@ fn parse_size_layer(toks: &[Token]) -> Option<SpecBgSize> {
     }
 }
 
-fn layers_of(toks: &[Token]) -> Option<Vec<&[Token]>> {
+pub(crate) fn layers_of(toks: &[Token]) -> Option<Vec<&[Token]>> {
     let layers = split_commas(toks);
     (layers.len() <= MAX_BACKGROUND_LAYERS && layers.iter().all(|l| !l.is_empty()))
         .then_some(layers)
@@ -93,7 +93,7 @@ pub(crate) fn parse_size(toks: &[Token]) -> Option<Vec<SpecBgSize>> {
     layers_of(toks)?.into_iter().map(parse_size_layer).collect()
 }
 
-fn repeat_style(t: &Token) -> Option<BackgroundRepeatStyle> {
+pub(crate) fn repeat_style(t: &Token) -> Option<BackgroundRepeatStyle> {
     Some(match ident_lc(t)?.as_str() {
         "repeat" => BackgroundRepeatStyle::Repeat,
         "no-repeat" => BackgroundRepeatStyle::NoRepeat,
@@ -103,7 +103,7 @@ fn repeat_style(t: &Token) -> Option<BackgroundRepeatStyle> {
     })
 }
 
-fn parse_repeat_layer(toks: &[Token]) -> Option<BackgroundRepeat> {
+pub(crate) fn parse_repeat_layer(toks: &[Token]) -> Option<BackgroundRepeat> {
     use BackgroundRepeatStyle::{NoRepeat, Repeat};
     match toks {
         [t] => match ident_lc(t).as_deref() {
@@ -135,7 +135,7 @@ pub(crate) fn parse_repeat(toks: &[Token]) -> Option<Vec<BackgroundRepeat>> {
         .collect()
 }
 
-fn box_keyword(t: &Token) -> Option<BackgroundBox> {
+pub(crate) fn box_keyword(t: &Token) -> Option<BackgroundBox> {
     Some(match ident_lc(t)?.as_str() {
         "border-box" => BackgroundBox::BorderBox,
         "padding-box" => BackgroundBox::PaddingBox,
@@ -210,11 +210,11 @@ pub(crate) struct Shorthand {
     pub(crate) layers: Vec<Layer>,
 }
 
-fn is_size_token(t: &Token) -> bool {
+pub(crate) fn is_size_token(t: &Token) -> bool {
     parse_dim(t).is_some() || matches!(ident_lc(t).as_deref(), Some("cover" | "contain"))
 }
 
-fn is_position_token(t: &Token) -> bool {
+pub(crate) fn is_position_token(t: &Token) -> bool {
     position_keyword(t).is_some() || parse_pos(t).is_some()
 }
 

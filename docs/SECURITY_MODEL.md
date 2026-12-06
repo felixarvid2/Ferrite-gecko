@@ -205,6 +205,17 @@ In place or being built:
     live-pixel budget (shared with the other groups) plus a coverage mask of one byte per surface
     pixel while it closes; a group that does not fit paints nothing (never unclipped content), so
     hostile nesting or sibling counts stay bounded. Painting and hit testing are iterative.
+  - `mask-image` and the other mask properties: `none` or gradients only (`url()`, including a
+    reference to an SVG `<mask>`, and other image functions invalidate the declaration), at most 16
+    layers (`MAX_BACKGROUND_LAYERS`, more is invalid). A mask group is one offscreen surface of at
+    most the visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget,
+    and additionally limited to 2^24 pixels (`lode_paint::MAX_MASK_PIXELS`) because it needs a
+    scratch surface and a 4-byte coverage value per pixel and per accumulated layer while it
+    closes. Each frame may spend 2^28 pixel passes (`MAX_MASK_WORK`: group pixels times one plus the
+    layers with an image) on masks. A group over either cap paints nothing, never unmasked content.
+    A layer paints at most 4096 tiles of its image (`MAX_MASK_TILES`; beyond that only the first
+    tile paints), so a huge element with a 1px repeating mask costs a bounded amount of work.
+    Painting is iterative.
   - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
     invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
     visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared

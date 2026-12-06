@@ -32,6 +32,15 @@
 //! layer caps paints nothing: the safe fallback is to lose the element, never to show it outside
 //! its shape. Hit testing treats the shape as a clip. The group is a stacking context.
 //!
+//! Masks: a box with a `mask-image` is wrapped in `PushMask`/`PopMask` (inside its transform group,
+//! outside its clip-path and filter groups). The rasterizer paints the group into an offscreen
+//! surface limited to the union of the mask layers' painting areas, rasterizes each gradient layer,
+//! turns it into coverage (alpha, or luminance times alpha), composes the layers bottom-up with
+//! `mask-composite` and multiplies the surface by the result (see [`MaskLayer`]). A group over
+//! [`MAX_MASK_PIXELS`], or past the frame's [`MAX_MASK_WORK`], paints nothing (never unmasked
+//! content). The mask does not affect hit testing (CSS Masking 1 §6.1). The group is a stacking
+//! context.
+//!
 //! Blending: a box with `mix-blend-mode` other than `normal`, or with `isolation: isolate`, is
 //! wrapped in `PushBlend`/`PopBlend` (outermost: outside its opacity layer, transform and filter
 //! groups, so the faded, moved and filtered result is what blends). The group is painted into
@@ -51,6 +60,7 @@ mod background;
 mod clip_path;
 mod filter;
 mod gradient;
+mod mask;
 pub mod transform;
 
 pub use background::MAX_TILE_SIZE;
@@ -60,6 +70,7 @@ pub use filter::{
     filter_bounds, filter_growth,
 };
 pub use gradient::{ColorStop, GradientShape};
+pub use mask::{MAX_MASK_PIXELS, MAX_MASK_TILES, MAX_MASK_WORK, MaskGradient, MaskLayer};
 pub use transform::Matrix;
 
 use std::collections::HashMap;
@@ -444,6 +455,19 @@ pub enum DisplayItem {
     },
     /// Ends the innermost open [`DisplayItem::PushClipPath`] (groups share one stack).
     PopClipPath,
+    /// Starts a mask group: everything painted until the matching [`DisplayItem::PopMask`] is
+    /// painted into an offscreen surface (covering `bounds` limited to `area`, the union of the
+    /// layers' painting areas, and the visible region), multiplied by the composed `layers`
+    /// (top-most first, CSS Masking 1 §6) and composited. A group that would exceed
+    /// [`MAX_MASK_PIXELS`], [`MAX_LAYER_PIXELS`] or [`MAX_LAYER_DEPTH`], or take the frame's mask
+    /// work past [`MAX_MASK_WORK`], paints nothing. `area` is `None` when a layer has `no-clip`.
+    PushMask {
+        bounds: Rect,
+        area: Option<Rect>,
+        layers: Vec<MaskLayer>,
+    },
+    /// Ends the innermost open [`DisplayItem::PushMask`] (groups share one stack).
+    PopMask,
     /// Starts clipping everything painted until the matching [`DisplayItem::PopClip`] (rects,
     /// borders, text, decorations and composited layers) to `rect`, in document px. Nested clips
     /// intersect. The rasterizer snaps the rectangle to device pixels. An empty rectangle hides
@@ -690,6 +714,17 @@ impl ListBuilder {
         });
     }
 
+    /// Opens a mask group. The mask does not affect hit testing (CSS Masking 1 §6.1), so nothing
+    /// is recorded for it.
+    fn push_mask(&mut self, area: Option<Rect>, layers: Vec<MaskLayer>) {
+        self.open.push((self.items.len(), None));
+        self.items.push(DisplayItem::PushMask {
+            bounds: Rect::default(),
+            area,
+            layers,
+        });
+    }
+
     fn push_transform(&mut self, matrix: [f32; 6]) {
         self.saved_clips.push(std::mem::take(&mut self.clips));
         if self.record_hits {
@@ -780,6 +815,30 @@ impl ListBuilder {
                 *bounds = visible.rect();
             }
             self.items.push(DisplayItem::PopClipPath);
+            if let Some(parent) = self.open.last_mut() {
+                parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
+            }
+            return;
+        }
+        if matches!(self.items.get(idx), Some(DisplayItem::PushMask { .. })) {
+            let area = match self.items.get(idx) {
+                Some(DisplayItem::PushMask { area, .. }) => *area,
+                _ => None,
+            };
+            // The group only paints inside the layers' painting areas.
+            let visible = match (extent, area.and_then(Extent::of_rect)) {
+                (Some(e), Some(a)) => e.intersect(a),
+                (e, None) => e,
+                (None, Some(_)) => None,
+            };
+            let Some(visible) = visible else {
+                self.items.truncate(idx);
+                return;
+            };
+            if let Some(DisplayItem::PushMask { bounds, .. }) = self.items.get_mut(idx) {
+                *bounds = visible.rect();
+            }
+            self.items.push(DisplayItem::PopMask);
             if let Some(parent) = self.open.last_mut() {
                 parent.1 = Some(parent.1.map_or(visible, |t| t.union(visible)));
             }
@@ -904,6 +963,7 @@ enum Work<'a> {
     PopTransform,
     PopFilter,
     PopClipPath,
+    PopMask,
     PopBlend,
     PopClip,
 }
@@ -919,6 +979,7 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
         || !b.style.transform.is_empty()
         || !b.style.filter.is_empty()
         || b.style.clip_path.is_some()
+        || !b.style.mask.is_empty()
         || b.style.mix_blend_mode != lode_css::BlendMode::Normal
         || b.style.isolate
         || matches!(
@@ -1141,10 +1202,20 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if clip_shape.as_ref().is_some_and(|s| s.bounds().is_none()) {
                     continue;
                 }
+                // A mask whose layers paint nowhere hides the box and everything inside it.
+                let mask = if b.style.mask.is_empty() {
+                    None
+                } else {
+                    match mask_layers(b) {
+                        Some(m) => Some(m),
+                        None => continue,
+                    }
+                };
                 let grouped = opacity < 1.0
                     || matrix.is_some()
                     || !b.style.filter.is_empty()
-                    || clip_shape.is_some();
+                    || clip_shape.is_some()
+                    || mask.is_some();
                 let mode = b.style.mix_blend_mode;
                 if mode != lode_css::BlendMode::Normal || (b.style.isolate && !grouped) {
                     out.push_blend(mode);
@@ -1159,6 +1230,11 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 if let Some(m) = matrix {
                     out.push_transform(m.to_f32());
                     stack.push(Work::PopTransform);
+                }
+                // The mask applies to the clipped, filtered result (Masking 1 §6.1).
+                if let Some((area, layers)) = mask {
+                    out.push_mask(area, layers);
+                    stack.push(Work::PopMask);
                 }
                 // The clip applies to the filtered result (Filter Effects 1 §2, Masking 1 §5).
                 if let Some(shape) = clip_shape {
@@ -1241,6 +1317,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
             | Work::PopTransform
             | Work::PopFilter
             | Work::PopClipPath
+            | Work::PopMask
             | Work::PopBlend => out.pop_group(),
             Work::PopClip => out.pop_clip(),
         }
@@ -1571,6 +1648,72 @@ fn gradient_layer_item(
         repeat: r.repeat,
         stops: r.stops,
     })
+}
+
+/// The paint layers of `b`'s mask and the union of their painting areas (`None` when a layer
+/// has `no-clip`, so the mask is not bounded by a box). The outer `None` is a mask that paints
+/// nowhere: the box is not visible.
+#[allow(clippy::type_complexity)]
+fn mask_layers(b: &lode_layout::LayoutBox) -> Option<(Option<Rect>, Vec<MaskLayer>)> {
+    let rect = b.dimensions.border_box();
+    let radii = CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height);
+    let boxes = BackgroundBoxes::of(b, rect, radii);
+    let mut area: Option<Extent> = None;
+    let mut unbounded = false;
+    let mut any = false;
+    let layers: Vec<MaskLayer> = b
+        .style
+        .mask
+        .iter()
+        .map(|l| {
+            let gradient = l.image.as_ref().and_then(|g| {
+                let (origin, _) = boxes.get(l.origin);
+                let (clip, clip_radii) = match l.clip {
+                    Some(c) => {
+                        let (r, ra) = boxes.get(c);
+                        (Some(r), ra)
+                    }
+                    None => (None, CornerRadii::ZERO),
+                };
+                if clip.is_some_and(|c| !(c.width > 0.0 && c.height > 0.0)) {
+                    return None;
+                }
+                let p = background::place(l.size, l.position, l.repeat, origin)?;
+                let r = gradient::resolve(g, p.tile.width, p.tile.height)?;
+                match clip.and_then(Extent::of_rect) {
+                    Some(e) => area = Some(area.map_or(e, |a| a.union(e))),
+                    None if clip.is_none() => unbounded = true,
+                    None => return None,
+                }
+                any = true;
+                Some(MaskGradient {
+                    rect: clip,
+                    radii: clip_radii,
+                    tile: p.tile,
+                    tiling: p.tiling,
+                    shape: r.shape.translated(p.tile.x, p.tile.y),
+                    repeat: r.repeat,
+                    stops: r.stops,
+                })
+            });
+            MaskLayer {
+                luminance: l.mode == lode_css::MaskMode::Luminance,
+                composite: l.composite,
+                gradient,
+            }
+        })
+        .collect();
+    if !any {
+        return None;
+    }
+    Some((
+        if unbounded {
+            None
+        } else {
+            area.map(Extent::rect)
+        },
+        layers,
+    ))
 }
 
 /// A default (`repeat`, `auto`, `0% 0%`) layer of `g`: `rect` is the painting area and `tile`
@@ -2673,6 +2816,9 @@ struct Surface {
     /// Set for the surface of a clip-path group: the shape (document px) its content is cut to
     /// before compositing, and the device px per CSS px and scroll it is placed with.
     clip_path: Option<(ClipShape, f32, (f32, f32))>,
+    /// Set for the surface of a mask group: the layers, the device px per CSS px and the scroll
+    /// it is placed with.
+    mask: Option<(Vec<MaskLayer>, f32, (f32, f32))>,
 }
 
 /// How the surface of a transform group is composited onto the one below.
@@ -2704,6 +2850,8 @@ struct LayerStack {
     live_pixels: u64,
     /// Filter work (pixel passes) spent in this frame, against [`MAX_FILTER_WORK`].
     filter_work: u64,
+    /// Mask work (pixel passes) spent in this frame, against [`MAX_MASK_WORK`].
+    mask_work: u64,
 }
 
 impl Default for LayerStack {
@@ -2715,6 +2863,7 @@ impl Default for LayerStack {
             skipping: 0,
             live_pixels: 0,
             filter_work: 0,
+            mask_work: 0,
         }
     }
 }
@@ -2797,6 +2946,7 @@ impl LayerStack {
                 filter: None,
                 blend: tiny_skia::BlendMode::SourceOver,
                 clip_path: None,
+                mask: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2875,6 +3025,7 @@ impl LayerStack {
                 filter: None,
                 blend: blend_mode(mode),
                 clip_path: None,
+                mask: None,
             });
             self.groups.push(Group::Layer);
         } else {
@@ -2948,6 +3099,83 @@ impl LayerStack {
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: Some((shape.clone(), scale, scroll)),
+            mask: None,
+        });
+        self.groups.push(Group::Layer);
+    }
+
+    /// Opens a mask group: a surface covering `bounds` inside the surface below and the clip,
+    /// multiplied by the mask when it closes. A group that does not fit the layer or mask caps
+    /// (or lies wholly outside the visible region) paints nothing, never unmasked content.
+    fn push_mask(
+        &mut self,
+        main: &Pixmap,
+        bounds: Rect,
+        layers: &[MaskLayer],
+        scale: f32,
+        scroll: (f32, f32),
+        clip: Option<IRect>,
+    ) {
+        if self.skipping > 0 {
+            self.skip();
+            return;
+        }
+        let (px0, py0, px1, py1) = match self.surfaces.last() {
+            Some(s) => (
+                s.ox,
+                s.oy,
+                s.ox.saturating_add(s.pm.width() as i32),
+                s.oy.saturating_add(s.pm.height() as i32),
+            ),
+            None => (0, 0, main.width() as i32, main.height() as i32),
+        };
+        let (px0, py0, px1, py1) = match clip {
+            Some(c) => (px0.max(c.x0), py0.max(c.y0), px1.min(c.x1), py1.min(c.y1)),
+            None => (px0, py0, px1, py1),
+        };
+        let finite = [bounds.x, bounds.y, bounds.width, bounds.height]
+            .iter()
+            .all(|v| v.is_finite());
+        if !finite {
+            self.skip();
+            return;
+        }
+        let dx = |v: f32| ((v - scroll.0) * scale).clamp(-1e9, 1e9);
+        let dy = |v: f32| ((v - scroll.1) * scale).clamp(-1e9, 1e9);
+        let (x0, y0, x1, y1) = (
+            (dx(bounds.x).floor() as i32).max(px0),
+            (dy(bounds.y).floor() as i32).max(py0),
+            (dx(bounds.x + bounds.width).ceil() as i32).min(px1),
+            (dy(bounds.y + bounds.height).ceil() as i32).min(py1),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            self.skip();
+            return;
+        }
+        let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+        let pixels = u64::from(w) * u64::from(h);
+        let work = pixels
+            .saturating_mul(1 + layers.iter().filter(|l| l.gradient.is_some()).count() as u64);
+        let fits = self.surfaces.len() < MAX_LAYER_DEPTH
+            && pixels <= MAX_MASK_PIXELS
+            && self.mask_work.saturating_add(work) <= MAX_MASK_WORK
+            && self.live_pixels.saturating_add(pixels) <= MAX_LAYER_PIXELS;
+        let Some(pm) = fits.then(|| Pixmap::new(w, h)).flatten() else {
+            self.skip();
+            return;
+        };
+        self.live_pixels += pixels;
+        self.mask_work += work;
+        self.surfaces.push(Surface {
+            pm,
+            ox: x0,
+            oy: y0,
+            opacity: 1.0,
+            composite: None,
+            filter: None,
+            blend: tiny_skia::BlendMode::SourceOver,
+            clip_path: None,
+            mask: Some((layers.to_vec(), scale, scroll)),
         });
         self.groups.push(Group::Layer);
     }
@@ -3051,6 +3279,7 @@ impl LayerStack {
             filter: None,
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: None,
+            mask: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -3139,6 +3368,7 @@ impl LayerStack {
             filter: Some((filters.to_vec(), scale)),
             blend: tiny_skia::BlendMode::SourceOver,
             clip_path: None,
+            mask: None,
         });
         self.groups.push(Group::Layer);
         Some(rect)
@@ -3180,6 +3410,18 @@ impl LayerStack {
                             .pre_translate(-sx, -sy)
                             .post_translate(-(layer.ox as f32), -(layer.oy as f32));
                         shape.apply(&mut layer.pm, ts);
+                    }
+                    if let Some((layers, scale, (sx, sy))) = layer.mask.take() {
+                        let ts = Transform::from_scale(scale, scale)
+                            .pre_translate(-sx, -sy)
+                            .post_translate(-(layer.ox as f32), -(layer.oy as f32));
+                        let view = Rect {
+                            x: layer.ox as f32 / scale + sx,
+                            y: layer.oy as f32 / scale + sy,
+                            width: layer.pm.width() as f32 / scale,
+                            height: layer.pm.height() as f32 / scale,
+                        };
+                        mask::apply(&mut layer.pm, &layers, ts, view);
                     }
                     self.live_pixels = self
                         .live_pixels
@@ -3732,6 +3974,8 @@ struct GradientDraw<'a> {
     repeat: bool,
     stops: &'a [ColorStop],
     flat: f32,
+    /// Most tiles painted; beyond it only the first tile paints.
+    max_tiles: usize,
 }
 
 impl GradientDraw<'_> {
@@ -3786,7 +4030,7 @@ impl GradientDraw<'_> {
             rect.height,
         );
         let count = (c1 - c0) * (r1 - r0);
-        let (cols, rows) = if count <= MAX_GRADIENT_TILES as f32 {
+        let (cols, rows) = if count <= self.max_tiles as f32 {
             ((c0, c1), (r0, r1))
         } else {
             ((0.0, 1.0), (0.0, 1.0))
@@ -4313,6 +4557,8 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::PopBlend
         | DisplayItem::PushClipPath { .. }
         | DisplayItem::PopClipPath
+        | DisplayItem::PushMask { .. }
+        | DisplayItem::PopMask
         | DisplayItem::PushClip { .. }
         | DisplayItem::PopClip => None,
         DisplayItem::SolidRect { rect, .. }
@@ -4632,10 +4878,20 @@ fn rasterize_inner(
                 layers.push_clip_path(&pm, *bounds, shape, scale, (sx, sy), clip);
                 continue;
             }
+            DisplayItem::PushMask {
+                bounds,
+                layers: mask,
+                ..
+            } => {
+                let clip = clips.current(layers.surfaces.len());
+                layers.push_mask(&pm, *bounds, mask, scale, (sx, sy), clip);
+                continue;
+            }
             DisplayItem::PopLayer
             | DisplayItem::PopTransform
             | DisplayItem::PopFilter
             | DisplayItem::PopClipPath
+            | DisplayItem::PopMask
             | DisplayItem::PopBlend => {
                 let restore = layers.view_to_restore();
                 layers.pop(&mut pm);
@@ -4721,6 +4977,8 @@ fn rasterize_inner(
             | DisplayItem::PopBlend
             | DisplayItem::PushClipPath { .. }
             | DisplayItem::PopClipPath
+            | DisplayItem::PushMask { .. }
+            | DisplayItem::PopMask
             | DisplayItem::PushClip { .. }
             | DisplayItem::PopClip => {}
             DisplayItem::SolidRect { rect, color }
@@ -4959,6 +5217,7 @@ fn rasterize_inner(
                     repeat: *repeat,
                     stops,
                     flat,
+                    max_tiles: MAX_GRADIENT_TILES,
                 };
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
@@ -5276,6 +5535,8 @@ mod tests {
                 DisplayItem::PopBlend => "popblend".into(),
                 DisplayItem::PushClipPath { .. } => "pushclippath".into(),
                 DisplayItem::PopClipPath => "popclippath".into(),
+                DisplayItem::PushMask { .. } => "pushmask".into(),
+                DisplayItem::PopMask => "popmask".into(),
             })
             .collect();
         assert_eq!(
@@ -9049,3 +9310,6 @@ mod background_tests;
 
 #[cfg(test)]
 mod clip_path_tests;
+
+#[cfg(test)]
+mod mask_tests;
