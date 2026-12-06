@@ -75,13 +75,14 @@
 
 use lode_css::{
     AlignContent, AlignItems, ComputedStyle, FlexBasis, FlexDirection, FlexWrap, Gap,
-    JustifyContent, LengthPercentage, LengthPercentageAuto,
+    JustifyContent, LengthPercentageAuto, SizeKeyword,
 };
 
 use crate::LayoutBox;
 use crate::block::{
     BlockLayout, CollapsedMargin, ContainingBlock, Flow, PendingAbs, apply_relative, clamp_size,
-    content_size, horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    content_size, horizontal_edges, lp_to_lpa, resolve_lp, resolve_margin, size_limits,
+    width_sizes,
 };
 use crate::box_gen::BoxNode;
 use crate::intrinsic::Intrinsic;
@@ -195,14 +196,6 @@ impl Item<'_> {
         } else {
             self.node.style.flex_shrink
         }
-    }
-}
-
-fn lp_to_lpa(v: LengthPercentage) -> LengthPercentageAuto {
-    match v {
-        LengthPercentage::Px(p) => LengthPercentageAuto::Px(p),
-        LengthPercentage::Percent(p) => LengthPercentageAuto::Percent(p),
-        LengthPercentage::Calc(c) => LengthPercentageAuto::Calc(c),
     }
 }
 
@@ -489,13 +482,9 @@ fn plan_item(it: &mut Item, f: &Frame, offset: f32) -> Placement {
                 // A column item's stretched width was decided with its cross size, except in a
                 // wrapping column, where the line decides it.
                 if it.stretch_pending {
-                    let limits = size_limits(
-                        st,
-                        st.min_width,
-                        st.max_width,
-                        Some(f.area.width),
-                        it.cross_pb,
-                    );
+                    let sizes =
+                        width_sizes(st, Some(f.area.width), it.cross_pb, None, it.intrinsic);
+                    let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
                     it.cross = clamp_size(f.line_cross - it.cross_margins() - it.cross_pb, limits);
                 }
                 if f.flip {
@@ -850,13 +839,17 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         if !axis.row {
             let avail =
                 non_negative(cbw - ph - margins.cs.unwrap_or(0.0) - margins.ce.unwrap_or(0.0));
-            let limits = size_limits(st, st.min_width, st.max_width, Some(cbw), ph);
+            // An intrinsic size keyword needs the item's content measure (memoized).
+            let kw_intr = st.size_keywords.any().then(|| self.content_intrinsic(node));
+            intrinsic = kw_intr;
+            let sizes = width_sizes(st, Some(cbw), ph, Some(avail), kw_intr);
+            let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
             let wants_stretch =
                 align == AlignItems::Stretch && margins.cs.is_some() && margins.ce.is_some();
             // A wrapping column stretches to its line, not to the container.
             let stretch = wants_stretch && !wrap;
             stretch_pending = wants_stretch && wrap;
-            let w = match content_size(st.width, Some(cbw), ph, st.box_sizing) {
+            let w = match sizes.width {
                 Some(w) => {
                     stretch_pending = false;
                     w
@@ -906,16 +899,35 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             (st.height, st.min_height, st.max_height)
         };
         let size = |v| content_size(v, main_base, it.main_pb, st.box_sizing);
+        // Width keywords (`min-content`, ...) on a row item need its content measure.
+        let kw = axis.row && st.size_keywords.any();
+        if kw && it.intrinsic.is_none() {
+            it.intrinsic = Some(self.content_intrinsic(it.node));
+        }
+        let ws = kw.then(|| {
+            let avail = non_negative(
+                area.width
+                    - it.main_pb
+                    - it.margins.ms.unwrap_or(0.0)
+                    - it.margins.me.unwrap_or(0.0),
+            );
+            width_sizes(st, main_base, it.main_pb, Some(avail), it.intrinsic)
+        });
+        let main_size = ws.as_ref().map_or_else(|| size(main_prop), |w| w.width);
         let basis = match st.flex_basis {
             FlexBasis::Content => None,
-            FlexBasis::Auto => size(main_prop),
+            FlexBasis::Auto => main_size,
             FlexBasis::Size(lp) => size(lp_to_lpa(lp)),
         };
-        let max = non_negative(size(max_prop).unwrap_or(MAX_COORD));
-        let wants_content = basis.is_none()
-            || (matches!(min_prop, LengthPercentageAuto::Auto)
-                && !st.overflow_x.clips()
-                && !st.overflow_y.clips());
+        let max = non_negative(
+            ws.as_ref()
+                .map_or_else(|| size(max_prop), |w| w.max)
+                .unwrap_or(MAX_COORD),
+        );
+        let min_auto = matches!(min_prop, LengthPercentageAuto::Auto)
+            && (!axis.row || st.size_keywords.min_width == SizeKeyword::None);
+        let wants_content =
+            basis.is_none() || (min_auto && !st.overflow_x.clips() && !st.overflow_y.clips());
         if it.natural.is_none() && it.intrinsic.is_none() && wants_content {
             it.intrinsic = Some(self.content_intrinsic(it.node));
         }
@@ -923,16 +935,18 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         let content_max = it.natural.or(it.intrinsic.map(|i| i.max)).unwrap_or(0.0);
         let content_min = it.natural.or(it.intrinsic.map(|i| i.min)).unwrap_or(0.0);
         let base = non_negative(finite(basis.unwrap_or(content_max)));
-        let min = if matches!(min_prop, LengthPercentageAuto::Auto) {
+        let min = if min_auto {
             if !st.overflow_x.clips() && !st.overflow_y.clips() {
                 // Content-based minimum (§4.5).
-                let suggestion = size(main_prop).map_or(content_min, |s| s.min(content_min));
+                let suggestion = main_size.map_or(content_min, |s| s.min(content_min));
                 suggestion.min(max)
             } else {
                 0.0
             }
         } else {
-            size(min_prop).unwrap_or(0.0)
+            ws.as_ref()
+                .map_or_else(|| size(min_prop), |w| w.min)
+                .unwrap_or(0.0)
         };
         let min = non_negative(finite(min));
         it.base = base;

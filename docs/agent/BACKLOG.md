@@ -446,9 +446,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `visible`, `min-height` is explicit, or `max-height` caps it. Simplified: transferred min/max implied, no
   content-based minimum width, `auto && <ratio>` = `<ratio>` (no replaced elements); flex items, tables and
   out-of-flow boxes ignore it.
-- [ ] (claimed: claude) `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+- [x] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
+  Done: `width`, `min-width` and `max-width` accept `min-content`, `max-content`, `fit-content` and
+  `fit-content(<length-percentage>)` (`ComputedStyle::size_keywords`, the length field stays `auto`;
+  `auto`, `fit-content()`, `fit-content(auto)` and prefixed forms are invalid). Block boxes
+  (`block::width_sizes`, `keyword_width`), inline-blocks (the keyword replaces shrink-to-fit), flex items
+  (row `width` / `min-` / `max-width`, column cross size) and intrinsic contributions use the memoized
+  `content_intrinsic`; floors and caps via `min-` / `max-width`. On `height` / `min-` / `max-height` they
+  compute to `auto` / `auto` / `none` (Box Sizing 3 §5.1). Grid items, tables and out-of-flow boxes
+  treat them as `auto`; `fit-content` in an intrinsic contribution acts as `auto`.
 - [x] `list-style-position: inside` (the marker as the first inline box of the first line).
   Done: box generation (`box_gen::attach_marker`, `insert_inside_marker`) puts the marker as generated
   inline text of the item (the ordinal plus a space; bullets are the font glyphs U+2022 / U+25E6 /

@@ -379,6 +379,11 @@ note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: d
 demo = "grid"
 
 [[category.feature]]
+name = "`min-content`, `max-content`, `fit-content` sizes"
+status = "partial"
+note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percentage>)`) for block, inline-block and flex items, using the memoized intrinsic widths; `height` and `min-`/`max-height` accept them but compute to `auto` / `none` as specified. Grid items, tables and out-of-flow boxes treat them as `auto`; `flex-basis` does not take them"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"

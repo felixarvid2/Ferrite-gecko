@@ -149,6 +149,40 @@ pub enum LengthPercentageAuto {
     Auto,
 }
 
+/// An intrinsic sizing keyword on `width`, `min-width` or `max-width` (CSS Box Sizing 3 §2.1,
+/// Box Sizing 4 for `fit-content()`). The matching `width` / `min-width` / `max-width` field of
+/// [`ComputedStyle`] is `Auto` while one is set. On `height`, `min-height` and `max-height` the
+/// keywords compute to `auto` / `auto` / `none` (§5.1) and are not stored.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum SizeKeyword {
+    /// No keyword: the length-percentage field applies.
+    #[default]
+    None,
+    MinContent,
+    MaxContent,
+    /// `min(max-content, max(min-content, available))`.
+    FitContent,
+    /// `fit-content(<length-percentage>)`: `min(max-content, max(min-content, L))`.
+    FitContentLp(LengthPercentage),
+}
+
+/// The width keywords of a box (see [`SizeKeyword`]).
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub struct SizeKeywords {
+    pub width: SizeKeyword,
+    pub min_width: SizeKeyword,
+    pub max_width: SizeKeyword,
+}
+
+impl SizeKeywords {
+    /// Whether any width property is a keyword.
+    pub fn any(&self) -> bool {
+        self.width != SizeKeyword::None
+            || self.min_width != SizeKeyword::None
+            || self.max_width != SizeKeyword::None
+    }
+}
+
 /// `px + percent% of the basis`, the computed form of a `calc()` without a function.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]
 pub struct Linear {
@@ -1145,6 +1179,8 @@ pub struct ComputedStyle {
     pub height: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
     pub min_width: LengthPercentageAuto,
+    /// Intrinsic sizing keywords for `width`, `min-width` and `max-width`.
+    pub size_keywords: SizeKeywords,
     /// `auto` means `none` (no maximum).
     pub max_width: LengthPercentageAuto,
     /// `auto` means 0 (no minimum).
@@ -1305,6 +1341,7 @@ impl Default for ComputedStyle {
             width: LengthPercentageAuto::Auto,
             height: LengthPercentageAuto::Auto,
             min_width: LengthPercentageAuto::Auto,
+            size_keywords: SizeKeywords::default(),
             max_width: LengthPercentageAuto::Auto,
             min_height: LengthPercentageAuto::Auto,
             max_height: LengthPercentageAuto::Auto,

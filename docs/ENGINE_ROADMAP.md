@@ -575,6 +575,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   width), there is no content-based minimum width, and `auto && <ratio>` behaves as `<ratio>` because no
   replaced element has a natural ratio yet. Flex and grid items, tables, cells and out-of-flow boxes
   ignore the property.
+- `width` / `min-width` / `max-width` keywords `min-content`, `max-content`, `fit-content` and
+  `fit-content(<length-percentage>)` (CSS Box Sizing 3 §2.1, Box Sizing 4): **Implemented for block and
+  `inline-block` boxes**, and for flex items. `min-content` / `max-content` are the box's content-box
+  min- / max-content widths (`crate::intrinsic`, memoized in `content_intrinsic`; padding and border come on
+  top whatever `box-sizing` says); `fit-content` is `min(max-content, max(min-content, available))` with the
+  space left by margins, padding and border; `fit-content(L)` clamps `L` (a `<length-percentage>`, resolved
+  against the containing block and as a border-box length under `box-sizing: border-box`) the same way.
+  On `min-width` they are floors, on `max-width` caps. A keyword replaces the shrink-to-fit width of an
+  `inline-block`. `auto`, negative lengths, `fit-content(auto)`, `fit-content()` and the prefixed
+  `-webkit-` / `-moz-` forms are invalid. On `height` they compute to `auto` (Box Sizing 3 §5.1), on
+  `min-height` to `auto` and on `max-height` to `none`: they parse and have no effect. In an intrinsic
+  contribution (an ancestor's shrink-to-fit) `fit-content` and `fit-content(%)` act as `auto`, as the
+  available space is unknown. **Not supported:** grid items, table boxes and cells, and absolutely
+  positioned boxes treat the keywords as `auto` / `0` / `none`; flex items honour them on `width`,
+  `min-width` and `max-width` (row main size, column cross size) but not on `flex-basis`.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its

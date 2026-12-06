@@ -73,11 +73,13 @@ use lode_css::{
 use lode_text::{FontId, ShapedGlyph};
 
 use crate::block::{
-    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, content_size,
-    horizontal_edges, resolve_lp, resolve_margin, size_limits,
+    BlockLayout, BlockResult, CollapsedMargin, ContainingBlock, Flow, clamp_size, horizontal_edges,
+    resolve_lp, resolve_margin, width_sizes,
 };
 use crate::box_gen::{AtomicItem, InlineItem, OpenItem};
-use crate::text_system::{TextSystem, finite, font_query, font_size, non_negative, shape_spaced};
+use crate::text_system::{
+    MAX_COORD, TextSystem, finite, font_query, font_size, non_negative, shape_spaced,
+};
 use crate::whitespace::{OBJECT_REPLACEMENT, Paragraph, process};
 use crate::{
     AtomicInline, DecorationKind, DecorationLine, EdgeSizes, InlineBoxFragment, LayoutBox, LineBox,
@@ -271,18 +273,27 @@ fn atomic_width<T: TextSystem>(
 ) -> f32 {
     let style = &a.node.style;
     let edges = horizontal_edges(style, cbw);
-    let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
+    let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
+        + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
+    let available = non_negative(cbw - margins - edges);
+    // An intrinsic size keyword (CSS Box Sizing 3 §2.1) overrides the shrink-to-fit width.
+    let sizes = width_sizes(
+        style,
+        Some(cbw),
+        edges,
+        Some(available),
+        style.size_keywords.any().then(|| engine.atomic_content(a)),
+    );
+    let limits = (sizes.min.unwrap_or(0.0), sizes.max.unwrap_or(MAX_COORD));
     // With `aspect-ratio` and a definite height an auto width follows from the height (CSS Box
     // Sizing 4 §7).
-    let definite = content_size(style.width, Some(cbw), edges, style.box_sizing)
+    let definite = sizes
+        .width
         .or_else(|| crate::aspect::atomic_width_from_height(style, cbw, cb_height));
     let width = match definite {
         Some(w) => w,
+        // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.
         None => {
-            // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.
-            let margins = resolve_margin(style.margin.left, cbw).unwrap_or(0.0)
-                + resolve_margin(style.margin.right, cbw).unwrap_or(0.0);
-            let available = non_negative(cbw - margins - edges);
             let c = engine.atomic_content(a);
             c.min.max(available).min(c.max)
         }

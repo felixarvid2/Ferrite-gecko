@@ -261,12 +261,56 @@ pub(crate) enum LineHeightValue {
     Calc(Arc<SCalc>),
 }
 
+/// A specified intrinsic size keyword (CSS Box Sizing 3 §2.1).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecSize {
+    MinContent,
+    MaxContent,
+    FitContent,
+    FitContentLp(Lp),
+}
+
+/// `width`-like value: a length-percentage, `auto`, or an intrinsic size keyword.
+/// `max` makes `none` the keyword instead of `auto`. `-webkit-` / `-moz-` forms are invalid.
+fn parse_size(toks: &[Token], max: bool) -> Option<Value> {
+    if let [Token::Ident(i)] = toks {
+        let k = i.to_ascii_lowercase();
+        return Some(Value::Size(match k.as_str() {
+            "min-content" => SpecSize::MinContent,
+            "max-content" => SpecSize::MaxContent,
+            "fit-content" => SpecSize::FitContent,
+            _ => return parse_size_lpa(toks, max),
+        }));
+    }
+    if let Some(Token::Function(name)) = toks.first()
+        && name.eq_ignore_ascii_case("fit-content")
+    {
+        if toks.last() != Some(&Token::RParen) {
+            return None;
+        }
+        let inner = crate::custom::trim_whitespace(&toks[1..toks.len() - 1]);
+        // `auto`, keywords and an empty argument are not a `<length-percentage>`.
+        return Some(Value::Size(SpecSize::FitContentLp(parse_lp(inner, false)?)));
+    }
+    parse_size_lpa(toks, max)
+}
+
+fn parse_size_lpa(toks: &[Token], max: bool) -> Option<Value> {
+    Some(Value::Lpa(if max {
+        parse_max(toks)?
+    } else {
+        parse_lpa(toks, false)?
+    }))
+}
+
 /// A specified value for one longhand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Display(Display),
     Color(ColorValue),
     Lpa(Lpa),
+    /// `min-content`, `max-content`, `fit-content` or `fit-content(<length-percentage>)`.
+    Size(SpecSize),
     Lp(Lp),
     /// Horizontal and vertical radius of one corner.
     Radius(Lp, Lp),
@@ -1890,12 +1934,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Prop::OutlineOffset,
             Value::BorderWidth(outline_offset_one(toks)?),
         ),
-        "width" => spec(out, Prop::Width, Value::Lpa(parse_lpa(toks, false)?)),
-        "height" => spec(out, Prop::Height, Value::Lpa(parse_lpa(toks, false)?)),
-        "min-width" => spec(out, Prop::MinWidth, Value::Lpa(parse_lpa(toks, false)?)),
-        "min-height" => spec(out, Prop::MinHeight, Value::Lpa(parse_lpa(toks, false)?)),
-        "max-width" => spec(out, Prop::MaxWidth, Value::Lpa(parse_max(toks)?)),
-        "max-height" => spec(out, Prop::MaxHeight, Value::Lpa(parse_max(toks)?)),
+        "width" => spec(out, Prop::Width, parse_size(toks, false)?),
+        "height" => spec(out, Prop::Height, parse_size(toks, false)?),
+        "min-width" => spec(out, Prop::MinWidth, parse_size(toks, false)?),
+        "min-height" => spec(out, Prop::MinHeight, parse_size(toks, false)?),
+        "max-width" => spec(out, Prop::MaxWidth, parse_size(toks, true)?),
+        "max-height" => spec(out, Prop::MaxHeight, parse_size(toks, true)?),
         "box-sizing" => {
             let b = match kw(one()?)?.as_str() {
                 "content-box" => BoxSizing::ContentBox,
