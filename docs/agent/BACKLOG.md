@@ -254,7 +254,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## HTML, part 3
 
-- [ ] Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
+- [ ] (claimed: claude) Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
   `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG Encoding and HTML §13.2.3.2),
   with a decoder for UTF-8, UTF-16 and windows-1252 (the latter also for `iso-8859-1` and
   `us-ascii` labels). Other labels fall back to UTF-8 and are documented as unsupported. Expose the
@@ -262,7 +262,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, part 3
 
-- [ ] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
+- [ ] (claimed: claude) Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
   forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
 - [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
@@ -392,7 +392,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
   now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
   ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
-- [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+- [ ] (claimed: claude) Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
