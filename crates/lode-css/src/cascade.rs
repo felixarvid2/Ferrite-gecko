@@ -2447,6 +2447,7 @@ fn run_with_budget(
     let vp = Viewport {
         width: sane_extent(vp.width),
         height: sane_extent(vp.height),
+        device_pixel_ratio: vp.device_pixel_ratio,
     };
     let mut out = StyledDocument::new(doc.len());
     out.set_counter_styles(crate::CounterStyles::from_sheets(sheets, vp));

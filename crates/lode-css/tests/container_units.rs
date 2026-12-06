@@ -37,6 +37,7 @@ fn style_of(css: &str, size: Option<(f32, f32)>) -> ComputedStyle {
     let vp = Viewport {
         width: 1000.0,
         height: 500.0,
+        device_pixel_ratio: 1.0,
     };
     compute_styles_with_containers(&d, &[&s], vp, &sizes)
         .get(t)

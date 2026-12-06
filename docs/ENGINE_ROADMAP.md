@@ -305,10 +305,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   ([SECURITY_MODEL.md](SECURITY_MODEL.md)).- `@media`: **Implemented**. Media types `all`, `screen` and `print`, with `only` and `not`.
   Features: width, height and aspect-ratio (plain, `min-`, `max-`), orientation,
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
-  `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
+  `pointer` and `any-pointer`; `color` (8), `color-index` (0) and `monochrome` (0) with `<integer>`
+  values; `color-gamut` (srgb), `prefers-contrast` (no-preference), `forced-colors` (none),
+  `inverted-colors` (none), `dynamic-range` and `video-dynamic-range` (standard); `resolution`
+  (the view's scale factor; `dpi`, `dpcm`, `dppx`, `x` and `infinite`). These display features are
+  false in `@container` conditions. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
   resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
-  supported: color and resolution features, and `@media` inside style rules.
+  supported: `scripting`, `update`, `display-mode`, `prefers-reduced-transparency` and other
+  newer features (false), and `@media` inside style rules.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).

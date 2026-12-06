@@ -42,6 +42,7 @@ fn widths(css: &str, viewport_w: f32) -> Vec<(&'static str, Option<f32>)> {
         Viewport {
             width: viewport_w,
             height: 600.0,
+            device_pixel_ratio: 1.0,
         },
     );
     ids.into_iter()

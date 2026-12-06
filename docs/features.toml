@@ -161,7 +161,7 @@ demo = "color"
 [[category.feature]]
 name = "`@media` queries"
 status = "partial"
-note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; no color or resolution features"
+note = "Types, width/height/aspect-ratio, orientation, hover, pointer, range syntax, `and`/`or`/`not`; `color`, `color-index`, `monochrome`, `color-gamut`, `resolution` (device pixel ratio; dpi/dpcm/dppx/x/infinite), `prefers-contrast`, `forced-colors`, `inverted-colors` and `dynamic-range` with fixed values (8-bit colour display, srgb, no preference); no `scripting`, `update`, `display-mode` or `prefers-reduced-transparency`"
 demo = "variables"
 
 [[category.feature]]

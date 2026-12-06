@@ -116,7 +116,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `@import layer()`,
   `@font-face`, `url()` border images and `url()` in `mask-image` and `list-style-image` (only gradient `border-image` and `mask-image` sources exist; `background-image: url()` is supported),
   `env()` and `attr()` outside `content` are not supported. `@media`
-  has no color or resolution features. See the roadmap for the full list.
+  has no `scripting`, `update` or `display-mode` features. See the roadmap for the full list.
 - Layout: floats are placed (`float: left | right` for block boxes, at most 128 per block formatting
   context), lines are shortened around them (also in nested blocks), boxes that establish a block
   formatting context are narrowed to fit beside them and `clear` moves a box below the floats it

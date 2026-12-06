@@ -1741,6 +1741,7 @@ fn vp(w: f32, h: f32) -> Viewport {
     Viewport {
         width: w,
         height: h,
+        device_pixel_ratio: 1.0,
     }
 }
 

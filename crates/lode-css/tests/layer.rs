@@ -30,6 +30,7 @@ fn width_of(sheets: &[&str], attrs: &[(&str, &str)]) -> f32 {
         Viewport {
             width: 800.0,
             height: 600.0,
+            device_pixel_ratio: 1.0,
         },
     );
     match st.get(p).unwrap().width {
