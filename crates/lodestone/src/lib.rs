@@ -1532,9 +1532,9 @@ impl View {
     /// reaches 0, so an embedder or test that pumps until it is 0 knows the subresources have
     /// settled (arrived, failed or were blocked).
     pub fn pending_subresources(&self) -> usize {
-        self.page
-            .as_ref()
-            .map_or(0, |p| p.images.pending() + p.sheet_cache.pending() + p.fonts.pending())
+        self.page.as_ref().map_or(0, |p| {
+            p.images.pending() + p.sheet_cache.pending() + p.fonts.pending()
+        })
     }
 
     /// What loading the current page's `@font-face` fonts did (all zero without a page): rules
