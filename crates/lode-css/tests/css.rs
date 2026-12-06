@@ -1629,8 +1629,8 @@ fn display_values() {
     );
     assert_eq!(one("display: inline-block").display, Display::InlineBlock);
     assert_eq!(one("display: inline-flex").display, Display::InlineFlex);
-    // Not supported yet: this keeps computing as `inline`.
-    assert_eq!(one("display: inline-grid").display, Display::Inline);
+    assert_eq!(one("display: grid").display, Display::Grid);
+    assert_eq!(one("display: inline-grid").display, Display::InlineGrid);
     assert_eq!(
         one("display: block; display: contents").display,
         Display::Block
@@ -3315,11 +3315,14 @@ fn supports_rules_apply_only_when_the_condition_holds() {
     };
     assert!(red("(color: green)"));
     assert!(red("(display: block)"));
-    assert!(red("not (display: grid)"));
+    assert!(!red("not (display: grid)"));
+    assert!(red("not (display: ruby)"));
     assert!(red("(display: flex)"));
     assert!(red("(text-shadow: 1px 1px 2px red)"));
     assert!(!red("(text-shadow: inset 1px 1px red)"));
-    assert!(!red("(display: grid)"));
+    assert!(red("(display: grid)"));
+    assert!(red("(display: inline-grid)"));
+    assert!(!red("(display: ruby)"));
     assert!(red("(position: absolute)"));
     assert!(red("(position: fixed)"));
     assert!(red("(position: sticky)"));
@@ -4676,4 +4679,425 @@ fn filter_hostile_numbers_stay_finite() {
             assert!(vals.iter().all(|v| v.is_finite()), "{decl}: {vals:?}");
         }
     }
+}
+
+// ---------- grid ----------
+
+fn len(px: f32) -> TrackBreadth {
+    TrackBreadth::Length(LengthPercentage::Px(px))
+}
+
+fn fixed(px: f32) -> TrackSize {
+    TrackSize {
+        min: len(px),
+        max: len(px),
+    }
+}
+
+fn fr(f: f32) -> TrackSize {
+    TrackSize {
+        min: TrackBreadth::Auto,
+        max: TrackBreadth::Fr(f),
+    }
+}
+
+#[test]
+fn grid_template_tracks_parse() {
+    let s = one(
+        "grid-template-columns: 100px 1fr 2.5fr 50% auto min-content max-content minmax(10px, 1fr) \
+         minmax(auto, max-content); grid-template-rows: 2em",
+    );
+    use TrackBreadth::*;
+    assert_eq!(
+        s.grid_template_columns,
+        vec![
+            fixed(100.0),
+            fr(1.0),
+            fr(2.5),
+            TrackSize {
+                min: Length(LengthPercentage::Percent(50.0)),
+                max: Length(LengthPercentage::Percent(50.0)),
+            },
+            TrackSize::AUTO,
+            TrackSize {
+                min: MinContent,
+                max: MinContent
+            },
+            TrackSize {
+                min: MaxContent,
+                max: MaxContent
+            },
+            TrackSize {
+                min: len(10.0),
+                max: Fr(1.0)
+            },
+            TrackSize {
+                min: Auto,
+                max: MaxContent
+            },
+        ]
+    );
+    assert_eq!(s.grid_template_rows, vec![fixed(32.0)]);
+    assert!(
+        one("grid-template-columns: none")
+            .grid_template_columns
+            .is_empty()
+    );
+}
+
+#[test]
+fn grid_repeat_expands_and_is_capped() {
+    let s = one("grid-template-columns: 10px repeat(3, 20px 1fr) 30px");
+    assert_eq!(s.grid_template_columns.len(), 1 + 6 + 1);
+    assert_eq!(s.grid_template_columns[1], fixed(20.0));
+    assert_eq!(s.grid_template_columns[2], fr(1.0));
+    assert_eq!(s.grid_template_columns[7], fixed(30.0));
+    // Huge counts stop at the cap instead of allocating.
+    let s = one("grid-template-columns: repeat(2147483647, 1px 2px 3px)");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    let s = one("grid-template-columns: repeat(99999999999999999999, 1px)");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    let s = one("grid-template-columns: repeat(999, 1px) 2px 3px 4px");
+    assert_eq!(s.grid_template_columns.len(), MAX_GRID_TEMPLATE_TRACKS);
+    assert_eq!(s.grid_template_columns[999], fixed(2.0));
+}
+
+#[test]
+fn invalid_grid_templates_are_dropped() {
+    for bad in [
+        "grid-template-columns: 1px [a] 2px",
+        "grid-template-columns: [a] 1px",
+        "grid-template-columns: repeat(auto-fill, 10px)",
+        "grid-template-columns: repeat(auto-fit, 10px)",
+        "grid-template-columns: repeat(0, 10px)",
+        "grid-template-columns: repeat(-2, 10px)",
+        "grid-template-columns: repeat(1.5, 10px)",
+        "grid-template-columns: repeat(2)",
+        "grid-template-columns: repeat(2, )",
+        "grid-template-columns: repeat(2, repeat(2, 1px))",
+        "grid-template-columns: fit-content(10px)",
+        "grid-template-columns: minmax(1fr, 2fr)",
+        "grid-template-columns: minmax(1px)",
+        "grid-template-columns: minmax(1px, 2px, 3px)",
+        "grid-template-columns: -5px",
+        "grid-template-columns: -1fr",
+        "grid-template-columns: subgrid",
+        "grid-template-columns: masonry",
+        "grid-template-columns: 1 2",
+        "grid-template-columns: none 1px",
+        "grid-auto-rows: none",
+        "grid-auto-rows: repeat(2, 1px)",
+    ] {
+        let s = one(&format!("{bad}; display: grid"));
+        assert!(
+            s.grid_template_columns.is_empty() && s.grid_auto_rows.is_empty(),
+            "{bad} was accepted"
+        );
+    }
+}
+
+#[test]
+fn grid_auto_tracks_and_flow() {
+    let s =
+        one("grid-auto-rows: 10px 1fr; grid-auto-columns: minmax(5px, auto); grid-auto-flow: row");
+    assert_eq!(s.grid_auto_rows, vec![fixed(10.0), fr(1.0)]);
+    assert_eq!(
+        s.grid_auto_columns,
+        vec![TrackSize {
+            min: len(5.0),
+            max: TrackBreadth::Auto
+        }]
+    );
+    assert_eq!(s.grid_auto_flow, GridAutoFlow::Row);
+    assert!(one("grid-auto-rows: 1px").grid_auto_columns.is_empty());
+    // `column` and `dense` are not supported: the declaration is invalid.
+    let (mut d, _, _, body) = skeleton("");
+    let n = el(&mut d, body, "div", &[]);
+    for bad in ["column", "dense", "row dense", "column dense"] {
+        let sheet = author(&format!("div {{ grid-auto-flow: {bad} }}"));
+        assert_eq!(sheet.diagnostics().len(), 1, "{bad}");
+        assert_eq!(
+            compute_styles(&d, &[&sheet]).get(n).unwrap().grid_auto_flow,
+            GridAutoFlow::Row
+        );
+    }
+}
+
+#[test]
+fn grid_lines_parse() {
+    let s = one("grid-column: 2 / span 3; grid-row: -1");
+    assert_eq!(
+        s.grid_column,
+        GridPlacement {
+            start: GridLine::Line(2),
+            end: GridLine::Span(3)
+        }
+    );
+    assert_eq!(
+        s.grid_row,
+        GridPlacement {
+            start: GridLine::Line(-1),
+            end: GridLine::Auto
+        }
+    );
+    let s = one(
+        "grid-column-start: span 2; grid-column-end: 5 span; grid-row-start: auto; grid-row-end: -3",
+    );
+    assert_eq!(s.grid_column.start, GridLine::Span(2));
+    assert_eq!(s.grid_column.end, GridLine::Span(5));
+    assert_eq!(s.grid_row.start, GridLine::Auto);
+    assert_eq!(s.grid_row.end, GridLine::Line(-3));
+    // No whitespace around the slash works too.
+    assert_eq!(one("grid-column: 1/3").grid_column.end, GridLine::Line(3));
+    // Hostile numbers are clamped.
+    let s = one("grid-column: 99999999999 / -99999999999; grid-row: span 99999999");
+    assert_eq!(s.grid_column.start, GridLine::Line(MAX_GRID_LINE));
+    assert_eq!(s.grid_column.end, GridLine::Line(-MAX_GRID_LINE));
+    assert_eq!(s.grid_row.start, GridLine::Span(MAX_GRID_SPAN));
+    for bad in [
+        "0",
+        "span",
+        "span 0",
+        "span -1",
+        "1.5",
+        "foo",
+        "1 foo",
+        "span foo",
+        "1 / 2 / 3",
+        "1 /",
+        "/ 2",
+        "span 2 span",
+        "2 3",
+    ] {
+        let s = one(&format!("grid-column: {bad}"));
+        assert_eq!(
+            s.grid_column,
+            GridPlacement::default(),
+            "{bad} was accepted"
+        );
+    }
+}
+
+#[test]
+fn justify_items_and_self() {
+    use AlignItems::*;
+    let s = one("justify-items: center; justify-self: end");
+    assert_eq!((s.justify_items, s.justify_self), (Center, Some(End)));
+    let s = one("justify-items: normal; justify-self: auto");
+    assert_eq!((s.justify_items, s.justify_self), (Stretch, None));
+    for bad in [
+        "baseline",
+        "first baseline",
+        "legacy",
+        "left",
+        "self-start",
+        "foo",
+    ] {
+        let s = one(&format!("justify-items: {bad}; justify-self: {bad}"));
+        assert_eq!((s.justify_items, s.justify_self), (Stretch, None), "{bad}");
+    }
+}
+
+#[test]
+fn grid_properties_inherit_only_when_asked() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(&mut d, body, "div", &[]);
+    let inner = el(&mut d, outer, "div", &[]);
+    let sheet = author(
+        "div { grid-template-columns: 5px 6px; grid-column: 2 / 4 }\
+         div div { grid-template-columns: inherit; grid-column: inherit }",
+    );
+    let st = compute_styles(&d, &[&sheet]);
+    let (o, i) = (st.get(outer).unwrap(), st.get(inner).unwrap());
+    assert_eq!(i.grid_template_columns, vec![fixed(5.0), fixed(6.0)]);
+    assert_eq!(i.grid_column, o.grid_column);
+    let sheet = author("div { grid-template-columns: 5px; justify-items: end }");
+    let st = compute_styles(&d, &[&sheet]);
+    assert_eq!(st.get(inner).unwrap().grid_template_columns.len(), 1);
+    let sheet = author("body > div { grid-template-columns: 5px }");
+    let st = compute_styles(&d, &[&sheet]);
+    assert!(st.get(inner).unwrap().grid_template_columns.is_empty());
+}
+
+#[test]
+fn grid_values_with_var_are_resolved_at_computed_time() {
+    let s =
+        one("--cols: 10px 1fr; grid-template-columns: var(--cols); --l: 3; grid-column: var(--l)");
+    assert_eq!(s.grid_template_columns, vec![fixed(10.0), fr(1.0)]);
+    assert_eq!(s.grid_column.start, GridLine::Line(3));
+}
+
+#[test]
+fn inline_grid_is_blockified_when_out_of_flow() {
+    let s = one("display: inline-grid; position: absolute");
+    assert_eq!(s.display, Display::Grid);
+}
+
+// ---------- mix-blend-mode and isolation ----------
+
+#[test]
+fn mix_blend_mode_keywords_parse_and_invalid_values_are_rejected() {
+    use lode_css::BlendMode as B;
+    for (kw, want) in [
+        ("normal", B::Normal),
+        ("multiply", B::Multiply),
+        ("screen", B::Screen),
+        ("overlay", B::Overlay),
+        ("darken", B::Darken),
+        ("lighten", B::Lighten),
+        ("color-dodge", B::ColorDodge),
+        ("color-burn", B::ColorBurn),
+        ("hard-light", B::HardLight),
+        ("soft-light", B::SoftLight),
+        ("difference", B::Difference),
+        ("exclusion", B::Exclusion),
+        ("hue", B::Hue),
+        ("saturation", B::Saturation),
+        ("color", B::Color),
+        ("luminosity", B::Luminosity),
+        ("MULTIPLY", B::Multiply),
+    ] {
+        assert_eq!(
+            one(&format!("mix-blend-mode: {kw}")).mix_blend_mode,
+            want,
+            "{kw}"
+        );
+    }
+    // Invalid declarations are dropped: the earlier one stays.
+    for bad in [
+        "plus-lighter",
+        "plus-darker",
+        "bogus",
+        "multiply screen",
+        "multiply,screen",
+        "1",
+        "",
+        "auto",
+    ] {
+        let decl = format!("mix-blend-mode: screen; mix-blend-mode: {bad}");
+        assert_eq!(one(&decl).mix_blend_mode, B::Screen, "{bad}");
+    }
+}
+
+#[test]
+fn isolation_keywords_parse_and_invalid_values_are_rejected() {
+    assert!(!one("color: red").isolate);
+    assert!(one("isolation: isolate").isolate);
+    assert!(one("isolation: ISOLATE").isolate);
+    assert!(!one("isolation: isolate; isolation: auto").isolate);
+    for bad in ["none", "isolate auto", "1", "", "isolated"] {
+        assert!(
+            one(&format!("isolation: isolate; isolation: {bad}")).isolate,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn blend_mode_and_isolation_are_not_inherited() {
+    use lode_css::BlendMode as B;
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "mix-blend-mode: multiply; isolation: isolate")],
+    );
+    let inner = el(&mut d, outer, "div", &[]);
+    let inh = el(
+        &mut d,
+        outer,
+        "div",
+        &[("style", "mix-blend-mode: inherit; isolation: inherit")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(outer).unwrap().mix_blend_mode, B::Multiply);
+    assert!(st.get(outer).unwrap().isolate);
+    assert_eq!(st.get(inner).unwrap().mix_blend_mode, B::Normal);
+    assert!(!st.get(inner).unwrap().isolate);
+    assert_eq!(st.get(inh).unwrap().mix_blend_mode, B::Multiply);
+    assert!(st.get(inh).unwrap().isolate);
+}
+
+#[test]
+fn blend_properties_are_true_in_supports_except_plus_lighter() {
+    let v = vp(800.0, 600.0);
+    let red = |q: &str| {
+        p_color(
+            &format!("p {{ color: blue }} @supports {q} {{ p {{ color: red }} }}"),
+            v,
+        ) == RED
+    };
+    assert!(red("(mix-blend-mode: multiply)"));
+    assert!(red("(mix-blend-mode: normal)"));
+    assert!(red("(isolation: isolate)"));
+    assert!(red("(isolation: auto)"));
+    assert!(!red("(mix-blend-mode: plus-lighter)"));
+    assert!(!red("(isolation: nope)"));
+}
+
+// ---------- aspect-ratio ----------
+
+#[test]
+fn aspect_ratio_parses_auto_and_ratios_in_either_order() {
+    let ar = |v: &str| one(&format!("aspect-ratio: {v}")).aspect_ratio;
+    assert_eq!(ar("auto"), None);
+    assert_eq!(ar("2"), Some(2.0));
+    assert_eq!(ar("1.5"), Some(1.5));
+    assert_eq!(ar("2/1"), Some(2.0));
+    assert_eq!(ar("16 / 9"), Some((16.0f64 / 9.0) as f32));
+    assert_eq!(ar("4/3"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("auto 4/3"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("4 / 3 auto"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("AUTO 2"), Some(2.0));
+    assert_eq!(ar("0 / 0"), None, "degenerate: auto");
+    assert_eq!(ar("0/0 auto"), None);
+}
+
+#[test]
+fn aspect_ratio_rejects_invalid_values() {
+    // An invalid declaration is dropped, so the earlier valid one stays.
+    let ar = |v: &str| one(&format!("aspect-ratio: 3; aspect-ratio: {v}")).aspect_ratio;
+    for bad in [
+        "-1",
+        "1 / -2",
+        "0",
+        "0 / 1",
+        "1 / 0",
+        "1px",
+        "50%",
+        "1 / 2 / 3",
+        "/ 2",
+        "2 /",
+        "auto auto",
+        "auto 2 auto",
+        "none",
+        "calc(1 + 1)",
+        "1 2",
+        "auto /",
+    ] {
+        assert_eq!(ar(bad), Some(3.0), "{bad}");
+    }
+}
+
+#[test]
+fn aspect_ratio_clamps_hostile_values_and_is_not_inherited() {
+    let ar = |v: &str| one(&format!("aspect-ratio: {v}")).aspect_ratio;
+    assert_eq!(ar("1e30 / 1e-30"), Some(lode_css::MAX_ASPECT_RATIO));
+    assert_eq!(ar("1e-30 / 1e30"), Some(lode_css::MIN_ASPECT_RATIO));
+    assert_eq!(ar("1e300"), Some(lode_css::MAX_ASPECT_RATIO));
+    let (mut d, _, _, body) =
+        skeleton("div { aspect-ratio: 2 } p { aspect-ratio: inherit } q { aspect-ratio: unset }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let q = el(&mut d, div, "q", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(span).unwrap().aspect_ratio, None, "not inherited");
+    assert_eq!(
+        st.get(p).unwrap().aspect_ratio,
+        Some(2.0),
+        "inherit keyword"
+    );
+    assert_eq!(st.get(q).unwrap().aspect_ratio, None, "unset");
 }

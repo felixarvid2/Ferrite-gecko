@@ -148,7 +148,7 @@ demo = "variables"
 [[category.feature]]
 name = "`@supports`"
 status = "supported"
-note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (grid) are false"
+note = "Declarations, `not`/`and`/`or`, `selector()`; evaluated against what the cascade accepts; accepted-but-unimplemented values (`display: table`) are false"
 
 [[category.feature]]
 name = "`@layer`"
@@ -203,7 +203,7 @@ note = "Per line fragment, sliced at line breaks; rectangular (no `border-radius
 [[category.feature]]
 name = "Lists (`list-item`, markers, `<ol start reversed>`, `<li value>`)"
 status = "supported"
-note = "disc, circle, square, decimal, roman, alpha; outside position only; no `list-style-image`; markers are the `list-item` counter"
+note = "disc, circle, square, decimal, roman, alpha; `list-style-position` outside and inside (inside: the marker is inline text of the first line, bullets as font glyphs; before a table, flex, scroll container or atomic first child it gets its own line); no `list-style-image`; markers are the `list-item` counter"
 demo = "lists"
 
 [[category.feature]]
@@ -259,13 +259,14 @@ note = "`baseline`, `sub`, `super`, `text-top`, `text-bottom`, `middle`, `top`, 
 [[category.feature]]
 name = "Flexbox"
 status = "partial"
-note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; no grid, baseline alignment in rows only"
+note = "`display: flex | inline-flex` with `flex-direction`, `flex-wrap` (multi-line, `wrap-reverse`), `flex-flow`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`, `order`, `gap` / `row-gap` / `column-gap`, auto margins, min/max clamping and `min-width: auto`; baseline alignment in rows only"
 demo = "layout"
 
 [[category.feature]]
 name = "Grid"
-status = "unsupported"
-note = "`display: grid` computes as `block`"
+status = "partial"
+note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`), `grid-column` / `grid-row` (lines, negative lines, `span`), sparse row-major auto-placement, `grid-auto-rows/columns`, `gap`, `justify-items/self`, `align-items/self`, `order`; no named lines or areas, `auto-fill/fit`, `dense`, `justify-content`/`align-content`, subgrid, baseline alignment"
+demo = "layout"
 
 [[category.feature]]
 name = "Tables (CSS table layout)"
@@ -364,6 +365,16 @@ demo = "layout"
 name = "`filter` (blur, colour matrices, drop-shadow)"
 status = "supported"
 note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
+
+[[category.feature]]
+name = "`mix-blend-mode` and `isolation`"
+status = "supported"
+note = "all 16 blend modes except plus-lighter (rejected); a blended or isolated box is a stacking context (not a containing block) painted through an offscreen group that also isolates its descendants; a group past the layer limits is painted with normal blending"
+
+[[category.feature]]
+name = "`aspect-ratio`"
+status = "partial"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
 
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"

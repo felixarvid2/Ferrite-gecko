@@ -16,8 +16,10 @@ use lode_text::{
 use crate::text_system::TextSystem;
 use crate::{BoxKind, LayoutBox, LayoutTree, Size, layout_with};
 
+mod aspect;
 mod bfc;
 mod generated;
+mod grid_tests;
 mod table;
 mod table_part2;
 
@@ -1971,6 +1973,272 @@ mod list_markers {
         assert!(markers > 100 && markers <= crate::MAX_DEPTH);
     }
 
+    // ---- `list-style-position: inside`
+
+    fn inside(ty: ListStyleType) -> ComputedStyle {
+        ComputedStyle {
+            list_style_position: lode_css::ListStylePosition::Inside,
+            ..item(ty)
+        }
+    }
+
+    /// An `ol` (200px wide) with one item of `style` holding `text`.
+    fn one_inside(style: ComputedStyle, text: &str) -> (Doc, NodeId) {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(
+            body,
+            "ol",
+            ComputedStyle {
+                width: LPA::Px(200.0),
+                ..block()
+            },
+        );
+        let li = d.el(ol, "li", style);
+        d.text(li, text);
+        (d, li)
+    }
+
+    #[test]
+    fn inside_marker_starts_the_first_line_and_is_not_outside() {
+        let (d, li) = one_inside(inside(ListStyleType::Decimal), "abc");
+        let t = d.layout();
+        let b = get(&t, li);
+        assert!(b.marker.is_none());
+        assert_eq!(line_texts(b), ["1. abc"]);
+        let f = &b.lines[0].fragments;
+        assert_eq!(f[0].text, "1. ");
+        assert_eq!(f[0].origin.x, 0.0);
+        assert!(approx(f[1].origin.x, f[0].width));
+        assert_eq!(f[0].node, li);
+        // Bullets are glyphs followed by a space.
+        for (ty, g) in [
+            (ListStyleType::Disc, "\u{2022} "),
+            (ListStyleType::Circle, "\u{25E6} "),
+            (ListStyleType::Square, "\u{25AA} "),
+        ] {
+            let (d, li) = one_inside(inside(ty), "abc");
+            let t = d.layout();
+            assert!(get(&t, li).marker.is_none());
+            assert_eq!(line_texts(get(&t, li)), [format!("{g}abc")]);
+        }
+    }
+
+    #[test]
+    fn inside_marker_has_the_items_font_and_colour() {
+        let red = lode_css::Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let (d, li) = one_inside(
+            ComputedStyle {
+                color: red,
+                font_size: 32.0,
+                ..inside(ListStyleType::Decimal)
+            },
+            "x",
+        );
+        let t = d.layout();
+        let f = &get(&t, li).lines[0].fragments[0];
+        assert_eq!((f.text.as_str(), f.color, f.font_size), ("1. ", red, 32.0));
+    }
+
+    #[test]
+    fn inside_marker_follows_text_align_and_text_indent() {
+        for align in [TextAlign::Center, TextAlign::Right] {
+            let (d, li) = one_inside(
+                ComputedStyle {
+                    text_align: align,
+                    ..inside(ListStyleType::Decimal)
+                },
+                "ab",
+            );
+            let t = d.layout();
+            // "1. ab": the marker is part of the line that is aligned.
+            let line = &get(&t, li).lines[0];
+            let w: f32 = line.fragments.iter().map(|f| f.width).sum();
+            assert!(approx(w, 5.0 * 8.0));
+            let expect = match align {
+                TextAlign::Center => (200.0 - w) / 2.0,
+                _ => 200.0 - w,
+            };
+            assert_eq!(line.fragments[0].text, "1. ");
+            assert!(approx(line.fragments[0].origin.x, expect), "{align:?}");
+        }
+        let (d, li) = one_inside(
+            ComputedStyle {
+                text_indent: LP::Px(16.0),
+                ..inside(ListStyleType::Decimal)
+            },
+            "abc",
+        );
+        let t = d.layout();
+        assert_eq!(get(&t, li).lines[0].fragments[0].origin.x, 16.0);
+    }
+
+    #[test]
+    fn inside_marker_takes_part_in_line_breaking() {
+        // 200px = 25 chars: the marker is 3 chars and the word 23, so the word wraps.
+        let (d, li) = one_inside(inside(ListStyleType::Decimal), &"w".repeat(23));
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, li)), ["1.", &"w".repeat(23)]);
+    }
+
+    #[test]
+    fn inside_marker_of_a_long_number_is_wider() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(
+            body,
+            "ol",
+            ComputedStyle {
+                width: LPA::Px(200.0),
+                ..block()
+            },
+        );
+        let li = el_attrs(
+            &mut d,
+            ol,
+            "li",
+            inside(ListStyleType::Decimal),
+            &[("value", "1000")],
+        );
+        d.text(li, "x");
+        let t = d.layout();
+        let b = get(&t, li);
+        assert_eq!(line_texts(b), ["1000. x"]);
+        assert!(approx(b.lines[0].fragments[1].origin.x, 6.0 * 8.0));
+    }
+
+    #[test]
+    fn inside_marker_goes_into_the_first_block_child() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ul = d.el(body, "ul", block());
+        let li = d.el(ul, "li", inside(ListStyleType::Decimal));
+        let outer = d.el(li, "div", block());
+        let p = d.el(outer, "p", block());
+        d.text(p, "one");
+        let q = d.el(li, "p", block());
+        d.text(q, "two");
+        let t = d.layout();
+        assert!(get(&t, li).lines.is_empty() && get(&t, li).marker.is_none());
+        assert_eq!(line_texts(get(&t, p)), ["1. one"]);
+        assert_eq!(line_texts(get(&t, q)), ["two"]);
+        assert_eq!(get(&t, li).children.len(), 2);
+    }
+
+    #[test]
+    fn inside_marker_before_a_scroll_container_gets_its_own_line() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ul = d.el(body, "ul", block());
+        let li = d.el(ul, "li", inside(ListStyleType::Decimal));
+        let scroller = d.el(
+            li,
+            "div",
+            ComputedStyle {
+                overflow_x: lode_css::Overflow::Hidden,
+                overflow_y: lode_css::Overflow::Hidden,
+                ..block()
+            },
+        );
+        d.text(scroller, "text");
+        let t = d.layout();
+        let b = get(&t, li);
+        assert_eq!(b.children.len(), 2);
+        assert_eq!(line_texts(&b.children[0]), ["1."]);
+        assert_eq!(line_texts(get(&t, scroller)), ["text"]);
+        assert!(get(&t, scroller).dimensions.content.y > 10.0);
+    }
+
+    #[test]
+    fn inside_markers_in_nested_lists_count_separately() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", inside(ListStyleType::Decimal));
+        d.text(a, "a");
+        let inner = d.el(a, "ol", block());
+        let i1 = d.el(inner, "li", inside(ListStyleType::Decimal));
+        d.text(i1, "i");
+        let i2 = d.el(inner, "li", inside(ListStyleType::Disc));
+        d.text(i2, "j");
+        let b = d.el(ol, "li", inside(ListStyleType::Decimal));
+        d.text(b, "b");
+        let t = d.layout();
+        // The text of `a` sits in an anonymous block above the nested list.
+        assert_eq!(line_texts(&get(&t, a).children[0]), ["1. a"]);
+        assert_eq!(line_texts(get(&t, i1)), ["1. i"]);
+        assert_eq!(line_texts(get(&t, i2)), ["\u{2022} j"]);
+        assert_eq!(line_texts(get(&t, b)), ["2. b"]);
+    }
+
+    #[test]
+    fn inside_none_shows_no_marker_but_counts() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", inside(ListStyleType::None));
+        d.text(a, "a");
+        let b = d.el(ol, "li", inside(ListStyleType::Decimal));
+        d.text(b, "b");
+        let t = d.layout();
+        assert_eq!(line_texts(get(&t, a)), ["a"]);
+        assert!(get(&t, a).marker.is_none());
+        assert_eq!(line_texts(get(&t, b)), ["2. b"]);
+    }
+
+    #[test]
+    fn inside_marker_of_an_empty_item_is_a_line_of_its_own() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let a = d.el(ol, "li", inside(ListStyleType::Decimal));
+        let t = d.layout();
+        let b = get(&t, a);
+        assert_eq!(b.lines.len(), 1);
+        // The trailing space of the line is not kept.
+        assert_eq!(b.lines[0].fragments[0].text, "1.");
+        assert!(b.dimensions.content.height > 0.0);
+    }
+
+    #[test]
+    fn inside_inline_block_item_has_no_marker_and_huge_values_saturate() {
+        let mut d = Doc::new();
+        let (_, body) = d.html_body();
+        let ol = d.el(body, "ol", block());
+        let ib = d.el(
+            ol,
+            "li",
+            ComputedStyle {
+                display: Display::InlineBlock,
+                ..inside(ListStyleType::Decimal)
+            },
+        );
+        d.text(ib, "x");
+        let big = el_attrs(
+            &mut d,
+            ol,
+            "li",
+            inside(ListStyleType::Decimal),
+            &[("value", "2147483647")],
+        );
+        d.text(big, "y");
+        let next = d.el(ol, "li", inside(ListStyleType::Decimal));
+        d.text(next, "z");
+        let t = d.layout();
+        // The inline-block `li` is not a list item: no marker, and it takes no number.
+        let ol_box = get(&t, ol);
+        let line = &ol_box.children[0].lines[0];
+        assert!(line.fragments.is_empty() && line.atomics.len() == 1);
+        assert!(get(&t, big).marker.is_none());
+        assert_eq!(line_texts(get(&t, big)), ["2147483647. y"]);
+        assert_eq!(line_texts(get(&t, next)), ["2147483647. z"]);
+    }
+
     #[test]
     fn degenerate_fonts_do_not_panic() {
         let mut d = Doc::new();
@@ -3065,6 +3333,14 @@ fn deeply_nested_inline_blocks_are_bounded() {
 /// Nests `MAX_DEPTH` boxes of `display` (each with a text sibling) and lays them out on a thread
 /// with a `stack` byte stack.
 fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result<()> {
+    layout_nested_on_stack_with(display, stack, None)
+}
+
+fn layout_nested_on_stack_with(
+    display: Display,
+    stack: usize,
+    aspect_ratio: Option<f32>,
+) -> std::thread::Result<()> {
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(move || {
@@ -3079,6 +3355,7 @@ fn layout_nested_on_stack(display: Display, stack: usize) -> std::thread::Result
                     ComputedStyle {
                         display,
                         padding: Edges::all(LP::Px(1.0)),
+                        aspect_ratio,
                         ..ComputedStyle::default()
                     },
                 );
@@ -3098,6 +3375,8 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         Display::InlineBlock,
         Display::Flex,
         Display::InlineFlex,
+        Display::Grid,
+        Display::InlineGrid,
         Display::Block,
         Display::Table,
         Display::InlineTable,
@@ -3106,6 +3385,14 @@ fn maximum_nesting_fits_in_a_two_mib_stack() {
         let kib = 2048;
         layout_nested_on_stack(display, kib * 1024)
             .unwrap_or_else(|_| panic!("{display:?} nesting overflowed a {kib} KiB stack"));
+    }
+}
+
+#[test]
+fn maximum_nesting_with_aspect_ratio_fits_in_a_two_mib_stack() {
+    for display in [Display::InlineBlock, Display::Block, Display::InlineFlex] {
+        layout_nested_on_stack_with(display, 2048 * 1024, Some(2.0))
+            .unwrap_or_else(|_| panic!("{display:?} with aspect-ratio overflowed 2 MiB"));
     }
 }
 

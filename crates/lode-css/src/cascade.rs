@@ -13,7 +13,7 @@ use crate::filter::SpecFilter;
 use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
-    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, Value,
+    LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecTrack, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -24,12 +24,13 @@ use crate::values::{ColorValue, Ctx, Lp, Lpa};
 use crate::varmap::VarMap;
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
-    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BorderCollapse, BorderStyle,
-    BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Display, Edges,
-    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap, Gradient,
-    GradientPoint, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear,
-    Origin, Overflow, OverflowWrap, Position, PseudoElement, StyledDocument, Stylesheet,
-    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TransformFunction,
+    BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
+    BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
+    Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
+    Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
+    LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
+    Position, PseudoElement, StyledDocument, Stylesheet, TextDecoration, TextDecorationLine,
+    TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize, TransformFunction,
     TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
@@ -493,6 +494,37 @@ fn gap_value(a: Act<'_>, inherited: Gap, ctx: &Ctx) -> Gap {
     }
 }
 
+/// A computed grid track list: lengths resolved to px, a negative result of a `calc()` is
+/// clamped later, where the percentage basis is known.
+fn track_list(a: Act<'_>, inherited: &[TrackSize], ctx: &Ctx) -> Vec<TrackSize> {
+    let breadth = |b: &SpecBreadth| match b {
+        SpecBreadth::Length(lp) => TrackBreadth::Length(resolve_lp(lp, ctx)),
+        SpecBreadth::Fr(f) => TrackBreadth::Fr(clamp_non_negative(*f)),
+        SpecBreadth::MinContent => TrackBreadth::MinContent,
+        SpecBreadth::MaxContent => TrackBreadth::MaxContent,
+        SpecBreadth::Auto => TrackBreadth::Auto,
+    };
+    match a {
+        Act::Inherit => inherited.to_vec(),
+        Act::Value(Value::GridTracks(v)) => v
+            .iter()
+            .map(|SpecTrack { min, max }| TrackSize {
+                min: breadth(min),
+                max: breadth(max),
+            })
+            .collect(),
+        Act::Initial | Act::Value(_) => Vec::new(),
+    }
+}
+
+fn grid_line(a: Act<'_>, inherited: GridLine) -> GridLine {
+    match a {
+        Act::Inherit => inherited,
+        Act::Value(Value::GridLine(l)) => *l,
+        Act::Initial | Act::Value(_) => GridLine::Auto,
+    }
+}
+
 fn resolve_lpa(v: &Lpa, ctx: &Ctx) -> LengthPercentageAuto {
     match v {
         Lpa::Len(l) => LengthPercentageAuto::Px(clamp_length(l.resolve(ctx))),
@@ -746,6 +778,7 @@ fn compute_element(
         match s.display {
             Display::Inline | Display::InlineBlock => s.display = Display::Block,
             Display::InlineFlex => s.display = Display::Flex,
+            Display::InlineGrid => s.display = Display::Grid,
             Display::InlineTable => s.display = Display::Table,
             d if d.is_table_internal() => s.display = Display::Block,
             _ => {}
@@ -805,6 +838,54 @@ fn compute_element(
     };
     s.row_gap = gap_value(act(cascaded, Prop::RowGap), parent.row_gap, &ctx);
     s.column_gap = gap_value(act(cascaded, Prop::ColumnGap), parent.column_gap, &ctx);
+    s.grid_template_columns = track_list(
+        act(cascaded, Prop::GridTemplateColumns),
+        &parent.grid_template_columns,
+        &ctx,
+    );
+    s.grid_template_rows = track_list(
+        act(cascaded, Prop::GridTemplateRows),
+        &parent.grid_template_rows,
+        &ctx,
+    );
+    s.grid_auto_columns = track_list(
+        act(cascaded, Prop::GridAutoColumns),
+        &parent.grid_auto_columns,
+        &ctx,
+    );
+    s.grid_auto_rows = track_list(
+        act(cascaded, Prop::GridAutoRows),
+        &parent.grid_auto_rows,
+        &ctx,
+    );
+    s.grid_auto_flow = match act(cascaded, Prop::GridAutoFlow) {
+        Act::Inherit => parent.grid_auto_flow,
+        Act::Value(Value::GridAutoFlow(v)) => *v,
+        Act::Initial | Act::Value(_) => GridAutoFlow::Row,
+    };
+    s.grid_column = GridPlacement {
+        start: grid_line(
+            act(cascaded, Prop::GridColumnStart),
+            parent.grid_column.start,
+        ),
+        end: grid_line(act(cascaded, Prop::GridColumnEnd), parent.grid_column.end),
+    };
+    s.grid_row = GridPlacement {
+        start: grid_line(act(cascaded, Prop::GridRowStart), parent.grid_row.start),
+        end: grid_line(act(cascaded, Prop::GridRowEnd), parent.grid_row.end),
+    };
+    s.justify_items = match act(cascaded, Prop::JustifyItems) {
+        Act::Inherit => parent.justify_items,
+        Act::Initial => AlignItems::Stretch,
+        Act::Value(Value::AlignItems(v)) => *v,
+        Act::Value(_) => AlignItems::Stretch,
+    };
+    s.justify_self = match act(cascaded, Prop::JustifySelf) {
+        Act::Inherit => parent.justify_self,
+        Act::Initial => None,
+        Act::Value(Value::JustifySelf(v)) => *v,
+        Act::Value(_) => None,
+    };
     s.order = match act(cascaded, Prop::Order) {
         Act::Inherit => parent.order,
         Act::Value(Value::Order(v)) => *v,
@@ -1171,6 +1252,21 @@ fn compute_element(
         },
         Act::Initial | Act::Value(_) => TransformOrigin::CENTER,
     };
+    s.mix_blend_mode = match act(cascaded, Prop::MixBlendMode) {
+        Act::Inherit => parent.mix_blend_mode,
+        Act::Value(Value::MixBlendMode(m)) => *m,
+        Act::Initial | Act::Value(_) => BlendMode::Normal,
+    };
+    s.isolate = match act(cascaded, Prop::Isolation) {
+        Act::Inherit => parent.isolate,
+        Act::Value(Value::Isolation(v)) => *v,
+        Act::Initial | Act::Value(_) => false,
+    };
+    s.aspect_ratio = match act(cascaded, Prop::AspectRatio) {
+        Act::Inherit => parent.aspect_ratio,
+        Act::Value(Value::AspectRatio(r)) => *r,
+        Act::Initial | Act::Value(_) => None,
+    };
     s.filter = match act(cascaded, Prop::Filter) {
         Act::Inherit => parent.filter.clone(),
         Act::Value(Value::Filter(list)) => {
@@ -1439,6 +1535,7 @@ fn run_with_budget(
             match style.display {
                 Display::Inline | Display::InlineBlock => style.display = Display::Block,
                 Display::InlineFlex => style.display = Display::Flex,
+                Display::InlineGrid => style.display = Display::Grid,
                 Display::InlineTable => style.display = Display::Table,
                 d if d.is_table_internal() => style.display = Display::Block,
                 _ => {}

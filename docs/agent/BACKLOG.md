@@ -381,12 +381,17 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS and layout, part 4
 
-- [ ] (claimed: claude) Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
+- [x] Grid, part 1: `display: grid | inline-grid`, `grid-template-columns` /
   `grid-template-rows` (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`,
   `minmax()`, `repeat()` with an integer count), line-number placement (`grid-column`, `grid-row`,
   `span`), row-major auto-placement (`grid-auto-flow: row`, sparse), `grid-auto-rows` /
   `grid-auto-columns`, `gap`, and `justify-items` / `align-items` / `justify-self` / `align-self`
-  (CSS Grid 1 §7, §8, §11 track sizing).
+  (CSS Grid 1 §7, §8, §11 track sizing). Done: `crates/lode-layout/src/grid.rs` (placement, §11
+  track sizing with documented simplifications, alignment, intrinsic sizing; items follow `order`
+  for layout, paint and hit testing), parsing in lode-css (new public `TrackSize`, `GridLine`,
+  `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
+  now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
+  ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
 - [ ] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
   `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
   alignment.
@@ -431,12 +436,29 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   into a blurred alpha mask bounded by `MAX_SHADOW_PIXELS`. `text_shadow_bounds` (offset and blur reach)
   feeds the layer bounds and `DisplayIndex` culling. Not supported: shadows on `::first-letter`, shadow
   on synthetic italic (added by the italic task, if it lands first the shadow follows the upright glyphs).
-- [ ] (claimed: claude) `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
+- [x] `aspect-ratio` for block and inline-block boxes (CSS Sizing 4 §7: `auto`, `<ratio>`,
   `auto && <ratio>`), with min/max clamping.
-- [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+  Done: `aspect-ratio: auto || <ratio>` in `lode-css` (`aspect.rs`; not inherited; negative, zero except
+  `0 / 0` (= `auto`), non-numbers and `calc()` invalid; clamped to 1e-6..1e6; `@supports` true). Layout
+  (`lode-layout/src/aspect.rs`, `block.rs`, `inline.rs`, `intrinsic.rs`) derives an auto height from the
+  used width and an `inline-block`'s auto width from a definite height, honours `box-sizing`, clamps with
+  min/max, and grows a ratio-height box to fit taller content (automatic minimum) unless `overflow-y` is not
+  `visible`, `min-height` is explicit, or `max-height` caps it. Simplified: transferred min/max implied, no
+  content-based minimum width, `auto && <ratio>` = `<ratio>` (no replaced elements); flex items, tables and
+  out-of-flow boxes ignore it.
+- [ ] (claimed: claude) `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
-- [ ] (claimed: claude) `list-style-position: inside` (the marker as the first inline box of the first line).
+- [x] `list-style-position: inside` (the marker as the first inline box of the first line).
+  Done: box generation (`box_gen::attach_marker`, `insert_inside_marker`) puts the marker as generated
+  inline text of the item (the ordinal plus a space; bullets are the font glyphs U+2022 / U+25E6 /
+  U+25AA plus a space) at the start of the first line, so it takes part in line breaking,
+  `text-align` and `text-indent`, uses the item's font and colour, and hits the list item. A first
+  child that is a plain block (also nested, also an anonymous block) receives it into its first line;
+  before a table, flex container, scroll container (`overflow` not `visible`) or an atomic box the
+  marker gets an anonymous block of its own (the old-browser simplification). An empty item gets a
+  line holding the marker; `none` shows nothing; the `list-item` counter is unchanged. Tests in
+  `lode-layout` (`list_markers::inside_*`) and `crates/lodestone/tests/list_inside.rs`.
 - [x] `background-size`, `background-position`, `background-repeat`,
   `background-origin` and `background-clip` (and their parts of the `background` shorthand) for
   gradient layers (CSS Backgrounds 3 §3).
@@ -469,8 +491,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   absolute and fixed descendants. Caps: blur 100 px, drop-shadow offset 10 000 px, 8 blur-like functions
   per chain, 2^24 surface pixels (all in SECURITY_MODEL.md). `HitMap` records no filter items (filters do
   not move content). Not supported: `url()` filters, `calc()` percentages / angles, `backdrop-filter`.
-- [ ] (claimed: claude) `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
-- [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+- [x] `mix-blend-mode` and `isolation` (Compositing 1), using the tiny-skia blend modes.
+  Done: `mix-blend-mode` (all 16 modes, mapped to tiny-skia; `plus-lighter` is invalid) and
+  `isolation: auto | isolate` in `lode-css` (not inherited, `@supports` true). Such a box is a
+  stacking context (not a containing block) wrapped in `PushBlend`/`PopBlend`, outermost of its
+  opacity, transform and filter groups; the rasterizer paints it into its own surface (which isolates
+  it) and composites onto the surface below with the mode. Past the layer caps the group is painted
+  with normal blending into the surface below. Tests: parser, stacking order, pixels (multiply,
+  screen, difference, isolation, opacity group), e2e, nesting and sibling robustness.
+- [ ] (claimed: claude) `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`
   other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
@@ -482,5 +511,5 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
   also never collapsed through. `contain` does not exist yet; floats must add `float` to
   `establishes_bfc` (Floats, part 2).
-- [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+- [ ] (claimed: claude) Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
   widths and backgrounds, borders and padding on rows and row groups.

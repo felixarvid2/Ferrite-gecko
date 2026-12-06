@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1448 passed,
-  0 failed, 0 ignored. Per crate: lode-css 340, lode-dom 9, lode-fuzz 19, lode-html 67,
-  lode-layout 442, lode-paint 267, lode-text 13, lodestone 278, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1611 passed,
+  0 failed, 0 ignored. Per crate: lode-css 356, lode-dom 9, lode-fuzz 19, lode-html 67,
+  lode-layout 536, lode-paint 291, lode-text 13, lodestone 307, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -128,8 +128,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   border, width, height, font-size, font-weight, font-style, font-family, line-height,
   text-align, white-space. **Implemented** (minimal scope).
   - Lengths are clamped to ±1e7 px; font-size is limited to 0..=10 000 px.
-  - `display: grid` computes as `block`; `display: flow-root` is a block that establishes a block formatting context; `inline-block`, `inline-flex` and `inline-table` are atomic
-    inlines (see Layout); `inline-grid` computes as `inline`. `table`, `inline-table` and the
+  - `display: grid | inline-grid` lay out as grid containers (Layout, "Grid"); `display: flow-root` is a block that establishes a block formatting context; `inline-block`, `inline-flex`, `inline-grid` and `inline-table` are atomic
+    inlines (see Layout). `table`, `inline-table` and the
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
     inherited), `border-collapse: collapse | separate`, `caption-side: top | bottom` and
@@ -192,7 +192,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
-  Values the parser accepts but the engine does not implement are false (`display: grid`; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
+  Values the parser accepts but the engine does not implement are false (none at the moment; table in `properties.rs`, remove an entry when implementing it); `overflow: auto | scroll` stay true. Unknown functions and other `<general-enclosed>` blocks are false; mixing `and` and `or` without
   parentheses drops the rule. Evaluated once at parse time; nests with `@media`. Not supported:
   `font-tech()`, `font-format()` (false), `@import supports()`.
 - `@layer`: **Implemented**. Named, anonymous (unique each time) and nested layers, dotted names,
@@ -277,8 +277,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and `box-sizing: content-box | border-box`, for block boxes: **Implemented**.
 - List markers for `display: list-item`: **Implemented**. `list-style-type` disc, circle, square,
   decimal, decimal-leading-zero, lower- and upper-alpha (latin), lower- and upper-roman, none; the
-  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. Outside position only (`inside` is
-  laid out as outside). `list-style-image` is not supported. The markers are the value of the
+  `list-style` shorthand; `ol start`, `li value`, `ol reversed`. `list-style-position: outside` draws
+  the marker left of the content box; `inside` makes it the first inline of the first line (in the
+  first line of the first plain block descendant; before a table, flex container, scroll container
+  or atomic box it gets an anonymous line of its own), with bullets as the glyphs U+2022 / U+25E6 /
+  U+25AA instead of shapes. `list-style-image` is not supported. The markers are the value of the
   implicit `list-item` counter (next item), so `counter-reset: list-item`, `counter-increment:
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
@@ -307,7 +310,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (later computed items generate nothing).
 - `display: inline-block`: **Implemented**. Atomic inline with shrink-to-fit width from intrinsic
   min-content and max-content sizes (memoized, linear). Aligned with `vertical-align` (below); its baseline is that of its last line box, or its bottom margin edge when it has none or `overflow` is not `visible`. The content
-  shares the counters in scope (CSS counters scope like any other box). `inline-grid` still computes as inline.
+  shares the counters in scope (CSS counters scope like any other box). An `inline-grid` is atomic like it.
 
 - Flexbox (CSS Flexbox 1 §9): **Partial**. `display: flex | inline-flex`;
   `flex-direction` (all four values), `flex-grow`, `flex-shrink`, `flex-basis` and the `flex`
@@ -388,6 +391,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
+  Grid (`lode_layout::grid`, part 1): `display: grid | inline-grid`, `grid-template-columns/rows`
+  (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`),
+  `grid-column` / `grid-row` (line numbers, negative lines, `span`), row-major sparse auto-placement,
+  `grid-auto-rows/columns`, `gap`, `justify-items/self` and `align-items/self`, `order`. Track sizing
+  follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
+  tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
+  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`,
+  line names, areas, `auto-fill/fit`, `dense`, `justify-content` / `align-content`). Caps: 1000 template
+  tracks, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units, see SECURITY_MODEL.md.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
@@ -534,6 +546,35 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   drop-shadow deviation capped at 100 px, drop-shadow offsets at 10 000 px, only the first 8 `blur()` /
   `drop-shadow()` functions of a chain are applied, a surface over 2^24 pixels paints nothing, groups nest
   at most 32 deep with the other offscreen groups; `calc()` is not accepted for percentages or angles.
+- `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
+  `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
+  hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to
+  the tiny-skia blend mode of the same name; `plus-lighter` is invalid. `isolation: auto | isolate`. A box
+  with a blend mode other than `normal`, or with `isolation: isolate`, is a stacking context (but, unlike
+  `filter` and `transform`, not a containing block for `absolute` / `fixed` boxes) and paints into one
+  offscreen group, outermost of its opacity layer, transform and filter groups. The group is composited
+  onto the surface below (the backdrop: the nearest enclosing group, or the page) with the blend mode, and
+  because it has its own surface it isolates its descendants' blending. Opacity < 1, transform and filter
+  groups isolate too; `isolate` on a box that already has one adds no extra surface. **Deviations:** a group
+  that does not fit the layer limits (32 nested surfaces, 2^27 live pixels) is painted straight into the
+  surface below with normal blending, so its content still shows but neither blends nor isolates; blending
+  is done on premultiplied colour by tiny-skia; the page background is the backdrop of top-level groups
+  (no separate canvas group). Hit testing is unaffected.
+- `aspect-ratio` (CSS Box Sizing 4 §7): **Implemented for block and `inline-block` boxes** (not inherited).
+  `auto`, `<ratio>` (`16 / 9`, `1.5`) and `auto && <ratio>` in either order; negative, zero (except the
+  degenerate `0 / 0`, which is `auto`), non-numeric and `calc()` parts are invalid, and the computed ratio is
+  clamped to 1e-6..1e6. `@supports (aspect-ratio: 1)` is true. With `height: auto` the height is
+  `width / ratio` (the width being definite, stretched or shrink-to-fit), clamped by `min-` / `max-height`;
+  an `inline-block` with `width: auto` and a definite (or definite percentage) height gets
+  `height * ratio`, clamped by `min-` / `max-width`, and that width also feeds shrink-to-fit
+  contributions; a block-level box keeps its stretched width. `box-sizing` selects the box the ratio applies
+  to. When the height came from the ratio, `min-height: auto` is the automatic minimum size: the box grows
+  to fit taller content unless `overflow-y` is not `visible`, and never beyond `max-height`.
+  **Simplifications:** the transferred min/max constraints of §7.2 are implied (the width is already
+  clamped, so the derived height respects `min-` / `max-width`; a clamped height does not re-derive the
+  width), there is no content-based minimum width, and `auto && <ratio>` behaves as `<ratio>` because no
+  replaced element has a natural ratio yet. Flex and grid items, tables, cells and out-of-flow boxes
+  ignore the property.
 - `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
   `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its

@@ -66,6 +66,21 @@ In place or being built:
     box laid out plus about one per four glyphs), because each re-layout costs the item's whole
     subtree. Content intrinsic widths are memoized per box for the layout pass, so nested
     `inline-flex` boxes and inline-blocks measure each subtree once.
+  - Grid (`lode_css`, `lode_layout::grid`): at most 1000 tracks in `grid-template-columns/rows`
+    (`MAX_GRID_TEMPLATE_TRACKS`, also after `repeat()` expansion) and in `grid-auto-*`
+    (`MAX_GRID_AUTO_TRACKS`); line numbers clamp to ±10 000 (`MAX_GRID_LINE`) and spans to 1000
+    (`MAX_GRID_SPAN`); the implicit grid is at most 10 000 tracks per axis (`MAX_GRID_TRACKS`) with
+    at most 1000 leading implicit tracks (`MAX_LEAD_TRACKS`); items placed past the last track are
+    put into it and overlap. Occupancy checks and spanning-item distribution share a work budget of
+    4 000 000 steps per container and layout (`MAX_GRID_WORK`); what is left over is ignored
+    (overlap checks pass, further spanning items add nothing). Per layout pass, all grids together
+    may create 2 000 000 tracks (`MAX_GRID_TRACK_BUDGET`; afterwards grids have at most 32 tracks
+    per axis, `FALLBACK_TRACKS`) and the re-layouts of stretched items may spend 20 000 units of
+    layout work, a box counting 1 and text 1 per fragment plus 1 per 4 glyphs
+    (`MAX_GRID_RELAYOUT_WORK`; afterwards only the item's height is set). Stretched-item
+    re-layouts also count against the flex budget (1024 per pass). Content intrinsic widths are
+    memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
+    NaN-guarded like other lengths.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, and the cap of `colspan`) and 65 534 rows per table
     (`MAX_TABLE_ROWS`, also the cap of `rowspan`); further cells and rows generate no layout box.
@@ -117,6 +132,9 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `aspect-ratio`: the computed ratio is clamped to 1e-6..1e6 (`lode_css::MIN_ASPECT_RATIO` /
+    `MAX_ASPECT_RATIO`), so `1e30 / 1e-30` cannot overflow; layout does the arithmetic in f64 and
+    clamps every derived size to the coordinate limit; it adds no loops or recursion.
   - `filter`: at most 32 functions per value (more makes the declaration invalid); amounts are
     clamped finite (at most 1e6, and at most 1 for `grayscale`, `sepia`, `invert`, `opacity`);
     blur and drop-shadow deviations are capped at 100 px and drop-shadow offsets at 10 000 px; only
@@ -127,6 +145,12 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - `mix-blend-mode` / `isolation`: keyword values only (anything else, including `plus-lighter`,
+    invalidates the declaration). A blend or isolate group is one offscreen surface of at most the
+    visible region, counted against the 32-deep layer stack and the 2^27 live-pixel budget (shared
+    with opacity, transform and filter groups). A group that does not fit is painted with normal
+    blending straight into the surface below, so hostile nesting or sibling counts stay bounded and
+    never drop content. `isolate` on a box that already has a group adds no surface.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
   - Boxes deeper than 256 levels are dropped.

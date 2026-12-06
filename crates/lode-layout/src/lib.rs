@@ -8,7 +8,7 @@
 //! context, [`inline`] breaks text into line boxes and [`block`] lays out blocks
 //! in normal flow with margin collapsing. `display: inline-block` boxes are
 //! atomic inline items, and `display: flex | inline-flex` containers are laid out by [`flex`]
-//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`) and `display: table | inline-table` boxes by
+//! (CSS Flexbox 1 §9, with `flex-wrap`, `order` and `gap`) `display: grid | inline-grid` boxes by [`grid`] (CSS Grid 1, part 1) and `display: table | inline-table` boxes by
 //! [`table`] (CSS 2.1 §17, separated borders, automatic layout; `colspan` / `rowspan` are
 //! ignored); [`intrinsic`] computes the min-/max-content widths
 //! that shrink-to-fit needs, [`block`] lays out atomic inlines' contents as a block formatting
@@ -48,18 +48,19 @@
 //! HTML root) the `<body>`'s values are reset to `visible` as they belong to the viewport. There are no
 //! scrollbars: `scroll` and `auto` behave like `hidden`.
 //!
-//! Not supported in milestone 1: floats, `inline-grid` (computes to `inline`),
-//! `colspan` / `rowspan` and collapsed borders in tables,
+//! Not supported in milestone 1: floats, //! `colspan` / `rowspan` and collapsed borders in tables,
 //! `list-style-position: inside`, list images, scrollable overflow, replaced
 //! elements (`<img>`), painting of
 //! inline elements' own boxes (background, border, padding, margins of inline
 //! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
+mod aspect;
 mod block;
 mod box_gen;
 mod counters;
 mod flex;
+mod grid;
 mod inline;
 mod intrinsic;
 mod list;
@@ -329,6 +330,8 @@ pub(crate) fn layout_with<T: TextSystem>(
             flex_relayout_work: std::cell::Cell::new(flex::MAX_FLEX_RELAYOUT_WORK),
             table_cache: Default::default(),
             intrinsics: Default::default(),
+            grid_relayout_work: std::cell::Cell::new(grid::MAX_GRID_RELAYOUT_WORK),
+            grid_track_budget: std::cell::Cell::new(grid::MAX_GRID_TRACK_BUDGET),
         };
         let r = engine.layout_block(&root_box, cb, 0.0, CollapsedMargin::default(), Flow::Root);
         let mut laid_out = r.layout;

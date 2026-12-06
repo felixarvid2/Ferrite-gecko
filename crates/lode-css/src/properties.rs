@@ -7,7 +7,7 @@ use crate::background::{self, SpecBgSize};
 use crate::calc::SCalc;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, parse_background_image};
+use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
 use crate::values::{
@@ -15,11 +15,12 @@ use crate::values::{
     parse_length, parse_lp, parse_lpa, parse_single_color,
 };
 use crate::{
-    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BorderCollapse, BorderStyle,
-    BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle, GenericFamily,
-    JustifyContent, ListStylePosition, ListStyleType, Overflow, OverflowWrap, Position, TextAlign,
-    TextAlignLast, TextDecorationLine, TextOverflow, TextTransform, VerticalAlign, Visibility,
-    WhiteSpace, WordBreak,
+    AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
+    BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, FontStyle,
+    GenericFamily, GridAutoFlow, GridLine, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, Overflow,
+    OverflowWrap, Position, TextAlign, TextAlignLast, TextDecorationLine, TextOverflow,
+    TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -116,6 +117,17 @@ pub(crate) enum Prop {
     JustifyContent,
     AlignItems,
     AlignSelf,
+    GridTemplateColumns,
+    GridTemplateRows,
+    GridAutoColumns,
+    GridAutoRows,
+    GridAutoFlow,
+    GridColumnStart,
+    GridColumnEnd,
+    GridRowStart,
+    GridRowEnd,
+    JustifyItems,
+    JustifySelf,
     Transform,
     TransformOrigin,
     TextOverflow,
@@ -135,9 +147,12 @@ pub(crate) enum Prop {
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
+    MixBlendMode,
+    Isolation,
+    AspectRatio,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Filter as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::AspectRatio as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -305,6 +320,12 @@ pub(crate) enum Value {
     AlignItems(AlignItems),
     /// `align-self`: `None` is `auto`.
     AlignSelf(Option<AlignItems>),
+    /// `justify-self`: `None` is `auto`.
+    JustifySelf(Option<AlignItems>),
+    /// `grid-template-*` / `grid-auto-*`: the tracks with `repeat()` expanded.
+    GridTracks(Vec<SpecTrack>),
+    GridAutoFlow(GridAutoFlow),
+    GridLine(GridLine),
     /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
     /// that is not supported in the shorthand's `url()`, which paints nothing).
     BackgroundImage(Vec<Option<SpecGradient>>),
@@ -330,6 +351,29 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `mix-blend-mode`.
+    MixBlendMode(BlendMode),
+    /// `isolation`: whether the box is `isolate`.
+    Isolation(bool),
+    /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
+    AspectRatio(Option<f32>),
+}
+
+/// A specified grid track breadth.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecBreadth {
+    Length(Lp),
+    Fr(f32),
+    MinContent,
+    MaxContent,
+    Auto,
+}
+
+/// A specified grid track size (`min` and `max` of `minmax()`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpecTrack {
+    pub(crate) min: SpecBreadth,
+    pub(crate) max: SpecBreadth,
 }
 
 /// One specified `box-shadow` layer.
@@ -516,6 +560,19 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "justify-content" => vec![Prop::JustifyContent],
         "align-items" => vec![Prop::AlignItems],
         "align-self" => vec![Prop::AlignSelf],
+        "justify-items" => vec![Prop::JustifyItems],
+        "justify-self" => vec![Prop::JustifySelf],
+        "grid-template-columns" => vec![Prop::GridTemplateColumns],
+        "grid-template-rows" => vec![Prop::GridTemplateRows],
+        "grid-auto-columns" => vec![Prop::GridAutoColumns],
+        "grid-auto-rows" => vec![Prop::GridAutoRows],
+        "grid-auto-flow" => vec![Prop::GridAutoFlow],
+        "grid-column-start" => vec![Prop::GridColumnStart],
+        "grid-column-end" => vec![Prop::GridColumnEnd],
+        "grid-row-start" => vec![Prop::GridRowStart],
+        "grid-row-end" => vec![Prop::GridRowEnd],
+        "grid-column" => vec![Prop::GridColumnStart, Prop::GridColumnEnd],
+        "grid-row" => vec![Prop::GridRowStart, Prop::GridRowEnd],
         // `word-wrap` is the legacy alias of `overflow-wrap` (CSS Text 3 §5.5).
         "overflow-wrap" | "word-wrap" => vec![Prop::OverflowWrap],
         "list-style-type" => vec![Prop::ListStyleType],
@@ -528,6 +585,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "mix-blend-mode" => vec![Prop::MixBlendMode],
+        "isolation" => vec![Prop::Isolation],
+        "aspect-ratio" => vec![Prop::AspectRatio],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1147,6 +1207,178 @@ fn parse_gap(toks: &[Token]) -> Option<Option<Lp>> {
     Some(Some(parse_lp(toks, false)?))
 }
 
+/// A `<flex>` value (`1fr`): a non-negative number of `fr`.
+fn parse_fr(tok: &Token) -> Option<f32> {
+    match tok {
+        Token::Dimension { value, unit, .. }
+            if unit.eq_ignore_ascii_case("fr") && value.is_finite() && *value >= 0.0 =>
+        {
+            Some((*value as f32).min(1e9))
+        }
+        _ => None,
+    }
+}
+
+/// One `<track-breadth>` (`flexible` allows `<flex>`) or `<inflexible-breadth>`.
+fn parse_breadth(toks: &[Token], flexible: bool) -> Option<SpecBreadth> {
+    if let [t] = toks {
+        if let Some(k) = kw(t) {
+            return Some(match k.as_str() {
+                "auto" => SpecBreadth::Auto,
+                "min-content" => SpecBreadth::MinContent,
+                "max-content" => SpecBreadth::MaxContent,
+                _ => return None,
+            });
+        }
+        if let Some(f) = parse_fr(t) {
+            return flexible.then_some(SpecBreadth::Fr(f));
+        }
+    }
+    Some(SpecBreadth::Length(parse_lp(toks, false)?))
+}
+
+/// One `<track-size>`: a breadth or `minmax(<inflexible-breadth>, <track-breadth>)`.
+/// `fit-content()` is not supported.
+fn parse_track_size(toks: &[Token]) -> Option<SpecTrack> {
+    if let Some(Token::Function(name)) = toks.first() {
+        if !name.eq_ignore_ascii_case("minmax") || toks.last() != Some(&Token::RParen) {
+            return None;
+        }
+        let args = split_commas(&toks[1..toks.len() - 1]);
+        let [min, max] = args.as_slice() else {
+            return None;
+        };
+        return Some(SpecTrack {
+            min: parse_breadth(min, false)?,
+            max: parse_breadth(max, true)?,
+        });
+    }
+    let b = parse_breadth(toks, true)?;
+    Some(match b {
+        SpecBreadth::Fr(_) => SpecTrack {
+            min: SpecBreadth::Auto,
+            max: b,
+        },
+        b => SpecTrack {
+            min: b.clone(),
+            max: b,
+        },
+    })
+}
+
+/// `grid-template-columns` / `-rows` (`template`) and `grid-auto-columns` / `-rows`: `none` is
+/// the empty list (`template` only), else tracks; `repeat(<integer>, <track-size>+)` (template
+/// only) is expanded, and the list stops at `max` tracks. Line names, `auto-fill` / `auto-fit`,
+/// `fit-content()`, `subgrid` and `masonry` are invalid.
+fn parse_track_list(toks: &[Token], template: bool, max: usize) -> Option<Vec<SpecTrack>> {
+    if let [t] = toks
+        && template
+        && kw(t).as_deref() == Some("none")
+    {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in components(toks)? {
+        match part.first() {
+            Some(Token::Function(name)) if name.eq_ignore_ascii_case("repeat") => {
+                if !template || part.last() != Some(&Token::RParen) {
+                    return None;
+                }
+                let args = split_commas(&part[1..part.len() - 1]);
+                let [count, list] = args.as_slice() else {
+                    return None;
+                };
+                let [
+                    Token::Number {
+                        value,
+                        is_int: true,
+                    },
+                ] = count
+                else {
+                    return None;
+                };
+                if !value.is_finite() || *value < 1.0 {
+                    return None;
+                }
+                let mut tracks = Vec::new();
+                for c in components(list)? {
+                    tracks.push(parse_track_size(c)?);
+                }
+                if tracks.is_empty() {
+                    return None;
+                }
+                // Each repetition adds at least one track, so this is bounded by `max`.
+                let mut n = *value;
+                while n >= 1.0 && out.len() < max {
+                    let room = max - out.len();
+                    out.extend(tracks.iter().take(room).cloned());
+                    n -= 1.0;
+                }
+            }
+            _ => {
+                let t = parse_track_size(part)?;
+                if out.len() < max {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// One `<grid-line>`: `auto`, a non-zero integer or `span <positive integer>` (either order).
+/// Names are not supported.
+fn parse_grid_line(toks: &[Token]) -> Option<GridLine> {
+    let int = |t: &Token| match t {
+        Token::Number {
+            value,
+            is_int: true,
+        } if value.is_finite() => Some(*value),
+        _ => None,
+    };
+    match toks {
+        [t] => {
+            if kw(t).as_deref() == Some("auto") {
+                return Some(GridLine::Auto);
+            }
+            let v = int(t)?;
+            if v == 0.0 {
+                return None;
+            }
+            let max = f64::from(MAX_GRID_LINE);
+            Some(GridLine::Line(v.clamp(-max, max) as i32))
+        }
+        [a, b] => {
+            let n = match (kw(a).as_deref(), kw(b).as_deref()) {
+                (Some("span"), None) => int(b)?,
+                (None, Some("span")) => int(a)?,
+                _ => return None,
+            };
+            if n < 1.0 {
+                return None;
+            }
+            Some(GridLine::Span(n.min(f64::from(MAX_GRID_SPAN)) as u32))
+        }
+        _ => None,
+    }
+}
+
+/// `grid-column` / `grid-row`: `<grid-line> [ / <grid-line> ]?` (an omitted end is `auto`).
+fn parse_grid_placement(toks: &[Token]) -> Option<(GridLine, GridLine)> {
+    let mut parts = toks.split(|t| *t == Token::Delim('/'));
+    let start = parse_grid_line(parts.next()?)?;
+    let end = match parts.next() {
+        Some(e) => parse_grid_line(e)?,
+        None => GridLine::Auto,
+    };
+    parts.next().is_none().then_some((start, end))
+}
+
+/// `justify-items` / `justify-self` keyword: like [`align_keyword`] without `baseline`.
+fn justify_keyword(toks: &[Token]) -> Option<AlignItems> {
+    align_keyword(toks).filter(|a| *a != AlignItems::Baseline)
+}
+
 /// A `flex-grow` / `flex-shrink` factor: a non-negative number (clamped to a sane maximum).
 fn flex_factor(tok: &Token) -> Option<f32> {
     match tok {
@@ -1370,7 +1602,7 @@ fn parse_overflow(toks: &[Token]) -> Option<(Overflow, Overflow)> {
 /// MUST remove its entry here. Deliberately not listed (partial but useful, so `@supports` is
 /// true): `overflow(-x|-y): scroll | auto` (clip like `hidden`, no scrollbars), `visibility: collapse`
 /// (same as `hidden` outside tables) and `outline-style: auto`.
-const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[("display", &["grid", "inline-grid"])];
+const UNIMPLEMENTED_KEYWORDS: &[(&str, &[&str])] = &[];
 
 /// Longest generated text of one `::before` / `::after` in bytes; longer `content` strings are
 /// cut at a character boundary (CSS has no limit; this bounds memory and layout work).
@@ -1422,7 +1654,9 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
     match name {
         "display" => {
             let d = match kw(one()?)?.as_str() {
-                "block" | "grid" => Display::Block,
+                "block" => Display::Block,
+                "grid" => Display::Grid,
+                "inline-grid" => Display::InlineGrid,
                 "flow-root" => Display::FlowRoot,
                 "table" => Display::Table,
                 "inline-table" => Display::InlineTable,
@@ -1436,7 +1670,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 "table-caption" => Display::TableCaption,
                 "flex" => Display::Flex,
                 "inline-flex" => Display::InlineFlex,
-                "inline" | "inline-grid" => Display::Inline,
+                "inline" => Display::Inline,
                 "inline-block" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "none" => Display::None,
@@ -1735,6 +1969,23 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "mix-blend-mode" => {
+            let v = BlendMode::from_keyword(&kw(one()?)?)?;
+            spec(out, Prop::MixBlendMode, Value::MixBlendMode(v));
+        }
+        "isolation" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => false,
+                "isolate" => true,
+                _ => return None,
+            };
+            spec(out, Prop::Isolation, Value::Isolation(v));
+        }
+        "aspect-ratio" => spec(
+            out,
+            Prop::AspectRatio,
+            Value::AspectRatio(crate::aspect::parse_aspect_ratio(toks)?),
+        ),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));
@@ -2047,6 +2298,53 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => Some(align_keyword(toks)?),
             };
             spec(out, Prop::AlignSelf, Value::AlignSelf(a));
+        }
+        "justify-items" => {
+            let a = justify_keyword(toks)?;
+            spec(out, Prop::JustifyItems, Value::AlignItems(a));
+        }
+        "justify-self" => {
+            let a = match toks {
+                [t] if kw(t).as_deref() == Some("auto") => None,
+                _ => Some(justify_keyword(toks)?),
+            };
+            spec(out, Prop::JustifySelf, Value::JustifySelf(a));
+        }
+        "grid-template-columns" | "grid-template-rows" | "grid-auto-columns" | "grid-auto-rows" => {
+            let template = name.starts_with("grid-template");
+            let max = if template {
+                MAX_GRID_TEMPLATE_TRACKS
+            } else {
+                MAX_GRID_AUTO_TRACKS
+            };
+            let p = longhands_of(name)?[0];
+            let tracks = parse_track_list(toks, template, max)?;
+            spec(out, p, Value::GridTracks(tracks));
+        }
+        "grid-auto-flow" => {
+            // `column` and `dense` are not supported.
+            if kw(one()?)?.as_str() != "row" {
+                return None;
+            }
+            spec(
+                out,
+                Prop::GridAutoFlow,
+                Value::GridAutoFlow(GridAutoFlow::Row),
+            );
+        }
+        "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {
+            let p = longhands_of(name)?[0];
+            spec(out, p, Value::GridLine(parse_grid_line(toks)?));
+        }
+        "grid-column" => {
+            let (s, e) = parse_grid_placement(toks)?;
+            spec(out, Prop::GridColumnStart, Value::GridLine(s));
+            spec(out, Prop::GridColumnEnd, Value::GridLine(e));
+        }
+        "grid-row" => {
+            let (s, e) = parse_grid_placement(toks)?;
+            spec(out, Prop::GridRowStart, Value::GridLine(s));
+            spec(out, Prop::GridRowEnd, Value::GridLine(e));
         }
         "text-overflow" => {
             // Two values and `<string>` are unsupported, so they are invalid.

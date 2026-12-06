@@ -16,7 +16,8 @@
 //! - `<br>` (with `display: inline`) becomes a forced line break.
 //! - A flex container (`flex`, `inline-flex`; see [`crate::flex`]) generates a box whose content
 //!   is the list of its flex items: each element child (blockified), and one anonymous block per
-//!   contiguous run of text. `inline-flex` is atomic like `inline-block`.
+//!   contiguous run of text. `inline-flex` is atomic like `inline-block`. A grid container
+//!   (`grid`, `inline-grid`; see [`crate::grid`]) generates its grid items exactly the same way.
 //! - Tables (CSS 2.1 §17.2.1): `table`, `inline-table`, the row groups, rows and cells generate boxes
 //!   whose children are fixed up while the tree is built ([`fix_children`]): children that are
 //!   not proper for their parent (a cell directly in a table, text in a row, ...) are wrapped
@@ -47,14 +48,14 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use lode_css::{
-    BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto, Position,
-    PseudoElement, StyledDocument, VerticalAlign, WhiteSpace,
+    BorderCollapse, ComputedStyle, Display, LengthPercentage, LengthPercentageAuto,
+    ListStylePosition, Position, PseudoElement, StyledDocument, VerticalAlign, WhiteSpace,
 };
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
 use crate::counters::Counters;
-use crate::list::{MarkerSpec, list_info, marker_spec};
+use crate::list::{BulletShape, MarkerSpec, list_info, marker_spec};
 use crate::table_grid::collapse_table;
 use crate::whitespace::is_collapsible_ws;
 
@@ -209,7 +210,7 @@ impl Builder<'_> {
 
     fn container(&self, kind: BoxKind, el: NodeId, style: &ComputedStyle, depth: usize) -> BoxNode {
         match style.display {
-            Display::Flex | Display::InlineFlex => {
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
                 return self.flex_container(kind, el, style, depth);
             }
             Display::Table | Display::InlineTable => {
@@ -264,7 +265,7 @@ impl Builder<'_> {
         node
     }
 
-    /// A flex container (CSS Flexbox 1 §4): its in-flow children are the flex items, each
+    /// A flex or grid container (CSS Flexbox 1 §4, CSS Grid 1 §6): its in-flow children are the flex items, each
     /// blockified; every contiguous run of text becomes one anonymous item (a run of only
     /// collapsible white space generates none), `<br>` generates nothing.
     #[inline(never)]
@@ -343,7 +344,9 @@ impl Builder<'_> {
             return;
         }
         flush_anonymous(run, items, style, self.doc);
-        let ps_order = self.styles.pseudo(el, which).map_or(0, |ps| ps.order);
+        let ps = self.styles.pseudo(el, which);
+        let ps_order = ps.map_or(0, |ps| ps.order);
+        let ps_place = ps.map(|ps| (ps.grid_column, ps.grid_row));
         for c in out {
             match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => run.push(i),
@@ -352,6 +355,7 @@ impl Builder<'_> {
                     node.kind = BoxKind::Block;
                     node.style.display = match node.style.display {
                         Display::InlineFlex => Display::Flex,
+                        Display::InlineGrid => Display::Grid,
                         _ => Display::Block,
                     };
                     items.push(node);
@@ -367,9 +371,13 @@ impl Builder<'_> {
         let before_flush = items.len();
         flush_anonymous(run, items, style, self.doc);
         // The anonymous item made of the generated text is the pseudo-element's box: it takes
-        // its `order`.
+        // its `order` and its grid placement.
         for it in &mut items[before_flush..] {
             it.style.order = ps_order;
+            if let Some((column, row)) = ps_place {
+                it.style.grid_column = column;
+                it.style.grid_row = row;
+            }
         }
     }
 
@@ -380,6 +388,7 @@ impl Builder<'_> {
         item_style.display = match cs.display {
             Display::Inline | Display::InlineBlock => Display::Block,
             Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
             Display::InlineTable => Display::Table,
             Display::TableRowGroup
             | Display::TableHeaderGroup
@@ -393,10 +402,37 @@ impl Builder<'_> {
         };
         let mut b = self.container(BoxKind::Block, c, &item_style, depth);
         if cs.display == Display::ListItem {
-            b.extra =
-                marker_spec(cs.list_style_type, ordinal).map(|m| Box::new(BoxExtra::Marker(m)));
+            self.attach_marker(&mut b, c, cs, ordinal);
         }
         b
+    }
+
+    /// Gives the list item `b` (element `el`, style `cs`) its marker: an outside marker is
+    /// positioned at layout time (`extra`); an inside one becomes text at the start of the
+    /// first line (see [`insert_inside_marker`]).
+    #[inline(never)]
+    fn attach_marker(&self, b: &mut BoxNode, el: NodeId, cs: &ComputedStyle, ordinal: i32) {
+        let Some(spec) = marker_spec(cs.list_style_type, ordinal) else {
+            return;
+        };
+        if cs.list_style_position == ListStylePosition::Outside {
+            b.extra = Some(Box::new(BoxExtra::Marker(spec)));
+            return;
+        }
+        // CSS Lists 3 §3.1: the marker string and a space. Bullets are the glyphs of the
+        // font (U+2022 / U+25E6 / U+25AA), not the shapes of outside markers.
+        let text: Arc<str> = match spec {
+            MarkerSpec::Bullet(BulletShape::Disc) => Arc::from("\u{2022} "),
+            MarkerSpec::Bullet(BulletShape::Circle) => Arc::from("\u{25E6} "),
+            MarkerSpec::Bullet(BulletShape::Square) => Arc::from("\u{25AA} "),
+            MarkerSpec::Text(t) => Arc::from(t),
+        };
+        let item = InlineItem::Text {
+            node: el,
+            style: boxed_text_style(cs, 1.0),
+            generated: Some(text),
+        };
+        insert_inside_marker(b, item);
     }
 
     /// The atomic inline item of an `inline-block` element. Out of line (and
@@ -461,8 +497,7 @@ impl Builder<'_> {
                         }
                         Display::ListItem => {
                             let mut b = self.block(c, cs, depth + 1);
-                            b.extra = marker_spec(cs.list_style_type, ordinal)
-                                .map(|m| Box::new(BoxExtra::Marker(m)));
+                            self.attach_marker(&mut b, c, cs, ordinal);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
                             } else {
@@ -483,7 +518,7 @@ impl Builder<'_> {
                                 out.push(Child::Inline(InlineItem::Close));
                             }
                         }
-                        Display::Flex | Display::Table => {
+                        Display::Flex | Display::Grid | Display::Table => {
                             let b = self.block(c, cs, depth + 1);
                             out.push(if is_out_of_flow(cs) {
                                 Child::Abs(b)
@@ -501,7 +536,10 @@ impl Builder<'_> {
                         }
                         // Columns have no box (their `width` and background are ignored).
                         Display::TableColumn | Display::TableColumnGroup => {}
-                        Display::InlineBlock | Display::InlineFlex | Display::InlineTable => {
+                        Display::InlineBlock
+                        | Display::InlineFlex
+                        | Display::InlineGrid
+                        | Display::InlineTable => {
                             let wrap = style.white_space.wraps();
                             out.push(Child::Inline(self.atomic(c, cs, wrap, alpha, depth + 1)));
                         }
@@ -617,8 +655,8 @@ impl Builder<'_> {
                     intrinsic: Cell::new(None),
                 }))));
             }
-            Display::Flex | Display::InlineFlex => {
-                // The generated text is the container's one (anonymous) flex item.
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid => {
+                // The generated text is the container's one (anonymous) flex or grid item.
                 let mut items = Vec::new();
                 let mut pending = run(1.0)
                     .into_iter()
@@ -636,7 +674,7 @@ impl Builder<'_> {
                     abs: Vec::new(),
                     extra: None,
                 };
-                if ps.display == Display::Flex {
+                if matches!(ps.display, Display::Flex | Display::Grid) {
                     out.push(Child::Block(node));
                 } else {
                     node.kind = BoxKind::InlineBlock;
@@ -726,6 +764,61 @@ fn boxed_text_style(style: &ComputedStyle, alpha: f32) -> Box<ComputedStyle> {
     let mut s = boxed_inherit(style);
     s.opacity = alpha;
     s
+}
+
+/// Puts the inside marker `item` of the list item `b` at the start of its first line: of the
+/// first in-flow block descendant reached through plain blocks (CSS 2.1 §12.5.1 puts the
+/// marker in the first line box). Where the first child is a table, a flex container, an
+/// atomic box or a block that is a scroll container, the marker gets an anonymous block before
+/// that child (a line of its own: the simplification old browsers made for every block child).
+/// An item without content gets a line holding only the marker. Iterative.
+#[inline(never)]
+fn insert_inside_marker(b: &mut BoxNode, item: InlineItem) {
+    let mut cur = b;
+    loop {
+        if matches!(&cur.content, BoxContent::Blocks(b) if b.is_empty()) {
+            cur.content = BoxContent::Inline(vec![item]);
+            return;
+        }
+        match &mut cur.content {
+            BoxContent::Inline(items) => {
+                items.insert(0, item);
+                return;
+            }
+            BoxContent::Blocks(blocks) => {
+                let descend = blocks.first().is_some_and(|f| {
+                    f.kind == BoxKind::AnonymousBlock
+                        || f.kind == BoxKind::Block
+                            && matches!(f.style.display, Display::Block | Display::ListItem)
+                            && f.style.overflow_x == lode_css::Overflow::Visible
+                            && f.style.overflow_y == lode_css::Overflow::Visible
+                });
+                if !descend {
+                    let style = boxed_anonymous(&cur.style);
+                    blocks.insert(
+                        0,
+                        BoxNode {
+                            kind: BoxKind::AnonymousBlock,
+                            node: None,
+                            style,
+                            content: BoxContent::Inline(vec![item]),
+                            extra: None,
+                            abs: Vec::new(),
+                        },
+                    );
+                    // The in-flow blocks before an out-of-flow box now include this one.
+                    for a in &mut cur.abs {
+                        a.anchor += 1;
+                    }
+                    return;
+                }
+                let Some(first) = blocks.first_mut() else {
+                    return;
+                };
+                cur = first;
+            }
+        }
+    }
 }
 
 /// Turns a mixed child list into block content, wrapping inline runs in
