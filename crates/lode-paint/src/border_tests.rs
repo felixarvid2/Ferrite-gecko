@@ -122,38 +122,237 @@ fn double_below_three_px_and_3d_styles_are_solid() {
     }
 }
 
-#[test]
-fn rounded_borders_paint_every_style_as_solid() {
-    let radii = CornerRadii::resolve(
+fn rounded_radii(r: f32, w: f32, h: f32) -> CornerRadii {
+    let c = lode_css::CornerRadius {
+        horizontal: LengthPercentage::Px(r),
+        vertical: LengthPercentage::Px(r),
+    };
+    CornerRadii::resolve(
         &lode_css::BorderRadius {
-            top_left: lode_css::CornerRadius {
-                horizontal: LengthPercentage::Px(8.0),
-                vertical: LengthPercentage::Px(8.0),
-            },
-            ..lode_css::BorderRadius::ZERO
+            top_left: c,
+            top_right: c,
+            bottom_right: c,
+            bottom_left: c,
         },
-        40.0,
-        30.0,
-    );
-    assert!(!radii.is_zero());
-    let item = |style| DisplayList {
+        w,
+        h,
+    )
+}
+
+fn rounded_border(rect: Rect, w: f32, style: BorderStyle, radius: f32) -> DisplayList {
+    DisplayList {
         background: Color::WHITE,
         items: vec![DisplayItem::RoundedBorder {
-            rect: r(5.0, 5.0, 40.0, 30.0),
-            widths: widths(4.0),
+            rect,
+            widths: widths(w),
             colors: Edges::all(Color::BLACK),
             styles: Edges::all(style),
-            radii,
+            radii: rounded_radii(radius, rect.width, rect.height),
         }],
-    };
-    let solid = render(&item(BorderStyle::Solid), 50, 40);
+    }
+}
+
+#[test]
+fn rounded_groove_ridge_inset_outset_paint_as_solid() {
+    let rect = r(5.0, 5.0, 40.0, 30.0);
+    let solid = render(&rounded_border(rect, 4.0, BorderStyle::Solid, 8.0), 50, 40);
+    for s in [
+        BorderStyle::Groove,
+        BorderStyle::Ridge,
+        BorderStyle::Inset,
+        BorderStyle::Outset,
+    ] {
+        assert!(render(&rounded_border(rect, 4.0, s, 8.0), 50, 40) == solid);
+    }
+}
+
+#[test]
+fn rounded_patterned_borders_differ_from_solid_and_keep_the_corner_clear() {
+    let rect = r(5.0, 5.0, 40.0, 30.0);
+    let solid = render(&rounded_border(rect, 4.0, BorderStyle::Solid, 12.0), 50, 40);
     for s in [
         BorderStyle::Dashed,
         BorderStyle::Dotted,
         BorderStyle::Double,
     ] {
-        assert!(render(&item(s), 50, 40) == solid);
+        let img = render(&rounded_border(rect, 4.0, s, 12.0), 50, 40);
+        assert!(img != solid, "{s:?} differs from solid");
+        // The pixel in the very corner is outside the radius, the middle is unpainted.
+        assert_eq!(img.pixel(5, 5), WHITE_PX, "{s:?} corner");
+        assert_eq!(img.pixel(25, 20), WHITE_PX, "{s:?} inside");
     }
+}
+
+#[test]
+fn rounded_dashed_border_dashes_follow_the_curve() {
+    // A circle of diameter 80 (radius 40), 6px dashed: sample the centre line (radius 37).
+    let rect = r(10.0, 10.0, 80.0, 80.0);
+    let img = render(
+        &rounded_border(rect, 6.0, BorderStyle::Dashed, 40.0),
+        100,
+        100,
+    );
+    let ring: Vec<bool> = (0..720)
+        .map(|d| {
+            let a = (d as f32 / 2.0).to_radians();
+            img.pixel(
+                (50.0 + 37.0 * a.cos()).round() as u32,
+                (50.0 + 37.0 * a.sin()).round() as u32,
+            ) == BLACK_PX
+        })
+        .collect();
+    let n = runs(&ring);
+    // Perimeter of the centre line is 2*pi*37 = 232px; dash + gap is about 36px.
+    assert!((5..=8).contains(&n), "{n} dashes");
+    let painted = ring.iter().filter(|&&b| b).count();
+    assert!(
+        (250..=470).contains(&painted),
+        "about half the ring is painted: {painted} of 720"
+    );
+}
+
+#[test]
+fn rounded_dotted_border_dots_are_round_and_evenly_spaced() {
+    let rect = r(10.0, 10.0, 80.0, 80.0);
+    let img = render(
+        &rounded_border(rect, 6.0, BorderStyle::Dotted, 40.0),
+        100,
+        100,
+    );
+    let ring: Vec<bool> = (0..720)
+        .map(|d| {
+            let a = (d as f32 / 2.0).to_radians();
+            img.pixel(
+                (50.0 + 37.0 * a.cos()).round() as u32,
+                (50.0 + 37.0 * a.sin()).round() as u32,
+            ) == BLACK_PX
+        })
+        .collect();
+    // Pitch 12px on a 232px circle: about 19 dots.
+    let n = runs(&ring);
+    assert!((17..=21).contains(&n), "{n} dots");
+}
+
+#[test]
+fn rounded_double_border_has_two_rings_with_a_gap() {
+    let rect = r(10.0, 10.0, 80.0, 80.0);
+    let img = render(
+        &rounded_border(rect, 9.0, BorderStyle::Double, 40.0),
+        100,
+        100,
+    );
+    // Along the horizontal through the centre, left edge: x 10..13 line, 13..16 gap, 16..19 line.
+    assert_eq!(img.pixel(11, 50), BLACK_PX);
+    assert_eq!(img.pixel(14, 50), WHITE_PX);
+    assert_eq!(img.pixel(17, 50), BLACK_PX);
+    assert_eq!(img.pixel(25, 50), WHITE_PX);
+}
+
+#[test]
+fn rounded_double_under_three_px_and_huge_perimeters_paint_solid() {
+    let rect = r(5.0, 5.0, 40.0, 30.0);
+    let solid = |w| render(&rounded_border(rect, w, BorderStyle::Solid, 8.0), 50, 40);
+    assert!(render(&rounded_border(rect, 2.0, BorderStyle::Double, 8.0), 50, 40) == solid(2.0));
+    // Direct: more segments than the cap along the perimeter is `None` (solid).
+    let g = RoundedGeometry {
+        outer: (0.0, 0.0, 100_000.0, 100_000.0),
+        radii: rounded_radii(10.0, 100_000.0, 100_000.0),
+        widths: widths(1.0),
+    };
+    assert!(rounded_side_pattern(BorderStyle::Dotted, 1.0, &g).is_none());
+    assert!(rounded_side_pattern(BorderStyle::Dashed, 1.0, &g).is_none());
+    let small = RoundedGeometry {
+        outer: (0.0, 0.0, 100.0, 100.0),
+        radii: rounded_radii(10.0, 100.0, 100.0),
+        widths: widths(4.0),
+    };
+    assert!(rounded_side_pattern(BorderStyle::Dotted, 4.0, &small).is_some());
+    assert!(rounded_side_pattern(BorderStyle::Double, 2.0, &small).is_none());
+    assert!(rounded_side_pattern(BorderStyle::Solid, 4.0, &small).is_none());
+    assert!(rounded_side_pattern(BorderStyle::Dashed, f32::NAN, &small).is_none());
+}
+
+#[test]
+fn rounded_perimeter_matches_known_shapes() {
+    let c = rounded_radii(50.0, 100.0, 100.0);
+    let p = rounded_perimeter(100.0, 100.0, &c);
+    assert!((p - 2.0 * std::f64::consts::PI * 50.0).abs() < 0.01, "{p}");
+    let sq = rounded_perimeter(40.0, 30.0, &CornerRadii::ZERO);
+    assert!((sq - 140.0).abs() < 1e-9);
+}
+
+#[test]
+fn rounded_mixed_sides_split_at_the_corner_diagonal() {
+    let rect = r(10.0, 10.0, 60.0, 40.0);
+    let radii = rounded_radii(14.0, 60.0, 40.0);
+    let blue = Color::rgb(0, 0, 255);
+    let l = DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedBorder {
+            rect,
+            widths: widths(6.0),
+            colors: Edges {
+                top: Color::BLACK,
+                right: blue,
+                bottom: Color::BLACK,
+                left: blue,
+            },
+            styles: Edges {
+                top: BorderStyle::Dashed,
+                right: BorderStyle::Solid,
+                bottom: BorderStyle::Dotted,
+                left: BorderStyle::Double,
+            },
+            radii,
+        }],
+    };
+    let img = render(&l, 80, 60);
+    // Right edge solid blue along its straight run.
+    assert_eq!(img.pixel(66, 30), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(66, 24), [0, 0, 255, 255]);
+    // Left edge double: outer line, gap, inner line.
+    assert_eq!(img.pixel(11, 30), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(13, 30), WHITE_PX);
+    assert_eq!(img.pixel(15, 30), [0, 0, 255, 255]);
+    // Top is dashed: gaps exist along the straight middle of its centre line.
+    let top = row(&img, 13, 26, 55);
+    assert!(top.iter().any(|&b| b) && top.iter().any(|&b| !b), "{top:?}");
+    // Corners outside the radius stay clear.
+    assert_eq!(img.pixel(10, 10), WHITE_PX);
+    assert_eq!(img.pixel(69, 49), WHITE_PX);
+}
+
+#[test]
+fn rounded_corner_with_one_square_corner_pattern_is_bounded() {
+    // Radii on only one corner: sharp corners elsewhere still paint inside the ring.
+    let rect = r(5.0, 5.0, 40.0, 30.0);
+    let c = lode_css::CornerRadius {
+        horizontal: LengthPercentage::Px(12.0),
+        vertical: LengthPercentage::Px(12.0),
+    };
+    let radii = CornerRadii::resolve(
+        &lode_css::BorderRadius {
+            top_left: c,
+            ..lode_css::BorderRadius::ZERO
+        },
+        40.0,
+        30.0,
+    );
+    let l = DisplayList {
+        background: Color::WHITE,
+        items: vec![DisplayItem::RoundedBorder {
+            rect,
+            widths: widths(4.0),
+            colors: Edges::all(Color::BLACK),
+            styles: Edges::all(BorderStyle::Dashed),
+            radii,
+        }],
+    };
+    let img = render(&l, 50, 40);
+    assert_eq!(img.pixel(5, 5), WHITE_PX, "rounded corner clear");
+    assert_eq!(img.pixel(25, 20), WHITE_PX, "inside clear");
+    let any_dark = (5..45).any(|x| img.pixel(x, 33)[0] < 128);
+    assert!(any_dark, "the bottom edge paints");
 }
 
 #[test]

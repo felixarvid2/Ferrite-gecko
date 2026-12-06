@@ -251,7 +251,7 @@ demo = "layout"
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); not clipped to rounded corners"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
 demo = "effects"
 
 [[category.feature]]
@@ -393,12 +393,12 @@ demo = "boxmodel"
 [[category.feature]]
 name = "Dashed, dotted and double borders"
 status = "supported"
-note = "Straight edges only: rounded corners, groove, ridge, inset and outset are painted solid"
+note = "Also on rounded corners (the pattern follows the curve; sides that differ meet on the corner diagonal); groove, ridge, inset and outset are painted solid; at most 10000 dashes or dots, then solid"
 
 [[category.feature]]
 name = "`border-radius`"
 status = "supported"
-note = "Children are not clipped to the rounded shape"
+note = "Backgrounds, borders of every painted style and the overflow clip of descendants follow the rounded corners (inner radius = outer minus border)"
 demo = "effects"
 
 [[category.feature]]
