@@ -120,6 +120,7 @@ const WORDS: &[&str] = &[
     "\n",
     "\t",
     "supercalifragilisticexpialidocious",
+    "super\u{ad}cali\u{ad}fragi\u{ad}listic",
 ];
 
 fn gen_text(rng: &mut Rng, out: &mut String) {
@@ -601,6 +602,11 @@ const PROPS: &[&str] = &[
     "letter-spacing",
     "word-spacing",
     "tab-size",
+    "hyphens",
+    "text-underline-offset",
+    "text-underline-position",
+    "text-decoration-style",
+    "text-decoration-thickness",
     "vertical-align",
     "flex",
     "flex-grow",
@@ -654,6 +660,10 @@ const VALUES: &[&str] = &[
     "2.5rem",
     "50%",
     "auto",
+    "manual",
+    "under",
+    "wavy",
+    "from-font",
     "none",
     "block",
     "inline",
