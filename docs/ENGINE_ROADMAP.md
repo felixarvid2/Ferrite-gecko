@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3159 passed, 0
-  failed, 0 ignored. Per crate: lode-css 715, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 835, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 923,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3195 passed, 0
+  failed, 0 ignored. Per crate: lode-css 727, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 850, lode-net 98, lode-image 11, lode-paint 375, lode-text 40, lodestone 932,
   lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
