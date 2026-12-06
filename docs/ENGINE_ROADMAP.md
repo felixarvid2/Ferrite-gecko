@@ -95,8 +95,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `+` and `~` combinators. **Implemented**.
   - Pseudo-classes: `:root`, `:first-child`, `:last-child`, `:only-child`, `:first-of-type`,
     `:last-of-type`, `:only-of-type`, `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and
-    `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with compound-selector
-    arguments (Selectors 4 specificity). **Implemented**.
+    `:nth-last-of-type()` (an+b syntax); `:not()`, `:is()` and `:where()` with complex-selector
+    arguments (descendant, `>`, `+`, `~`, nesting up to 8; each argument is matched against the
+    element on its own, its combinators reaching outside the pseudo-class). `:is()`/`:where()` lists
+    are forgiving (invalid arguments are dropped, an empty list matches nothing), `:not()` is not;
+    pseudo-elements and the caps are never forgiven. Specificity per Selectors 4. Ancestor steps in
+    arguments spend the ancestor budget and a per-match cap of 8192 (exhaustion fails the match,
+    also under `:not()`). **Implemented**.
   - Caps: nesting 8; 512 compounds per selector; 512 sibling steps per match. Consequence: `a ~ b`
     does not match when the nearest `a` is more than 512 siblings back (documented deviation).
   - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of compound selectors (as
@@ -104,7 +109,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
     as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
     **Implemented** (partial: no `of S` on `*-of-type`).
-  - Not supported: complex selectors inside `:not()`, `:is()`, `:where()` and `of S`, `:has`, other
+  - Not supported: complex selectors in `of S`, `:has`, other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |

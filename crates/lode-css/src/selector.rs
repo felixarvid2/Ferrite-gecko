@@ -19,10 +19,26 @@
 //!   input overflows. A positive integer after whitespace needs an explicit `+` sign
 //!   (`2n + 3` or `2n+3`, not `2n 3`); the tokenizer does not keep the sign of a number, so
 //!   `2n +3` (sign attached, whitespace before it) is rejected as well.
-//! - logical: `:not()`, `:is()`, `:where()` with a list of compound selectors (no
-//!   combinators inside). An empty argument list is invalid (not forgiving). Specificity per
-//!   Selectors 4: `:where` is zero, `:is` and `:not` take their most specific argument.
-//!   Nesting is limited to [`MAX_NESTING`] levels; deeper selectors are invalid.
+//! - logical: `:not()`, `:is()`, `:where()` with a list of *complex* selectors (descendant,
+//!   `>`, `+` and `~` combinators allowed inside, and nested logical pseudo-classes).
+//!   `:is()` and `:where()` take a forgiving list (Selectors 4): an argument that does not
+//!   parse (unsupported pseudo-class, empty argument, stray token) is dropped, and an empty or
+//!   fully dropped list matches nothing. `:not()` is unforgiving: one invalid argument, or an
+//!   empty list, makes the whole selector invalid. Resource limits and pseudo-elements are
+//!   never forgiven: a pseudo-element, a nesting deeper than [`MAX_NESTING`] or more than
+//!   [`MAX_SELECTOR_NODES`] compounds invalidate the whole selector, also inside `:is()`.
+//!   Specificity per Selectors 4: `:where` is zero, `:is` and `:not` take their most specific
+//!   argument (a complex argument counts as the sum of its compounds).
+//!
+//! A complex argument is matched against the element on its own, independently of the
+//! selector around it: its rightmost compound must match the element and its combinators then
+//! reach out to ancestors and siblings of that element, whatever the outer selector says
+//! (`.x :is(.a .b)` needs a `.a` ancestor and an `.x` ancestor of the `.b`, in any order, the
+//! same element or not). The walk follows the DOM parent chain, not the cascade's path, because
+//! the argument may be tested on an ancestor or a sibling of the subject. Compound-only
+//! arguments need no walk. The Bloom-filter hashes ([`Selector::ancestor_hashes`]) only come
+//! from the top-level compounds, never from an argument, so an argument cannot make the filter
+//! reject a selector wrongly; the filter simply does not help with arguments.
 //!
 //! Attribute selectors: values are identifiers or strings. `[a|=v]` matches `v` or `v-...`;
 //! `[a^=v]`, `[a$=v]`, `[a*=v]` never match an empty `v`; `~=` never matches an empty `v` or
@@ -79,8 +95,17 @@
 //! end it counts from does not match `of S` selectors.
 //!
 //! Structural pseudo-classes read precomputed positions ([`SiblingIndex`], built once per
-//! style computation in `O(n log n)` worst case), so they cost `O(1)` per test. Logical
-//! pseudo-classes cost at most [`MAX_SELECTOR_NODES`] compound tests per selector.
+//! style computation in `O(n log n)` worst case), so they cost `O(1)` per test.
+//!
+//! Complex arguments of logical pseudo-classes: each ancestor step of such a walk spends one
+//! unit of the global [`MatchBudget`] (like any ancestor test) and one of
+//! [`MAX_COMPLEX_ARG_STEPS`] per match call, sibling steps spend the usual sibling budget, and
+//! entering an argument with combinators costs one unit. Running out of any of them fails the
+//! whole match, also under `:not()`. Nesting multiplies the walks (`:is(:is(a b) b)` re-walks
+//! the ancestors for every ancestor tested), but the per-call cap and the global budget bound
+//! the total, so deeply nested arguments on a deep DOM cannot go exponential. Without
+//! combinators in the arguments a logical pseudo-class costs at most [`MAX_SELECTOR_NODES`]
+//! compound tests per selector.
 
 use crate::PseudoElement;
 use crate::tokenizer::Token;
@@ -101,6 +126,10 @@ pub(crate) const MAX_SELECTOR_NODES: usize = 512;
 
 /// Maximum sibling steps one selector may take against one element; see the module docs.
 pub(crate) const MAX_SIBLING_STEPS: u32 = 512;
+
+/// Ancestor steps one selector may spend inside complex arguments of `:is()` / `:where()` /
+/// `:not()` per match call. Reaching it fails the match; see the module docs.
+pub(crate) const MAX_COMPLEX_ARG_STEPS: u32 = 8192;
 
 /// At most this many ancestor feature hashes are kept per selector for the Bloom filter.
 const MAX_ANCESTOR_HASHES: usize = 8;
@@ -169,8 +198,9 @@ pub(crate) enum Pseudo {
     Only {
         of_type: bool,
     },
-    /// `:not()`, `:is()`, `:where()` with their compound arguments.
-    Logical(Logical, Vec<Compound>),
+    /// `:not()`, `:is()`, `:where()` with their complex arguments (for `:is()`/`:where()` only
+    /// the valid ones; the list may be empty, which matches nothing).
+    Logical(Logical, Vec<Complex>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +247,9 @@ pub(crate) struct Part {
     pub combinator: Combinator,
     pub compound: Compound,
 }
+
+/// A complex selector, left to right (one entry when it is a compound selector).
+pub(crate) type Complex = Vec<Part>;
 
 /// Specificity `(a, b, c)`: ids, classes/attributes/pseudo-classes, types.
 pub(crate) type Specificity = (u32, u32, u32);
@@ -335,7 +368,11 @@ fn parse_compound(
                                 "is" => Logical::Is,
                                 _ => Logical::Where,
                             };
-                            Pseudo::Logical(kind, parse_logical_args(toks, pos, depth + 1, nodes)?)
+                            let forgiving = kind != Logical::Not;
+                            Pseudo::Logical(
+                                kind,
+                                parse_logical_list(toks, pos, depth + 1, nodes, forgiving)?,
+                            )
                         }
                         other => return Err(format!("unsupported pseudo-class `:{other}()`")),
                     };
@@ -370,8 +407,75 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
     }
 }
 
-/// Parses the comma-separated compound selectors of `:not()` / `:is()` / `:where()`;
-/// `pos` is just after the `(`. Consumes the closing `)`.
+/// Errors that a forgiving selector list never drops: pseudo-elements and resource limits.
+fn is_unforgivable(err: &str) -> bool {
+    err.starts_with("pseudo-elements are not")
+        || err.contains("nested deeper than")
+        || err == "selector too complex"
+}
+
+/// Index of the `)` closing the function whose arguments start at `start`.
+fn closing_paren(toks: &[Token], start: usize) -> Option<usize> {
+    let mut paren = 0usize;
+    for (i, t) in toks.iter().enumerate().skip(start) {
+        match t {
+            Token::LParen | Token::Function(_) => paren += 1,
+            Token::RParen if paren == 0 => return Some(i),
+            Token::RParen => paren -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses the comma-separated complex selectors of `:not()` / `:is()` / `:where()`;
+/// `pos` is just after the `(`. Consumes the closing `)`. With `forgiving` (`:is()`,
+/// `:where()`) an argument that is invalid, other than by [`is_unforgivable`], is dropped and
+/// an empty list is fine; otherwise the first invalid argument fails the whole list.
+fn parse_logical_list(
+    toks: &[Token],
+    pos: &mut usize,
+    depth: usize,
+    nodes: &mut usize,
+    forgiving: bool,
+) -> Result<Vec<Complex>, String> {
+    let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
+    let inner = &toks[*pos..end];
+    // Split at the commas outside nested parentheses.
+    let mut pieces: Vec<&[Token]> = Vec::new();
+    let (mut paren, mut start) = (0usize, 0usize);
+    for (i, t) in inner.iter().enumerate() {
+        match t {
+            Token::LParen | Token::Function(_) => paren += 1,
+            Token::RParen => paren = paren.saturating_sub(1),
+            Token::Comma if paren == 0 => {
+                pieces.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&inner[start..]);
+    let mut out = Vec::new();
+    for piece in pieces {
+        let piece = trim_ws_slice(piece);
+        let parsed = if piece.is_empty() {
+            Err(String::from("expected a selector"))
+        } else {
+            parse_complex_parts(piece, depth, nodes).map(|(parts, _)| parts)
+        };
+        match parsed {
+            Ok(parts) => out.push(parts),
+            Err(e) if forgiving && !is_unforgivable(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    *pos = end + 1;
+    Ok(out)
+}
+
+/// Parses the comma-separated compound selectors of `:nth-child(.. of S)` / `:is()` / `:where()`;
+/// `pos` is just after the `(`. Consumes the closing `)`. Complex selectors are invalid here.
 fn parse_logical_args(
     toks: &[Token],
     pos: &mut usize,
@@ -390,10 +494,7 @@ fn parse_logical_args(
                 return Ok(args);
             }
             Some(_) => {
-                return Err(
-                    "only compound selectors are supported inside `:not()`, `:is()` and `:where()`"
-                        .into(),
-                );
+                return Err("only compound selectors are supported in `of S`".into());
             }
             None => return Err("unclosed `(`".into()),
         }
@@ -680,7 +781,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
             Pseudo::Logical(Logical::Where, _) => (0, 0, 0),
             Pseudo::Logical(_, args) => args
                 .iter()
-                .map(compound_specificity)
+                .map(|c| specificity(c))
                 .max()
                 .unwrap_or((0, 0, 0)),
         };
@@ -695,21 +796,18 @@ fn specificity(parts: &[Part]) -> Specificity {
     })
 }
 
-fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
+/// Parses compounds joined by combinators; stops before a top-level pseudo-element colon and
+/// returns the position there. `depth` is 0 for a top-level selector and the nesting level
+/// inside logical pseudo-classes, where the whole slice must be consumed.
+fn parse_complex_parts(
+    toks: &[Token],
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<(Complex, usize), String> {
     let mut pos = 0;
-    skip_ws(toks, &mut pos);
-    let mut end = toks.len();
-    while end > pos && matches!(toks[end - 1], Token::Whitespace) {
-        end -= 1;
-    }
-    let toks = &toks[..end];
-    if pos >= toks.len() {
-        return Err("empty selector".into());
-    }
-    let mut nodes = 0usize;
     let mut parts = vec![Part {
         combinator: Combinator::Descendant,
-        compound: parse_compound(toks, &mut pos, 0, &mut nodes)?,
+        compound: parse_compound(toks, &mut pos, depth, nodes)?,
     }];
     while pos < toks.len() && toks[pos] != Token::Colon {
         let ws = skip_ws(toks, &mut pos);
@@ -733,9 +831,28 @@ fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
         }
         parts.push(Part {
             combinator,
-            compound: parse_compound(toks, &mut pos, 0, &mut nodes)?,
+            compound: parse_compound(toks, &mut pos, depth, nodes)?,
         });
     }
+    if depth > 0 && pos < toks.len() {
+        return Err("unexpected token in selector".into());
+    }
+    Ok((parts, pos))
+}
+
+fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
+    let mut pos = 0;
+    skip_ws(toks, &mut pos);
+    let mut end = toks.len();
+    while end > pos && matches!(toks[end - 1], Token::Whitespace) {
+        end -= 1;
+    }
+    let toks = &toks[pos..end];
+    if toks.is_empty() {
+        return Err("empty selector".into());
+    }
+    let mut nodes = 0usize;
+    let (parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
     let mut pseudo_element = None;
     if toks.get(pos) == Some(&Token::Colon) {
         let Some((pe, len)) = pseudo_element_at(toks, pos) else {
@@ -1052,6 +1169,11 @@ impl<'a> ElementInfo<'a> {
         }
         None
     }
+    /// The parent, if it is an element.
+    fn parent_element(&self) -> Option<(NodeId, &'a ElementData)> {
+        let p = self.doc.node(self.node).parent()?;
+        Some((p, self.doc.element(p)?))
+    }
     /// The nearest previous sibling that is an element.
     fn prev_sibling(&self) -> Option<(NodeId, &'a ElementData)> {
         let n = self.doc.prev_element_sibling(self.node)?;
@@ -1092,8 +1214,8 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
                 e[0] == 1 && e[1] == 1
             }
         }
-        Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_compound(c, el, m)),
-        Pseudo::Logical(_, args) => args.iter().any(|c| matches_compound(c, el, m)),
+        Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
+        Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
     }
 }
 
@@ -1128,6 +1250,111 @@ fn matches_nth_of(nth: &Nth, of: &[Compound], el: &ElementInfo<'_>, m: &Meter) -
         };
     }
     nth.matches_position(pos)
+}
+
+/// Whether `el` matches the complex argument `c` of a logical pseudo-class, on its own: the
+/// rightmost compound against `el`, then the combinators against the DOM around `el`.
+fn matches_complex(c: &Complex, el: &ElementInfo<'_>, m: &Meter) -> bool {
+    let last = c.len() - 1;
+    if !matches_compound(&c[last].compound, el, m) {
+        return false;
+    }
+    if last == 0 {
+        return true;
+    }
+    if !m.spend() {
+        m.exhausted.set(true);
+        return false;
+    }
+    dom_left(c, last, el, m) == Outcome::Match
+}
+
+/// Parent step of [`dom_left`]: spends one global unit and one complex-argument step.
+fn spend_ancestor(m: &Meter) -> bool {
+    match m.complex_steps.get().checked_sub(1) {
+        Some(r) if m.spend() => {
+            m.complex_steps.set(r);
+            true
+        }
+        _ => {
+            m.exhausted.set(true);
+            false
+        }
+    }
+}
+
+/// Like [`match_left`] but for arguments of logical pseudo-classes: `parts[idx]` matches
+/// `cur`, and the parts left of it are matched against the DOM around `cur` (its parent chain
+/// and previous siblings), not against the cascade's path.
+fn dom_left(parts: &[Part], idx: usize, cur: &ElementInfo<'_>, m: &Meter) -> Outcome {
+    if idx == 0 {
+        return Outcome::Match;
+    }
+    let left = &parts[idx - 1].compound;
+    match parts[idx].combinator {
+        Combinator::Child => {
+            let Some((n, data)) = cur.parent_element() else {
+                return Outcome::FailAll;
+            };
+            if !spend_ancestor(m) {
+                return Outcome::FailAll;
+            }
+            let parent = cur.light(n, data);
+            if !matches_compound(left, &parent, m) {
+                return Outcome::NoMatch;
+            }
+            dom_left(parts, idx - 1, &parent, m)
+        }
+        Combinator::Descendant => {
+            let mut at = cur.parent_element();
+            while let Some((n, data)) = at {
+                if !spend_ancestor(m) {
+                    return Outcome::FailAll;
+                }
+                let anc = cur.light(n, data);
+                if matches_compound(left, &anc, m) {
+                    match dom_left(parts, idx - 1, &anc, m) {
+                        Outcome::Match => return Outcome::Match,
+                        Outcome::FailAll => return Outcome::FailAll,
+                        Outcome::NoMatch => {}
+                    }
+                }
+                at = anc.parent_element();
+            }
+            Outcome::FailAll
+        }
+        Combinator::NextSibling => {
+            let Some((n, data)) = cur.prev_sibling() else {
+                return Outcome::NoMatch;
+            };
+            if !m.spend_sibling() {
+                return Outcome::FailAll;
+            }
+            let sib = cur.light(n, data);
+            if !matches_compound(left, &sib, m) {
+                return Outcome::NoMatch;
+            }
+            dom_left(parts, idx - 1, &sib, m)
+        }
+        Combinator::SubsequentSibling => {
+            let mut at = cur.prev_sibling();
+            while let Some((n, data)) = at {
+                if !m.spend_sibling() {
+                    return Outcome::FailAll;
+                }
+                let sib = cur.light(n, data);
+                if matches_compound(left, &sib, m) {
+                    match dom_left(parts, idx - 1, &sib, m) {
+                        Outcome::Match => return Outcome::Match,
+                        Outcome::FailAll => return Outcome::FailAll,
+                        Outcome::NoMatch => {}
+                    }
+                }
+                at = sib.prev_sibling();
+            }
+            Outcome::NoMatch
+        }
+    }
 }
 
 fn matches_compound(c: &Compound, el: &ElementInfo<'_>, m: &Meter) -> bool {
@@ -1220,6 +1447,8 @@ struct Meter {
     /// Set when a sibling walk inside a compound test ran out of budget; the match then fails
     /// as a whole (also under `:not()`).
     exhausted: Cell<bool>,
+    /// Ancestor steps still allowed inside complex arguments ([`MAX_COMPLEX_ARG_STEPS`]).
+    complex_steps: Cell<u32>,
 }
 
 impl Meter {
@@ -1354,6 +1583,7 @@ pub(crate) fn matches(
         global: Cell::new(budget.remaining),
         sibling_steps: Cell::new(MAX_SIBLING_STEPS),
         exhausted: Cell::new(false),
+        complex_steps: Cell::new(MAX_COMPLEX_ARG_STEPS),
     };
     let result = matches_with(sel, path, filter, &meter, pos, last);
     budget.remaining = meter.global.get();
@@ -1953,21 +2183,16 @@ mod tests {
     #[test]
     fn invalid_logical_pseudo_classes_are_rejected() {
         for s in [
-            ":is(a b)",
-            ":not(a > b)",
-            ":where(a + b)",
-            ":is(a, b c)",
             ":not()",
-            ":is()",
-            ":where(,)",
-            ":is(a,)",
-            ":is(,a)",
+            ":not(,)",
+            ":not(a,)",
+            ":is(",
             ":not(",
             ":not(a",
             ":is(a b",
             ":not(::before)",
             ":not(:hover)",
-            ":is(:unknown)",
+            ":is(::before)",
             ":has(a)",
             ":not(a) :bogus",
             ":not(1)",
@@ -2401,5 +2626,374 @@ mod tests {
         // would need another 299.
         assert!(!matches(&sel(".y ~ :nth-child(300 of .x)"), &p, &f, &mut b));
         assert!(matches(&sel(".x ~ :nth-child(300 of .x)"), &p, &f, &mut b));
+    }
+
+    // ---------- complex selectors inside :is() / :where() / :not() ----------
+
+    /// Builds a tree from a pre-order list of `(depth, tag, class)` (depth 0 is a child of the
+    /// document); returns the document and the elements in list order.
+    fn tree(spec: &[(usize, &str, &str)]) -> (Document, Vec<NodeId>) {
+        let mut d = Document::new();
+        let mut stack: Vec<NodeId> = vec![d.root()];
+        let mut ids = Vec::new();
+        for &(depth, name, class) in spec {
+            stack.truncate(depth + 1);
+            let attrs = if class.is_empty() {
+                vec![]
+            } else {
+                vec![Attribute::new("class", class)]
+            };
+            let n = d.create_element(name, attrs);
+            d.append_child(*stack.last().unwrap(), n).unwrap();
+            stack.push(n);
+            ids.push(n);
+        }
+        (d, ids)
+    }
+
+    /// The element chain from the root element down to `node`.
+    fn chain_to(d: &Document, node: NodeId) -> Vec<NodeId> {
+        let mut chain = vec![node];
+        while let Some(p) = d.node(*chain.last().unwrap()).parent() {
+            if d.element(p).is_none() {
+                break;
+            }
+            chain.push(p);
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Whether `node` matches `s`, with the real ancestor path and an exact filter.
+    fn node_matches(d: &Document, node: NodeId, s: &str) -> bool {
+        let ix = SiblingIndex::build(d);
+        let p = path(d, &chain_to(d, node), &ix);
+        let f = exact_filter(&p);
+        let mut b = MatchBudget::new(10_000_000);
+        parse(s)
+            .unwrap()
+            .iter()
+            .any(|sl| matches(sl, &p, &f, &mut b))
+    }
+
+    /// Indices of the elements of `ids` matching `s`.
+    fn tree_hits(d: &Document, ids: &[NodeId], s: &str) -> Vec<usize> {
+        (0..ids.len())
+            .filter(|&i| node_matches(d, ids[i], s))
+            .collect()
+    }
+
+    /// Number of arguments kept by the first pseudo-class of the rightmost compound.
+    fn logical_args(s: &str) -> usize {
+        match &parse(s).unwrap()[0].rightmost().pseudos[0] {
+            Pseudo::Logical(_, args) => args.len(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn complex_arguments_parse() {
+        for s in [
+            ":is(.a .b, ul > li)",
+            ":not(div p)",
+            "a:where(nav > *)",
+            ":is(a + b, c ~ d)",
+            ":not(a > b + c ~ d e)",
+            ":is(:is(a b) c)",
+            ":not(:is(a > b) c, d)",
+            "x:is(a b) > y:where(c ~ d)",
+            ":is( a  >  b ,  c )",
+        ] {
+            assert!(parse(s).is_ok(), "{s}");
+        }
+        assert_eq!(logical_args(":is(.a .b, ul > li)"), 2);
+        assert_eq!(logical_args(":not(a > b + c ~ d e, f)"), 2);
+        assert_eq!(logical_args(":is(:is(a b) c)"), 1);
+    }
+
+    #[test]
+    fn is_and_where_lists_are_forgiving() {
+        assert_eq!(logical_args(":is()"), 0);
+        assert_eq!(logical_args(":where()"), 0);
+        assert_eq!(logical_args(":is(,)"), 0);
+        assert_eq!(logical_args(":is(a,)"), 1);
+        assert_eq!(logical_args(":where(,a)"), 1);
+        assert_eq!(logical_args(":is(a,,b)"), 2);
+        assert_eq!(logical_args(":is(:hover)"), 0);
+        assert_eq!(logical_args(":is(:hover, a)"), 1);
+        assert_eq!(logical_args(":is(a:unknown, b c)"), 1);
+        assert_eq!(logical_args(":is(a >, > b, a > > b, 1, #1)"), 0);
+        assert_eq!(logical_args(":where(a:nth-child(), b)"), 1);
+        assert_eq!(logical_args(":is([a=], .ok)"), 1);
+        // The rest of the selector is unaffected.
+        assert!(parse("p:is(:unknown) .x, q").is_ok());
+        // Unclosed parentheses are not forgiven.
+        assert!(parse(":is(a").is_err());
+        assert!(parse(":where(a b").is_err());
+    }
+
+    #[test]
+    fn not_lists_are_unforgiving() {
+        for s in [
+            ":not()",
+            ":not(,)",
+            ":not(a,)",
+            ":not(,a)",
+            ":not(a >)",
+            ":not(> a)",
+            ":not(a b, :hover)",
+            ":not(:hover, a)",
+            ":not(a b:unknown)",
+            ":not(a b",
+            ":not(a > > b)",
+            ":not(1)",
+            "x:not(a, :hover)",
+        ] {
+            assert!(parse(s).is_err(), "{s}");
+        }
+        // A `:not()` inside a forgiving `:is()`: the invalid `:not()` argument is dropped.
+        assert!(parse(":is(:not(a, :hover) b)").is_ok());
+        assert_eq!(logical_args(":is(:not(a, :hover) b)"), 0);
+    }
+
+    #[test]
+    fn pseudo_elements_and_limits_in_arguments_stay_invalid() {
+        for s in [
+            ":is(a b::before)",
+            ":is(a, ::after)",
+            ":where(a > b:before)",
+            ":not(a b::before)",
+            ":is(a b::first-line)",
+            ":is(:is(a ::before) b)",
+            ":is(a::before b)",
+        ] {
+            assert!(parse(s).is_err(), "{s}");
+        }
+        // A forgiven argument does not hide a limit: nesting deeper than 8 is still invalid.
+        let mut s = String::from("a b");
+        for _ in 0..=MAX_NESTING {
+            s = format!(":is({s}) c");
+        }
+        assert!(parse(&s).unwrap_err().contains("nested deeper"));
+        let big = format!(":is({})", vec!["a b"; MAX_SELECTOR_NODES].join(","));
+        assert!(parse(&big).unwrap_err().contains("too complex"));
+    }
+
+    #[test]
+    fn complex_argument_specificity() {
+        assert_eq!(spec(":is(.a .b, ul > li)"), (0, 2, 0));
+        assert_eq!(spec(":is(#a b, .c .d .e)"), (1, 0, 1));
+        assert_eq!(spec(":not(#a b)"), (1, 0, 1));
+        assert_eq!(spec(":not(.a b, c d e)"), (0, 1, 1));
+        assert_eq!(spec(":where(#a b, #c d)"), (0, 0, 0));
+        assert_eq!(spec("a:where(nav > *)"), (0, 0, 1));
+        assert_eq!(spec("a:is(nav > *)"), (0, 0, 2));
+        assert_eq!(spec(":is(:is(.a b) c)"), (0, 1, 2));
+        assert_eq!(spec(":is(:where(#a b) c)"), (0, 0, 1));
+        assert_eq!(spec(".x :is(.a + .b ~ c)"), (0, 3, 1));
+        // A dropped argument does not count.
+        assert_eq!(spec(":is(#a b, :unknown #c)"), (1, 0, 1));
+        assert_eq!(spec(":is(:unknown)"), (0, 0, 0));
+    }
+
+    /// html > div.x > section.a > p.b > em; html > ul > (li.c, li.d, span.e, li.f).
+    /// Indices: html 0, div 1, section 2, p 3, em 4, ul 5, li.c 6, li.d 7, span 8, li.f 9.
+    fn big_tree() -> (Document, Vec<NodeId>) {
+        tree(&[
+            (0, "html", ""),
+            (1, "div", "x"),
+            (2, "section", "a"),
+            (3, "p", "b"),
+            (4, "em", ""),
+            (1, "ul", ""),
+            (2, "li", "c"),
+            (2, "li", "d"),
+            (2, "span", "e"),
+            (2, "li", "f"),
+        ])
+    }
+
+    const NONE: [usize; 0] = [];
+
+    #[test]
+    fn descendant_in_arguments() {
+        let (d, e) = big_tree();
+        // `.a` and `.x` may be the same element or in any order, independent of the outer
+        // selector.
+        assert_eq!(tree_hits(&d, &e, ":is(.a .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":where(.x .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ".x :is(.a .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ".a :is(.x .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, "section :is(div .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ".x :is(.c .b)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":is(.a .b, ul li)"), [3, 6, 7, 9]);
+        // The argument can be tested on an ancestor of the subject.
+        assert_eq!(tree_hits(&d, &e, ":is(div section) > p"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(.x .a) em"), [4]);
+        assert_eq!(tree_hits(&d, &e, ":is(.x .a) li"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":is(.x .a) > em"), NONE);
+        // :not().
+        assert_eq!(tree_hits(&d, &e, "li:not(ul li)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "p:not(div p)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "p:not(ul p)"), [3]);
+        assert_eq!(tree_hits(&d, &e, "em:not(.x .a em, ul em)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "em:not(.zz .a em, ul em)"), [4]);
+    }
+
+    #[test]
+    fn child_in_arguments() {
+        let (d, e) = big_tree();
+        assert_eq!(tree_hits(&d, &e, ":is(ul > li)"), [6, 7, 9]);
+        assert_eq!(tree_hits(&d, &e, ":is(div > li)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":is(div > p)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":is(section > p)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(.x > .a > .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(.x > .b)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "a:where(html > *)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "div:where(html > *)"), [1]);
+        assert_eq!(tree_hits(&d, &e, ":where(html > *)"), [1, 5]);
+        assert_eq!(tree_hits(&d, &e, ":not(ul > li)"), [0, 1, 2, 3, 4, 5, 8]);
+        assert_eq!(tree_hits(&d, &e, "li:not(ul > .c)"), [7, 9]);
+        // `html` has no element parent.
+        assert_eq!(tree_hits(&d, &e, ":is(* > html)"), NONE);
+    }
+
+    #[test]
+    fn sibling_combinators_in_arguments() {
+        let (d, e) = big_tree();
+        assert_eq!(tree_hits(&d, &e, ":is(.c + li)"), [7]);
+        assert_eq!(tree_hits(&d, &e, ":is(.c ~ li)"), [7, 9]);
+        assert_eq!(tree_hits(&d, &e, ":is(.d + li)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":is(span + li)"), [9]);
+        assert_eq!(tree_hits(&d, &e, ":where(.c + .d + .e)"), [8]);
+        assert_eq!(tree_hits(&d, &e, ":where(.c ~ .e)"), [8]);
+        assert_eq!(tree_hits(&d, &e, "ul > :is(.c ~ li)"), [7, 9]);
+        assert_eq!(tree_hits(&d, &e, "li:not(.c ~ li)"), [6]);
+        assert_eq!(tree_hits(&d, &e, "li:not(span + li, .c + li)"), [6]);
+        // Mixed with ancestors.
+        assert_eq!(tree_hits(&d, &e, ":is(ul > .c + .d)"), [7]);
+        assert_eq!(tree_hits(&d, &e, ":is(ul .c ~ span)"), [8]);
+        // Next to an outer sibling combinator.
+        assert_eq!(tree_hits(&d, &e, ":is(.c ~ span) + li"), [9]);
+        assert_eq!(tree_hits(&d, &e, ":is(.c + span) + li"), NONE);
+        assert_eq!(tree_hits(&d, &e, "li:is(.c + *)"), [7]);
+    }
+
+    #[test]
+    fn nested_logical_arguments() {
+        let (d, e) = big_tree();
+        assert_eq!(tree_hits(&d, &e, ":is(:is(.a) .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(:is(.x .a) .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(:is(.x > .a) > .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, ":is(:is(.x > .b) > .b)"), NONE);
+        assert_eq!(
+            tree_hits(&d, &e, ":is(:where(div section) p, ul > li)"),
+            [3, 6, 7, 9]
+        );
+        assert_eq!(tree_hits(&d, &e, "p:not(:is(.zz .a) .b)"), [3]);
+        assert_eq!(tree_hits(&d, &e, "p:not(:is(.x .a) .b)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "p:not(:not(.x .a) .b)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "p:not(:not(.x .zz) .zz)"), [3]);
+        assert_eq!(tree_hits(&d, &e, "em:is(:is(:is(div section) p) em)"), [4]);
+        // Mixed with the outer path: the outer `.x` must be an ancestor of the match too.
+        assert_eq!(tree_hits(&d, &e, ".x :is(:is(.a .b) em, .b)"), [3, 4]);
+        assert_eq!(tree_hits(&d, &e, "ul :is(:is(.a .b) em, .b)"), NONE);
+        // Empty and fully dropped lists match nothing.
+        assert_eq!(tree_hits(&d, &e, ":is()"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":where(:hover)"), NONE);
+        assert_eq!(tree_hits(&d, &e, "li:not(:is())"), [6, 7, 9]);
+        assert_eq!(tree_hits(&d, &e, "li:is(:hover, .c)"), [6]);
+    }
+
+    #[test]
+    fn deep_nesting_within_the_cap_parses_and_matches() {
+        let (d, e) = big_tree();
+        assert_eq!(tree_hits(&d, &e, ":is(p em)"), [4]);
+        // `:is(S) p` repeated: each level needs one more `p` above, which does not exist.
+        let mut s = String::from("div section");
+        for _ in 0..MAX_NESTING - 1 {
+            s = format!(":is({s}) p");
+        }
+        assert!(parse(&s).is_ok(), "{s}");
+        assert_eq!(tree_hits(&d, &e, &s), NONE);
+        // Levels that are satisfiable: `section` over `div`, then `p` below `section`.
+        assert_eq!(tree_hits(&d, &e, ":is(:is(div section) p) em"), [4]);
+        assert_eq!(tree_hits(&d, &e, ":is(:is(:is(div section) p) em)"), [4]);
+    }
+
+    /// `:is(:is(... div span ...) div) a` on 400 nested divs: without bounds the nested
+    /// ancestor walks multiply (`400^6` steps); the budgets keep it cheap.
+    #[test]
+    fn nested_complex_arguments_stay_bounded_on_a_deep_dom() {
+        let depth = 400;
+        let mut spec: Vec<(usize, &str, &str)> = (0..depth).map(|i| (i, "div", "")).collect();
+        spec.push((depth, "a", ""));
+        let (d, ids) = tree(&spec);
+        let leaf = *ids.last().unwrap();
+        // No `span` anywhere: every walk fails, so none ends early.
+        let mut s = String::from("div span");
+        for _ in 0..MAX_NESTING - 2 {
+            s = format!(":is({s}) div");
+        }
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &chain_to(&d, leaf), &ix);
+        let f = exact_filter(&p);
+        let start = std::time::Instant::now();
+        for hostile in [format!("a:is(:is({s}) a)"), format!("a:not(:is({s}) a)")] {
+            let sels = parse(&hostile).unwrap();
+            let mut b = MatchBudget::new(1 << 25);
+            for _ in 0..20 {
+                // Budget exhaustion fails the match, even under `:not()`: both stay false.
+                assert!(
+                    !sels.iter().any(|sl| matches(sl, &p, &f, &mut b)),
+                    "{hostile}"
+                );
+            }
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "took {:?}",
+            start.elapsed()
+        );
+        // A satisfiable nesting still matches at this depth.
+        assert!(node_matches(&d, leaf, ":is(:is(:is(div div) div) div) > a"));
+    }
+
+    #[test]
+    fn complex_argument_walks_spend_budgets() {
+        let spec: Vec<(usize, &str, &str)> = (0..100)
+            .map(|i| (i, "div", ""))
+            .chain([(100, "a", "")])
+            .collect();
+        let (d, ids) = tree(&spec);
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &ids, &ix);
+        let f = exact_filter(&p);
+        // One unit to enter the argument, one per ancestor (100 divs).
+        let mut b = MatchBudget::new(1_000);
+        assert!(!matches(&sel("a:is(.nope a)"), &p, &f, &mut b));
+        assert_eq!(b.remaining, 1_000 - 1 - 100);
+        // Without enough global budget the match fails, also under `:not()`.
+        let mut b = MatchBudget::new(50);
+        assert!(!matches(&sel("a:not(.nope a)"), &p, &f, &mut b));
+        let mut b = MatchBudget::new(1_000);
+        assert!(matches(&sel("a:not(.nope a)"), &p, &f, &mut b));
+        // A compound-only argument costs nothing.
+        let mut b = MatchBudget::new(1_000);
+        assert!(matches(&sel("a:is(a)"), &p, &f, &mut b));
+        assert_eq!(b.remaining, 1_000);
+        // The per-call cap fails a match that needs more ancestor steps than allowed.
+        let n = MAX_COMPLEX_ARG_STEPS as usize + 10;
+        let spec: Vec<(usize, &str, &str)> = (0..n)
+            .map(|i| (i, "div", ""))
+            .chain([(n, "a", "")])
+            .collect();
+        let (d, ids) = tree(&spec);
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &ids, &ix);
+        let f = exact_filter(&p);
+        let mut b = MatchBudget::new(u64::MAX);
+        assert!(!matches(&sel("a:not(.nope a)"), &p, &f, &mut b));
+        assert!(!matches(&sel("a:is(.nope a)"), &p, &f, &mut b));
     }
 }
