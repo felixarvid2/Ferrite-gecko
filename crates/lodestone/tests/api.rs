@@ -1443,3 +1443,41 @@ fn flex_generated_content_becomes_items() {
     let text = bounds_of(&f, [255, 0, 255]).expect("generated text painted");
     assert!(text.0 < text.1 && text.1 < green.0, "{text:?} {green:?}");
 }
+
+#[test]
+fn white_space_collapse_longhand_and_shorthand_combinations_lay_out_through_the_engine() {
+    let e = engine();
+    // Four source lines of 200px line height; the height shows how many lines were made.
+    let height = |css: &str| {
+        let mut v = view(&e);
+        v.load_html(
+            &format!(
+                "<body style='margin:0'><div style='{css};line-height:200px'>a\n\nb  \n   c</div>"
+            ),
+            u("https://example.test/"),
+        );
+        v.document_height()
+    };
+    let one_line = height("white-space-collapse: collapse");
+    assert_eq!(height("white-space: normal"), one_line);
+    assert_eq!(height("white-space: nowrap"), one_line);
+    let four = height("white-space-collapse: preserve");
+    assert!(four >= one_line + 400.0, "{four} vs {one_line}");
+    assert_eq!(height("white-space: preserve nowrap"), four);
+    assert_eq!(height("white-space: nowrap preserve"), four);
+    assert_eq!(height("white-space: preserve-breaks"), four);
+    assert_eq!(height("white-space: pre-line"), four);
+    assert_eq!(height("white-space: break-spaces"), four);
+    // `preserve-spaces` turns the line feeds into spaces: one line again.
+    assert_eq!(height("white-space-collapse: preserve-spaces"), one_line);
+    assert_eq!(height("white-space: preserve-spaces nowrap"), one_line);
+    // A later longhand overrides the shorthand's collapse part.
+    assert_eq!(
+        height("white-space: pre; white-space-collapse: collapse"),
+        one_line
+    );
+    assert_eq!(
+        height("white-space-collapse: collapse; white-space: pre"),
+        four
+    );
+}

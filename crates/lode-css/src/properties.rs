@@ -29,7 +29,7 @@ use crate::{
     MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowClipBox, OverflowWrap,
     PointerEvents, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
     TextDecorationStyle, TextOverflow, TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi,
-    VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    VerticalAlign, Visibility, WhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(crate) enum Prop {
     LineHeight,
     TextAlign,
     TextAlignLast,
-    WhiteSpace,
+    WhiteSpaceCollapse,
     TextWrapMode,
     TextWrapStyle,
     LineClamp,
@@ -285,7 +285,7 @@ impl Prop {
                 | Prop::TextAlign
                 | Prop::TextAlignLast
                 | Prop::Direction
-                | Prop::WhiteSpace
+                | Prop::WhiteSpaceCollapse
                 | Prop::TextWrapMode
                 | Prop::TextWrapStyle
                 | Prop::TextTransform
@@ -417,7 +417,7 @@ pub(crate) enum Value {
     TextAlignLast(TextAlignLast),
     Direction(Direction),
     UnicodeBidi(UnicodeBidi),
-    WhiteSpace(WhiteSpace),
+    WhiteSpaceCollapse(WhiteSpaceCollapse),
     TextWrapMode(TextWrapMode),
     TextWrapStyle(TextWrapStyle),
     /// `line-clamp` / `-webkit-line-clamp`: `None` is `none`; the flag is set by the prefixed name.
@@ -681,6 +681,17 @@ fn ident(tok: &Token) -> Option<&str> {
     }
 }
 
+fn white_space_collapse(tok: &Token) -> Option<WhiteSpaceCollapse> {
+    match kw(tok)?.as_str() {
+        "collapse" => Some(WhiteSpaceCollapse::Collapse),
+        "preserve" => Some(WhiteSpaceCollapse::Preserve),
+        "preserve-breaks" => Some(WhiteSpaceCollapse::PreserveBreaks),
+        "preserve-spaces" => Some(WhiteSpaceCollapse::PreserveSpaces),
+        "break-spaces" => Some(WhiteSpaceCollapse::BreakSpaces),
+        _ => None,
+    }
+}
+
 fn wrap_mode(tok: &Token) -> Option<TextWrapMode> {
     match kw(tok)?.as_str() {
         "wrap" => Some(TextWrapMode::Wrap),
@@ -837,7 +848,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "text-align-last" => vec![Prop::TextAlignLast],
         "direction" => vec![Prop::Direction],
         "unicode-bidi" => vec![Prop::UnicodeBidi],
-        "white-space" => vec![Prop::WhiteSpace, Prop::TextWrapMode],
+        "white-space" => vec![Prop::WhiteSpaceCollapse, Prop::TextWrapMode],
+        "white-space-collapse" => vec![Prop::WhiteSpaceCollapse],
         "text-wrap" => vec![Prop::TextWrapMode, Prop::TextWrapStyle],
         "text-wrap-mode" => vec![Prop::TextWrapMode],
         "text-wrap-style" => vec![Prop::TextWrapStyle],
@@ -3066,24 +3078,50 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::UnicodeBidi, Value::UnicodeBidi(b));
         }
         "white-space" => {
-            let w = match kw(one()?)?.as_str() {
-                "normal" => WhiteSpace::Normal,
-                "pre" => WhiteSpace::Pre,
-                "nowrap" => WhiteSpace::Nowrap,
-                "pre-wrap" => WhiteSpace::PreWrap,
-                "pre-line" => WhiteSpace::PreLine,
-                "break-spaces" => WhiteSpace::BreakSpaces,
-                _ => return None,
+            // `normal | pre | pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`;
+            // an omitted part is its initial value.
+            let legacy = |t: &Token| match kw(t)?.as_str() {
+                "normal" => Some(WhiteSpace::Normal),
+                "pre" => Some(WhiteSpace::Pre),
+                "pre-wrap" => Some(WhiteSpace::PreWrap),
+                "pre-line" => Some(WhiteSpace::PreLine),
+                _ => None,
             };
-            spec(out, Prop::WhiteSpace, Value::WhiteSpace(w));
-            // The Text 4 shorthand also sets `text-wrap-mode` (`pre` and `nowrap` do not wrap).
-            let mode = if w.wraps() {
-                TextWrapMode::Wrap
+            let (collapse, mode) = if let [t] = toks
+                && let Some(w) = legacy(t)
+            {
+                (w.collapse(), w.wrap_mode())
             } else {
-                TextWrapMode::Nowrap
+                let (mut collapse, mut mode) = (None, None);
+                if toks.is_empty() || toks.len() > 2 {
+                    return None;
+                }
+                for t in toks {
+                    if let Some(m) = wrap_mode(t) {
+                        if mode.replace(m).is_some() {
+                            return None;
+                        }
+                    } else if collapse.replace(white_space_collapse(t)?).is_some() {
+                        return None;
+                    }
+                }
+                (
+                    collapse.unwrap_or(WhiteSpaceCollapse::Collapse),
+                    mode.unwrap_or(TextWrapMode::Wrap),
+                )
             };
+            spec(
+                out,
+                Prop::WhiteSpaceCollapse,
+                Value::WhiteSpaceCollapse(collapse),
+            );
             spec(out, Prop::TextWrapMode, Value::TextWrapMode(mode));
         }
+        "white-space-collapse" => spec(
+            out,
+            Prop::WhiteSpaceCollapse,
+            Value::WhiteSpaceCollapse(white_space_collapse(one()?)?),
+        ),
         "text-wrap-mode" => spec(
             out,
             Prop::TextWrapMode,

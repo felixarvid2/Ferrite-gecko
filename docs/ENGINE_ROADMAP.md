@@ -1280,8 +1280,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   lines), and the lines are aligned within the full width (`text-align` and `direction` as usual),
   also inside the range left beside floats. Over 6 lines, `text-align: justify`, a block with
   atomic inlines and `nowrap` blocks wrap as with `auto`. `stable` and `pretty` are invalid (not
-  treated as `auto`), and so are the combined `white-space: <collapse> || <wrap-mode>` forms and
-  `white-space-collapse`.
+  treated as `auto`).
+- `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces`
+  (CSS Text 4 §4.1, inherited) and the `white-space` shorthand's Text 4 syntax `normal | pre |
+  pre-wrap | pre-line | <'white-space-collapse'> || <'text-wrap-mode'>`: **Implemented**. The
+  longhands are what the cascade stores and layout reads (`ComputedStyle::white_space_collapse`,
+  `text_wrap_mode`); the shorthand sets both (`normal` = collapse + wrap, `pre` = preserve +
+  nowrap, `pre-wrap` = preserve + wrap, `pre-line` = preserve-breaks + wrap, `nowrap` = collapse +
+  nowrap, `break-spaces` = break-spaces + wrap) in declaration order, and the parts may come in
+  either order (`nowrap preserve`). `preserve-spaces` keeps spaces and tabs and turns each line
+  feed into a preserved space (preserved spaces hang at the end of a wrapped line, as with
+  `preserve`). `pre`, `pre-wrap`, `pre-line` and `normal` cannot be combined with another keyword;
+  a repeated or unknown keyword makes the declaration invalid. `white-space-trim` is not
+  supported.
 - `line-clamp: none | <integer>` and `-webkit-line-clamp` (CSS Overflow 4 §3, legacy): **Implemented**
   (partial). A block container (`block`, `flow-root`, `list-item`, `inline-block`) shows at most N
   lines, counted over its own lines and those of its in-flow block-level descendants in document

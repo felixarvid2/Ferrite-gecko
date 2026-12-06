@@ -1195,6 +1195,47 @@ pub const MAX_BALANCE_LINES: usize = 6;
 /// Largest `line-clamp` count kept (larger values are clamped to it).
 pub const MAX_LINE_CLAMP: u32 = 1_000_000;
 
+/// `white-space-collapse` (CSS Text 4 §4.1): how spaces, tabs and segment breaks are processed.
+/// Inherited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum WhiteSpaceCollapse {
+    /// Sequences of white space collapse, segment breaks are spaces.
+    #[default]
+    Collapse,
+    /// Spaces, tabs and segment breaks are all preserved (a segment break forces a line break).
+    Preserve,
+    /// Spaces and tabs collapse, segment breaks are preserved (forced line breaks).
+    PreserveBreaks,
+    /// Spaces and tabs are preserved, segment breaks turn into spaces.
+    PreserveSpaces,
+    /// As `preserve`, and a line may also break after every preserved space.
+    BreakSpaces,
+}
+
+impl WhiteSpaceCollapse {
+    /// Spaces and tabs are collapsed (`collapse`, `preserve-breaks`).
+    pub fn collapses_spaces(self) -> bool {
+        matches!(
+            self,
+            WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+        )
+    }
+
+    /// Segment breaks (line feeds) force a line break (`preserve`, `preserve-breaks`,
+    /// `break-spaces`).
+    pub fn preserves_newlines(self) -> bool {
+        matches!(
+            self,
+            WhiteSpaceCollapse::Preserve
+                | WhiteSpaceCollapse::PreserveBreaks
+                | WhiteSpaceCollapse::BreakSpaces
+        )
+    }
+}
+
+/// The single keywords of the `white-space` shorthand (CSS Text 4 §4.2) that stand for a pair of
+/// `white-space-collapse` and `text-wrap-mode` values. The longhands are what is stored and
+/// read; this is a table of the legacy keywords and a convenience for tests.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -1206,23 +1247,39 @@ pub enum WhiteSpace {
 }
 
 impl WhiteSpace {
+    /// The `white-space-collapse` value the keyword sets.
+    pub fn collapse(self) -> WhiteSpaceCollapse {
+        match self {
+            WhiteSpace::Normal | WhiteSpace::Nowrap => WhiteSpaceCollapse::Collapse,
+            WhiteSpace::Pre | WhiteSpace::PreWrap => WhiteSpaceCollapse::Preserve,
+            WhiteSpace::PreLine => WhiteSpaceCollapse::PreserveBreaks,
+            WhiteSpace::BreakSpaces => WhiteSpaceCollapse::BreakSpaces,
+        }
+    }
+
+    /// The `text-wrap-mode` value the keyword sets (`pre` and `nowrap` do not wrap).
+    pub fn wrap_mode(self) -> TextWrapMode {
+        if matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap) {
+            TextWrapMode::Nowrap
+        } else {
+            TextWrapMode::Wrap
+        }
+    }
+
     /// Soft wrapping is allowed (CSS Text 3 §3: everything but `pre` and `nowrap`).
     pub fn wraps(self) -> bool {
-        !matches!(self, WhiteSpace::Pre | WhiteSpace::Nowrap)
+        self.wrap_mode() == TextWrapMode::Wrap
     }
 
     /// Spaces and tabs are collapsed (`normal`, `nowrap`, `pre-line`).
     pub fn collapses_spaces(self) -> bool {
-        matches!(
-            self,
-            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine
-        )
+        self.collapse().collapses_spaces()
     }
 
     /// Segment breaks (line feeds) force a line break (`pre`, `pre-wrap`, `pre-line`,
     /// `break-spaces`).
     pub fn preserves_newlines(self) -> bool {
-        !matches!(self, WhiteSpace::Normal | WhiteSpace::Nowrap)
+        self.collapse().preserves_newlines()
     }
 }
 
@@ -1804,9 +1861,10 @@ pub struct ComputedStyle {
     pub direction: Direction,
     /// Not inherited.
     pub unicode_bidi: UnicodeBidi,
-    pub white_space: WhiteSpace,
-    /// `text-wrap-mode` (inherited): the one that decides soft wrapping, `white-space` only
-    /// decides collapsing (its shorthand sets both).
+    /// `white-space-collapse` (inherited): decides collapsing; the `white-space` shorthand sets
+    /// it together with `text-wrap-mode`.
+    pub white_space_collapse: WhiteSpaceCollapse,
+    /// `text-wrap-mode` (inherited): decides soft wrapping.
     pub text_wrap_mode: TextWrapMode,
     /// `text-wrap-style` (inherited).
     pub text_wrap_style: TextWrapStyle,
@@ -2097,7 +2155,7 @@ impl Default for ComputedStyle {
             text_align_last: TextAlignLast::Auto,
             direction: Direction::Ltr,
             unicode_bidi: UnicodeBidi::Normal,
-            white_space: WhiteSpace::Normal,
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
             text_wrap_mode: TextWrapMode::Wrap,
             text_wrap_style: TextWrapStyle::Auto,
             line_clamp: None,
@@ -2274,7 +2332,7 @@ impl ComputedStyle {
             text_align: parent.text_align,
             text_align_last: parent.text_align_last,
             direction: parent.direction,
-            white_space: parent.white_space,
+            white_space_collapse: parent.white_space_collapse,
             text_wrap_mode: parent.text_wrap_mode,
             text_wrap_style: parent.text_wrap_style,
             visibility: parent.visibility,

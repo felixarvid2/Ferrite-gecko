@@ -380,7 +380,7 @@ demo = "paint"
 [[category.feature]]
 name = "`white-space`"
 status = "supported"
-note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; the Text 4 `white-space-collapse` longhand and the combined `<collapse> || <wrap-mode>` syntax are not supported"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional; as in CSS Text 4 it also sets `text-wrap-mode` (`pre` and `nowrap` give `nowrap`), which alone decides soft wrapping; `white-space-collapse: collapse | preserve | preserve-breaks | preserve-spaces | break-spaces` (inherited longhand, `preserve-spaces` turns line feeds into preserved spaces) and the combined `<'white-space-collapse'> || <'text-wrap-mode'>` shorthand syntax in either order (`nowrap preserve`); `white-space-trim` is not supported"
 demo = "text"
 
 [[category.feature]]

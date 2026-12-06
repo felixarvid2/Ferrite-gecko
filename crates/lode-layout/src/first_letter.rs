@@ -32,7 +32,7 @@
 
 use std::sync::Arc;
 
-use lode_css::{Display, StyledDocument, WhiteSpace};
+use lode_css::{Display, StyledDocument, WhiteSpaceCollapse};
 use lode_dom::{Document, NodeData, NodeId};
 
 use crate::BoxKind;
@@ -105,7 +105,7 @@ fn in_items(
         let Some(text) = text_of(doc, node, generated) else {
             continue;
         };
-        let (start, end, only_punct) = match split(text, style.white_space) {
+        let (start, end, only_punct) = match split(text, style.white_space_collapse) {
             Split::Empty => continue,
             Split::None => return Outcome::Stop,
             Split::At(a, b) => (a, b, false),
@@ -138,7 +138,7 @@ fn in_items(
             let Some(t2) = text_of(doc, *n2, g2) else {
                 return Outcome::Stop;
             };
-            let Split::At(0, e) = split(t2, WhiteSpace::Pre) else {
+            let Split::At(0, e) = split(t2, WhiteSpaceCollapse::Preserve) else {
                 return Outcome::Stop;
             };
             letter.push((*n2, t2[..e].to_string()));
@@ -216,10 +216,10 @@ enum Split {
 }
 
 /// The letter unit of `text` (see the module docs).
-fn split(text: &str, ws: WhiteSpace) -> Split {
+fn split(text: &str, ws: WhiteSpaceCollapse) -> Split {
     let skippable = |c: char| match ws {
-        WhiteSpace::Normal | WhiteSpace::Nowrap => crate::whitespace::is_collapsible_ws(c),
-        WhiteSpace::PreLine => c == ' ' || c == '\t',
+        WhiteSpaceCollapse::Collapse => crate::whitespace::is_collapsible_ws(c),
+        WhiteSpaceCollapse::PreserveBreaks => c == ' ' || c == '\t',
         _ => false,
     };
     let mut start = 0;
@@ -353,9 +353,10 @@ fn is_punctuation(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lode_css::WhiteSpace;
 
     fn unit(t: &str, ws: WhiteSpace) -> Option<&str> {
-        match split(t, ws) {
+        match split(t, ws.collapse()) {
             Split::At(a, b) => Some(&t[a..b]),
             _ => None,
         }
@@ -379,15 +380,30 @@ mod tests {
     #[test]
     fn white_space_and_missing_letters() {
         assert_eq!(unit("  \n Hi", WhiteSpace::Normal), Some("H"));
-        assert!(matches!(split("  \n ", WhiteSpace::Normal), Split::Empty));
-        assert!(matches!(split("", WhiteSpace::Normal), Split::Empty));
         assert!(matches!(
-            split("\"", WhiteSpace::Normal),
+            split("  \n ", WhiteSpace::Normal.collapse()),
+            Split::Empty
+        ));
+        assert!(matches!(
+            split("", WhiteSpace::Normal.collapse()),
+            Split::Empty
+        ));
+        assert!(matches!(
+            split("\"", WhiteSpace::Normal.collapse()),
             Split::Punct(0, 1)
         ));
-        assert!(matches!(split("\" x", WhiteSpace::Normal), Split::None));
-        assert!(matches!(split("  Hi", WhiteSpace::Pre), Split::None));
-        assert!(matches!(split("\nHi", WhiteSpace::PreLine), Split::None));
+        assert!(matches!(
+            split("\" x", WhiteSpace::Normal.collapse()),
+            Split::None
+        ));
+        assert!(matches!(
+            split("  Hi", WhiteSpace::Pre.collapse()),
+            Split::None
+        ));
+        assert!(matches!(
+            split("\nHi", WhiteSpace::PreLine.collapse()),
+            Split::None
+        ));
         assert_eq!(unit("  Hi", WhiteSpace::PreLine), Some("H"));
     }
 }

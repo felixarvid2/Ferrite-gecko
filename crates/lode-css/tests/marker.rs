@@ -60,7 +60,7 @@ fn allowed_properties_apply_and_the_rest_are_ignored() {
     assert_eq!(m.font_size, 40.0);
     assert_eq!(m.font_weight, 700);
     assert_eq!(m.font_style, FontStyle::Italic);
-    assert_eq!(m.white_space, WhiteSpace::Pre);
+    assert_eq!(m.white_space_collapse, WhiteSpace::Pre.collapse());
     let d = ComputedStyle::default();
     assert_eq!(m.background_color, d.background_color);
     assert_eq!(m.width, d.width);
