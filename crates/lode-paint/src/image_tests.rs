@@ -34,7 +34,13 @@ fn halves(w: u32, h: u32, left: [u8; 4], right: [u8; 4]) -> Arc<DecodedImage> {
 }
 
 fn item(rect: Rect, image: Arc<DecodedImage>, radii: CornerRadii) -> DisplayItem {
-    DisplayItem::Image { rect, image, radii }
+    DisplayItem::Image {
+        rect,
+        dest: rect,
+        rendering: lode_css::ImageRendering::Auto,
+        image,
+        radii,
+    }
 }
 
 fn paint(items: Vec<DisplayItem>, w: u32, h: u32) -> Image {

@@ -57,6 +57,7 @@
 //! block's own content and in-flow children.
 
 mod background;
+mod background_image;
 mod border_image;
 mod clip_path;
 mod filter;
@@ -346,6 +347,18 @@ pub enum DisplayItem {
         repeat: bool,
         stops: Vec<ColorStop>,
     },
+    /// A `background-image: url()` layer: the decoded `image` stretched to `tile` (the size and
+    /// place from `background-size` and `-position` in the positioning area), repeated per
+    /// `tiling` and painted only inside `rect` (the painting area) with the rounded corners
+    /// `radii`. Bilinear filtering. At most [`MAX_BACKGROUND_IMAGE_TILES`] tiles paint when the
+    /// tiles are not seamless (`space`); `repeat` and `round` are one shader pattern with no cap.
+    BackgroundImage {
+        rect: Rect,
+        tile: Rect,
+        tiling: Tiling,
+        radii: CornerRadii,
+        image: std::sync::Arc<lode_image::DecodedImage>,
+    },
     /// A `border-image` with a gradient source (CSS Backgrounds 3 §6). `rect` is the border
     /// image area (the border box grown by `border-image-outset`), the size of the gradient
     /// image. `slice` are the slice offsets into that image (px; top, right, bottom, left; each
@@ -365,12 +378,16 @@ pub enum DisplayItem {
         gradient_repeat: bool,
         stops: Vec<ColorStop>,
     },
-    /// A replaced element's image (`<img>`), drawn into `rect` (the element's content box, in
-    /// document px) stretched to fill it, with bilinear filtering and the box's opacity. `radii`
-    /// round the corners the way the box's `border-radius` rounds its content edge (zero for
-    /// square corners). See the `image` module.
+    /// A replaced element's image (`<img>`), drawn at `dest` and clipped to `rect` (the
+    /// element's content box, in document px); `dest` is the image's place inside the box from
+    /// `object-fit` and `object-position` (equal to `rect` for `fill`). Drawn with `rendering`
+    /// (bilinear with a box-filtered reduction for big shrinks, or nearest neighbour) and the
+    /// box's opacity. `radii` round the corners the way the box's `border-radius` rounds its
+    /// content edge (zero for square corners). See the `image` module.
     Image {
         rect: Rect,
+        dest: Rect,
+        rendering: lode_css::ImageRendering,
         image: std::sync::Arc<lode_image::DecodedImage>,
         radii: CornerRadii,
     },
@@ -1187,16 +1204,33 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
 /// open clips.
 /// Iterative, so arbitrarily deep trees cannot overflow the stack.
 pub fn build_display_list(tree: &lode_layout::LayoutTree) -> DisplayList {
-    build_lists(tree, false).0
+    build_lists(tree, false, &BackgroundImages::new()).0
 }
 
 /// [`build_display_list`] together with the [`HitMap`] of the same paint order, for hit testing.
 pub fn build_display_list_with_hits(tree: &lode_layout::LayoutTree) -> (DisplayList, HitMap) {
-    let (list, hits) = build_lists(tree, true);
+    build_display_list_with_images(tree, &BackgroundImages::new())
+}
+
+/// The decoded images of `background-image: url()` layers, keyed by the URL string as it is in
+/// [`lode_css::ComputedStyle::background_urls`]. A layer whose URL is not in the map (not
+/// loaded, broken) paints nothing.
+pub type BackgroundImages = HashMap<std::sync::Arc<str>, std::sync::Arc<lode_image::DecodedImage>>;
+
+/// [`build_display_list_with_hits`] with the images of `url()` background layers.
+pub fn build_display_list_with_images(
+    tree: &lode_layout::LayoutTree,
+    images: &BackgroundImages,
+) -> (DisplayList, HitMap) {
+    let (list, hits) = build_lists(tree, true, images);
     (list, hits.unwrap_or_default())
 }
 
-fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayList, Option<HitMap>) {
+fn build_lists(
+    tree: &lode_layout::LayoutTree,
+    record_hits: bool,
+    images: &BackgroundImages,
+) -> (DisplayList, Option<HitMap>) {
     let mut out = ListBuilder {
         items: Vec::new(),
         open: Vec::new(),
@@ -1212,7 +1246,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
     while let Some(work) = stack.pop() {
         match work {
             Work::Box(b) => {
-                paint_head(&mut out, &mut stack, b);
+                paint_head(&mut out, &mut stack, b, images);
                 push_content(&mut stack, b);
             }
             Work::Context(b) => {
@@ -1287,7 +1321,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                     out.push_filter(resolved_filters(b));
                     stack.push(Work::PopFilter);
                 }
-                paint_head(&mut out, &mut stack, b);
+                paint_head(&mut out, &mut stack, b, images);
                 let mut entries = collect_entries(b);
                 // Stable, so equal layers stay in tree order.
                 entries.sort_by_key(|e| e.z);
@@ -1334,7 +1368,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 }
             }
             Work::Text(f, line) => {
-                if f.visible && f.width > 0.0 {
+                if f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
                         x: f.origin.x,
                         y: line.y,
@@ -1384,18 +1418,27 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
 
 /// Emits the box's own items (shadows, background, border), opens its overflow clip and queues
 /// the work that closes the clip and paints the outline after its content.
-fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
+fn paint_head<'a>(
+    out: &mut ListBuilder,
+    stack: &mut Vec<Work<'a>>,
+    b: &'a lode_layout::LayoutBox,
+    images: &BackgroundImages,
+) {
     let rect = b.dimensions.border_box();
     // `visibility: hidden` skips the box's own items (background, border, outline, marker)
     // but keeps its layers and clips, so visible descendants still paint inside them.
     let visible = b.style.visibility == lode_css::Visibility::Visible;
     let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
+    let hittable = b.style.pointer_events == lode_css::PointerEvents::Auto;
     let radii = if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
     } else {
         CornerRadii::ZERO
     };
-    if has_area && let Some(node) = b.node {
+    if has_area
+        && hittable
+        && let Some(node) = b.node
+    {
         out.hit_region(rect, radii, node);
     }
     if has_area {
@@ -1421,19 +1464,26 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
                 Extent::of_rect(crect),
             );
         }
-        // Gradient layers paint over the colour, the last layer lowest.
-        let mut images = b.style.background_image.iter();
-        let layers: Vec<_> = b
-            .style
-            .background_layers
-            .iter()
-            .filter(|l| l.has_image)
-            .zip(&mut images)
-            .collect();
-        for (layer, g) in layers.into_iter().rev() {
+        // Image layers (gradients and `url()` images) paint over the colour, the last layer
+        // lowest. A `url()` whose image is not loaded paints nothing.
+        let mut gradients = b.style.background_image.iter();
+        let mut layers = Vec::with_capacity(b.style.background_layers.len());
+        for (i, layer) in b.style.background_layers.iter().enumerate() {
+            if layer.has_image {
+                layers.extend(gradients.next().map(|g| (layer, Some(g), None)));
+            } else if let Some(url) = b.style.background_urls.get(i).and_then(Option::as_ref) {
+                layers.push((layer, None, images.get(url)));
+            }
+        }
+        for (layer, gradient, image) in layers.into_iter().rev() {
             let (clip, clip_radii) = boxes.get(layer.clip);
             let (origin, _) = boxes.get(layer.origin);
-            if let Some(item) = gradient_layer_item(g, layer, origin, clip, clip_radii) {
+            let item = match (gradient, image) {
+                (Some(g), _) => gradient_layer_item(g, layer, origin, clip, clip_radii),
+                (None, Some(img)) => image_layer_item(img, layer, origin, clip, clip_radii),
+                (None, None) => None,
+            };
+            if let Some(item) = item {
                 out.push(item, Extent::of_rect(clip));
             }
         }
@@ -1502,6 +1552,13 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
             out.push(
                 DisplayItem::Image {
                     rect: content,
+                    dest: image::placement(
+                        content,
+                        (image.width() as f32, image.height() as f32),
+                        b.style.object_fit,
+                        b.style.object_position,
+                    ),
+                    rendering: b.style.image_rendering,
                     image: std::sync::Arc::clone(image),
                     radii,
                 },
@@ -1734,6 +1791,36 @@ fn gradient_layer_item(
         shape: r.shape.translated(p.tile.x, p.tile.y),
         repeat: r.repeat,
         stops: r.stops,
+    })
+}
+
+/// A `url()` image layer painted in `clip` (rounded by `radii`), placed in the positioning area
+/// `origin` per the layer's size (using the image's intrinsic size and ratio), position and
+/// repeat. `None` when the image or an area has no size.
+fn image_layer_item(
+    image: &std::sync::Arc<lode_image::DecodedImage>,
+    layer: &lode_css::BackgroundLayerStyle,
+    origin: Rect,
+    clip: Rect,
+    radii: CornerRadii,
+) -> Option<DisplayItem> {
+    if !(clip.width > 0.0 && clip.height > 0.0) {
+        return None;
+    }
+    let intrinsic = (image.width() as f32, image.height() as f32);
+    let p = background::place_image(
+        layer.size,
+        layer.position,
+        layer.repeat,
+        origin,
+        Some(intrinsic),
+    )?;
+    Some(DisplayItem::BackgroundImage {
+        rect: clip,
+        tile: p.tile,
+        tiling: p.tiling,
+        radii,
+        image: std::sync::Arc::clone(image),
     })
 }
 
@@ -1974,7 +2061,9 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
-    out.hit_region(rect, CornerRadii::ZERO, f.node);
+    if f.hittable {
+        out.hit_region(rect, CornerRadii::ZERO, f.node);
+    }
     let background = fade(f.background_color, opacity);
     if !background.is_transparent() {
         out.push(
@@ -4176,6 +4265,11 @@ fn draw_text_shadow(
 /// `background-position`) paints.
 pub const MAX_GRADIENT_TILES: usize = 64;
 
+/// Most tiles of one `url()` background layer painted one by one (only `background-repeat:
+/// space` needs that; `repeat` and `round` use one repeating shader). A layer that would need
+/// more paints only its first tile.
+pub const MAX_BACKGROUND_IMAGE_TILES: usize = 10_000;
+
 /// How a [`DisplayItem::Gradient`]'s tile repeats: tile `(c, r)` is the first tile moved by
 /// `(c * step_x, r * step_y)`; without `repeat_x` / `repeat_y` only column / row 0 exists.
 /// `step` equals the tile size for `repeat` and `round`, and exceeds it for `space`.
@@ -4786,6 +4880,7 @@ fn vertical_extent(item: &DisplayItem) -> Option<(f32, f32)> {
         | DisplayItem::RoundedBorder { rect, .. }
         | DisplayItem::Gradient { rect, .. }
         | DisplayItem::BorderImage { rect, .. }
+        | DisplayItem::BackgroundImage { rect, .. }
         | DisplayItem::Image { rect, .. }
         | DisplayItem::Bullet { rect, .. } => Some((rect.y, rect.y + rect.height)),
         DisplayItem::BoxShadow {
@@ -5335,7 +5430,37 @@ fn rasterize_inner(
                     fonts,
                 );
             }
-            DisplayItem::Image { rect, image, radii } => {
+            DisplayItem::BackgroundImage {
+                rect,
+                tile,
+                tiling,
+                radii,
+                image: img,
+            } => {
+                if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
+                    || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
+                {
+                    continue;
+                }
+                let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
+                let draw = |pm: &mut Pixmap, ts: Transform| {
+                    background_image::draw(pm, ts, *rect, *tile, *tiling, img, radii, flat);
+                };
+                match place(clip, d, surface) {
+                    Place::Skip => {}
+                    Place::Direct => draw(target, ts),
+                    Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
+                        draw(pm, ts);
+                    }),
+                }
+            }
+            DisplayItem::Image {
+                rect,
+                dest,
+                rendering,
+                image,
+                radii,
+            } => {
                 if !overlaps(rect.x, rect.x + rect.width, vx0, vx1)
                     || !overlaps(rect.y, rect.y + rect.height, vy0, vy1)
                 {
@@ -5344,9 +5469,11 @@ fn rasterize_inner(
                 let d = to_dev(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
                 match place(clip, d, surface) {
                     Place::Skip => {}
-                    Place::Direct => image::draw(target, ts, *rect, image, radii, flat),
+                    Place::Direct => {
+                        image::draw(target, ts, (*rect, *dest), image, radii, *rendering, flat);
+                    }
                     Place::Scratch(region) => scratch(target, ox, oy, region, base_ts, |pm, ts| {
-                        image::draw(pm, ts, *rect, image, radii, flat);
+                        image::draw(pm, ts, (*rect, *dest), image, radii, *rendering, flat);
                     }),
                 }
             }
@@ -5754,6 +5881,7 @@ mod tests {
             decorations: vec![],
             opacity: 1.0,
             visible: true,
+            hittable: true,
             skew: 0.0,
         }
     }
@@ -5811,6 +5939,7 @@ mod tests {
                 DisplayItem::PushMask { .. } => "pushmask".into(),
                 DisplayItem::PopMask => "popmask".into(),
                 DisplayItem::Image { .. } => "image".into(),
+                DisplayItem::BackgroundImage { .. } => "bgimage".into(),
             })
             .collect();
         assert_eq!(
@@ -8877,6 +9006,7 @@ mod tests {
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
             visible: true,
+            hittable: true,
             outline: None,
         }
     }

@@ -5,10 +5,10 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2879 passed, 0
-  failed, 0 ignored. Per crate: lode-css 668, lode-dom 23, lode-fuzz 22, lode-html 95,
-  lode-layout 819, lode-net 79, lode-image 11, lode-paint 373, lode-text 35, lodestone 737,
-  lode-shell 17.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 3024 passed, 0
+  failed, 0 ignored. Per crate: lode-css 681, lode-dom 23, lode-fuzz 22, lode-html 95,
+  lode-layout 819, lode-net 98, lode-image 11, lode-paint 375, lode-text 35, lodestone 843,
+  lode-shell 22.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -20,7 +20,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.7 part 1 done: `<img>` from `data:` and `file:`; the redirect driver and `HttpFetcher` are not wired into `View` yet and there is no shell `--allow-network`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -154,8 +154,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
+  - `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
+    keeps that state in the document and a change goes through the mutation log like a DOM edit,
+    so it restyles through the dirty-tracking path; a document whose author sheets mention neither
+    is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`; no
+    history, so no `:visited`). Each counts `(0,1,0)`. **Implemented**.
   - Not supported: other
-    pseudo-classes and pseudo-elements besides the two below.
+    pseudo-classes (`:focus`, `:visited`, `:checked`, ...) and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
     no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
@@ -301,8 +306,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `prefers-color-scheme` (light), `prefers-reduced-motion` (no-preference), `hover`, `any-hover`,
   `pointer` and `any-pointer`. Range syntax; `and`, `or` and `not` with three-valued evaluation;
   unknown features evaluate false. Nested `@media` is supported, and queries are re-evaluated on
-  resize. Not supported: color and resolution features, `<link media>`, and `@media` inside style
-  rules.
+  resize. `<link media>` and `@import` media lists gate the whole sheet the same way. Not
+  supported: color and resolution features, and `@media` inside style rules.
 - `@supports`: **Implemented**. Declarations (`(prop: value)`, true only when the cascade's own
   parser accepts the property and value; custom properties and `var()` values count), `not`, `and`,
   `or`, parentheses and `selector()` (one complex selector accepted by the selector parser).
@@ -314,7 +319,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   layers, later layers beat earlier ones, a layer's own rules beat its sublayers, `!important`
   reverses it (earlier layers win, layered important beats unlayered important), `style`
   attributes beat layers. Order is by first appearance over all author `<style>` sheets; layer
-  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
+  statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()` (the import is dropped),
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
 - `@scope` (CSS Cascade 6 §2.5): **Implemented** (partial: no `&`). `@scope [(<scope-start>)] [to
@@ -431,8 +436,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   block container's inline formatting context only (not lines after a forced break), and is
   included in the shrink-to-fit width of `inline-block`s (percentages count as 0 there).
   `hanging` and `each-line` are invalid.
-- Not supported: `env()`, `attr()`, `url()` background images (see the gradients under Paint), `@import`, `@font-face`, and
-  `<link rel=stylesheet>`.
+- Not supported: `env()`, `attr()`, `url()` in other properties than `background-image` (`list-style-image`, `border-image-source`, `mask-image` and `content` are invalid or ignored), `@font-face`, `@import ... layer()` / `supports()`.
+- External stylesheets (phase 6 M3.6): **Implemented** (partial, see the deviations). `<link rel=stylesheet href>` (`rel`
+  token matching is ASCII case-insensitive; `alternate`, `disabled` and a `type` other than empty or `text/css` are
+  ignored) and `@import url(...)` / `@import "..."` (only before other rules, `@charset` allowed first, with a media
+  list) load from `data:`, `file:` (when `EngineConfig::allow_file_urls`, only from a `file:` document) and, for
+  `http(s)`, the view's `Fetcher` through the redirect driver. `lode_net::policy` (destination `Style`) and the
+  embedder's `ResourcePolicy` (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked`.
+  Sheets apply in tree order with `<style>` elements, a sheet's imports in place before its own rules. `media` on a
+  link or import gates the sheet like an `@media` block: the sheet is loaded either way and follows the viewport. At
+  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`. **Deviations
+  from the design:** loading is synchronous inside the page build (and again for new URLs when a `<link>` is changed by
+  a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
+  fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
+  embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
+  name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); no `<base href>`; no
+  `@import layer()` / `supports()`; no `<link>` `integrity` / `crossorigin` / `blocking`; no alternate style sets.
 - Further selectors and properties: **Planned**
 
 ### Text
@@ -923,14 +942,26 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - A broken image (no `src`, blocked, not loadable, undecodable) paints nothing and has no
     natural size: it keeps a specified `width` / `height` and is otherwise 0 x 0. `alt` text is not
     rendered; there is no broken-image icon.
-  - Not supported: `object-fit` and `object-position` (the image is stretched to the content box),
-    `image-rendering`, `srcset`, `sizes`, `<picture>`, `loading`, `usemap`, EXIF-independent
+  - `object-fit` (`fill`, `contain`, `cover`, `none`, `scale-down`) and `object-position` (the
+    `background-position` syntax: keywords, percentages, lengths, edge offsets) place the image
+    in the content box, which clips it (also with `border-radius`). `image-rendering: auto |
+    smooth | high-quality | pixelated | crisp-edges` (inherited; `crisp-edges` is drawn like
+    `pixelated`, nearest neighbour).
+  - Images added or changed by a DOM mutation (`View::mutate`): the rendering update resolves and
+    loads a newly inserted or changed `<img src>` with the same policy, the same page-wide caps
+    and the per-page URL map (a known URL is reused), drops the entry of a removed node or of an
+    `<img>` whose `src` was removed, and relayouts. Removing images frees no budget (no eviction).
+    Node ids are not reused inside a document, and the sync compares with the live document, so
+    a stale entry cannot reach another node.
+  - Every `<img src>` loads, also under `display: none` and with `loading="lazy"` (loading is
+    synchronous, there is nothing to defer to).
+  - Not supported: `srcset`, `sizes`, `<picture>`, `usemap`, EXIF-independent
     `image-orientation` (the EXIF orientation is always applied), the size keywords (`min-content`
-    ...) on an image, background images (part 2).
+    ...) on an image.
 
 ### Paint
 
-- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear, no mip-mapping, so a large photo shrunk a lot looks aliased; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
+- Display list: solid rectangles, borders, text runs, images. **Implemented** (minimal scope). `<img>` content paints as `DisplayItem::Image` (bilinear; shown below half size it is first reduced by a 2x2 box filter per level, once per draw, no cache; `image-rendering: pixelated` is nearest neighbour; placed by `object-fit` / `object-position`; clipped like other content, faded by opacity layers, rounded by `border-radius`); other images are gradients only. Text is rendered without
   hinting and with grayscale anti-aliasing.
 - Border styles: `dashed`, `dotted` and `double` are painted on straight edges
   (CSS Backgrounds 3 §4.2 geometry: dots of diameter = width spaced evenly with whole dots at both
@@ -1169,7 +1200,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (CSS Backgrounds 3 §3, lists repeat or truncate to the image count). Sizes and positions take
   lengths and percentages only (no `calc()`). `background-attachment`, `background-blend-mode`
   and `background-clip: text` are not supported (`scroll | fixed | local` parse in the shorthand and are
-  ignored); `url()` in the shorthand parses and the layer paints no image. A size that would need more
+  ignored); `url()` images are described under Images. A size that would need more
   than 64 tiles paints only the first tile. Painted for block-level boxes and `inline-block`s,
   not for inline elements' own fragments; `currentcolor` in stops is resolved against the element's
   own colour (also through `inherit`, using the parent's resolved colour).
@@ -1269,8 +1300,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
-  returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
-- Pointer and keyboard input, event dispatch: **Planned** (phase 6)
+  returned point is in the element's local coordinates). Inline elements are targets through the
+  text and the background/border fragments they have on each line, so a link wrapping across lines
+  or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
+  the paint-order hit map already has per-line fragments). `pointer-events: auto | none` (inherited;
+  the other SVG keywords are invalid); `HitTestResult` also carries `text` and the nearest `<a href>`
+  as a resolved URL (`link`). No `opacity: 0` subtrees.
+- Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
+  PointerDown | PointerUp` (CSS px in the viewport, scroll added by the view; `Modifiers`,
+  `PointerButton`). Events: `CursorChanged` (computed `cursor` keyword, `auto` resolved to text over
+  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; `cursor` keywords
+  only, a `url()` list is invalid), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
+  click, middle click, `target=_blank`). A primary press and release on the same link navigates with
+  `NavigationCause::LinkClick` through the delegate's `navigation_request` (which may deny); a press
+  and release on different links, or the secondary button, does nothing. Only `http`, `https` and
+  `file` links are followed; `javascript:`, `data:` (D10), `about:` and other schemes are ignored
+  (no click, no hovered link). The window shell sets the window cursor and navigates on click.
+  Not done: keyboard input, focus and Tab (M3.10), `target` names other than `_blank`, `<base>`,
+  `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
+  drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
   M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping
@@ -1288,25 +1336,53 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
   (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
-  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images. Part 2:
-  background images (`url()` in `background-image`, with size / position / repeat), asynchronous
-  loading with relayout on arrival, `object-fit`.
+  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images.
+  Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
+  most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
+  in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,
+  indexed like `background_layers`). After the cascade the page build collects the `url()`s of the
+  layout tree's boxes and loads them through the same loader, policy, limits and per-page resource
+  map as `<img>` (one decode per URL, also when an `<img>` uses it); they are re-collected after
+  each restyle. A URL is resolved against the document URL (there is no per-sheet base URL yet, so a
+  `url()` in an external sheet is relative to the document; this changes when per-sheet bases exist).
+  Painting (`DisplayItem::BackgroundImage`): `background-size` `auto | cover | contain | <length-percentage>{1,2}`
+  with the image's intrinsic size (1 image px = 1 CSS px) and ratio, `background-position`,
+  `background-repeat` (`repeat`, `no-repeat`, `repeat-x/-y`, `space`, `round`), `background-origin`,
+  `background-clip` and `border-radius` clipping, layers stacked in order over `background-colour`,
+  bilinear filtering (`image-rendering` applies to `<img>` only). `repeat` and `round` are one
+  repeating shader pattern (no tile cap); `space` paints tiles one by one, at most 10 000
+  (`MAX_BACKGROUND_IMAGE_TILES`; a layer needing more paints only its first tile). A broken or unloaded image
+  paints nothing for its layer; the other layers and the colour still paint. Not supported: `url()` in
+  `list-style-image`, `border-image-source`, `mask-image` and `content` (invalid, as before), image
+  sets, `background-attachment`, background images on inline elements' own fragments. Still to do: asynchronous loading with relayout on arrival.
+  `object-fit`, `object-position`, `image-rendering` and images inserted or changed by DOM mutation
+  are done for `<img>` (see Replaced elements).
 - Resource loading and networking (`lode-net`): **In progress** (phase 6). M3.1 is **Implemented**:
   URL policy, origins, `data:` decoding, the `file:` loader, the `Fetcher` trait, limits and
-  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (defined, not
-  consulted until subresources, M3.6), the fixed worker pool, async document navigation,
-  cancellation and limits; redirects are not followed yet (3xx fails with
-  `LoadError::RedirectNotSupported`), only `text/html` renders (M3.3 adds sniffing and
-  `text/plain`). M3.3 is **Implemented** as library code: the redirect driver (20 hops, URL
-  policy and an embedder hook per hop) and a MIME sniffing subset (`nosniff`, HTML and image
-  signatures). M3.4 is **Implemented** as library code: `HttpFetcher` (ureq 3, rustls with ring and
-  the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`, no way to
-  disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy.
-  Not built yet: the redirect driver and `HttpFetcher` wired into `View`, the shell's
-  `--allow-network` flag.
+  `MockFetcher`. M3.2 is **Implemented**: `ViewServices`, the `ResourcePolicy` trait (consulted for
+  stylesheets since M3.6), the fixed worker pool, async document navigation,
+  cancellation and limits. M3.3 is **Implemented** and wired into `View`: document navigation goes
+  through the redirect driver (20 hops, URL policy per hop with destination `Document`; a redirect
+  to `file:` or another blocked scheme fails with `LoadError::Blocked`, a loop with
+  `LoadError::TooManyRedirects`), the final URL becomes the page URL and the history entry, and the
+  response type is sniffed (`nosniff`, HTML and image signatures): `text/html` renders, `text/plain`
+  renders as an escaped `<pre>` document, other types (images as documents included) fail with
+  `NotRenderable`. The embedder delegate is asked about the first URL and, if redirects led
+  elsewhere, about the final URL after the fetch (it is `!Send`, so not per hop on the worker);
+  there is no `Redirected` event yet. M3.4 is **Implemented**: `HttpFetcher` (ureq 3, rustls with
+  ring and the platform verifier, gzip/deflate/br) behind the non-default feature `http-client`,
+  no way to disable certificate verification; HTTP/1.1 only, no cookies, cache or proxy;
+  `lode-shell --allow-network` gives the shell view an `HttpFetcher` (compiled into the shell
+  binary, unused without the flag). M3.5 is **partly Implemented**: `EngineConfig::error_pages`
+  (off by default) shows a built-in minimal error page for a failed top-level navigation (failed
+  URL and reason escaped as text, no subresources); reload retries the real URL. Still missing from
+  M3.5: scroll restore on back/forward, fragment navigation without a fetch, `load_error_page`
+  for embedder-supplied pages, opaque `load_html` origin. `http(s)` `<img>` is not loaded:
+  images are decoded synchronously during the page build and the fetcher must not block there.
 - URL validation, origin model, limits: **Implemented** as library code in `lode-net` (M3.1), not
-  yet applied by the engine. TLS verification: **Implemented** in `HttpFetcher` (platform verifier,
-  no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)), not yet reachable from `View`. The `file:` gate and size limit are **Implemented**.
+  applied to document navigation and `<img>` requests. TLS verification: **Implemented** in
+  `HttpFetcher` (platform verifier, no bypass; see [SECURITY_MODEL.md](SECURITY_MODEL.md)),
+  reachable from `View` through an embedder-supplied fetcher and the shell's `--allow-network`. The `file:` gate and size limit are **Implemented**.
 - JavaScript (`lode-js`, Boa evaluation, DOM bindings): **Planned** (phase 7)
 - Ferrite integration: **Planned** (phase 8, explicit approval required)
 

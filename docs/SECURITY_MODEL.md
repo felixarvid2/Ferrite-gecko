@@ -416,7 +416,14 @@ In place or being built:
   `-clip` take at most 16 comma-separated layers like the image list (more is invalid); a
   computed image size is capped at `lode_paint::MAX_TILE_SIZE` (10^7 px), a zero or non-finite
   size paints no image, and `round` / `space` only compute a tile count with floating-point
-  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
+  arithmetic (no allocation per tile), so a tiny size under them hits the same 64-tile cap.
+  `background-image: url()` layers: a `url()` longer than 8192 bytes is invalid; the images load
+  through the `<img>` loader with its policy and page caps (1024 distinct URLs, 128 MiB encoded,
+  512 MiB decoded, one decode per URL, the `url()`s collected from the layout tree after each
+  restyle); a layer that is not loaded paints nothing. `repeat` and `round` are one repeating
+  shader (no tile loop, so the tile count does not cost anything); `space` paints at most
+  `lode_paint::MAX_BACKGROUND_IMAGE_TILES` (10 000) tiles per layer, then only the first tile;
+  the tile size is capped at `MAX_TILE_SIZE` like gradients, and non-finite geometry is skipped. Non-finite geometry is skipped and stop positions are clamped to 10^6 line lengths.
   Radial radii and centres are clamped to 10^7 px (a zero radius is 0.001 px). A repeating
   gradient with a period under 0.01 px (conic: 10^-4 turn) paints its average colour instead of
   a pattern. A conic gradient is rendered per pixel into a scratch pixmap no larger than the
@@ -522,10 +529,17 @@ Known limits of these controls:
 
 ### URL policy and limits (`lode-net`, phase 6 M3.1, M3.3, M3.4)
 
-Implemented as library code with tests; applied by the engine to `<img>` requests only (M3.7
-part 1, below). The wiring of navigation into `View` is M3.2, and the shell's `--allow-network`
-flag is not built. Without the cargo feature `http-client`, `lode-net` has no HTTP client, TLS or
-socket code.
+Applied by the engine to document navigation (M3.2, M3.3: URL policy and the redirect driver per
+hop, sniffing of the final response) and to `<img>` requests (M3.7 part 1, below). Networking is
+reachable from `View` only when the embedder passes a `Fetcher` in `ViewServices`; without one
+`http(s)` fails with `UnsupportedScheme` and no socket is opened. The library has no HTTP client,
+TLS or socket code unless the cargo feature `http-client` of `lode-net` is on (not a default
+feature; `lodestone` does not enable it). `lode-shell` compiles it in but builds an `HttpFetcher`
+only with `--allow-network` (off by default; the shell then refuses `http(s)` URLs before any
+connection). Document redirects: the delegate (`!Send`) is asked about the first URL and, when
+redirects led elsewhere, about the final URL after the fetch, so a vetoed redirect target has
+already been requested by the fetcher; per hop only URL policy runs (a `ResourcePolicy` for
+documents is not consulted, by design).
 
 - Schemes: `Document` allows `http`, `https`, `file`, `data` and `about:blank`; `Style` and
   `Image` allow `http`, `https`, `file` and `data`. Everything else (`javascript:`, `ftp:`,
@@ -586,9 +600,18 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 | `Referer` length | 4096 bytes |
 | Body read chunk | 16 KiB (`BODY_CHUNK_BYTES`) |
 
+External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
+imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
+(`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
+128 MiB of sheet text per page, and 2 s in total for the network fetches of one page build (`BLOCKING_TIMEOUT`; a late
+sheet is dropped). An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
+only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
+request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
+Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.
+
 The redirect limit (M3.3) and the time limits (M3.4, in `HttpFetcher` and the driver) are
 enforced in `lode-net`. The image limits are enforced since M3.7 part 1 (next section), and the
-subresource totals (1024 URLs, 128 MiB) apply to images only so far. The concurrency limits wait
+subresource totals (1024 URLs, 128 MiB) apply to images and, separately, to stylesheets (256 sheets, 128 MiB). The concurrency limits wait
 for M3.2.
 
 ### Images (`lode-image`, phase 6 M3.7 part 1)
@@ -609,19 +632,27 @@ for M3.2.
   `max_pixels` of the next decode, so a later image that does not fit is a broken image (no
   eviction). Decoding is synchronous during the page build, so a hostile page can make the load
   take as long as decoding 512 MiB of pixels; moving it off-thread is part of the async work.
+- Mutations: an `<img>` inserted or given a new `src` by `View::mutate` loads at the next
+  rendering update through the same path and counts against the same per-page totals; the
+  resource map is never emptied, so inserting and removing images cannot be used to get past the
+  caps or to decode the same URL twice. The sync is a linear walk of the document, once per
+  update that has child-list or `src` mutations. No new cap was added.
+- Smoothing: an image shown at under half size is reduced by a 2x2 box filter per level (at most
+  12 levels) at each draw; the temporary is smaller than the image and the work is linear in its
+  pixels (already capped by the decoder limits). There is no cache.
 - Policy: every image request goes through `lode_net::policy::check_request` with destination
   `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
   when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL
   while file access is off, cannot read local files through an image). `data:` images are decoded
-  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (no
-  transport), so they are broken images and no request leaves the process.
+  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (decoding is synchronous in the page
+  build, which must not block on a fetcher), so they are broken images and no image request leaves
+  the process.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
   clipped to the surface. A replaced element's size comes from its image and the style, clamped
   to the layout coordinate bound like every other length.
 
 Planned, for the phases that need them:
 
-- Applying the URL policy, the redirect driver and the fetcher in the engine (phase 6, M3.2)
 - Subresource `file:` access gated by configuration and the delegate, not by the document's scheme
   (phase 6). Any `load_html` base URL, including `file:`, becomes the document origin.
 - Permission decisions delegated to the embedder through `EmbedderDelegate` (phase 6)
@@ -648,8 +679,15 @@ Planned, for the phases that need them:
 - The body is read under `max_document_bytes` (`LoadError::TooLarge`), the 120 s total deadline
   and the cancel token (checked per 16 KiB chunk). Document URL policy (scheme, bad ports) runs
   before the delegate and the fetcher.
-- Redirects are not followed yet (3xx fails with `RedirectNotSupported`), so a redirect cannot lead
-  to `file:` or to a tracker; the per-hop policy comes with M3.3.
+- Redirects are followed by `lode_net::redirect::fetch_with_redirects` on the worker (20 hops,
+  `LoadError::TooManyRedirects`), with URL policy per hop: a redirect to `file:`, `data:`,
+  `javascript:` or a bad port fails with `LoadError::Blocked` before the target is requested. The
+  fragment is inherited when `Location` has none.
+- The response type is sniffed from the first 1445 bytes (`nosniff` honoured). `text/plain` is
+  rendered by escaping the text into a `<pre>` document (`&`, `<`, `>`, `"`, `'`), so its markup
+  never reaches the parser as markup. Other types, including images, fail with `NotRenderable`.
+- The built-in error page (`EngineConfig::error_pages`) escapes the failed URL and the error text;
+  it has no subresources and no script, and uses only the document's own inline style.
 
 ## Review checklist (planned)
 

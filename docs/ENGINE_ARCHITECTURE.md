@@ -81,7 +81,10 @@ Principles:
   drops results of cancelled navigations. At most one navigation per view is in flight. Pool
   threads exit when the engine and all its views are gone; they are never joined. `file:`,
   `about:blank` and `load_html` stay synchronous inside `pump()`; in `LoadMode::Immediate` an
-  `http(s)` load runs inline on the calling thread and blocks until done.
+  `http(s)` load runs inline on the calling thread and blocks until done. The worker's fetch goes
+  through the redirect driver of `lode-net` (policy per hop) and sniffs the response; the page is
+  committed under the final URL. The delegate is asked on the embedder thread, before the fetch
+  (first URL) and after it (final URL, only if redirects changed it).
 - Events are queued. The embedder drains them with `view.drain_events()`.
 - No re-entrant callbacks into the embedder while a view is borrowed.
 - The exception is the decision method of `EmbedderDelegate`. It must not call back into the view.
@@ -143,7 +146,7 @@ closures.
 These are open problems. They are not decisions.
 
 - `navigation_request` is synchronous.
-- Inline element boxes are flattened. Links and focus rings need inline fragments for hit testing.
+- Inline element boxes are flattened. Hit testing finds inline elements through the paint-order hit map (per-line text and background fragments); focus rings (M3.10) would need `InlineFragment`s.
 - The display list uses absolute document coordinates with no scroll or clip nodes.
 - Any `load_html` base URL, including `file:`, becomes the document origin. Subresource `file:`
   access must therefore be gated by configuration and the delegate, not by the document's scheme.

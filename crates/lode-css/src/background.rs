@@ -195,9 +195,60 @@ pub(crate) fn parse_position_axis(toks: &[Token], horizontal: bool) -> Option<Ve
         .collect()
 }
 
+/// A specified `background-image` layer that is not `none`: a gradient or a `url()`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SpecImg {
+    Gradient(SpecGradient),
+    /// The URL as written (escapes resolved, not resolved against a base).
+    Url(String),
+}
+
+/// A `url()` at `toks[i]`: the unquoted `url(a.png)` token, or `url(` + one string + `)`.
+/// Returns the URL and the index after it. `url()` with modifiers (`url("a" x)`), a bad
+/// url or an empty URL is `None` (the declaration is invalid).
+pub(crate) fn url_at(toks: &[Token], i: usize) -> Option<(String, usize)> {
+    let (url, end) = match toks.get(i)? {
+        Token::Url(u) => (u.clone(), i + 1),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            let (end, closed) = crate::parser::skip_block(toks, i);
+            let inner = &toks[i + 1..if closed { end - 1 } else { end }];
+            match inner {
+                [Token::String(u)] => (u.clone(), end),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    (!url.is_empty() && url.len() <= MAX_URL_LEN).then_some((url, end))
+}
+
+/// Longest `url()` (bytes) that is kept; a longer one makes the declaration invalid.
+pub(crate) const MAX_URL_LEN: usize = 8192;
+
+/// `background-image`: `[none | <gradient> | <url>]#`. `none` layers are `None`.
+pub(crate) fn parse_bg_image(toks: &[Token]) -> Option<Vec<Option<SpecImg>>> {
+    let layers = layers_of(toks)?;
+    let mut out = Vec::with_capacity(layers.len());
+    for layer in layers {
+        if let Some((u, end)) = url_at(layer, 0) {
+            if end != layer.len() {
+                return None;
+            }
+            out.push(Some(SpecImg::Url(u)));
+            continue;
+        }
+        let mut one = crate::gradient::parse_background_image(layer)?;
+        if one.len() != 1 {
+            return None;
+        }
+        out.push(one.pop()?.map(SpecImg::Gradient));
+    }
+    Some(out)
+}
+
 /// One layer of the `background` shorthand.
 pub(crate) struct Layer {
-    pub(crate) image: Option<SpecGradient>,
+    pub(crate) image: Option<SpecImg>,
     pub(crate) position: SpecPoint,
     pub(crate) size: SpecBgSize,
     pub(crate) repeat: BackgroundRepeat,
@@ -219,12 +270,11 @@ pub(crate) fn is_position_token(t: &Token) -> bool {
     position_keyword(t).is_some() || parse_pos(t).is_some()
 }
 
-/// `<bg-layer>` parts in any order: an image (`none`, a gradient, or a `url()` that paints
-/// nothing), `<position> [ / <size> ]?`, `<repeat-style>`, an attachment keyword (ignored) and
+/// `<bg-layer>` parts in any order: an image (`none`, a gradient or a `url()`), `<position> [ / <size> ]?`, `<repeat-style>`, an attachment keyword (ignored) and
 /// one or two box keywords (one sets origin and clip, two set origin then clip). The final
 /// layer may also carry the colour. Each part at most once.
 fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorValue>)> {
-    let mut image: Option<Option<SpecGradient>> = None;
+    let mut image: Option<Option<SpecImg>> = None;
     let mut position: Option<SpecPoint> = None;
     let mut size: Option<SpecBgSize> = None;
     let mut repeat: Option<BackgroundRepeat> = None;
@@ -241,22 +291,16 @@ fn parse_layer(toks: &[Token], want_color: bool) -> Option<(Layer, Option<ColorV
                     return None;
                 }
                 let (g, end) = parse_gradient_call(toks, i)?;
-                image = Some(Some(g));
+                image = Some(Some(SpecImg::Gradient(g)));
                 i = end;
             }
-            Token::Function(name) if name.eq_ignore_ascii_case("url") => {
+            Token::Function(_) | Token::Url(_) if url_at(toks, i).is_some() => {
                 if image.is_some() {
                     return None;
                 }
-                image = Some(None);
-                i = crate::parser::skip_block(toks, i).0;
-            }
-            Token::Url(_) => {
-                if image.is_some() {
-                    return None;
-                }
-                image = Some(None);
-                i += 1;
+                let (u, end) = url_at(toks, i)?;
+                image = Some(Some(SpecImg::Url(u)));
+                i = end;
             }
             _ if word.as_deref() == Some("none") => {
                 if image.is_some() {

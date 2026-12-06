@@ -3,6 +3,10 @@
 //! This is a local test tool, not a browser. It enables `file:` URLs
 //! (`EngineConfig::allow_file_urls`) because loading local fixtures is its whole
 //! purpose; an embedder that loads untrusted content must not do that.
+//!
+//! The shell makes no network access unless it is started with `--allow-network`: only then does
+//! it give the view an `HttpFetcher` (lode-net, feature `http-client`, compiled into this binary
+//! and unused otherwise). Without the flag an http(s) URL is refused with a message.
 
 mod bench;
 mod cli;
@@ -10,8 +14,11 @@ mod timings;
 mod window;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use lodestone::{AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent};
+use lodestone::{
+    AllowAll, Engine, EngineConfig, LoadMode, View, ViewConfig, ViewEvent, ViewServices,
+};
 
 use cli::{Command, Options};
 
@@ -77,6 +84,11 @@ fn run(options: &Options) -> Result<(), String> {
         return Ok(());
     }
     let url = cli::resolve_target(&options.target)?;
+    if !options.allow_network && matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "cannot load {url}: network access is off; pass --allow-network to load http(s) URLs"
+        ));
+    }
     // Local test host: allow file: URLs (see module docs).
     let engine = Engine::new(EngineConfig {
         allow_file_urls: true,
@@ -88,10 +100,19 @@ fn run(options: &Options) -> Result<(), String> {
         height: options.height,
         scale_factor: options.scale,
     };
-    let mut view = engine.create_view(config, Box::new(AllowAll));
-    // The shell drives the view the way an embedder with an event loop does: loads run in
-    // `pump()` (called by `report_events`).
-    view.set_load_mode(LoadMode::Deferred);
+    let mut services = ViewServices::new(Box::new(AllowAll));
+    if options.allow_network {
+        services.fetcher = Some(Arc::new(lode_net::HttpFetcher::new()));
+    }
+    let mut view = engine.create_view_with(config, services);
+    // In a window the shell drives the view the way an embedder with an event loop does: loads
+    // run in `pump()` (called by `report_events`), network loads on the engine's workers. A
+    // headless render has nothing to wake, so it loads synchronously and renders the result.
+    view.set_load_mode(if options.png.is_some() {
+        LoadMode::Immediate
+    } else {
+        LoadMode::Deferred
+    });
     view.load_url(url.as_str());
     report_events(&mut view, options.events)?;
 

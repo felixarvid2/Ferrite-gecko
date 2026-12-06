@@ -11,7 +11,7 @@ use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::counter_style::parse_list_style_type_token;
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
+use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, split_commas};
 use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
@@ -22,13 +22,14 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Clear, Direction, Display, EmptyCells, FlexDirection,
-    FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine,
-    GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
+    FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents, Position,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
+    TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -128,6 +129,8 @@ pub(crate) enum Prop {
     TabSize,
     TextIndent,
     Visibility,
+    PointerEvents,
+    Cursor,
     BoxShadow,
     WordBreak,
     OverflowWrap,
@@ -202,9 +205,12 @@ pub(crate) enum Prop {
     ContainerName,
     Direction,
     UnicodeBidi,
+    ObjectFit,
+    ObjectPosition,
+    ImageRendering,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::UnicodeBidi as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::ImageRendering as usize + 1;
 
 /// The `border-image` longhands.
 pub(crate) const BORDER_IMAGE_PROPS: [Prop; 5] = [
@@ -292,6 +298,9 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::ImageRendering
+                | Prop::PointerEvents
+                | Prop::Cursor
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::Hyphens
@@ -413,6 +422,8 @@ pub(crate) enum Value {
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
+    PointerEvents(PointerEvents),
+    Cursor(Cursor),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
@@ -483,9 +494,10 @@ pub(crate) enum Value {
     GridAreas(Option<GridTemplateAreas>),
     GridAutoFlow(GridAutoFlow),
     GridLine(GridLine),
-    /// `background-image` layers, top-most first; `None` is a `none` layer (or an image type
-    /// that is not supported in the shorthand's `url()`, which paints nothing).
+    /// `mask-image` layers, top-most first; `None` is a `none` layer (gradients only).
     BackgroundImage(Vec<Option<SpecGradient>>),
+    /// `background-image` layers, top-most first; `None` is a `none` layer.
+    BgImage(Vec<Option<background::SpecImg>>),
     /// `background-size` layers.
     BgSize(Vec<SpecBgSize>),
     /// `background-repeat` layers.
@@ -522,6 +534,12 @@ pub(crate) enum Value {
     MixBlendMode(BlendMode),
     /// `isolation`: whether the box is `isolate`.
     Isolation(bool),
+    /// `object-fit`.
+    ObjectFit(crate::ObjectFit),
+    /// `object-position`.
+    ObjectPosition(SpecPoint),
+    /// `image-rendering`.
+    ImageRendering(crate::ImageRendering),
     /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
     AspectRatio(Option<f32>),
     /// `container-type`.
@@ -820,6 +838,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
+        "pointer-events" => vec![Prop::PointerEvents],
+        "cursor" => vec![Prop::Cursor],
         "box-shadow" => vec![Prop::BoxShadow],
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
@@ -913,6 +933,9 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
+        "object-fit" => vec![Prop::ObjectFit],
+        "object-position" => vec![Prop::ObjectPosition],
+        "image-rendering" => vec![Prop::ImageRendering],
         "container-type" => vec![Prop::ContainerType],
         "container-name" => vec![Prop::ContainerName],
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
@@ -2478,7 +2501,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
         "background-image" => spec(
             out,
             Prop::BackgroundImage,
-            Value::BackgroundImage(parse_background_image(toks)?),
+            Value::BgImage(background::parse_bg_image(toks)?),
         ),
         "background-size" => spec(
             out,
@@ -2530,7 +2553,7 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(
                 out,
                 Prop::BackgroundImage,
-                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+                Value::BgImage(l.iter().map(|x| x.image.clone()).collect()),
             );
             spec(
                 out,
@@ -3214,6 +3237,32 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             );
             spec(out, Prop::ContainerType, Value::ContainerType(ty));
         }
+        "object-fit" => {
+            let v = match kw(one()?)?.as_str() {
+                "fill" => crate::ObjectFit::Fill,
+                "contain" => crate::ObjectFit::Contain,
+                "cover" => crate::ObjectFit::Cover,
+                "none" => crate::ObjectFit::None,
+                "scale-down" => crate::ObjectFit::ScaleDown,
+                _ => return None,
+            };
+            spec(out, Prop::ObjectFit, Value::ObjectFit(v));
+        }
+        "object-position" => spec(
+            out,
+            Prop::ObjectPosition,
+            Value::ObjectPosition(crate::gradient::parse_position(toks)?),
+        ),
+        "image-rendering" => {
+            // `smooth` and `high-quality` are hints for the default smoothing.
+            let v = match kw(one()?)?.as_str() {
+                "auto" | "smooth" | "high-quality" => crate::ImageRendering::Auto,
+                "pixelated" => crate::ImageRendering::Pixelated,
+                "crisp-edges" => crate::ImageRendering::CrispEdges,
+                _ => return None,
+            };
+            spec(out, Prop::ImageRendering, Value::ImageRendering(v));
+        }
         "aspect-ratio" => spec(
             out,
             Prop::AspectRatio,
@@ -3243,6 +3292,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));
+        }
+        "pointer-events" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => PointerEvents::Auto,
+                "none" => PointerEvents::None,
+                _ => return None,
+            };
+            spec(out, Prop::PointerEvents, Value::PointerEvents(v));
+        }
+        "cursor" => {
+            // Keywords only: a `url()` image list is not supported, so it is invalid.
+            let v = Cursor::from_keyword(&kw(one()?)?)?;
+            spec(out, Prop::Cursor, Value::Cursor(v));
         }
         "text-transform" => {
             let t = match kw(one()?)?.as_str() {

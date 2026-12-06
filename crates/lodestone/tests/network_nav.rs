@@ -485,14 +485,8 @@ fn a_policy_block_never_reaches_the_fetcher() {
 }
 
 #[test]
-fn redirects_content_types_and_transport_errors_fail_with_clear_errors() {
+fn content_types_and_transport_errors_fail_with_clear_errors() {
     let mock = MockFetcher::new();
-    mock.respond(
-        "http://r.test/",
-        302,
-        &[("Location", "http://r.test/x")],
-        b"",
-    );
     mock.respond(
         "http://img.test/",
         200,
@@ -509,11 +503,7 @@ fn redirects_content_types_and_transport_errors_fail_with_clear_errors() {
     mock.fail("http://slow.test/", FetchError::TimedOut);
     let engine = Engine::new(EngineConfig::default());
     let mut v = view_with(&engine, Some(Arc::new(mock)));
-    let cases: [(&str, LoadError); 4] = [
-        (
-            "http://r.test/",
-            LoadError::RedirectNotSupported { status: 302 },
-        ),
+    let cases: [(&str, LoadError); 3] = [
         (
             "http://img.test/",
             LoadError::NotRenderable {

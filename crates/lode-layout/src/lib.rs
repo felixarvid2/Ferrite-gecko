@@ -212,6 +212,8 @@ pub struct TextFragment {
     pub opacity: f32,
     /// `visibility` is `visible`; a hidden fragment keeps its place on the line but is not painted.
     pub visible: bool,
+    /// `pointer-events` is not `none`: the fragment is a hit target.
+    pub hittable: bool,
     /// Horizontal shear of a synthetic oblique (`font-style: italic | oblique`, see
     /// `FontStyle::skew`); 0 for upright text. Advances and `width` are those of the upright
     /// glyphs; painting skews the outlines about the baseline.
@@ -256,6 +258,8 @@ pub struct InlineBoxFragment {
     pub opacity: f32,
     /// The element's `visibility` is `visible`.
     pub visible: bool,
+    /// The element's `pointer-events` is not `none`: the fragment is a hit target.
+    pub hittable: bool,
     /// The element's outline, drawn as one ring around this fragment (CSS UI 4 §4.1 allows a
     /// ring per line fragment). Elements with an outline get a fragment even without a
     /// background or border.
@@ -488,6 +492,27 @@ pub fn container_sizes(tree: &LayoutTree) -> Vec<(NodeId, f32, f32)> {
         {
             let c = b.dimensions.content;
             out.push((n, c.width, c.height));
+        }
+        for line in &b.lines {
+            stack.extend(line.atomics.iter().map(|a| &a.layout));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// The distinct `background-image: url()` strings of the boxes of `tree` (as written in the
+/// styles, see [`lode_css::ComputedStyle::background_urls`]), in tree order. At most `max`
+/// are returned (the rest is dropped). Iterative.
+pub fn background_urls(tree: &LayoutTree, max: usize) -> Vec<std::sync::Arc<str>> {
+    let mut out: Vec<std::sync::Arc<str>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<&LayoutBox> = tree.root.iter().collect();
+    while let Some(b) = stack.pop() {
+        for url in b.style.background_urls.iter().flatten() {
+            if out.len() < max && seen.insert(std::sync::Arc::clone(url)) {
+                out.push(std::sync::Arc::clone(url));
+            }
         }
         for line in &b.lines {
             stack.extend(line.atomics.iter().map(|a| &a.layout));
