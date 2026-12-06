@@ -264,7 +264,7 @@ demo = "layout"
 [[category.feature]]
 name = "`position: sticky`"
 status = "supported"
-note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor with zero scroll) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
+note = "Laid out in flow, moved at the current scroll offset within the viewport (or an `overflow` ancestor's padding box, which may be scrolled) and its parent's content box; stacking context and containing block; block-level boxes only (not inline or `inline-block`); the display list is rebuilt on scroll for pages that use it"
 
 [[category.feature]]
 name = "`z-index` and stacking contexts"
@@ -275,7 +275,7 @@ demo = "layout"
 [[category.feature]]
 name = "`overflow`, `overflow-x`, `overflow-y`"
 status = "partial"
-note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` clip like `hidden` (no scrollbars); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
+note = "Per-axis rectangular clip to the padding box; `scroll`/`auto` boxes are scroll containers (offsets from the wheel, keys, focus and fragments, `hidden` by API only; no scrollbars, no `overflow-anchor`, no scroll snapping); clipped to the rounded padding edge when both axes clip and `border-radius` is set (through an offscreen group: nested deeper than 32 offscreen groups it paints nothing)"
 demo = "effects"
 
 [[category.feature]]
@@ -630,7 +630,7 @@ note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow
 [[category.feature]]
 name = "Scrolling"
 status = "partial"
-note = "Vertical page scrolling (wheel events in the API and the shell window); no scrollbars, horizontal scrolling or scrolling containers"
+note = "Page scrolling (vertical) and scroll containers (`overflow: auto | scroll`, both axes) from wheel events (`InputEvent::WheelAt`, chained innermost box, ancestors, page), keys (the container around the focused element), Tab focus and fragment navigation; offsets kept across relayout, clamped, dropped on navigation; hit testing follows the scrolled content; no scrollbars, no horizontal page scrolling, no smooth scrolling, no `scroll-behavior`, `overscroll-behavior` or snapping"
 
 [[category.feature]]
 name = "JavaScript"

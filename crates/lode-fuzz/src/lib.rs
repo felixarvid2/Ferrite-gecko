@@ -161,6 +161,13 @@ pub fn fuzz_pipeline(data: &[u8]) {
     // Delta spans well past both ends of any document.
     let delta = (f32::from(byte(3)) - 96.0) * (1.0 + f32::from(byte(4)) * 8.0);
     view.send_input(InputEvent::Wheel { delta_y: delta });
+    // A wheel over the page scrolls scroll containers, with chaining.
+    view.send_input(InputEvent::WheelAt {
+        x: f32::from(byte(5)) % w as f32,
+        y: f32::from(byte(6)) % h as f32,
+        delta_x: -delta,
+        delta_y: delta / 3.0,
+    });
 
     let frame = view.render();
     assert_eq!(

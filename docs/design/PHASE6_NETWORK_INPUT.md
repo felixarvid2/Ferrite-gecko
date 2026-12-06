@@ -208,7 +208,24 @@ InputEvent::Key { key: Key, modifiers, pressed }        // Tab, Enter, arrows, P
   view; Enter activates; the ring is an engine overlay over the `InlineFragment`s (`:focus` is not in
   the selector subset).
 - **Scroll keys**: arrows 40 px, PageUp/PageDown/Space a viewport minus 10%, Home/End.
-- **Deferred**: selection, scroll containers, drag, touch, IME, context menus (the embedder can call
+- **Scroll containers** (done, `crates/lodestone/src/scroll.rs`, `lode_layout::scroll`): boxes with
+  `overflow-x/y` of `auto | scroll | hidden` keep an offset per element (page-side map keyed by
+  `NodeId`, clamped to the scrollable overflow area minus the padding box, re-clamped after every
+  layout, kept across restyle and relayout, dropped with the page). The display list and hit map
+  are built from `lode_layout::apply_scroll` (a copy of the layout tree whose scrolled content is
+  translated inside the unmoved clip, like `apply_sticky`), so painting and hits agree.
+  `InputEvent::WheelAt { x, y, delta_x, delta_y }` scrolls, per axis, the innermost
+  `auto | scroll` box under the pointer that can still move in that direction, then its ancestors,
+  then the page (vertical only); `hidden` is scrollable by `View::set_scroll_offset_of` only
+  (`View::scroll_offset_of` reads). `InputEvent::Wheel { delta_y }` stays page-only. Scroll keys
+  act on the innermost container around the focused element (chaining for arrows, Page and Space;
+  Home/End without chaining), else the page. Tab focus scrolls the element into view through all
+  its container ancestors and the page (nearest edge); fragment targets are aligned to the top of
+  each. No scrollbars are drawn and no gutter is reserved. Not done: scrollbar painting and
+  dragging, `scroll-behavior`, `overscroll-behavior`, scroll snap, `scrollIntoView` options,
+  `overflow-anchor`, containers inside transforms keep working only through the untransformed
+  extent, the DOM ancestor chain is used instead of the containing-block chain for chaining.
+- **Deferred**: selection, drag, touch, IME, context menus (the embedder can call
   `View::hit_test_link(x, y)`).
 
 ## 6. Display list

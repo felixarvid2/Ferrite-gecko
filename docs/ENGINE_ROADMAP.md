@@ -805,8 +805,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned block ancestor).
 - `position: sticky`: **Implemented**. In flow like `relative` (a containing block and always a
   stacking context); `lode_layout::apply_sticky` moves it for a scroll offset inside the sticky
-  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box with
-  zero scroll, inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
+  view rectangle (viewport, or an `overflow: hidden | scroll | auto` ancestor's padding box (the
+  container's content is scrolled first, see "Scroll containers"), inset by `top`/`right`/`bottom`/`left`; `auto` is no constraint, `top`/`left` win
   when over-constrained) without leaving the parent's content box (margin box). Deviations: block-level
   boxes only (an inline element or `inline-block` is not moved); `View` rebuilds the display list
   and hit map from a copy of the layout tree on every scroll change of a page with sticky boxes
@@ -1298,7 +1298,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `hidden`). Descendants are clipped to the padding box on each clipping axis (the other axis is
   unbounded) with a clip stack in the display list (a rounded padding edge is clipped through a clip-path group, see `border-radius`). Nested clips intersect; at
   most 256 nested clip entries (`MAX_CLIP_DEPTH`), deeper clips are folded into the innermost entry.
-  Deviations: `scroll` and `auto` clip like `hidden` (no scrolling or scrollbars); `overflow` other than
+  Scrolling: a box with `hidden`, `scroll` or `auto` on an axis is a scroll container (see "Scroll containers"
+  below); no scrollbars are painted and no gutter is reserved. Deviations: `overflow` other than
   `visible` and `clip` establishes a block formatting context (children's margins stay inside and its
   floats stay inside and grow its auto height), so `hidden` and `clip` also differ there;
   `overflow-clip-margin: <visual-box> || <length [0,inf)>` (default `padding-box`; not inherited) is
@@ -1306,6 +1307,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   grows outward by the length on every `clip` axis, and rounded corners (both axes `clip`) grow their
   radius by the same amount (a square corner stays square); `hidden`/`scroll`/`auto` ignore it. The
   computed length is clamped to 1e7 px; `calc()`, percentages and negative lengths are invalid.
+- Scroll containers (CSS Overflow 3 §2): **Implemented** (partial). Boxes with `overflow-x/y` of `auto`,
+  `scroll` or `hidden` have a scroll offset per element (`lode_layout::scroll_containers` gives each box's
+  padding box and scrollable overflow area: padding box united with the descendants' border boxes and line
+  extents, plus the end padding; a nested box clipping both axes contributes its border box only; start
+  overflow and transforms are not scrollable/followed). Offsets are clamped, re-clamped after layout, kept
+  across restyle and relayout (resize) and dropped on navigation; the content is painted translated inside
+  the clip (`lode_layout::apply_scroll`) and hit tests agree. `InputEvent::WheelAt` (position and both
+  deltas) chains innermost box, ancestors, page; `overflow: hidden` is not user-scrollable but
+  `View::set_scroll_offset_of` scrolls it; keys scroll the container around the focused element; Tab focus
+  and fragments scroll through the container ancestors. Not supported: scrollbars (none painted, no gutter),
+  `scroll-behavior`, `overscroll-behavior`, scroll snapping, `overflow-anchor`, `scroll-padding` and
+  `scroll-margin`, scrolling by dragging, horizontal scrolling of the page. `position: sticky` inside a
+  container uses its scrolled padding box as scrollport; the viewport-level sticky offset is unchanged.
 - `text-wrap-mode: wrap | nowrap`, `text-wrap-style: auto | balance` and the `text-wrap` shorthand
   (CSS Text 4 §5): **Implemented** (partial). `text-wrap-mode` and `text-wrap-style` are inherited. Soft
   wrapping follows `text-wrap-mode` alone; the `white-space` shorthand sets it as in Text 4 (`pre`
@@ -1381,12 +1395,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   the top), and emits `UrlChanged` only: no fetch, no rebuild, no `NavigationStarted` or
   `LoadFinished`. A fresh load scrolls to its fragment. Limits: an element without a box (empty
   inline anchor, `display: none`) scrolls to the next box in tree order; scroll containers other
-  than the viewport are not scrolled.
+  than the viewport are scrolled too: the target's scroll containers align it to their top edge and the page
+  follows (horizontal alignment is not done).
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
 - Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
-  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling
+  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling (`WheelAt` with the pointer position and both deltas; see "Scroll containers")
   not exercised.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
