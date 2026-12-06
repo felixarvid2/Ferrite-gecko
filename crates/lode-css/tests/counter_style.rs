@@ -205,10 +205,10 @@ fn fixed_and_cyclic_predefined_styles() {
     let b = builtin();
     assert_eq!(f(&b, "cjk-earthly-branch", 1), "子");
     assert_eq!(f(&b, "cjk-earthly-branch", 12), "亥");
-    // Out of the 12 symbols: the fallback, cjk-decimal.
-    assert_eq!(f(&b, "cjk-earthly-branch", 13), "一三");
+    // Out of the 12 symbols: the default fallback, decimal (§6.4 names none).
+    assert_eq!(f(&b, "cjk-earthly-branch", 13), "13");
     assert_eq!(f(&b, "cjk-heavenly-stem", 10), "癸");
-    assert_eq!(f(&b, "cjk-heavenly-stem", 0), "〇");
+    assert_eq!(f(&b, "cjk-heavenly-stem", 0), "0");
     assert_eq!(f(&b, "disc", 7), "\u{2022}");
     assert_eq!(f(&b, "circle", -2), "\u{25E6}");
     assert_eq!(f(&b, "square", 0), "\u{25AA}");
@@ -234,7 +234,7 @@ fn marker_texts_use_prefix_and_suffix() {
     // The suffix of the style, not of the fallback.
     assert_eq!(
         m(ListStyleType::Named("cjk-earthly-branch".into()), 13),
-        "一三\u{3001}"
+        "13\u{3001}"
     );
     // Strings are the marker as is; none has no text; unknown names are decimal.
     assert_eq!(m(ListStyleType::Str("→ ".into()), 4), "→ ");
@@ -616,4 +616,79 @@ fn list_style_values_parse_names_and_strings() {
     );
     assert_eq!(sheet.rule_count(), 3);
     assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+}
+
+/// Every predefined style gives the same text as the normative rule in the spec text, parsed by
+/// the `@counter-style` code (tests/data/counter_styles_spec.css).
+#[test]
+fn the_predefined_styles_match_the_spec_rules() {
+    let s = styles(include_str!("data/counter_styles_spec.css"));
+    let mut values: Vec<i32> = (-5..=300).collect();
+    values.extend([
+        999, 1000, 1999, 3999, 4000, 4999, 9999, 10000, 10999, 11000, 19999, 20000,
+    ]);
+    values.extend([12345, 123456, i32::MAX, i32::MIN]);
+    let mut mismatches = Vec::new();
+    for name in [
+        "decimal",
+        "decimal-leading-zero",
+        "arabic-indic",
+        "armenian",
+        "upper-armenian",
+        "lower-armenian",
+        "bengali",
+        "cambodian",
+        "khmer",
+        "cjk-decimal",
+        "devanagari",
+        "georgian",
+        "gujarati",
+        "gurmukhi",
+        "hebrew",
+        "kannada",
+        "lao",
+        "malayalam",
+        "mongolian",
+        "myanmar",
+        "oriya",
+        "persian",
+        "lower-roman",
+        "upper-roman",
+        "tamil",
+        "telugu",
+        "thai",
+        "tibetan",
+        "lower-alpha",
+        "lower-latin",
+        "upper-alpha",
+        "upper-latin",
+        "lower-greek",
+        "hiragana",
+        "hiragana-iroha",
+        "katakana",
+        "katakana-iroha",
+        "disc",
+        "circle",
+        "square",
+        "cjk-earthly-branch",
+        "cjk-heavenly-stem",
+    ] {
+        let spec = format!("zz-{name}");
+        assert!(
+            s.is_defined(&spec),
+            "the spec rule for {name} did not parse"
+        );
+        for &n in &values {
+            let (ours, theirs) = (f(&s, name, n), f(&s, &spec, n));
+            if ours != theirs {
+                mismatches.push(format!("{name} {n}: {ours:?} != {theirs:?}"));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches, e.g. {:?}",
+        mismatches.len(),
+        &mismatches[..mismatches.len().min(10)]
+    );
 }

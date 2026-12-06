@@ -1025,7 +1025,7 @@ pub fn builtin_rules() -> Vec<CounterStyleRule> {
         let mut r = CounterStyleRule::blank(name, System::Fixed(1));
         r.symbols = Some(chars(syms));
         r.suffix = Some(Arc::from(COMMA));
-        r.fallback = Some(Arc::from("cjk-decimal"));
+        // §6.4 gives no `fallback`, so values outside the symbols use decimal.
         v.push(r);
     }
     v
