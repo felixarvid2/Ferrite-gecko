@@ -283,7 +283,7 @@ type is accepted); `data:` and `file:` sheets are not type-checked. (9) UTF-8 on
 HTTP charset are ignored. (10) Stylesheet bytes count toward the 128 MiB total and the request count toward 256 sheets
 separately from images.
 
-| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. Open: `http(s)` loading, decoding off the page-build thread, relayout on arrival, background images. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
+| M3.7 | **Part 1 done (no network):** `lode-image` decoder with limits, `<img>` from `data:` and `file:`, replaced inline and block layout, `Image` item, resource map by URL, `image_decode` fuzz target. **Part 2 done:** `http(s)` images and `background-image` fetched on the worker pool through the view's `Fetcher` and decoded on the worker, relayout on arrival (`pump`), at most 6 fetches in flight per view, cancelled by a new navigation or `stop()`, `ResourcePolicy` asked per hop, `LoadFinished` waits for pending images, `View::pending_subresources()`; tests in `crates/lodestone/tests/http_images.rs`. Background images from `data:`/`file:` came earlier. WebP is decoded too, as D10 lists it. | PNG reftest; header claiming 100k×100k rejected before allocation; corrupt files |
 | M3.8 | **Done**: inline hit testing and `pointer-events`. Built on the paint-order `HitMap` (per-line text and inline-box fragments between the display list's clips) instead of a layout-tree `hit_test` with `InlineFragment` / `LayoutBox.overflow`: clips, transforms, rounded corners and z-order were already exact there. `TextFragment` and `InlineBoxFragment` gain `hittable`. `HitTestResult` gains `text` and `link`. | Links, nested spans, multi-line links, overflowing children, `pointer-events`, scroll |
 | M3.9 | **Done** (`crates/lodestone/src/pointer.rs`): `InputEvent::Pointer*`, `CursorChanged`, `HoveredLinkChanged`, `OpenInNewViewRequested`, `NavigationCause::LinkClick`, `:hover` / `:active` / `:link` in the selector engine (state held in `lode_dom::Document`, logged as `Mutation::State`), `cursor` and `pointer-events` properties. Followed links: `http`, `https`, `file` only; `data:` stays embedder-only per D10. Shell window mode wired. | Click → `LinkClick`; down/up on different links; Ctrl-click |
 | M3.10 | **Done** (`crates/lodestone/src/keyboard.rs`): `InputEvent::Key`, `View::focused_id`, focus held in `lode_dom::Document` (`:focus`, `:focus-visible`, `:focus-within` in the selector engine), Tab order with `tabindex`, Enter activation, scroll keys, UA ring `:focus-visible { outline: 2px solid #1A73E8 }` instead of an overlay; no `FocusChanged` event. Shell keys wired. | Tab order and wraparound; ring pixels (`tests/keyboard.rs`) |
@@ -353,11 +353,7 @@ waker posts a winit user event so the event loop pumps when a worker's result is
 (`shell/tests/cli.rs`) run the binary against a local `TcpListener` server (redirect, `text/plain`,
 refused connection).
 
-**Images over `http(s)`: still missing.** `crates/lodestone/src/images.rs` decodes during the page
-build, on the embedder thread; calling the fetcher there would block `pump()` for up to the 120 s
-limit per image. It needs the asynchronous subresource work (M3.6/M3.7 part 2: fetch on the pool,
-decode, relayout on arrival, with the mixed-content upgrade of decision 4 already in
-`check_request`).
+**Images over `http(s)`:** done in M3.7 part 2, see the M3.7 row and `crates/lodestone/src/images.rs`.
 
 ## 8. Ferrite integration needs (phase 8, only with approval)
 

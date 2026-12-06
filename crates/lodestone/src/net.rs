@@ -28,9 +28,9 @@ pub struct ViewServices {
     /// Transport for `http(s)` (one fetcher is one network context). Without one, `http(s)`
     /// navigations fail with [`LoadError::UnsupportedScheme`].
     pub fetcher: Option<Arc<dyn Fetcher>>,
-    /// Decides subresource requests on worker threads. `None` allows everything. Nothing
-    /// consults it for external stylesheets (documents never go through it); `<img>` does not
-    /// ask it yet.
+    /// Decides subresource requests. `None` allows everything. Images ask it on worker threads
+    /// (`http(s)`, every redirect hop) or on the embedder thread (`data:` and `file:`); external
+    /// stylesheets ask it on the embedder thread. Documents never go through it.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
@@ -90,7 +90,7 @@ pub(crate) const NETWORK_THREADS: usize = 4;
 /// start loads while every worker is stuck.
 pub(crate) const QUEUE_CAPACITY: usize = 16;
 
-type Job = Box<dyn FnOnce() + Send>;
+pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
 /// A fixed pool of named threads (`lode-net-0` ...) started on the first job, so an engine that
 /// never loads over the network never spawns a thread. No async runtime. Workers exit when the
@@ -138,7 +138,7 @@ impl WorkerPool {
     }
 
     /// Queues `job`; `Err` with a message if there is no worker or the queue is full.
-    fn submit(&self, job: Job) -> Result<(), String> {
+    pub(crate) fn submit(&self, job: Job) -> Result<(), String> {
         if self.ensure_started() == 0 {
             return Err("could not start a network thread".into());
         }
@@ -225,6 +225,8 @@ pub(crate) struct NetState {
     pub hub: Arc<WakeHub>,
     results_tx: Sender<NetResult>,
     results_rx: Receiver<NetResult>,
+    image_tx: Sender<crate::images::ImageResult>,
+    image_rx: Receiver<crate::images::ImageResult>,
 }
 
 impl NetState {
@@ -234,6 +236,7 @@ impl NetState {
         policy: Option<Arc<dyn ResourcePolicy>>,
     ) -> NetState {
         let (results_tx, results_rx) = mpsc::channel();
+        let (image_tx, image_rx) = mpsc::channel();
         NetState {
             pool,
             fetcher,
@@ -241,7 +244,25 @@ impl NetState {
             hub: Arc::new(WakeHub::new()),
             results_tx,
             results_rx,
+            image_tx,
+            image_rx,
         }
+    }
+
+    /// The handle a page's image loader uses to fetch on the pool.
+    pub(crate) fn image_net(&self) -> crate::images::ImageNet {
+        crate::images::ImageNet {
+            pool: Arc::clone(&self.pool),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
+            hub: Arc::clone(&self.hub),
+            tx: self.image_tx.clone(),
+        }
+    }
+
+    /// The next image result a worker queued, if any.
+    pub(crate) fn try_recv_image(&self) -> Option<crate::images::ImageResult> {
+        self.image_rx.try_recv().ok()
     }
 
     pub(crate) fn set_waker(&self, waker: Waker) {

@@ -94,9 +94,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   and no event dispatch to scripts. `View::hit_test` finds the topmost element under a point, including inline
   elements and links, and honours `pointer-events` (no `opacity: 0` targets).
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
-  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images are
-  not loaded (images are decoded synchronously while the page is built, which must not block on the
-  network), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
+  `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
+  asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
   `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
   text). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`

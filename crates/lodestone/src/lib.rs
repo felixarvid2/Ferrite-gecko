@@ -185,6 +185,7 @@ impl Engine {
             net: NetState::new(Arc::clone(&self.pool), fetcher, policy),
             inflight: None,
             frame_wanted: false,
+            load_finished_waiting: None,
             counters: DebugCounters::default(),
             pointer: pointer::PointerState::default(),
             _not_send: PhantomData,
@@ -1034,6 +1035,9 @@ pub struct View {
     inflight: Option<InFlight>,
     /// The output changed since the last `render()`.
     frame_wanted: bool,
+    /// `LoadFinished` of the committed page, held back while its `http(s)` images are pending
+    /// (see [`View::pending_subresources`]).
+    load_finished_waiting: Option<(NavigationId, Url)>,
     counters: DebugCounters,
     /// Hover, press, cursor and hovered link (see the `pointer` module).
     pointer: pointer::PointerState,
@@ -1123,6 +1127,12 @@ impl View {
     /// navigation is waiting. (Subresources do not exist yet.)
     pub fn stop(&mut self) {
         self.abort_inflight();
+        // The document's pending images are given up and stay broken; the load counts as
+        // finished (`LoadFinished` is queued if it was waiting for them).
+        if let Some(page) = &mut self.page {
+            page.images.cancel_pending();
+        }
+        self.release_load_finished();
         for stale in std::mem::take(&mut self.pending) {
             self.events.push_back(ViewEvent::LoadFailed {
                 nav: stale.id,
@@ -1157,6 +1167,7 @@ impl View {
         let _ = now;
         self.net.hub.rearm();
         self.apply_net_results();
+        self.apply_image_results();
         self.run_pending_navigations();
         self.flush_rendering(true);
         PumpStatus {
@@ -1416,6 +1427,14 @@ impl View {
             .unwrap_or_default()
     }
 
+    /// How many `http(s)` image URLs of the current page are still being fetched or wait for a
+    /// free fetch slot (0 without a page). Those images are broken until `pump()` applies them.
+    /// `LoadFinished` is queued once this reaches 0, so an embedder or test that pumps until it is
+    /// 0 knows the images have settled (arrived, failed or were blocked).
+    pub fn pending_subresources(&self) -> usize {
+        self.page.as_ref().map_or(0, |p| p.images.pending())
+    }
+
     /// What loading the current page's external stylesheets (`<link rel=stylesheet>` and
     /// `@import`) did (all zero without a page).
     pub fn stylesheet_stats(&self) -> StylesheetStats {
@@ -1484,6 +1503,51 @@ impl View {
                 LoadOutcome::Failed(error) => self.fail_navigation(id, target, error),
                 LoadOutcome::InFlight(_) => {}
             }
+        }
+    }
+
+    /// Applies the image results workers queued: a new image lays the page out again (the next
+    /// `flush_rendering` does it and invalidates the frame); results of an earlier page are
+    /// ignored. Queues `ResourceBlocked` for blocked images and the held `LoadFinished` once
+    /// nothing is pending.
+    fn apply_image_results(&mut self) {
+        let mut arrived = false;
+        while let Some(result) = self.net.try_recv_image() {
+            if let Some(page) = &mut self.page {
+                arrived |= page.images.apply(result);
+            }
+        }
+        if arrived && let Some(page) = &mut self.page {
+            page.dirty.relayout(&page.document);
+        }
+        self.queue_blocked_images();
+        if self.pending_subresources() == 0 {
+            self.release_load_finished();
+        }
+    }
+
+    /// Queues `LoadFinished` if it was held back for images.
+    fn release_load_finished(&mut self) {
+        if let Some((nav, url)) = self.load_finished_waiting.take() {
+            self.events.push_back(ViewEvent::LoadFinished { nav, url });
+        }
+    }
+
+    /// Queues `ResourceBlocked` for each image the resource policy blocked since the last call.
+    fn queue_blocked_images(&mut self) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let (nav, blocked) = (page.nav, page.images.take_blocked());
+        let Some(nav) = nav else {
+            return;
+        };
+        for url in blocked {
+            self.events.push_back(ViewEvent::ResourceBlocked {
+                nav,
+                url,
+                destination: Destination::Image,
+            });
         }
     }
 
@@ -1806,6 +1870,7 @@ impl View {
             self.events.push_back(ViewEvent::TitleChanged { title });
         }
         self.queue_blocked(nav, blocked);
+        self.queue_blocked_images();
         if html_errors > 0 || css_errors > 0 {
             self.events.push_back(ViewEvent::Diagnostics {
                 html_errors,
@@ -1813,8 +1878,16 @@ impl View {
             });
         }
         self.invalidate_frame();
+        // A load held back for the previous page's images never finishes.
+        self.load_finished_waiting = None;
         if finished {
-            self.events.push_back(ViewEvent::LoadFinished { nav, url });
+            // `LoadFinished` waits for the page's pending `http(s)` images, as the design says:
+            // `apply_image_results` queues it once they arrived, failed or were blocked.
+            if self.pending_subresources() > 0 {
+                self.load_finished_waiting = Some((nav, url));
+            } else {
+                self.events.push_back(ViewEvent::LoadFinished { nav, url });
+            }
         }
     }
 
@@ -1851,7 +1924,13 @@ impl View {
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
         sheets.extend(author.iter());
-        let mut images = images::load(&document, &url, &base, self.engine_config.allow_file_urls);
+        let mut images = images::load(
+            &document,
+            &url,
+            &base,
+            self.engine_config.allow_file_urls,
+            Some(self.net.image_net()),
+        );
         // A new document starts with an empty cache: nothing is kept across a rebuild.
         let layout_cache = lode_layout::LayoutCache::new();
         let (styles, layout, _, _) = style_and_layout(
@@ -1917,6 +1996,12 @@ impl View {
     /// stale one can never be used; only the entries of nodes whose text changed are dropped,
     /// to free their memory.
     fn flush_rendering(&mut self, notify: bool) {
+        self.flush_rendering_inner(notify);
+        // Images the update looked up may have been blocked by the resource policy.
+        self.queue_blocked_images();
+    }
+
+    fn flush_rendering_inner(&mut self, notify: bool) {
         let Some(page) = self.page.as_mut() else {
             return;
         };

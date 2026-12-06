@@ -647,9 +647,26 @@ for M3.2.
   `Image` and the document as initiator. `file:` images load only from a `file:` document **and**
   when `EngineConfig::allow_file_urls` is on (a web page, or `load_html` with a `file:` base URL
   while file access is off, cannot read local files through an image). `data:` images are decoded
-  with the 16 MiB body limit. `http(s)` images are allowed by policy but not loaded (decoding is synchronous in the page
-  build, which must not block on a fetcher), so they are broken images and no image request leaves
-  the process.
+  with the 16 MiB body limit. `http(s)` images are fetched asynchronously (below).
+- `http(s)` images (M3.7 part 2): the fetch and the decode run on the engine's worker pool, never on
+  the embedder thread. The first URL goes through `check_request` (an `http:` image on an `https:`
+  page is upgraded to `https:` before any request; if the upgraded load fails the image stays
+  broken), then the embedder's `ResourcePolicy` (on the worker; every redirect hop is asked
+  again, and a block is reported as `ResourceBlocked` with destination `Image`), then
+  `fetch_with_redirects` (20 hops, per-hop URL policy, 120 s total, cancel token). `data:` and
+  `file:` images are asked of the `ResourcePolicy` too, on the embedder thread. The body is read
+  under 16 MiB and decoded under the image limits above; the type is sniffed from the bytes, the
+  `Content-Type` is not trusted, a non-2xx status is a broken image. Caps added: **at most 6 image
+  fetches in flight per view** (`MAX_CONCURRENT_FETCHES_PER_VIEW`; the pool runs 4 at a time and
+  holds 16 queued jobs, a refused submit leaves the image broken); further URLs wait in a queue of
+  at most 1024 (the per-page URL cap counts pending URLs). The per-page encoded (128 MiB) and
+  decoded (512 MiB) budgets are checked when a result arrives (parallel fetches may each read up
+  to 16 MiB before the check, so at most 6 x 16 MiB of transient encoded data and what the decoders
+  allocate (<= 768 MiB each at the extreme, bounded by the pixel limit) exist at once); an image
+  that does not fit is broken. A new document cancels the old page's fetches (cancel token, queue
+  dropped, results of an old page ignored by generation), so a page cannot use up the next page's
+  budget. A hostile server can keep an image pending for 120 s, which delays `LoadFinished`
+  (it waits for images) but never `pump()`.
 - Paint: an image is a pattern over the content box, so its work is bounded by the box area,
   clipped to the surface. A replaced element's size comes from its image and the style, clamped
   to the layout coordinate bound like every other length.
