@@ -131,7 +131,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::first-line`, `::first-letter`, `::selection` and
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). `::first-letter` (also `:first-letter`) wraps the first letter of a block container's first
+    line in an inline box (leading and trailing punctuation included, preceding white space skipped,
+    `::before` text counts, plain block children entered; not inline-blocks, tables, flex/grid, list
+    items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
+    text-decoration, text-shadow, vertical-align, background, margin, padding, border and
+    border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
+    and fullwidth forms is not recognised. Not supported: `::first-line`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -589,7 +595,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
   at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
   painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
-  **Deviations:** the box blur is an approximation; `::first-line` / `::first-letter` do not exist
+  **Deviations:** the box blur is an approximation; `::first-line` does not exist
   here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at

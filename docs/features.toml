@@ -87,9 +87,9 @@ status = "unsupported"
 note = "No input handling yet"
 
 [[category.feature]]
-name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
+name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); no `::first-line`, `::first-letter`"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); no `::first-line`"
 
 [[category]]
 name = "CSS cascade and values"

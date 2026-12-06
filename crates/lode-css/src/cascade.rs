@@ -102,6 +102,7 @@ struct RuleIndex<'a> {
     before: Buckets<'a>,
     after: Buckets<'a>,
     marker: Buckets<'a>,
+    first_letter: Buckets<'a>,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
@@ -246,6 +247,7 @@ impl<'a> RuleIndex<'a> {
             before: Buckets::default(),
             after: Buckets::default(),
             marker: Buckets::default(),
+            first_letter: Buckets::default(),
             layer_keys: layer_keys(sheets, viewport),
         };
         let mut indexed = 0usize;
@@ -279,6 +281,7 @@ impl<'a> RuleIndex<'a> {
                         Some(PseudoElement::Before) => &mut ix.before,
                         Some(PseudoElement::After) => &mut ix.after,
                         Some(PseudoElement::Marker) => &mut ix.marker,
+                        Some(PseudoElement::FirstLetter) => &mut ix.first_letter,
                     };
                     buckets.insert(sel.rightmost(), e);
                 }
@@ -306,6 +309,7 @@ impl<'a> RuleIndex<'a> {
             Some(PseudoElement::Before) => &self.before,
             Some(PseudoElement::After) => &self.after,
             Some(PseudoElement::Marker) => &self.marker,
+            Some(PseudoElement::FirstLetter) => &self.first_letter,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -1552,6 +1556,60 @@ const MARKER_PROPS: [Prop; 10] = [
     Prop::Content,
 ];
 
+/// The properties that apply to `::first-letter` (CSS Pseudo-Elements 4 §2.2) among the supported
+/// ones: the font properties, `color`, the background, margin, padding and border properties,
+/// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
+/// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 47] = [
+    Prop::Color,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontFamily,
+    Prop::LineHeight,
+    Prop::TextTransform,
+    Prop::LetterSpacing,
+    Prop::WordSpacing,
+    Prop::TextShadow,
+    Prop::TextDecorationLine,
+    Prop::TextDecorationColor,
+    Prop::TextDecorationStyle,
+    Prop::TextDecorationThickness,
+    Prop::VerticalAlign,
+    Prop::BackgroundColor,
+    Prop::BackgroundImage,
+    Prop::BackgroundSize,
+    Prop::BackgroundRepeat,
+    Prop::BackgroundOrigin,
+    Prop::BackgroundClip,
+    Prop::BackgroundPositionX,
+    Prop::BackgroundPositionY,
+    Prop::MarginTop,
+    Prop::MarginRight,
+    Prop::MarginBottom,
+    Prop::MarginLeft,
+    Prop::PaddingTop,
+    Prop::PaddingRight,
+    Prop::PaddingBottom,
+    Prop::PaddingLeft,
+    Prop::BorderTopWidth,
+    Prop::BorderRightWidth,
+    Prop::BorderBottomWidth,
+    Prop::BorderLeftWidth,
+    Prop::BorderTopStyle,
+    Prop::BorderRightStyle,
+    Prop::BorderBottomStyle,
+    Prop::BorderLeftStyle,
+    Prop::BorderTopColor,
+    Prop::BorderRightColor,
+    Prop::BorderBottomColor,
+    Prop::BorderLeftColor,
+    Prop::BorderTopLeftRadius,
+    Prop::BorderTopRightRadius,
+    Prop::BorderBottomRightRadius,
+    Prop::BorderBottomLeftRadius,
+];
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 fn cascade_declarations(
@@ -1795,6 +1853,46 @@ fn run_with_budget(
                     generated_bytes += cost;
                 }
                 out.set_pseudo(el, PseudoElement::Marker, ps);
+            }
+        }
+        // `::first-letter` of a block container (CSS Pseudo-Elements 4 §2.2): only the properties
+        // that apply to it are cascaded. Its style is relative to the element; layout re-bases
+        // the inherited ones on the innermost inline ancestor of the letter.
+        if matches!(
+            style.display,
+            Display::Block
+                | Display::ListItem
+                | Display::FlowRoot
+                | Display::InlineBlock
+                | Display::TableCell
+                | Display::TableCaption
+        ) {
+            let matched = index.matching_rules(
+                &path,
+                &filter,
+                &mut budget,
+                Some(PseudoElement::FirstLetter),
+            );
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    &[],
+                    &vars,
+                    &hasher,
+                    &mut var_budget,
+                );
+                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                let mut declared = Vec::new();
+                for p in &FIRST_LETTER_PROPS {
+                    if let Some(v) = pc[*p as usize].take() {
+                        allowed[*p as usize] = Some(v);
+                        declared.push(*p);
+                    }
+                }
+                let (ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                out.set_first_letter(el, ps, declared);
             }
         }
         extras[el.index()] = extra;

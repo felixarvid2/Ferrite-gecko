@@ -627,9 +627,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
   `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
   `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
-- [ ] (claimed: claude) `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+- [x] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
   inline-level boxes only, the properties the spec allows), one generated inline box per block.
   Tests with punctuation, `::before` content, nested blocks and an empty block.
+  Done: `::first-letter` and the legacy `:first-letter` parse (last in the selector, specificity of a
+  type selector); the cascade computes it for block containers with only the properties that apply
+  (font, color, line-height, text-transform, letter/word-spacing, text-decoration, text-shadow,
+  vertical-align, background, margin, padding, border, border-radius; others ignored) and
+  `StyledDocument::first_letter_style` re-bases the inherited ones on the innermost inline ancestor
+  of the letter. `lode-layout/src/first_letter.rs` splits the first text of the first line (white
+  space skipped, Ps/Pe/Pi/Pf/Po before and after the letter included, `::before` text counts,
+  entering plain block children and anonymous blocks) into its own item, bracketed by `Open` /
+  `Close` when the style paints a box. Not entered: inline-blocks, tables, flex/grid, list items,
+  `flow-root`, forced breaks. Not supported: `float` / `initial-letter` drop caps; the punctuation
+  table covers ASCII, Latin-1, General Punctuation, CJK and fullwidth forms only; the letter unit must
+  lie in one text item (except leading punctuation alone at the end of one); `em` lengths in the
+  `::first-letter` rule resolve against the block's font, not the inline ancestor's. No new caps.
+  Tests: selector unit tests, `first_letter.rs` unit tests, `crates/lodestone/tests/first_letter.rs`.
 - [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
   windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
   WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
