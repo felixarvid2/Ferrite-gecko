@@ -16,6 +16,7 @@ mod content;
 mod custom;
 mod filter;
 mod gradient;
+mod mask;
 mod media;
 mod parser;
 mod properties;
@@ -1313,6 +1314,41 @@ pub struct BackgroundLayerStyle {
     pub clip: BackgroundBox,
 }
 
+/// `mask-mode` of one layer (CSS Masking 1 §6.2). For a gradient image `match-source` is the
+/// same as `alpha`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MaskMode {
+    Alpha,
+    Luminance,
+    MatchSource,
+}
+
+/// `mask-composite` of one layer (CSS Masking 1 §6.8): how the layer combines with the layers
+/// below it (the last layer's operator is ignored).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MaskComposite {
+    Add,
+    Subtract,
+    Intersect,
+    Exclude,
+}
+
+/// One computed mask layer (CSS Masking 1 §6). Lodestone has no image sources, so the image is
+/// a gradient or `none` (a transparent black layer). The position is `percent * (area - image)
+/// + px` as for backgrounds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskLayerStyle {
+    pub image: Option<Gradient>,
+    pub mode: MaskMode,
+    pub size: BackgroundSize,
+    pub position: GradientPoint,
+    pub repeat: BackgroundRepeat,
+    pub origin: BackgroundBox,
+    /// The painting area; `None` is `no-clip` (the mask is not clipped to a box).
+    pub clip: Option<BackgroundBox>,
+    pub composite: MaskComposite,
+}
+
 /// Which side or corner a `radial-gradient()` keyword size ends at (CSS Images 3 §3.2.2).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RadialExtent {
@@ -1553,6 +1589,9 @@ pub struct ComputedStyle {
     pub filter: Vec<FilterFunction>,
     /// `clip-path` (CSS Masking 1 §5); `None` for `none` (not inherited).
     pub clip_path: Option<Arc<ClipPath>>,
+    /// The mask layers, top-most first (CSS Masking 1 §6); empty when no layer has an image
+    /// (`mask-image: none`, the initial value). Not inherited.
+    pub mask: Vec<MaskLayerStyle>,
     /// `mix-blend-mode` (not inherited).
     pub mix_blend_mode: BlendMode,
     /// `isolation: isolate` (not inherited).
@@ -1706,6 +1745,7 @@ impl Default for ComputedStyle {
             clip_path: None,
             mix_blend_mode: BlendMode::Normal,
             isolate: false,
+            mask: Vec::new(),
             aspect_ratio: None,
             content: None,
             counter_reset: Vec::new(),

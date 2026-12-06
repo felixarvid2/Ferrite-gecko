@@ -777,6 +777,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   whose opposite offsets exceed the box is the empty shape (hides the box); a lone `<geometry-box>` follows
   `border-radius` only for `border-box`; `<position>` takes 1 or 2 values (no edge offsets);
   non-atomic inline elements ignore `clip-path`; coordinates and radii are capped at 1e7 px.
+- Image masks (CSS Masking 1 §6): **Implemented** with gradient sources. `mask-image: none | <gradient>#`,
+  `mask-mode: alpha | luminance | match-source` (`match-source` is alpha for gradients; luminance uses the
+  `feColorMatrix` luminance-to-alpha coefficients times the alpha, in sRGB), `mask-repeat`, `mask-position`,
+  `mask-size`, `mask-origin` (`border-box`, `padding-box`, `content-box`), `mask-clip` (the same boxes and
+  `no-clip`), `mask-composite: add | subtract | intersect | exclude` and the `mask` shorthand, with up to 16
+  layers parsed and placed like background layers (positions, sizes, `repeat`/`space`/`round`). The layers
+  compose bottom-up; the last layer's operator is ignored; a `none` layer is transparent black and an
+  all-`none` list is no mask. A masked box is a stacking context (not a containing block) painted into one
+  offscreen group inside its transform group and outside its clip-path and filter groups; descendants are
+  masked with it. The mask does not affect hit testing (§6.1). Not inherited. **Not supported:** `url()`
+  sources (images and SVG `<mask>` references: the declaration is invalid; Lodestone loads no images),
+  `fill-box`, `stroke-box`, `view-box` and `margin-box`, `mask-type`, `mask-border-*`, and the
+  `-webkit-mask-*` aliases. **Limits:** a group over 2^24 pixels, or past 2^28 mask pixel passes per
+  frame, paints nothing; at most 4096 tiles of a layer's image paint (then only the first tile); the
+  layer limits of the other groups apply (32 nested surfaces, 2^27 live pixels). Non-atomic inline
+  elements ignore masks like `clip-path`.
 - `mix-blend-mode` and `isolation` (Compositing and Blending 1): **Implemented** (neither inherited).
   `mix-blend-mode: normal | multiply | screen | overlay | darken | lighten | color-dodge | color-burn |
   hard-light | soft-light | difference | exclusion | hue | saturation | color | luminosity`, each mapped to

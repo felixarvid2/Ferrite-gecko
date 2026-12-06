@@ -9,7 +9,8 @@ use crate::calc::SCalc;
 use crate::clip_path::{SpecClipPath, parse_clip_path};
 use crate::custom::{CustomValue, PendingValue};
 use crate::filter::{SpecFilter, parse_filter};
-use crate::gradient::{SpecAxis, SpecGradient, parse_background_image, split_commas};
+use crate::gradient::{SpecAxis, SpecGradient, SpecPoint, parse_background_image, split_commas};
+use crate::mask;
 use crate::parser::skip_block;
 use crate::tokenizer::Token;
 use crate::transform::{SpecFn, parse_transform, parse_transform_origin};
@@ -173,9 +174,17 @@ pub(crate) enum Prop {
     ClipPath,
     TextUnderlineOffset,
     TextUnderlinePosition,
+    MaskImage,
+    MaskMode,
+    MaskRepeat,
+    MaskPosition,
+    MaskSize,
+    MaskOrigin,
+    MaskClip,
+    MaskComposite,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::TextUnderlinePosition as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::MaskComposite as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -442,6 +451,14 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `mask-mode` layers.
+    MaskMode(Vec<crate::MaskMode>),
+    /// `mask-composite` layers.
+    MaskComposite(Vec<crate::MaskComposite>),
+    /// `mask-clip` layers; `None` is `no-clip`.
+    MaskClip(Vec<Option<BackgroundBox>>),
+    /// `mask-position` layers.
+    MaskPos(Vec<SpecPoint>),
     /// `clip-path`: `None` for `none`.
     ClipPath(Option<SpecClipPath>),
     /// `mix-blend-mode`.
@@ -731,6 +748,24 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
         "clip-path" => vec![Prop::ClipPath],
+        "mask-image" => vec![Prop::MaskImage],
+        "mask-mode" => vec![Prop::MaskMode],
+        "mask-repeat" => vec![Prop::MaskRepeat],
+        "mask-position" => vec![Prop::MaskPosition],
+        "mask-size" => vec![Prop::MaskSize],
+        "mask-origin" => vec![Prop::MaskOrigin],
+        "mask-clip" => vec![Prop::MaskClip],
+        "mask-composite" => vec![Prop::MaskComposite],
+        "mask" => vec![
+            Prop::MaskImage,
+            Prop::MaskMode,
+            Prop::MaskRepeat,
+            Prop::MaskPosition,
+            Prop::MaskSize,
+            Prop::MaskOrigin,
+            Prop::MaskClip,
+            Prop::MaskComposite,
+        ],
         "mix-blend-mode" => vec![Prop::MixBlendMode],
         "isolation" => vec![Prop::Isolation],
         "aspect-ratio" => vec![Prop::AspectRatio],
@@ -2640,6 +2675,89 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "mask-image" => spec(
+            out,
+            Prop::MaskImage,
+            Value::BackgroundImage(mask::parse_image(toks)?),
+        ),
+        "mask-mode" => spec(
+            out,
+            Prop::MaskMode,
+            Value::MaskMode(mask::parse_mode(toks)?),
+        ),
+        "mask-repeat" => spec(
+            out,
+            Prop::MaskRepeat,
+            Value::BgRepeat(background::parse_repeat(toks)?),
+        ),
+        "mask-position" => spec(
+            out,
+            Prop::MaskPosition,
+            Value::MaskPos(mask::parse_position_list(toks)?),
+        ),
+        "mask-size" => spec(
+            out,
+            Prop::MaskSize,
+            Value::BgSize(background::parse_size(toks)?),
+        ),
+        "mask-origin" => spec(
+            out,
+            Prop::MaskOrigin,
+            Value::BgBox(background::parse_box(toks)?),
+        ),
+        "mask-clip" => spec(
+            out,
+            Prop::MaskClip,
+            Value::MaskClip(mask::parse_clip(toks)?),
+        ),
+        "mask-composite" => spec(
+            out,
+            Prop::MaskComposite,
+            Value::MaskComposite(mask::parse_composite(toks)?),
+        ),
+        "mask" => {
+            let l = mask::parse_shorthand(toks)?;
+            spec(
+                out,
+                Prop::MaskImage,
+                Value::BackgroundImage(l.iter().map(|x| x.image.clone()).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskMode,
+                Value::MaskMode(l.iter().map(|x| x.mode).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskRepeat,
+                Value::BgRepeat(l.iter().map(|x| x.repeat).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskPosition,
+                Value::MaskPos(l.iter().map(|x| x.position).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskSize,
+                Value::BgSize(l.iter().map(|x| x.size).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskOrigin,
+                Value::BgBox(l.iter().map(|x| x.origin).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskClip,
+                Value::MaskClip(l.iter().map(|x| x.clip).collect()),
+            );
+            spec(
+                out,
+                Prop::MaskComposite,
+                Value::MaskComposite(l.iter().map(|x| x.composite).collect()),
+            );
+        }
         "clip-path" => spec(out, Prop::ClipPath, Value::ClipPath(parse_clip_path(toks)?)),
         "mix-blend-mode" => {
             let v = BlendMode::from_keyword(&kw(one()?)?)?;
