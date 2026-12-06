@@ -112,7 +112,7 @@ status = "supported"
 [[category.feature]]
 name = "`<link rel=stylesheet>` and `@import`"
 status = "partial"
-note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). Loading is synchronous in the page build (2 s budget for network sheets), not asynchronous; no `@import layer()` / `supports()`, UTF-8 only"
+note = "`<link rel=stylesheet>` (rel token matched case-insensitively, `alternate`, `disabled` and a `type` other than `text/css` ignored, `media` gates the sheet and follows the viewport) and `@import` (top of the sheet, with a media list, 8 levels, cycles skipped) load from `data:`, `file:` (next to a `file:` document) and an embedder `Fetcher`, in document order with `<style>`; 256 sheets and 4 MiB per sheet. `<base href>` is honoured for `<link href>` and `<style>` `@import`; `url()` in a sheet resolves against that sheet's URL (imports: their own). In Deferred mode network sheets load asynchronously on the worker pool (cancelled by `stop()` and navigation; arrival restyles; document order kept; `@import`s of a late sheet load async too; the first paint waits at most 2 s for sheets pending at the build, then paints and restyles on arrival; `LoadFinished` waits for them); Immediate mode (default) fetches inline with a 2 s shared budget; no `load`/`error` events, no `@import layer()` / `supports()`, UTF-8 only"
 
 [[category.feature]]
 name = "`inherit`, `initial`, `unset`"
@@ -605,7 +605,7 @@ note = "Each entry remembers its scroll position; back and forward restore it (r
 [[category.feature]]
 name = "Networking (HTTP/HTTPS)"
 status = "partial"
-note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); images load over the network asynchronously (see the Images entry), stylesheets over the network are fetched synchronously with a 2 s budget, no cookies, cache or proxy"
+note = "Phase 6. http(s) documents load through an embedder Fetcher on a worker pool (async in Deferred mode, cancellable), with redirects (20 hops, policy per hop), MIME sniffing (text/html, text/plain as a pre document), an optional built-in error page, and an HTTP/1.1 fetcher (ureq, rustls; lode-net feature http-client; lode-shell --allow-network); images load over the network asynchronously (see the Images entry), stylesheets over the network load asynchronously in Deferred mode (inline with a 2 s budget in Immediate mode), no cookies, cache or proxy"
 
 [[category.feature]]
 name = "Fragment navigation and error pages"

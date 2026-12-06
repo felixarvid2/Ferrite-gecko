@@ -490,11 +490,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   embedder's `ResourcePolicy` (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked`.
   Sheets apply in tree order with `<style>` elements, a sheet's imports in place before its own rules. `media` on a
   link or import gates the sheet like an `@media` block: the sheet is loaded either way and follows the viewport. At
-  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`. **Deviations
-  from the design:** loading is synchronous inside the page build (and again for new URLs when a `<link>` is changed by
-  a DOM mutation), not asynchronous with restyle on arrival; the design's 2 s render block is the budget of all network
-  fetches of one build, and a sheet that is late is dropped (never applied later); `ResourcePolicy` runs on the
-  embedder thread, not a worker; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
+  most 8 import levels and 256 sheets per page, 4 MiB per sheet, cycles skipped; `View::stylesheet_stats`.
+  **Asynchronous loading: Implemented** (`LoadMode::Deferred`): `http(s)` sheets (also `@import`s of a late sheet and
+  `<link>`s inserted or changed later) are fetched on the worker pool with a cancel token and generation, applied by
+  `pump`, which restyles and relays out and queues `FrameInvalidated`; sheets stay in document order whatever the
+  arrival order. The first paint of a page waits for the sheets pending at the build for at most 2 s from the start of
+  the build (blank frame, no `FrameInvalidated`, `next_wakeup` = deadline), then paints with what arrived;
+  `LoadFinished` waits for pending sheets and images; `stop()` and a new navigation cancel them. `LoadMode::Immediate`
+  (default) keeps the deterministic inline fetch with the 2 s shared budget (a sheet past the budget then loads
+  asynchronously); `ResourcePolicy` runs on a worker in `Deferred` mode and on the embedder thread in `Immediate`
+  mode. **Deviations from the design:** the render block covers the first paint only and shows a blank page, not the
+  previous page; no `load`/`error` events, no `rel=preload`; the design's "no `@import`" is lifted. Network sheets must be 2xx and, if they
   name a type, `text/css`. UTF-8 only (BOM removed, `@charset` and the HTTP charset ignored); `<base href>` is honoured
   (see the pointer entry: first `<base href>`, `data:` / `javascript:` / unparsable bases fall back to the document
   URL) for `<link href>`, the `@import` of `<style>` elements (now loaded, resolved against the base) and `<img src>`;
@@ -1468,7 +1474,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
   blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
   broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
-  `Content-Type` check (the type is sniffed), `<link>` sheets are still fetched synchronously.
+  `Content-Type` check (the type is sniffed); `<link>` sheets are fetched asynchronously too (see the stylesheet entry).
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
   in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,

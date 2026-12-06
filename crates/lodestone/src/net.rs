@@ -30,7 +30,8 @@ pub struct ViewServices {
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// Decides subresource requests. `None` allows everything. Images ask it on worker threads
     /// (`http(s)`, every redirect hop) or on the embedder thread (`data:` and `file:`); external
-    /// stylesheets ask it on the embedder thread. Documents never go through it.
+    /// stylesheets the same ([`crate::LoadMode::Immediate`] fetches `http(s)` sheets on the
+    /// embedder thread). Documents never go through it.
     pub policy: Option<Arc<dyn ResourcePolicy>>,
 }
 
@@ -75,8 +76,8 @@ pub enum ResourceDecision {
     Block,
 }
 
-/// Decides subresource requests (the ad-block hook). Meant for worker threads (external stylesheets
-/// currently call it on the embedder thread, during the page build), once per hop, so
+/// Decides subresource requests (the ad-block hook). Meant for worker threads (`data:`/`file:` subresources and, in
+/// [`crate::LoadMode::Immediate`], `http(s)` stylesheets call it on the embedder thread), once per hop, so
 /// it must be `Send + Sync` and fast, and must not call into the view or block on the embedder
 /// thread. Documents are decided by [`EmbedderDelegate::navigation_request`] instead.
 pub trait ResourcePolicy: Send + Sync {
@@ -227,6 +228,8 @@ pub(crate) struct NetState {
     results_rx: Receiver<NetResult>,
     image_tx: Sender<crate::images::ImageResult>,
     image_rx: Receiver<crate::images::ImageResult>,
+    sheet_tx: Sender<crate::stylesheets::SheetResult>,
+    sheet_rx: Receiver<crate::stylesheets::SheetResult>,
 }
 
 impl NetState {
@@ -237,6 +240,7 @@ impl NetState {
     ) -> NetState {
         let (results_tx, results_rx) = mpsc::channel();
         let (image_tx, image_rx) = mpsc::channel();
+        let (sheet_tx, sheet_rx) = mpsc::channel();
         NetState {
             pool,
             fetcher,
@@ -246,6 +250,8 @@ impl NetState {
             results_rx,
             image_tx,
             image_rx,
+            sheet_tx,
+            sheet_rx,
         }
     }
 
@@ -258,6 +264,22 @@ impl NetState {
             hub: Arc::clone(&self.hub),
             tx: self.image_tx.clone(),
         }
+    }
+
+    /// The handle a page's stylesheet loader uses to fetch on the pool.
+    pub(crate) fn sheet_net(&self) -> crate::stylesheets::SheetNet {
+        crate::stylesheets::SheetNet {
+            pool: Arc::clone(&self.pool),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
+            hub: Arc::clone(&self.hub),
+            tx: self.sheet_tx.clone(),
+        }
+    }
+
+    /// The next stylesheet result a worker queued, if any.
+    pub(crate) fn try_recv_sheet(&self) -> Option<crate::stylesheets::SheetResult> {
+        self.sheet_rx.try_recv().ok()
     }
 
     /// The next image result a worker queued, if any.

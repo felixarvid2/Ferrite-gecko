@@ -626,8 +626,12 @@ Limits (constants in `lode_net::limits`; starting values accepted by the owner, 
 External stylesheets (`lodestone::stylesheets`, M3.6) add these caps per page: at most 256 external sheets (links and
 imports, every use counted; `MAX_SHEETS_PER_PAGE`), `@import` nesting of at most 8 levels below the `<link>` sheet
 (`MAX_IMPORT_DEPTH`), at most 256 `@import` rules kept per sheet (`lode_css::MAX_IMPORTS_PER_SHEET`), 4 MiB per sheet and
-128 MiB of sheet text per page, and 2 s in total for the network fetches of one page build (`BLOCKING_TIMEOUT`; a late
-sheet is dropped). An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
+128 MiB of sheet text per page, and 2 s (`BLOCKING_TIMEOUT`) both as the total budget of the inline network fetches of
+one build in `LoadMode::Immediate` (a sheet past it loads asynchronously) and as the longest the first paint waits for
+pending sheets in `Deferred` mode. Asynchronous sheet fetches share the 6-fetch per-view concurrency limit, wait in a
+queue bounded by the 256-sheet cap, run on the fixed worker pool and are cancelled by `stop()`, a new navigation or
+dropping the view; each arrival collects the sheets again, so the work per arrival is bounded by the 256-sheet and
+4 MiB caps and arrivals of one pump are coalesced. An import that repeats a URL of its own import chain is skipped, so cycles end. `file:` sheets load
 only from a `file:` document with file access enabled, an `http:` sheet on an `https:` page is blocked before any
 request, and the embedder's `ResourcePolicy` sees every sheet and every redirect hop of one before it is requested.
 Media lists are bound by the `@media` caps (64 queries, 4096 tokens), over which the gate never matches.

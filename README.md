@@ -96,7 +96,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - Subresources: `<img>` images (PNG, JPEG, GIF first frame, WebP) load from `data:` URLs and, next to a
   `file:` document, from `file:` URLs, and are decoded under size limits; `http(s)` images load
   asynchronously through the embedder `Fetcher` on the worker pool (broken until they arrive), `<link rel=stylesheet>` and `@import` load from `data:`, `file:` and an embedder
-  `Fetcher` (synchronously, with a 2 s budget), and a broken image shows nothing (no alt
+  `Fetcher` (on the worker pool in deferred mode: the first paint waits at most 2 s for the sheets pending at the build, later arrivals restyle the page; inline with a 2 s budget in the default immediate mode), and a broken image shows nothing (no alt
   text). `<base href>` is honoured for links, images and sheets, and `url()` in a sheet is relative to the sheet. Not supported: `srcset` / `<picture>`, animated GIFs
   (first frame only), `list-style-image`, `border-image` and `mask`
   image sources, SVG images. `background-image: url()` works (not on inline elements' fragments).

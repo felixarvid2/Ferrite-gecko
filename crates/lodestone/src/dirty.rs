@@ -108,6 +108,12 @@ impl DirtySet {
         self.mark(doc, doc.root(), LAYOUT_SELF);
     }
 
+    /// Requests collecting the author sheets again (and the restyle that follows) although no
+    /// mutation happened, for an external stylesheet that arrived or was given up.
+    pub(crate) fn sheets_changed(&mut self) {
+        self.sheets = true;
+    }
+
     fn everything(&mut self) {
         self.everything = true;
         self.sheets = true;

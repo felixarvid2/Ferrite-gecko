@@ -54,7 +54,7 @@
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
 //! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links). Not yet: event dispatch, text input, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
-//! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
+//! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher; `http(s)` sheets load on the worker pool in deferred mode,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod base_url;
@@ -691,6 +691,9 @@ struct Page {
     /// again (see [`stylesheets`]).
     sheet_cache: stylesheets::SheetCache,
     sheet_stats: StylesheetStats,
+    /// The first paint waits for the sheets that were pending at the build until this time (see
+    /// [`View::pump`]); `None` once released or if nothing was pending.
+    render_block: Option<Instant>,
     /// The navigation that created the page, for `ResourceBlocked` events of later rebuilds.
     nav: Option<NavigationId>,
     /// Sheets the resource policy blocked while the page was built, reported by the commit.
@@ -960,7 +963,8 @@ pub enum LoadMode {
 #[non_exhaustive]
 pub struct PumpStatus {
     /// When the engine wants to be pumped again even if nothing else happens (a timer), or
-    /// `None`. Always `None` until there are timers (phase 7).
+    /// `None`. Today only the end of the first-paint wait for pending stylesheets (see
+    /// [`View::pump`]); there are no other timers until phase 7.
     pub next_wakeup: Option<Instant>,
     /// A frame is wanted: the output changed since the last [`View::render`].
     pub wants_frame: bool,
@@ -1153,10 +1157,21 @@ impl View {
     /// navigation is waiting. (Subresources do not exist yet.)
     pub fn stop(&mut self) {
         self.abort_inflight();
+        let mut released = false;
         // The document's pending images are given up and stay broken; the load counts as
         // finished (`LoadFinished` is queued if it was waiting for them).
         if let Some(page) = &mut self.page {
             page.images.cancel_pending();
+            // Pending stylesheets are given up too: they count as failed and the page paints
+            // with the sheets that arrived.
+            if page.sheet_cache.cancel_pending() {
+                page.dirty.sheets_changed();
+                released = true;
+            }
+            released |= page.render_block.take().is_some();
+        }
+        if released {
+            self.invalidate_frame();
         }
         self.release_load_finished();
         for stale in std::mem::take(&mut self.pending) {
@@ -1187,17 +1202,41 @@ impl View {
     /// older ones are dropped with `LoadFailed { error: LoadError::Aborted }` first), then the
     /// one coalesced rendering update for all document mutations since the last turn
     /// (restyle and relayout at most once, nothing at all if nothing changed). `now` is the
-    /// embedder's clock reading; it is for timers, which do not exist yet. Events are queued for
-    /// [`View::drain_events`].
+    /// embedder's clock reading (the same clock as `Instant::now()`): it ends the first-paint wait
+    /// for external stylesheets (see below). Events are queued for [`View::drain_events`].
+    ///
+    /// Stylesheets (`LoadMode::Deferred`): results of `http(s)` `<link rel=stylesheet>` fetches
+    /// that arrived are applied (the page is restyled and laid out again, and `FrameInvalidated`
+    /// queued). A page whose build left sheets pending is not painted until they have arrived,
+    /// or 2 s (`stylesheets::BLOCKING_TIMEOUT`) from the start of the build has passed: until
+    /// then [`View::render`] returns a blank (white) frame, no `FrameInvalidated` is queued and
+    /// `next_wakeup` is that deadline. Sheets that arrive after the deadline restyle the page
+    /// then.
     pub fn pump(&mut self, now: Instant) -> PumpStatus {
-        let _ = now;
         self.net.hub.rearm();
         self.apply_net_results();
         self.apply_image_results();
+        self.apply_sheet_results();
         self.run_pending_navigations();
         self.flush_rendering(true);
+        // The first paint of a page waits for its pending sheets, but not past the deadline.
+        let mut next_wakeup = None;
+        if let Some(page) = &mut self.page
+            && let Some(deadline) = page.render_block
+        {
+            if page.sheet_cache.pending() == 0 || now >= deadline {
+                page.render_block = None;
+                self.invalidate_frame();
+            } else {
+                next_wakeup = Some(deadline);
+            }
+        }
+        // `LoadFinished` follows the rendering update of the last arrival.
+        if self.pending_subresources() == 0 {
+            self.release_load_finished();
+        }
         PumpStatus {
-            next_wakeup: None,
+            next_wakeup,
             wants_frame: self.frame_wanted,
         }
     }
@@ -1425,7 +1464,7 @@ impl View {
             self.viewport.scale_factor,
         );
         let image = match &self.page {
-            Some(page) => lode_paint::rasterize_viewport_indexed(
+            Some(page) if page.render_block.is_none() => lode_paint::rasterize_viewport_indexed(
                 &page.display_list,
                 &page.display_index,
                 &self.fonts,
@@ -1437,7 +1476,8 @@ impl View {
                     y: self.scroll_y,
                 },
             ),
-            None => {
+            // No document, or its first paint is waiting for stylesheets: a blank page.
+            _ => {
                 let list = lode_paint::DisplayList {
                     background: lode_css::Color::WHITE,
                     items: Vec::new(),
@@ -1462,12 +1502,15 @@ impl View {
             .unwrap_or_default()
     }
 
-    /// How many `http(s)` image URLs of the current page are still being fetched or wait for a
-    /// free fetch slot (0 without a page). Those images are broken until `pump()` applies them.
-    /// `LoadFinished` is queued once this reaches 0, so an embedder or test that pumps until it is
-    /// 0 knows the images have settled (arrived, failed or were blocked).
+    /// How many `http(s)` image and stylesheet URLs of the current page are still being fetched
+    /// or wait for a free fetch slot (0 without a page). Those images are broken, and those
+    /// sheets not applied, until `pump()` applies them. `LoadFinished` is queued once this
+    /// reaches 0, so an embedder or test that pumps until it is 0 knows the subresources have
+    /// settled (arrived, failed or were blocked).
     pub fn pending_subresources(&self) -> usize {
-        self.page.as_ref().map_or(0, |p| p.images.pending())
+        self.page
+            .as_ref()
+            .map_or(0, |p| p.images.pending() + p.sheet_cache.pending())
     }
 
     /// What loading the current page's external stylesheets (`<link rel=stylesheet>` and
@@ -1492,6 +1535,10 @@ impl View {
     }
 
     fn invalidate_frame(&mut self) {
+        // The first paint waits for the stylesheets pending at the build: nothing to show yet.
+        if self.page.as_ref().is_some_and(|p| p.render_block.is_some()) {
+            return;
+        }
         self.frame_wanted = true;
         self.events.push_back(ViewEvent::FrameInvalidated);
     }
@@ -1556,8 +1603,18 @@ impl View {
             page.dirty.relayout(&page.document);
         }
         self.queue_blocked_images();
-        if self.pending_subresources() == 0 {
-            self.release_load_finished();
+    }
+
+    /// Applies the stylesheet results workers queued: an arrived (or failed) sheet makes the
+    /// next `flush_rendering` collect the author sheets again, which puts it at its document
+    /// position. Results of an earlier page are ignored.
+    fn apply_sheet_results(&mut self) {
+        while let Some(result) = self.net.try_recv_sheet() {
+            if let Some(page) = &mut self.page
+                && page.sheet_cache.apply(result)
+            {
+                page.dirty.sheets_changed();
+            }
         }
     }
 
@@ -1926,6 +1983,14 @@ impl View {
         }
     }
 
+    /// How `http(s)` sheets are fetched: inline in `LoadMode::Immediate`, on the pool otherwise.
+    fn sheet_fetch_mode(&self) -> stylesheets::FetchMode {
+        match self.load_mode {
+            LoadMode::Immediate => stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT),
+            LoadMode::Deferred => stylesheets::FetchMode::Async,
+        }
+    }
+
     /// Queues a `ResourceBlocked` event for each stylesheet the resource policy blocked.
     fn queue_blocked(&mut self, nav: NavigationId, urls: Vec<Url>) {
         for url in urls {
@@ -1944,7 +2009,9 @@ impl View {
         // The parser built the tree without a log; from here on every change is recorded.
         document.enable_mutation_log();
         let base = base_url::document_base(&document, &url);
-        let mut sheet_cache = stylesheets::SheetCache::default();
+        let started = Instant::now();
+        let mut sheet_cache = stylesheets::SheetCache::new(&url, Some(self.net.sheet_net()));
+        let sheet_mode = self.sheet_fetch_mode();
         let loaded = stylesheets::author_sheets(
             &document,
             &stylesheets::SheetServices {
@@ -1955,6 +2022,7 @@ impl View {
                 policy: self.net.policy.as_ref(),
             },
             &mut sheet_cache,
+            sheet_mode,
         );
         let author = loaded.sheets;
         let mut sheets: Vec<&lode_css::Stylesheet> = vec![lode_css::user_agent_stylesheet()];
@@ -1996,6 +2064,7 @@ impl View {
             images,
             sheet_cache,
             sheet_stats: loaded.stats,
+            render_block: None,
             nav: None,
             blocked_at_build: Vec::new(),
             layout_cache,
@@ -2015,6 +2084,9 @@ impl View {
         };
         page.blocked_at_build = loaded.newly_blocked;
         page.refresh_scroll();
+        if page.sheet_cache.pending() > 0 {
+            page.render_block = Some(started + stylesheets::BLOCKING_TIMEOUT);
+        }
         page.rebuild_paint(0.0);
         self.counters.restyles += 1;
         self.counters.relayouts += 1;
@@ -2074,6 +2146,12 @@ impl View {
         page.layout_cache.forget_nodes(&page.dirty.take_text());
         let mut blocked = Vec::new();
         if page.dirty.sheets_dirty() {
+            let sheet_mode = match self.load_mode {
+                LoadMode::Immediate => {
+                    stylesheets::FetchMode::Inline(stylesheets::BLOCKING_TIMEOUT)
+                }
+                LoadMode::Deferred => stylesheets::FetchMode::Async,
+            };
             let loaded = stylesheets::author_sheets(
                 &page.document,
                 &stylesheets::SheetServices {
@@ -2084,6 +2162,7 @@ impl View {
                     policy: self.net.policy.as_ref(),
                 },
                 &mut page.sheet_cache,
+                sheet_mode,
             );
             page.author = loaded.sheets;
             page.sheet_stats = loaded.stats;

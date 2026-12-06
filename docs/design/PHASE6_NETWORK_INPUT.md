@@ -279,18 +279,31 @@ ureq's own features (ureq has no deflate); decoding is streaming, so the caller'
 decoded bytes. Tests use local `TcpListener` servers, including a TLS server with a self-signed
 certificate that must fail with `UnknownIssuer`. CI needs `--features http-client` to run them.
 | M3.5 | **Done**: History scroll restore, fragments, error pages, `load_html` origin (as wired: below) | Fragment nav does not fetch; back restores scroll; error-page reload retries |
-| M3.6 | **Done** (with deviations below). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout |
+| M3.6 | **Done** (with deviations below); **asynchronous loading done** (part 2). Stylesheets, `ResourcePolicy`, `ResourceBlocked`, blocking timeout | Cascade order under reversed arrival; blocked sheet; timeout (`tests/async_stylesheets.rs`) |
 
 **M3.6 as built** (`crates/lodestone/src/stylesheets.rs`; `lode_css::author_stylesheets_with`, `parse_stylesheet_gated`,
 `Stylesheet::imports`). `<link rel=stylesheet href>` and `@import` load from `data:`, `file:` and the view's `Fetcher`
 (through `fetch_with_redirects`, destination `Style`, `Accept: text/css,*/*;q=0.1`); the URL policy, then `ResourcePolicy`
 (also per redirect hop) decide; a policy block queues `ViewEvent::ResourceBlocked { nav, url, destination }` (once per URL
-and page, after `TitleChanged` and before `Diagnostics`). **Deviations:** (1) loading is synchronous inside the page build,
-not asynchronous with restyle on arrival, so there is no arrival order to test: the `SheetSource` slot idea reduces to
-loading in document order, and the "reversed arrival" test checks that the cascade follows document order whatever order
-the fetcher answers in. (2) The "up to 2 s" render block is a 2 s budget for all network fetches of one page build
-(`BLOCKING_TIMEOUT`, a fetch gets the time that is left); a sheet that is late fails and is never applied later. (3)
-`ResourcePolicy` runs on the embedder thread (the fetch runs there too), not on a worker. (4) `@import` is supported
+and page, after `TitleChanged` and before `Diagnostics`). **Asynchronous loading (part 2).** In `LoadMode::Deferred` an
+`http(s)` sheet is fetched on the worker pool (cancel token and generation as for images, at most 6 fetches in flight per
+view, `ResourcePolicy` asked on the worker, per hop) and applied by `View::pump`: the author sheets are collected again
+from the document in tree order (the "`SheetSource` slot" is the document position itself), so a late sheet sits at its
+place and a late sheet's `@import`s are discovered on arrival, load asynchronously and keep their position in the import
+tree. Arrival marks the sheets dirty (the restyle/relayout path of the mutation log), queues `FrameInvalidated`, and
+`LoadFinished` is queued after the rendering update of the last arrival (`View::pending_subresources()` counts pending
+sheets as well as images). **Render block:** the first paint of a page waits for the sheets pending at the build, up to
+`BLOCKING_TIMEOUT` (2 s from the start of the build, compared with the `now` that `pump` receives): until then
+`View::render` returns a blank frame, no `FrameInvalidated` is queued and `PumpStatus::next_wakeup` is the deadline; after
+it (or when all arrived) the page paints with what has arrived and later sheets restyle it. `stop()` gives pending sheets
+up (counted failed, the blocked page is released); a new navigation cancels them when the new page replaces the old one.
+`LoadMode::Immediate` (the default, used by tests and `load_html`) stays deterministic: `http(s)` sheets are fetched
+inline on the calling thread inside the build (also for `<link>` mutations), one after the other, with the 2 s budget
+shared by all of them; a sheet not yet started when the budget is gone is handed to the pool and restyles the page on
+arrival (it was dropped before), one that times out mid-fetch fails. `data:` and `file:` sheets are always read inline.
+Each arrival collects (and parses) all sheets again, bounded by the 256-sheet and 4 MiB caps and coalesced per pump.
+**Deviations:** (1) not done: no `<link>` `load`/`error` events (no scripting), no `rel=preload`, an `alternate`
+sheet is not loaded. (2) The render block applies to the first paint of a page only; a `<link>` inserted later never blocks. (3) the blocked first frame is a white page, not the previous page. (4) `@import` is supported
 (the design said no): at the top, `@charset` allowed first, optional media list; `layer()` and `supports()` drop the
 import; 8 levels, 256 sheets per page (every use counts), cycles skipped. (5) `media` on a link or import does not
 skip loading: the sheet is parsed and gated like an `@media` block, so it follows the viewport (resize) without a
