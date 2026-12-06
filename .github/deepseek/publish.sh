@@ -76,6 +76,15 @@ sync_main() {
 }
 conflict=0
 sync_main || conflict=1
+if [ "$conflict" = 1 ]; then
+  # Without main merged in, the branch would sit on the old base, and GitHub refuses to let this
+  # token create a branch whose workflow files differ from main's (no `workflows` permission), so
+  # no PR can be opened. Nothing is published; the task stays open for the next run, which starts
+  # from the new main.
+  summary "## Not published: conflicts with main"
+  summary "The change (agent checks: $status, review verdict: $verdict) does not merge cleanly with the current main. The task stays open for the next run."
+  exit 1
+fi
 sha="$(git rev-parse HEAD)"
 git -c core.hooksPath=/dev/null push -q "$remote" "HEAD:refs/heads/$branch"
 
