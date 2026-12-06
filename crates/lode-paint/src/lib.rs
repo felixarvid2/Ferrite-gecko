@@ -2151,6 +2151,37 @@ fn clip_polygon(pts: &[(f32, f32)], c: [f32; 4]) -> Vec<(f32, f32)> {
     cur
 }
 
+/// The device rectangle `(x0, y0, x1, y1)` a border of `rect` can touch (its bounding box
+/// grown by 2px for antialiasing and stroke overhang), cut to a `width` x `height` pixmap;
+/// `None` when it misses the pixmap, is not axis-aligned or not finite.
+fn border_work_rect(
+    width: u32,
+    height: u32,
+    ts: Transform,
+    rect: Rect,
+) -> Option<(i32, i32, i32, i32)> {
+    if ts.kx != 0.0 || ts.ky != 0.0 {
+        return None;
+    }
+    let ax = rect.x * ts.sx + ts.tx;
+    let bx = (rect.x + rect.width) * ts.sx + ts.tx;
+    let ay = rect.y * ts.sy + ts.ty;
+    let by = (rect.y + rect.height) * ts.sy + ts.ty;
+    if ![ax, bx, ay, by].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let cut = |v: f32, max: u32| (v.clamp(0.0, max as f32)) as i32;
+    let (x0, x1) = (
+        cut(ax.min(bx).floor() - 2.0, width),
+        cut(ax.max(bx).ceil() + 2.0, width),
+    );
+    let (y0, y1) = (
+        cut(ay.min(by).floor() - 2.0, height),
+        cut(ay.max(by).ceil() + 2.0, height),
+    );
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
 /// Draws a border; with `clip` (`[x0, y0, x1, y1]` in the target's device px) only the part
 /// inside it is painted. Rounded borders ignore `clip` (the caller clips those through a
 /// scratch pixmap). Dashed, dotted and double borders follow the rounded path (see
@@ -2171,6 +2202,29 @@ fn draw_border(
         .iter()
         .all(|v| v.is_finite())
     {
+        return;
+    }
+    // A rounded border works on a copy of just the pixels it can touch, so the coverage masks
+    // below cost the box's area, not the pixmap's.
+    if !radii.is_zero()
+        && let Some((x0, y0, x1, y1)) = border_work_rect(pm.width(), pm.height(), ts, rect)
+        && (x1 - x0 < pm.width() as i32 || y1 - y0 < pm.height() as i32)
+        && let Some(r) = tiny_skia::IntRect::from_ltrb(x0, y0, x1, y1)
+        && let Some(mut part) = pm.clone_rect(r)
+    {
+        let shifted = ts.post_translate(-x0 as f32, -y0 as f32);
+        draw_border(&mut part, shifted, rect, w, colors, styles, radii, None);
+        pm.draw_pixmap(
+            x0,
+            y0,
+            part.as_ref(),
+            &tiny_skia::PixmapPaint {
+                blend_mode: tiny_skia::BlendMode::Source,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
         return;
     }
     let (ox0, oy0, ox1, oy1) = (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height);
@@ -7893,6 +7947,68 @@ mod tests {
         let mut root = lbox(rect(0.0, 0.0, 100.0, 100.0), Color::TRANSPARENT);
         root.children = vec![b];
         tree(root)
+    }
+
+    #[test]
+    fn rounded_border_work_area_is_bounded_by_the_box() {
+        let ts = Transform::from_scale(1.0, 1.0).post_translate(0.0, 0.0);
+        let r = rect(100.0, 200.0, 20.0, 20.0);
+        let (x0, y0, x1, y1) = border_work_rect(800, 100_000, ts, r).unwrap();
+        assert!(((x1 - x0) * (y1 - y0)) as f32 <= (20.0 + 4.0) * (20.0 + 4.0));
+        // A box bigger than the pixmap is capped at the pixmap.
+        let big = rect(-1e6, -1e6, 2e6, 2e6);
+        assert_eq!(border_work_rect(50, 40, ts, big), Some((0, 0, 50, 40)));
+        assert_eq!(
+            border_work_rect(50, 40, ts, rect(500.0, 0.0, 5.0, 5.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn cropped_rounded_border_matches_the_full_pixmap_drawing() {
+        let r = rect(30.5, 40.25, 20.0, 20.0);
+        let w = EdgeSizes {
+            top: 2.0,
+            right: 2.0,
+            bottom: 2.0,
+            left: 2.0,
+        };
+        let colors = Edges {
+            top: BLUE,
+            right: RED,
+            bottom: RED,
+            left: RED,
+        };
+        let styles = Edges::all(BorderStyle::Dashed);
+        let ts = Transform::from_scale(1.0, 1.0);
+        let draw = |pm: &mut Pixmap| draw_border(pm, ts, r, w, colors, styles, &radii(6.0), None);
+        let mut big = Pixmap::new(120, 120).unwrap();
+        draw(&mut big);
+        // Reference: a pixmap exactly the work rect, drawn with the shifted transform and copied.
+        let (x0, y0, x1, y1) = border_work_rect(120, 120, ts, r).unwrap();
+        let mut part = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32).unwrap();
+        draw_border(
+            &mut part,
+            ts.post_translate(-x0 as f32, -y0 as f32),
+            r,
+            w,
+            colors,
+            styles,
+            &radii(6.0),
+            None,
+        );
+        for y in 0..120i32 {
+            for x in 0..120i32 {
+                let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
+                let got = big.pixel(x as u32, y as u32).unwrap();
+                let want = if inside {
+                    part.pixel((x - x0) as u32, (y - y0) as u32).unwrap()
+                } else {
+                    tiny_skia::PremultipliedColorU8::TRANSPARENT
+                };
+                assert_eq!(got, want, "({x}, {y})");
+            }
+        }
     }
 
     #[test]
