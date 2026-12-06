@@ -9,7 +9,11 @@
 //! # Supported encodings
 //! UTF-8, UTF-16LE, UTF-16BE and the WHATWG single-byte encodings: IBM866, ISO-8859-2 to -8,
 //! ISO-8859-8-I, -10, -13 to -16, KOI8-R, KOI8-U, macintosh, windows-874, windows-1250 to
-//! windows-1258 (windows-1252 included) and x-mac-cyrillic. Labels are the full WHATWG Encoding
+//! windows-1258 (windows-1252 included) and x-mac-cyrillic, and the multi-byte decoders of the
+//! Encoding standard: gb18030, GBK (the same decoder), Big5, EUC-JP, ISO-2022-JP, Shift_JIS and
+//! EUC-KR, plus `replacement` (any non-empty input is one U+FFFD; its labels are `iso-2022-kr`,
+//! `hz-gb-2312` and so on) and `x-user-defined` (bytes 0x80..=0xFF become U+F780..=U+F7FF; a meta
+//! prescan result of it becomes windows-1252, as HTML says). Labels are the full WHATWG Encoding
 //! label lists ("get an encoding": ASCII whitespace trimmed, ASCII case-insensitive); for example
 //! `latin2`, `cp1251`, `koi8`, `mac`, `tis-620`, and `iso-8859-9` (which the standard maps to
 //! windows-1254). The decoders are the Encoding standard's: UTF-8 replaces each maximal subpart of
@@ -19,14 +23,12 @@
 //!
 //! The index tables are generated into `single_byte_tables.rs` from the standard's
 //! `indexes.json` by `crates/lode-html/tools/gen_single_byte.py` (regeneration command in its
-//! header and in `tools/README.md`); there is no runtime file access.
+//! header and in `tools/README.md`); there is no runtime file access. The multi-byte index tables
+//! and the labels of those encodings are generated the same way into `multi_byte_tables.rs` by
+//! `tools/gen_multi_byte.py`; the decoders are in `multi_byte.rs`.
 //!
 //! # Not supported
-//! * The multi-byte encodings (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR),
-//!   `x-user-defined` and `replacement`, and all encoders. A meta label of one of them is treated
-//!   like an invalid label: the prescan ignores that `<meta>` and goes on, and without a usable
-//!   meta the result is UTF-8. The text of such a page is therefore decoded as UTF-8 (non-ASCII
-//!   bytes usually become U+FFFD); it is not reported as supported.
+//! * Encoders (this module only decodes).
 //! * The default without BOM and meta is UTF-8; real browsers use a locale-dependent default or
 //!   statistical detection.
 //! * An HTTP `Content-Type` charset (it would take precedence over the prescan): the engine has
@@ -38,11 +40,15 @@
 //!
 //! # Robustness
 //! The prescan reads at most [`PRESCAN_LIMIT`] bytes with a single forward pass (every loop
-//! advances); decoding is linear, with output at most 3 bytes per input byte.
+//! advances); decoding is linear, with output at most 3 bytes per input byte. The multi-byte
+//! decoders re-read at most two bytes per error (see `multi_byte.rs`) and stay within that bound.
+//! No new caps.
 
 /// The number of leading bytes the prescan looks at (the spec's recommended 1024).
 pub const PRESCAN_LIMIT: usize = 1024;
 
+use crate::multi_byte;
+use crate::multi_byte_tables;
 use crate::single_byte_tables as tables;
 
 /// An encoding this engine can decode.
@@ -107,7 +113,39 @@ pub enum Encoding {
     Windows1258,
     /// `x-mac-cyrillic`
     XMacCyrillic,
+    /// `GBK` (decoded like gb18030)
+    Gbk,
+    /// `gb18030`
+    Gb18030,
+    /// `Big5`
+    Big5,
+    /// `EUC-JP`
+    EucJp,
+    /// `ISO-2022-JP`
+    Iso2022Jp,
+    /// `Shift_JIS`
+    ShiftJis,
+    /// `EUC-KR`
+    EucKr,
+    /// `replacement`: the whole input decodes to one U+FFFD.
+    Replacement,
+    /// `x-user-defined`
+    XUserDefined,
 }
+
+/// The multi-byte encodings, `replacement` and `x-user-defined`; their labels are generated
+/// into `multi_byte_tables::LABELS` by name.
+static MULTI_BYTE: [Encoding; 9] = [
+    Encoding::Gbk,
+    Encoding::Gb18030,
+    Encoding::Big5,
+    Encoding::EucJp,
+    Encoding::Iso2022Jp,
+    Encoding::ShiftJis,
+    Encoding::EucKr,
+    Encoding::Replacement,
+    Encoding::XUserDefined,
+];
 
 /// A single-byte encoding: variant, canonical name, index table (bytes 0x80..=0xFF) and labels.
 type SingleByteRow = (
@@ -429,6 +467,15 @@ impl Encoding {
             Encoding::Utf8 => "UTF-8",
             Encoding::Utf16Le => "UTF-16LE",
             Encoding::Utf16Be => "UTF-16BE",
+            Encoding::Gbk => "GBK",
+            Encoding::Gb18030 => "gb18030",
+            Encoding::Big5 => "Big5",
+            Encoding::EucJp => "EUC-JP",
+            Encoding::Iso2022Jp => "ISO-2022-JP",
+            Encoding::ShiftJis => "Shift_JIS",
+            Encoding::EucKr => "EUC-KR",
+            Encoding::Replacement => "replacement",
+            Encoding::XUserDefined => "x-user-defined",
             e => single_byte_row(e).map_or("", |r| r.1),
         }
     }
@@ -468,10 +515,16 @@ fn from_label_bytes(label: &[u8]) -> Option<Encoding> {
         b"csunicode" | b"iso-10646-ucs-2" | b"ucs-2" | b"unicode" | b"unicodefeff" | b"utf-16"
         | b"utf-16le" => Encoding::Utf16Le,
         _ => {
-            return SINGLE_BYTE
+            if let Some(r) = SINGLE_BYTE
                 .iter()
                 .find(|r| r.3.iter().any(|l| l.as_bytes() == label))
-                .map(|r| r.0);
+            {
+                return Some(r.0);
+            }
+            let (name, _) = multi_byte_tables::LABELS
+                .iter()
+                .find(|(_, labels)| labels.iter().any(|l| l.as_bytes() == label))?;
+            return MULTI_BYTE.iter().copied().find(|e| e.name() == *name);
         }
     })
 }
@@ -485,6 +538,14 @@ pub fn decode(bytes: &[u8]) -> (String, Encoding) {
         Encoding::Utf8 => decode_utf8(body),
         Encoding::Utf16Le => decode_utf16(body, false),
         Encoding::Utf16Be => decode_utf16(body, true),
+        Encoding::Gbk | Encoding::Gb18030 => multi_byte::decode_gb18030(body),
+        Encoding::Big5 => multi_byte::decode_big5(body),
+        Encoding::EucJp => multi_byte::decode_euc_jp(body),
+        Encoding::Iso2022Jp => multi_byte::decode_iso_2022_jp(body),
+        Encoding::ShiftJis => multi_byte::decode_shift_jis(body),
+        Encoding::EucKr => multi_byte::decode_euc_kr(body),
+        Encoding::Replacement => multi_byte::decode_replacement(body),
+        Encoding::XUserDefined => multi_byte::decode_x_user_defined(body),
         e => decode_single_byte(body, e),
     };
     (text, encoding)
@@ -634,7 +695,8 @@ fn extract_from_meta(s: &[u8]) -> Option<Encoding> {
 }
 
 /// "Prescan a byte stream to determine its encoding" (13.2.3.2) over `b` (the caller limits it
-/// to the first 1024 bytes). A UTF-16 result is mapped to UTF-8 as the spec says.
+/// to the first 1024 bytes). A UTF-16 result is mapped to UTF-8 and `x-user-defined` to
+/// windows-1252, as the spec says.
 pub fn prescan(b: &[u8]) -> Option<Encoding> {
     let mut pos = 0;
     while pos < b.len() {
@@ -699,6 +761,7 @@ pub fn prescan(b: &[u8]) -> Option<Encoding> {
                 if usable && let Charset::Enc(e) = charset {
                     return Some(match e {
                         Encoding::Utf16Le | Encoding::Utf16Be => Encoding::Utf8,
+                        Encoding::XUserDefined => Encoding::Windows1252,
                         e => e,
                     });
                 }
@@ -833,6 +896,11 @@ pub fn decode_windows_1252(b: &[u8]) -> String {
     decode_single_byte(b, Encoding::Windows1252)
 }
 
+pub use crate::multi_byte::{
+    decode_big5, decode_euc_jp, decode_euc_kr, decode_gb18030, decode_iso_2022_jp,
+    decode_replacement, decode_shift_jis, decode_x_user_defined,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,10 +1025,6 @@ mod tests {
         assert_eq!(dec(b"<meta charset=bogus>").1, Encoding::Utf8);
         assert_eq!(dec(b"<meta charset=>").1, Encoding::Utf8);
         assert_eq!(dec(b"<meta charset=\"\">").1, Encoding::Utf8);
-        // Valid labels of unsupported encodings: UTF-8, not silently "supported".
-        let (text, enc) = dec(b"<meta charset=shift_jis>\x82\xA0");
-        assert_eq!(enc, Encoding::Utf8);
-        assert!(text.ends_with('\u{FFFD}'));
         // UTF-16 labels in a meta mean UTF-8.
         assert_eq!(dec(b"<meta charset=utf-16>").1, Encoding::Utf8);
         assert_eq!(dec(b"<meta charset=utf-16be>").1, Encoding::Utf8);
@@ -1028,16 +1092,14 @@ mod tests {
             "",
             " ",
             "utf 8",
-            "shift_jis",
-            "euc-jp",
-            "gbk",
-            "big5",
-            "euc-kr",
-            "iso-2022-jp",
-            "replacement",
+            "shift_jis_",
+            "euc-jp2",
+            "gb2312x",
+            "big-5",
+            "euc_kr",
+            "iso-2022-jp-2",
             "dos-866",
             "iso-8859-1x",
-            "x-user-defined",
             "latin1\u{0B}",
             &long,
         ] {
@@ -1337,12 +1399,12 @@ mod tests {
             dec(b"<meta http-equiv=content-type content=\"text/html; charset=KOI8-R\">\xC1\xC2");
         assert_eq!(enc, Encoding::Koi8R);
         assert!(text.ends_with("\u{0430}\u{0431}"));
-        // A multi-byte label is still ignored, and the next usable meta wins.
+        // An unknown label is ignored, and the next usable meta wins.
         assert_eq!(
-            dec(b"<meta charset=gbk><meta charset=cp1251>").1,
+            dec(b"<meta charset=bogus><meta charset=cp1251>").1,
             Encoding::Windows1251
         );
-        assert_eq!(dec(b"<meta charset=gbk>").1, Encoding::Utf8);
+        assert_eq!(dec(b"<meta charset=bogus>").1, Encoding::Utf8);
         // A BOM still wins.
         assert_eq!(dec(b"\xEF\xBB\xBF<meta charset=koi8-r>").1, Encoding::Utf8);
     }

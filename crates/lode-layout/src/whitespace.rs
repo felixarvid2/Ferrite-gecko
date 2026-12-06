@@ -39,12 +39,22 @@
 //! size characters of a word stay in one paragraph text, so there is no break opportunity between
 //! them. Characters without case, and spaces, keep the full size.
 //!
+//! `::first-line` (see [`crate::first_line`]): text items and inline elements that have a
+//! first-line style use it for everything before a source position ([`Styling::until`]); the
+//! runs and marks of that part refer to the item by `items.len() + index` (see
+//! [`Styling`]). The paragraph is ended at the position (a soft end, see
+//! [`Paragraph::soft_end`]) so that the first line is a paragraph of its own. With
+//! [`Styling::track`] each paragraph also records where its text came from ([`SrcRec`]), which
+//! turns the end of the first line back into a source position.
+//!
 //! The output is a list of paragraphs (text between forced breaks), each one
 //! string with runs mapping byte ranges back to their inline item.
 
 use std::ops::Range;
 
-use lode_css::{FontVariantCaps, Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak};
+use lode_css::{
+    ComputedStyle, FontVariantCaps, Hyphens, OverflowWrap, TextTransform, WhiteSpace, WordBreak,
+};
 use lode_dom::{Document, NodeData};
 
 use crate::box_gen::InlineItem;
@@ -57,6 +67,47 @@ pub(crate) fn is_collapsible_ws(c: char) -> bool {
 /// The size of synthesized small capitals relative to the font size (CSS Fonts 4 §6.5 leaves the
 /// factor to the UA; 0.7 is the usual synthesis).
 pub(crate) const SMALL_CAPS_SCALE: f32 = 0.7;
+
+/// How [`process_with`] applies first-line styles.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Styling {
+    /// Everything before this source position `(item, byte offset in the item's text)` has its
+    /// first-line style, where the item has one. `None`: no first-line styles. A text or
+    /// element item styled that way is referred to as `items.len() + index` in [`Run::item`]
+    /// and [`Mark::item`].
+    pub until: Option<(usize, usize)>,
+    /// Record [`Paragraph::src`].
+    pub track: bool,
+}
+
+impl Styling {
+    /// First-line styles for all items (the probe that finds the end of the first line).
+    pub(crate) fn probe() -> Self {
+        Styling {
+            until: Some((usize::MAX, 0)),
+            track: true,
+        }
+    }
+    /// First-line styles up to `at`.
+    pub(crate) fn until(at: (usize, usize)) -> Self {
+        Styling {
+            until: Some(at),
+            track: false,
+        }
+    }
+}
+
+/// Where the text of a [`Paragraph`] came from: the source character `start..end` (bytes) of
+/// item `item` ended at byte `out_end` of the paragraph text (collapsed white space and
+/// removed characters have no text of their own, so `out_end` repeats). An atomic inline has
+/// `start` 0 and `end` `usize::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SrcRec {
+    pub out_end: usize,
+    pub item: usize,
+    pub start: usize,
+    pub end: usize,
+}
 
 /// A run of processed text from one inline item.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,9 +179,25 @@ pub(crate) struct Paragraph {
     /// Offsets in `text` of soft hyphens (U+00AD) that are soft wrap opportunities (`hyphens:
     /// manual`, wrapping text), increasing. U+00AD itself is never part of `text`.
     pub shy: Vec<usize>,
+    /// The paragraph ends where the first line of a block ends (see [`Styling`]) and not at a
+    /// forced break: the line is a soft-wrapped one (`text-align`, not `text-align-last`).
+    pub soft_end: bool,
+    /// With [`Styling::track`]: the source of the text, by increasing `out_end`.
+    pub src: Vec<SrcRec>,
 }
 
 impl Paragraph {
+    /// The source position `(item, byte)` just after the text up to `offset` (a position at
+    /// which everything before it is consumed). Needs [`Styling::track`].
+    pub fn source_after(&self, offset: usize) -> Option<(usize, usize)> {
+        let i = self.src.partition_point(|r| r.out_end <= offset);
+        match i.checked_sub(1).and_then(|k| self.src.get(k)) {
+            Some(r) if r.end == usize::MAX => Some((r.item + 1, 0)),
+            Some(r) => Some((r.item, r.end)),
+            None => self.src.first().map(|r| (r.item, r.start)),
+        }
+    }
+
     /// The marks belonging to the segment `start..end` (a segment between two cuts): those inside
     /// it, start edges at its start and end edges (`left`) at its end; everything at offset 0 goes
     /// with the first segment and everything at the paragraph end with the last.
@@ -153,6 +220,18 @@ impl Paragraph {
         let after = self.text.get(offset..).and_then(|t| t.chars().next());
         matches!((before, after), (Some(b), Some(a))
             if !b.is_whitespace() && !a.is_whitespace() && !matches!(b, '-' | '\u{2010}'))
+    }
+
+    /// Whether the paragraph ends at a soft hyphen that shows a hyphen (the end of a first line
+    /// that was cut there, see [`Paragraph::soft_end`]).
+    pub fn ends_at_shy(&self) -> bool {
+        let len = self.text.len();
+        self.shy.binary_search(&len).is_ok()
+            && self
+                .text
+                .chars()
+                .next_back()
+                .is_some_and(|b| !b.is_whitespace() && !matches!(b, '-' | '\u{2010}'))
     }
 
     /// Where the trailing spaces of the segment `start..end` begin: the spaces that hang at the
@@ -196,6 +275,15 @@ struct Builder {
     hyphens: Hyphens,
     /// `font-variant-caps` of the text being pushed.
     caps: FontVariantCaps,
+    /// The number of items (the offset of the item indices of first-line styled items).
+    n: usize,
+    /// First-line styles are still in effect, and where they end (see [`Styling`]).
+    fl_active: bool,
+    until: Option<(usize, usize)>,
+    track: bool,
+    /// The first line ends before the next thing that is pushed (unless that is a forced break,
+    /// which ends the paragraph anyway).
+    split_pending: bool,
 }
 
 impl Builder {
@@ -248,7 +336,53 @@ impl Builder {
         }
     }
 
+    /// Ends the paragraph at a pending end of the first line.
+    fn flush_split(&mut self) {
+        if !self.split_pending {
+            return;
+        }
+        self.split_pending = false;
+        let mut p = std::mem::take(&mut self.current);
+        p.forced_end = true;
+        p.soft_end = true;
+        self.paragraphs.push(p);
+        self.open_marks.clear();
+        self.prev_space = true;
+        self.word_start = true;
+    }
+
+    /// Notes that the source position `(item, byte)` is reached: the first-line styles end
+    /// there when that is the end position.
+    fn reach(&mut self, item: usize, byte: usize) {
+        let Some((i, b)) = self.until else { return };
+        if self.fl_active && (item > i || (item == i && byte >= b)) {
+            self.fl_active = false;
+            let p = &self.current;
+            if !(p.text.is_empty() && p.marks.is_empty() && p.runs.is_empty()) {
+                self.split_pending = true;
+            }
+            // The text after the end is at the start of a paragraph: its leading white space
+            // collapses away, and a word starts there.
+            self.prev_space = true;
+            self.word_start = true;
+        }
+    }
+
+    /// Records the source character `start..end` of `item` as consumed (see [`SrcRec`]).
+    fn note(&mut self, item: usize, start: usize, end: usize) {
+        if self.track {
+            let out_end = self.current.text.len();
+            self.current.src.push(SrcRec {
+                out_end,
+                item,
+                start,
+                end,
+            });
+        }
+    }
+
     fn push_raw(&mut self, c: char, item: usize, wrap: bool, collapsible: bool, small: bool) {
+        self.flush_split();
         let p = &mut self.current;
         if c == SOFT_HYPHEN {
             // Never part of the text: a wrap opportunity under `hyphens: manual`, else dropped.
@@ -281,6 +415,7 @@ impl Builder {
     }
 
     fn mark(&mut self, item: usize, open: bool) {
+        self.flush_split();
         let offset = self.current.text.len();
         let mark = |left: bool| Mark {
             offset,
@@ -337,6 +472,7 @@ impl Builder {
     }
 
     fn forced_break(&mut self) {
+        self.split_pending = false;
         let mut p = std::mem::take(&mut self.current);
         p.forced_end = true;
         self.paragraphs.push(p);
@@ -346,8 +482,81 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// Processes `text`, the part from byte `base` of the text of item `real`, with `style`; the
+    /// runs and marks refer to the item as `eff` (see [`Styling`]).
+    fn text_run(
+        &mut self,
+        text: &str,
+        base: usize,
+        real: usize,
+        eff: usize,
+        style: &ComputedStyle,
+    ) {
+        let t = style.text_transform;
+        let ws = style.white_space;
+        self.hang = ws == WhiteSpace::PreWrap;
+        self.break_spaces = ws == WhiteSpace::BreakSpaces;
+        (self.word_break, self.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
+        self.hyphens = style.hyphens;
+        self.caps = style.font_variant_caps;
+        match ws {
+            WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
+                let wrap = ws.wraps();
+                for (bi, c) in text.char_indices() {
+                    let (from, to) = (base + bi, base + bi + c.len_utf8());
+                    if c == '\n' && ws == WhiteSpace::PreLine {
+                        self.trim_collapsible_space();
+                        self.forced_break();
+                        continue;
+                    } else if is_collapsible_ws(c) {
+                        if !self.prev_space {
+                            self.push_text(' ', eff, wrap, true, t);
+                            self.prev_space = true;
+                        }
+                    } else if c == SOFT_HYPHEN {
+                        self.push_text(c, eff, wrap, true, t);
+                    } else {
+                        self.push_text(c, eff, wrap, true, t);
+                        self.prev_space = false;
+                    }
+                    self.note(real, from, to);
+                }
+            }
+            WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+                let wrap = ws.wraps();
+                for (bi, c) in text.char_indices() {
+                    let (from, to) = (base + bi, base + bi + c.len_utf8());
+                    match c {
+                        '\n' => {
+                            self.forced_break();
+                            continue;
+                        }
+                        '\r' => {}
+                        SOFT_HYPHEN => self.push_text(c, eff, wrap, false, t),
+                        c => {
+                            self.push_text(c, eff, wrap, false, t);
+                            self.prev_space = false;
+                        }
+                    }
+                    self.note(real, from, to);
+                }
+            }
+        }
+    }
+}
+
 /// Applies white-space processing to the items of one inline formatting context.
 pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
+    process_with(items, doc, Styling::default())
+}
+
+/// [`process`] with first-line styles (see [`Styling`]).
+pub(crate) fn process_with(
+    items: &[InlineItem],
+    doc: &Document,
+    styling: Styling,
+) -> Vec<Paragraph> {
     let mut b = Builder {
         paragraphs: Vec::new(),
         current: Paragraph::default(),
@@ -360,11 +569,24 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         overflow_wrap: OverflowWrap::Normal,
         hyphens: Hyphens::Manual,
         caps: FontVariantCaps::Normal,
+        n: items.len(),
+        fl_active: styling.until.is_some(),
+        until: styling.until,
+        track: styling.track,
+        split_pending: false,
     };
     for (index, item) in items.iter().enumerate() {
+        b.reach(index, 0);
         match item {
             InlineItem::LineBreak => b.forced_break(),
-            InlineItem::Open(_) => b.mark(index, true),
+            InlineItem::Open(o) => {
+                let eff = if b.fl_active && o.first_line.is_some() {
+                    b.n + index
+                } else {
+                    index
+                };
+                b.mark(eff, true);
+            }
             InlineItem::Close => b.mark(index, false),
             InlineItem::Atomic(a) => {
                 b.hang = false;
@@ -376,6 +598,7 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 if let Some(r) = b.current.runs.last_mut() {
                     r.atomic = true;
                 }
+                b.note(index, 0, usize::MAX);
                 b.prev_space = false;
                 b.word_start = true;
             }
@@ -383,53 +606,37 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                 node,
                 style,
                 generated,
+                first_line,
             } => {
                 let text: &str = match (generated, doc.data(*node)) {
                     (Some(g), _) => g,
                     (None, NodeData::Text(t)) => t,
                     _ => continue,
                 };
-                let t = style.text_transform;
-                let ws = style.white_space;
-                b.hang = ws == WhiteSpace::PreWrap;
-                b.break_spaces = ws == WhiteSpace::BreakSpaces;
-                (b.word_break, b.overflow_wrap) = word_rules(style.word_break, style.overflow_wrap);
-                b.hyphens = style.hyphens;
-                b.caps = style.font_variant_caps;
-                match ws {
-                    WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
-                        let wrap = ws.wraps();
-                        for c in text.chars() {
-                            if c == '\n' && ws == WhiteSpace::PreLine {
-                                b.trim_collapsible_space();
-                                b.forced_break();
-                            } else if is_collapsible_ws(c) {
-                                if !b.prev_space {
-                                    b.push_text(' ', index, wrap, true, t);
-                                    b.prev_space = true;
-                                }
-                            } else if c == SOFT_HYPHEN {
-                                b.push_text(c, index, wrap, true, t);
-                            } else {
-                                b.push_text(c, index, wrap, true, t);
-                                b.prev_space = false;
-                            }
+                let mut base = 0;
+                loop {
+                    let mut end = text.len();
+                    if b.fl_active
+                        && let Some((i, at)) = b.until
+                        && i == index
+                        && at > base
+                        && at < end
+                    {
+                        end = at;
+                        while !text.is_char_boundary(end) {
+                            end += 1;
                         }
                     }
-                    WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
-                        let wrap = ws.wraps();
-                        for c in text.chars() {
-                            match c {
-                                '\n' => b.forced_break(),
-                                '\r' => {}
-                                SOFT_HYPHEN => b.push_text(c, index, wrap, false, t),
-                                c => {
-                                    b.push_text(c, index, wrap, false, t);
-                                    b.prev_space = false;
-                                }
-                            }
-                        }
+                    let (st, eff) = match (b.fl_active, first_line) {
+                        (true, Some(f)) => (&**f, b.n + index),
+                        _ => (&**style, index),
+                    };
+                    b.text_run(&text[base..end], base, index, eff, st);
+                    if end >= text.len() {
+                        break;
                     }
+                    base = end;
+                    b.reach(index, base);
                 }
             }
         }
@@ -462,6 +669,7 @@ mod tests {
                         node,
                         style: Box::new(style),
                         generated: None,
+                        first_line: None,
                     }
                 }
             })
@@ -551,5 +759,91 @@ mod tests {
         assert_eq!(ps[0].run_at(1).map(|r| r.item), Some(0));
         assert_eq!(ps[0].run_at(2).map(|r| r.item), Some(1));
         assert_eq!(ps[0].run_at(4), None);
+    }
+    /// A text item with a first-line style that upper-cases.
+    fn fl_item(doc: &mut Document, text: &str) -> InlineItem {
+        let node = doc.create_text(text);
+        let fl = ComputedStyle {
+            text_transform: TextTransform::Uppercase,
+            ..ComputedStyle::default()
+        };
+        InlineItem::Text {
+            node,
+            style: Box::new(ComputedStyle::default()),
+            generated: None,
+            first_line: Some(Box::new(fl)),
+        }
+    }
+
+    #[test]
+    fn first_line_styles_end_at_the_source_position() {
+        let mut d = Document::new();
+        let it = vec![fl_item(&mut d, "aa bb"), fl_item(&mut d, " cc dd")];
+        // Without styles nothing changes.
+        assert_eq!(texts(&process(&it, &d)), ["aa bb cc dd"]);
+        // Up to the middle of the second item.
+        let ps = process_with(&it, &d, Styling::until((1, 4)));
+        assert_eq!(texts(&ps), ["AA BB CC ", "dd"]);
+        assert!(ps[0].soft_end && ps[0].forced_end && !ps[1].soft_end);
+        // The first-line runs are the items `len + index`, the others the items themselves.
+        assert_eq!(
+            ps[0].runs.iter().map(|r| r.item).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(ps[1].runs.iter().map(|r| r.item).collect::<Vec<_>>(), [1]);
+        // At the start of an item.
+        let ps = process_with(&it, &d, Styling::until((1, 0)));
+        assert_eq!(texts(&ps), ["AA BB", "cc dd"]);
+        // Past the end: everything.
+        let ps = process_with(&it, &d, Styling::until((2, 0)));
+        assert_eq!(texts(&ps), ["AA BB CC DD"]);
+        assert!(!ps[0].soft_end);
+        // At the very start: nothing has the first-line style and no empty paragraph appears.
+        let ps = process_with(&it, &d, Styling::until((0, 0)));
+        assert_eq!(texts(&ps), ["aa bb cc dd"]);
+    }
+
+    #[test]
+    fn the_end_of_the_first_line_at_a_forced_break_makes_no_extra_paragraph() {
+        let mut d = Document::new();
+        let it = vec![
+            fl_item(&mut d, "aa"),
+            InlineItem::LineBreak,
+            fl_item(&mut d, "bb"),
+        ];
+        let ps = process_with(&it, &d, Styling::until((1, 0)));
+        assert_eq!(texts(&ps), ["AA", "bb"]);
+        assert!(!ps[0].soft_end && ps[0].forced_end);
+        let pre = ComputedStyle {
+            white_space: WhiteSpace::Pre,
+            ..ComputedStyle::default()
+        };
+        let node = d.create_text("ab\ncd");
+        let it = vec![InlineItem::Text {
+            node,
+            style: Box::new(pre.clone()),
+            generated: None,
+            first_line: Some(Box::new(pre)),
+        }];
+        let ps = process_with(&it, &d, Styling::until((0, 2)));
+        assert_eq!(texts(&ps), ["ab", "cd"]);
+        assert!(!ps[0].soft_end);
+    }
+
+    #[test]
+    fn tracked_paragraphs_map_offsets_back_to_the_source() {
+        let mut d = Document::new();
+        let it = vec![fl_item(&mut d, "  aa   bb"), fl_item(&mut d, " cc")];
+        let ps = process_with(&it, &d, Styling::probe());
+        assert_eq!(texts(&ps), ["AA BB CC"]);
+        let p = &ps[0];
+        // After "AA " the source is after the collapsed spaces: item 0, byte 7 (before "bb").
+        assert_eq!(p.source_after(3), Some((0, 7)));
+        assert_eq!(p.source_after(2), Some((0, 4)));
+        assert_eq!(p.source_after(8), Some((1, 3)));
+        assert_eq!(p.source_after(0), Some((0, 2)));
+        // Feeding the position back splits there.
+        let ps = process_with(&it, &d, Styling::until((0, 7)));
+        assert_eq!(texts(&ps), ["AA ", "bb cc"]);
     }
 }

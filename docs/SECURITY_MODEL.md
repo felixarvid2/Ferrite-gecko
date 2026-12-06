@@ -53,7 +53,7 @@ In place or being built:
   the tested inputs. Fuzzing (`lode-fuzz` and cargo-fuzz targets) **Implemented**.
 - Encoding sniffing (`lode_html::encoding`): the `<meta>` prescan reads at most 1024 bytes in one
   forward pass (no backtracking beyond the bounded `charset` search in one attribute value), the
-  decoders are linear and the output is at most 3 bytes per input byte; a file is still capped by
+  decoders (single-byte and multi-byte, whose "prepend" steps re-read at most two bytes per error) are linear and the output is at most 3 bytes per input byte (no new caps); a file is still capped by
   `max_document_bytes` before decoding.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
@@ -99,6 +99,16 @@ In place or being built:
     every item, but every occupancy check is charged to the same 4 000 000 step work budget
     (`MAX_GRID_WORK`), after which items are put at the cursor and overlap; `auto-fit` collapsing
     is linear in the items and tracks.
+  - Multi-column layout (`lode_css`, `lode_layout::multicol`): `column-count` (also in `columns`)
+    is clamped to 1000 (`MAX_COLUMN_COUNT`), and so is the used count from a tiny `column-width`;
+    a container lays out at most 1000 columns in all (`MAX_COLUMNS`), overflow columns of a fixed
+    height included (`column-fill: auto`, or a `balance` that does not fit): content past the
+    last column stays in it and is clipped by its column box. The balancing search is 40
+    bisection steps over the break opportunities (each step linear in the columns it tries, at
+    most `column-count + 1`); the single-column layout, the break collection and the cutting are
+    each linear in the boxes and lines of the container. Boxes nested more than 64 deep inside a
+    container are not cut (they move whole), so a deep chain cannot make a cut cost more than
+    64 fragments per column per chain. A multicol container is laid out once (not per column).
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
     cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
     the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many
@@ -181,6 +191,9 @@ In place or being built:
     its surface's pixels times six per blur or drop-shadow plus one per other function and one for
     compositing); groups past it paint nothing, so many nested or sibling filtered boxes stay
     bounded.
+  - Colour functions: `color-mix()` nests at most 8 levels (`MAX_MIX_DEPTH`; deeper is invalid) and
+    takes exactly two operands, so parsing stays linear per level; all components are checked finite
+    or clamped before conversion, which is a fixed number of matrix products with no loops.
   - `clip-path`: a `polygon()` with more than 1024 points (`lode_css::MAX_CLIP_PATH_POINTS`) makes
     the declaration invalid; `url()`, `path()` and the SVG boxes are invalid. Resolved coordinates
     and radii are clamped to ±1e7 px and non-finite values to 0. A clip-path group is one offscreen
@@ -202,6 +215,18 @@ In place or being built:
     (O(1) per tab, the tab count is bounded by the text), so a huge value only makes a wide line,
     never loops. A segment holding tabs is shaped again at most once when it moves to a new line.
   - Boxes deeper than 256 levels are dropped.
+  - `::first-line`: the cascade makes at most 1024 first-line styles for the subtree of a block
+    with `::first-line` rules (`MAX_FIRST_LINE_PER_ROOT`, the block and its elements in tree order)
+    and 16 384 per document (`MAX_FIRST_LINE_TOTAL`, counted over all such blocks: later blocks
+    get no first-line style); elements past the cap keep their normal style on the first line, so
+    memory stays at most 16 384 computed styles whatever the document. Box generation looks for
+    the block that holds the first line among at most 100 000 boxes and items per block with
+    rules (`first_line::MAX_WORK`), recursing only through the block children it enters (at most the
+    depth cap of 256 deep). Layout of a block with a first-line style processes and breaks its
+    inline content twice (the first pass stops after the first line), so text work for such a
+    block is at most twice linear in its text; atomic inlines are laid out once and shared by both
+    passes, so nested first-line blocks do not multiply the work. A 100 000 character unbreakable
+    first line and a first line that is many blocks deep are covered by tests.
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
     1..=1000; larger values are rejected before any page is generated (local test tool).

@@ -289,3 +289,30 @@ fn nested_flex_containers() {
         );
     }
 }
+
+#[test]
+fn first_line_on_hostile_content() {
+    // Every block has a rule, the first line is many blocks deep, spans and text are long, and
+    // first-letter, floats, inline blocks and soft hyphens are mixed in.
+    let css = "div::first-line,p::first-line,li::first-line{color:red;font-size:40px;line-height:3;\
+               text-transform:uppercase;background:red}\
+               div::first-letter{font-size:300%}p{width:50px}";
+    let deep = nest(
+        "div",
+        "",
+        300,
+        "<span>a<b>b</b>&shy;c</span> text more text",
+    );
+    run_all("deep first line", &page(css, &deep));
+    let long = format!("<p>{}</p>", "x".repeat(100_000));
+    run_all("long first line", &page(css, &long));
+    let spans = format!("<p>{}</p>", "<b>a</b> <i>b&shy;c</i> ".repeat(4_000));
+    run_all("many spans", &page(css, &spans));
+    let blocks = "<div>a b c</div>".repeat(4_000);
+    run_all("many blocks", &page(css, &blocks));
+    let mixed = "<div><span style='float:left'>f</span><span style='display:inline-block'>i</span>\
+                 <p>one two three</p><br>after</div>"
+        .repeat(200);
+    run_all("mixed", &page(css, &mixed));
+    fuzz_css(css.as_bytes());
+}

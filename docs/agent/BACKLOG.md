@@ -747,18 +747,54 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 7
 
-- [ ] (claimed: claude) Colour functions, part 2: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`
+- [x] Colour functions, part 2: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`
   (CSS Color 4 modern syntax, `none`, alpha) converted to sRGB, and `color-mix()` (CSS Color 5) in
   the common spaces. Tests with known conversions, `none`, out-of-gamut and invalid forms.
-- [ ] (claimed: claude) `::first-line` on block containers with the allowed property subset, the
+  Done: `crates/lode-css/src/color4.rs`, used by the shared colour parser (so every colour
+  property, gradient stop and shadow takes them): modern syntax only, `none`, hue units, `/ alpha`;
+  spec sample-code matrices (Lab/LCH D50 + Bradford, OKLab via LMS), per-channel clipping to sRGB
+  (not CSS gamut mapping). `color-mix()` in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb
+  with the four hue methods, percentage normalisation, premultiplied alpha and `transparent`.
+  Invalid: `color()`, relative colour syntax, legacy commas, `calc()` inside, `currentcolor` inside
+  `color-mix()`. Colours are stored as 8-bit sRGB. Cap: `color-mix()` nesting 8. Tests:
+  `color4.rs` unit tests, `tests/css.rs`, `crates/lodestone/tests/color_functions.rs`; fuzz values.
+- [x] `::first-line` on block containers with the allowed property subset, the
   first line of a nested first block, and `::first-letter` inside it. Tests that only the first
   line changes and that a larger first-line font moves the break.
-- [ ] (claimed: claude) Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
+  Done: `::first-line` and legacy `:first-line` (last compound only) on block, list-item,
+  flow-root, inline-block, table-cell and table-caption; a second cascade
+  (`StyledDocument::first_line`) for the elements on the first line, incl. a nested first block,
+  `::before` / `::after` and a `::first-letter` that inherits from it; the allowed properties only.
+  Layout probes the first line with first-line styles, cuts at that source position and lays out
+  the rest normally, so a larger font moves the break; first-line strut, justification, soft-hyphen
+  end and `background-color`. Caps: 1024 first-line styles per block, 16 384 per document, 100 000
+  boxes visited to find the first line. Not done: other background properties, `vertical-align`,
+  inherited custom properties, intrinsic sizing. Tests: `lode-css/tests/first_line.rs`,
+  `crates/lodestone/tests/first_line.rs` (41), unit and fuzz regression tests.
+- [x] Multi-column layout, part 1: `column-count`, `column-width`, `columns`,
   `column-gap`, `column-rule` and `column-fill`, with breaks between lines and blocks only
   (monolithic boxes move whole) and capped overflow columns. Not `column-span` or `break-*`.
-- [ ] (claimed: claude) Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
+  Done: `crates/lode-layout/src/multicol.rs`: used count and width per Multicol §3.4; the content
+  is laid out once at the column width and cut between sibling blocks and between lines only
+  (tables, flex/grid, non-visible overflow, transformed boxes, floats, inline-blocks and inner
+  multicol move whole); balancing by a 40-step bisection, `column-fill: auto` with a height, overflow
+  columns to the inline end; sliced boxes (`box-decoration-break: slice`), truncated margins at
+  breaks, columns clip vertically, rules drawn by the border painter between columns with content;
+  hit testing follows the slices. Caps: 1000 columns (count and overflow), boxes nested deeper than
+  64 are not cut. Not supported: `column-span`, `break-*`, `orphans` / `widows`. Tests:
+  `lode-css/tests/multicol.rs`, `lode-layout` multicol tests, `crates/lodestone/tests/multicol.rs`.
+- [x] Encoding sniffing, part 3: the WHATWG multi-byte decoders (gb18030/GBK,
   Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR), `replacement` and `x-user-defined`, with tables
   generated from `indexes.json`. Tests per encoding, malformed sequences and labels.
+  Done: `crates/lode-html/src/multi_byte.rs` follows the WHATWG decoder algorithms (gb18030, GBK
+  via gb18030, Big5 incl. the two-code-point pointers and astral code points, EUC-JP incl. jis0212,
+  Shift_JIS incl. the PUA range, EUC-KR, the ISO-2022-JP state machine, `replacement`,
+  `x-user-defined`); tables and labels generated from `indexes.json` / `encodings.json` by
+  `crates/lode-html/tools/gen_multi_byte.py` into `src/multi_byte_tables.rs`; a meta
+  `x-user-defined` becomes windows-1252. Tests: hand-checked index entries, malformed and truncated
+  input with the resume point, every label of the standard, exhaustive 1-2 byte inputs, a 1 MiB
+  linearity check, prescan and an API test; the fuzz `decode` target reaches every decoder. Not
+  done: encoders, HTTP charsets, re-decoding after a late meta, a locale default. No new caps.
 - [ ] `place-items`, `place-content` and `place-self` shorthands (CSS Box Alignment 3) for flex
   and grid, expanding to the existing `align-*` / `justify-*` longhands (one value sets both).
   Tests for parsing, the one- and two-value forms, invalid values and a grid layout check.

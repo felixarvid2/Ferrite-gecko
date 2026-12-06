@@ -176,7 +176,7 @@ fn supports_selector_before_is_true() {
         &page(
             "div{width:20px;height:20px;background:#f00}\
              @supports selector(::before){div{background:#008000}}\
-             @supports selector(::first-line){div{background:#00f}}",
+             @supports selector(::selection){div{background:#00f}}",
             "<div></div>",
         ),
         60,

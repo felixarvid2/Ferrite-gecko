@@ -42,7 +42,7 @@ note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
 status = "partial"
-note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; multi-byte encodings (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, Big5, EUC-KR) are unsupported (decoded as UTF-8), no HTTP charset, no late meta re-decoding, default UTF-8"
+note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; the multi-byte decoders of the Encoding standard (gb18030, GBK, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR, replacement, x-user-defined; tables and labels generated from indexes.json and encodings.json; decoders only, no encoders), no HTTP charset, no late meta re-decoding, default UTF-8"
 
 [[category]]
 name = "CSS selectors"
@@ -85,7 +85,7 @@ demo = "selectors"
 name = "`:has()`"
 status = "supported"
 note = "Relative selector lists (descendant, >, +, ~, compound/complex arguments, comma lists); not forgiving, no nested :has(); specificity of the most specific argument; node visits are budgeted (2^22 + 32 per node per document, 2^18 per match), beyond that :has() stops matching"
-demo = "selectors"
+demo = "color"
 
 [[category.feature]]
 name = "`:hover`, `:focus` and other dynamic pseudo-classes"
@@ -93,9 +93,9 @@ status = "unsupported"
 note = "No input handling yet"
 
 [[category.feature]]
-name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`)"
+name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); no `::first-line`"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); `::first-letter` of block containers (punctuation, `::before` text, nested blocks; no float drop caps); `::first-line` of block containers and their first block child (font, color, background-color, line-height, text-transform, spacing, text-decoration, text-shadow; a bigger font moves the break; no other background properties or vertical-align); no `::selection`"
 
 [[category]]
 name = "CSS cascade and values"
@@ -145,6 +145,12 @@ demo = "layout"
 [[category.feature]]
 name = "Colors: named, hex, `rgb()`, `hsl()`, `currentcolor`, `transparent`"
 status = "supported"
+
+[[category.feature]]
+name = "Colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`"
+status = "partial"
+note = "Modern syntax only (none, percentages, hue units, / alpha); color-mix in srgb, srgb-linear, lab, lch, oklab, oklch, hsl, hwb with hue methods. Out-of-gamut is clipped per channel (no CSS gamut mapping); `currentcolor` in color-mix, `color()`, relative colour syntax and legacy commas are invalid"
+demo = "color"
 
 [[category.feature]]
 name = "`@media` queries"
@@ -278,6 +284,12 @@ note = "`display: grid | inline-grid`; `grid-template-columns/rows` (lengths, pe
 demo = "grid"
 
 [[category.feature]]
+name = "Multi-column layout"
+status = "partial"
+note = "`column-count`, `column-width`, `columns`, `column-gap`, `column-rule` (any border style, between filled columns), `column-fill: balance | auto` with the Multicol §3.4 used count and width; content is cut between blocks and lines only, balanced by a bounded search, with overflow columns (1000 in all) for a fixed height; cut boxes are sliced (no border / padding / margin / radius on the cut edge); not supported: `column-span`, `break-*`, `orphans` / `widows`, cutting tables, flex / grid containers or nested multicol"
+demo = "columns"
+
+[[category.feature]]
 name = "Tables (CSS table layout)"
 status = "partial"
 note = "`display: table | table-*`, anonymous table objects, automatic column widths, `colspan` / `rowspan`, `border-spacing`, `border-collapse: collapse` (conflict resolution, painted on the grid lines), `caption-side`, `vertical-align` in cells, `empty-cells`, header / footer groups, `table-layout: fixed`, percentage column widths, `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), background layers (column, row group, row); `min-width` / `max-width` (px) on cells and columns in the auto and fixed algorithms (percentages act as `auto`); no table wrapper box"
@@ -341,7 +353,7 @@ demo = "typography"
 name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
 status = "partial"
 note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; `petite-caps`, `unicase`, `titling-caps` and other `font-variant` values are invalid"
-demo = "typography"
+demo = "color"
 
 [[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
@@ -431,6 +443,7 @@ note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percenta
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden` outside tables; on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
+demo = "color"
 
 [[category.feature]]
 name = "Canvas background propagation"

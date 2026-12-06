@@ -341,7 +341,7 @@ fn root_and_first_child() {
 fn invalid_selector_drops_whole_rule() {
     for bad in [
         "p, a:hover { color: red }",
-        "p::first-line { color: red }",
+        "p::selection { color: red }",
         "p + { color: red }",
         "p ~ { color: red }",
         "+ p { color: red }",
@@ -6244,4 +6244,47 @@ fn font_shorthand_sets_and_resets_small_caps() {
         styled_only_style(&d).get(inner).unwrap().font_variant_caps,
         FontVariantCaps::SmallCaps
     );
+}
+
+#[test]
+fn modern_colour_functions_work_wherever_colours_do() {
+    let lime = Color::rgb(0, 255, 0);
+    assert_eq!(one("color: hwb(120 0% 0%)").color, lime);
+    assert_eq!(
+        one("background-color: hwb(120 0% 0%)").background_color,
+        lime
+    );
+    assert_eq!(one("background: hwb(120 0% 0%)").background_color, lime);
+    assert_eq!(
+        one("border: 2px solid color-mix(in srgb, lime, lime)")
+            .border_color
+            .top,
+        lime
+    );
+    assert_eq!(
+        one("text-decoration-color: hwb(120 0% 0%)").text_decoration_color,
+        lime
+    );
+    assert_eq!(
+        one("box-shadow: 1px 1px hwb(120 0% 0%)").box_shadow[0].color,
+        Some(lime)
+    );
+    assert_eq!(
+        one("text-shadow: 1px 1px hwb(120 0% 0%)").text_shadow[0].color,
+        Some(lime)
+    );
+    let g = gradients(
+        "background-image: linear-gradient(hwb(120 0% 0%), color-mix(in srgb, red 50%, blue))",
+    );
+    assert_eq!(
+        g[0].items.as_slice(),
+        &[stop(lime, None), stop(Color::rgb(128, 0, 128), None)]
+    );
+    // An invalid colour drops the declaration.
+    assert_eq!(
+        one("color: lime; color: color-mix(in srgb, currentcolor, blue)").color,
+        lime
+    );
+    assert_eq!(one("color: lime; color: lab(50%, 0, 0)").color, lime);
+    assert_eq!(one("color: lime; color: color(srgb 1 0 0)").color, lime);
 }

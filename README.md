@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2037 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2156 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -89,7 +89,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No subresources: images and external stylesheets are not loaded.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
-  ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16 and the WHATWG single-byte encodings; multi-byte encodings such as Shift_JIS, GBK, Big5 and EUC-KR, and HTTP charsets, are not supported, the default is UTF-8). Fragment
+  ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16, the WHATWG single-byte encodings and the multi-byte decoders (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR, replacement, x-user-defined; no encoders); HTTP charsets are not supported, the default is UTF-8). Fragment
   parsing (section 13.4) is implemented for HTML and foreign context elements, including their
   attributes (an `annotation-xml` context with an `encoding` attribute is an HTML integration
   point). A `template` element's contents are an arena node in the document tree, not a fragment
@@ -98,7 +98,8 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
   Not supported: complex selectors in the `of S` clause, other pseudo-classes and pseudo-elements (only `::before` and
-  `::after` with `content` made of strings, counters, `attr()` and quotes, no images, are supported).
+  `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
+  `::first-letter` and `::first-line` are supported).
   `@import`,
   `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
   `env()` and `attr()` outside `content` are not supported. `@media`
@@ -107,7 +108,9 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   lines are not shortened around them yet, so text paints over them, and there is no `clear` or
   float containment. (`relative`, `sticky`, `absolute` and
   `fixed` are implemented, `fixed` scrolls with the page), no
-  replaced elements (images). Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
+  replaced elements (images). Multi-column layout (`column-count`, `column-width`, `columns`, `column-gap`, `column-rule*`,
+  `column-fill`) cuts between blocks and lines only: no `column-span`, `break-*`, `orphans` / `widows`, and tables, flex
+  and grid containers and inner multicol containers are not cut. Grid supports explicit tracks, `repeat(auto-fill | auto-fit)`, named lines and areas, line, name and `span` placement,
   row / column and `dense` auto-placement and `justify-content` / `align-content` (`align-items: baseline` supported; no `last baseline`, subgrid or `grid` shorthands). Tables support `table-layout: fixed`, percentage column
   widths and `<col>` / `<colgroup>` (`width`, `span`, backgrounds, collapsed borders), `colspan` /
   `rowspan`, `border-collapse`, `caption-side`, `vertical-align` in cells, `empty-cells`

@@ -16,4 +16,13 @@ WHATWG single-byte encodings, used by `encoding.rs`) from the Encoding standard'
     curl -sO https://encoding.spec.whatwg.org/indexes.json
     python3 -I tools/gen_single_byte.py indexes.json src/single_byte_tables.rs
 
+`gen_multi_byte.py` generates `src/multi_byte_tables.rs` (the pointer tables of gb18030, Big5, jis0208,
+jis0212 and euc-kr, the `gb18030-ranges` index, and the labels of the multi-byte encodings,
+`replacement` and `x-user-defined`, plus every label of the standard for a unit test) from
+`indexes.json` and `encodings.json`:
+
+    curl -sO https://encoding.spec.whatwg.org/indexes.json
+    curl -sO https://encoding.spec.whatwg.org/encodings.json
+    python3 -I tools/gen_multi_byte.py indexes.json encodings.json src/multi_byte_tables.rs
+
 Same licence note as above (WHATWG data, CC BY 4.0).

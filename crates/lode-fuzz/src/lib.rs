@@ -46,6 +46,20 @@ pub fn fuzz_decode(data: &[u8]) {
     let _ = lode_html::encoding::decode_utf16(data, false);
     let _ = lode_html::encoding::decode_utf16(data, true);
     let _ = lode_html::encoding::decode_windows_1252(data);
+    // Every multi-byte decoder, and every encoding the label list knows, on the same bytes.
+    // The first byte picks the single-byte decoder; the others run unconditionally.
+    for f in [
+        lode_html::encoding::decode_gb18030,
+        lode_html::encoding::decode_big5,
+        lode_html::encoding::decode_euc_jp,
+        lode_html::encoding::decode_iso_2022_jp,
+        lode_html::encoding::decode_shift_jis,
+        lode_html::encoding::decode_euc_kr,
+        lode_html::encoding::decode_replacement,
+        lode_html::encoding::decode_x_user_defined,
+    ] {
+        assert!(f(data).len() <= data.len().saturating_mul(3));
+    }
     let _ = lode_html::Encoding::from_label(&String::from_utf8_lossy(data));
 }
 

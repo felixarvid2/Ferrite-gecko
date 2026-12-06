@@ -64,7 +64,7 @@ fn windows_1252_page_renders_the_right_text() {
 }
 
 #[test]
-fn http_equiv_meta_default_bom_and_unsupported_label() {
+fn http_equiv_meta_default_bom_and_unknown_label() {
     let v = load_bytes(
         b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=ISO-8859-1\"><title>\xE9</title>",
     );
@@ -90,8 +90,8 @@ fn http_equiv_meta_default_bom_and_unsupported_label() {
     assert_eq!(v.document_encoding(), Some(Encoding::Utf16Le));
     assert_eq!(v.title().as_deref(), Some("é😀"));
 
-    // Unsupported label: UTF-8, not claimed as supported.
-    let v = load_bytes(b"<meta charset=shift_jis><title>a</title>");
+    // Unknown label: UTF-8.
+    let v = load_bytes(b"<meta charset=shift_jis_x><title>a</title>");
     assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
 }
 
@@ -132,7 +132,63 @@ fn single_byte_pages_decode_by_meta_label() {
     assert_eq!(v.document_encoding(), Some(Encoding::Windows874));
     assert_eq!(v.title().as_deref(), Some("\u{0E01}"));
 
-    // A multi-byte label stays unsupported.
-    let v = load_bytes(b"<meta charset=gbk><title>a</title>");
+    // An unknown label stays UTF-8.
+    let v = load_bytes(b"<meta charset=bogus><title>a</title>");
     assert_eq!(v.document_encoding(), Some(Encoding::Utf8));
+}
+
+#[test]
+fn multi_byte_pages_render_the_right_text() {
+    // "日本語" in Shift_JIS, EUC-JP, Big5, GBK (a plain GB2312 pair is enough: 0xB0 0xA1 is
+    // U+554A), EUC-KR ("한" is 0xC7 0xD1) and ISO-2022-JP.
+    let cases: [(&str, &[u8], Encoding, &str); 6] = [
+        (
+            "shift_jis",
+            b"\x93\xFA\x96\x7B\x8C\xEA",
+            Encoding::ShiftJis,
+            "日本語",
+        ),
+        (
+            "euc-jp",
+            b"\xC6\xFC\xCB\xDC\xB8\xEC",
+            Encoding::EucJp,
+            "日本語",
+        ),
+        (
+            "big5",
+            b"\xA4\xE9\xA5\xBB\xBB\x79",
+            Encoding::Big5,
+            "日本語",
+        ),
+        ("gbk", b"\xB0\xA1", Encoding::Gbk, "啊"),
+        ("euc-kr", b"\xC7\xD1", Encoding::EucKr, "한"),
+        (
+            "iso-2022-jp",
+            b"\x1B$B$\"$$\x1B(B",
+            Encoding::Iso2022Jp,
+            "あい",
+        ),
+    ];
+    for (label, text, enc, expected) in cases {
+        let mut bytes = format!("<!DOCTYPE html><meta charset={label}><title>").into_bytes();
+        bytes.extend_from_slice(text);
+        bytes.extend_from_slice(b"</title><p>");
+        bytes.extend_from_slice(text);
+        let v = load_bytes(&bytes);
+        assert_eq!(v.document_encoding(), Some(enc), "{label}");
+        assert_eq!(v.title().as_deref(), Some(expected), "{label}");
+        let source = v.html_source().unwrap();
+        assert!(
+            source.ends_with(&format!("<p>{expected}")),
+            "{label}: {source}"
+        );
+    }
+
+    // The prescan turns x-user-defined into windows-1252; `replacement` labels give U+FFFD.
+    let v = load_bytes(b"<meta charset=x-user-defined><title>\x80</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Windows1252));
+    assert_eq!(v.title().as_deref(), Some("\u{20AC}"));
+    let v = load_bytes(b"<meta charset=iso-2022-kr><title>a</title>");
+    assert_eq!(v.document_encoding(), Some(Encoding::Replacement));
+    assert_eq!(v.html_source(), Some("\u{FFFD}"));
 }

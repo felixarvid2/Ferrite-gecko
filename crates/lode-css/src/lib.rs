@@ -11,6 +11,7 @@ mod background;
 mod calc;
 mod cascade;
 mod clip_path;
+mod color4;
 mod content;
 mod custom;
 mod filter;
@@ -475,6 +476,19 @@ pub const MAX_GRID_AUTO_TRACKS: usize = 1000;
 pub const MAX_GRID_LINE: i32 = 10_000;
 /// `span <n>` is clamped to this.
 pub const MAX_GRID_SPAN: u32 = 1000;
+/// `column-count` (and `columns`) is clamped to this, and so is the number of columns a
+/// multicol container lays out (see `docs/SECURITY_MODEL.md`).
+pub const MAX_COLUMN_COUNT: u32 = 1000;
+
+/// `column-fill` (CSS Multicol 1 §7.1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ColumnFill {
+    /// Balance the content over the columns (initial).
+    #[default]
+    Balance,
+    /// Fill columns sequentially; with an auto height the columns are balanced anyway.
+    Auto,
+}
 
 /// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
 /// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
@@ -1482,6 +1496,16 @@ pub struct ComputedStyle {
     /// `row-gap` and `column-gap` (flex and grid containers; `normal` is 0).
     pub row_gap: Gap,
     pub column_gap: Gap,
+    /// `column-count`: `None` is `auto`; otherwise 1..=[`MAX_COLUMN_COUNT`] (not inherited).
+    pub column_count: Option<u32>,
+    /// `column-width` in px: `None` is `auto`; otherwise > 0 (not inherited).
+    pub column_width: Option<f32>,
+    /// `column-rule-width` in px (0 when the style is `none` / `hidden`, like a border).
+    pub column_rule_width: f32,
+    pub column_rule_style: BorderStyle,
+    /// `column-rule-color` with `currentcolor` resolved.
+    pub column_rule_color: Color,
+    pub column_fill: ColumnFill,
     /// `order` of a flex item (not inherited, initial 0).
     pub order: i32,
     /// `flex-grow`, a finite number >= 0 (not inherited; only used by flex items).
@@ -1652,6 +1676,12 @@ impl Default for ComputedStyle {
             align_content: AlignContent::Stretch,
             row_gap: Gap::Normal,
             column_gap: Gap::Normal,
+            column_count: None,
+            column_width: None,
+            column_rule_width: 3.0,
+            column_rule_style: BorderStyle::None,
+            column_rule_color: Color::BLACK,
+            column_fill: ColumnFill::Balance,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
             grid_columns_extra: None,
@@ -1688,6 +1718,12 @@ impl Default for ComputedStyle {
 }
 
 impl ComputedStyle {
+    /// Whether this is a multi-column container (CSS Multicol 1 §2): `column-count` or
+    /// `column-width` is not `auto`.
+    pub fn is_multicol(&self) -> bool {
+        self.column_count.is_some() || self.column_width.is_some()
+    }
+
     /// The style of an anonymous box / text run inside `parent`: inherited
     /// properties copied, the rest initial.
     pub fn inherit_from(parent: &ComputedStyle) -> ComputedStyle {
@@ -1742,7 +1778,23 @@ pub struct StyledDocument {
     pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
     /// `::first-letter` styles by element index: the style computed against the element, and the
     /// longhands the `::first-letter` rules declared (see [`StyledDocument::first_letter_style`]).
-    first_letter: HashMap<usize, (ComputedStyle, Vec<Prop>)>,
+    first_letter: HashMap<usize, FirstLetterEntry>,
+    /// `::first-line` styles by element index (see [`StyledDocument::first_line`]).
+    first_line: HashMap<usize, ComputedStyle>,
+    /// Elements with a matching `::first-line` rule that got a first-line style.
+    first_line_roots: std::collections::HashSet<usize>,
+    /// The first-line styles of `::before` / `::after` boxes (see
+    /// [`StyledDocument::first_line_pseudo`]).
+    first_line_pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
+}
+
+/// The `::first-letter` style of one element: computed against the element, computed against
+/// its first-line style (when it has one), and the longhands the rules declared.
+#[derive(Clone, Debug)]
+struct FirstLetterEntry {
+    style: ComputedStyle,
+    in_first_line: Option<ComputedStyle>,
+    declared: Vec<Prop>,
 }
 
 /// The supported pseudo-elements: generated content before or after an element's children
@@ -1763,6 +1815,10 @@ pub enum PseudoElement {
     /// §2.2). Its style only has the properties that apply to it (see
     /// [`StyledDocument::first_letter_style`], which is how layout reads it).
     FirstLetter,
+    /// The first formatted line of a block container (CSS Pseudo-Elements 4 §2.1). Only the
+    /// properties in `cascade::FIRST_LINE_PROPS` apply; layout reads the resulting styles with
+    /// [`StyledDocument::first_line`] and [`StyledDocument::first_line_pseudo`].
+    FirstLine,
 }
 
 impl StyledDocument {
@@ -1771,15 +1827,64 @@ impl StyledDocument {
             styles: vec![None; node_count],
             pseudo: HashMap::new(),
             first_letter: HashMap::new(),
+            first_line: HashMap::new(),
+            first_line_roots: std::collections::HashSet::new(),
+            first_line_pseudo: HashMap::new(),
         }
     }
     pub(crate) fn set_first_letter(
         &mut self,
         id: NodeId,
         style: ComputedStyle,
+        in_first_line: Option<ComputedStyle>,
         declared: Vec<Prop>,
     ) {
-        self.first_letter.insert(id.index(), (style, declared));
+        self.first_letter.insert(
+            id.index(),
+            FirstLetterEntry {
+                style,
+                in_first_line,
+                declared,
+            },
+        );
+    }
+    pub(crate) fn set_first_line(&mut self, id: NodeId, style: ComputedStyle, root: bool) {
+        if root {
+            self.first_line_roots.insert(id.index());
+        }
+        self.first_line.insert(id.index(), style);
+    }
+    pub(crate) fn set_first_line_pseudo(
+        &mut self,
+        id: NodeId,
+        which: PseudoElement,
+        style: ComputedStyle,
+    ) {
+        self.first_line_pseudo.insert((id.index(), which), style);
+    }
+    /// Whether a `::first-line` rule matched the block container `id` and its first-line style
+    /// exists (the cascade caps the number of first-line styles; see `docs/SECURITY_MODEL.md`).
+    pub fn has_first_line(&self, id: NodeId) -> bool {
+        self.first_line_roots.contains(&id.index())
+    }
+    /// The style of the first-line wrapper for text directly inside the element `id`: for an
+    /// element with `::first-line` rules (or the block that inherits them as the first in-flow
+    /// block of one that has), the block's style with the declared properties of the rules on top;
+    /// for an inline element in such a block, the style it has when it is on the first line (its
+    /// own declarations win; everything else inherits from the first-line style). Only the
+    /// inherited properties (and `background-color` of the block's own entry) matter to layout.
+    /// `None` outside those subtrees.
+    pub fn first_line(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.first_line.get(&id.index())
+    }
+    /// The first-line style of the `::before` / `::after` box of `id`, if it generates one and
+    /// `id` has a first-line style.
+    pub fn first_line_pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&ComputedStyle> {
+        self.first_line_pseudo.get(&(id.index(), which))
+    }
+    /// Whether any first-line style exists (a cheap test for documents that use none).
+    pub fn any_first_line(&self) -> bool {
+        !self.first_line.is_empty()
     }
     /// Whether a `::first-letter` rule matched the block container `id`.
     pub fn has_first_letter(&self, id: NodeId) -> bool {
@@ -1791,7 +1896,30 @@ impl StyledDocument {
     /// properties of the `::first-letter` rules on top. `None` when no rule matched. `display` is
     /// `inline`; text decorations of `base` stay, the declared ones are added.
     pub fn first_letter_style(&self, id: NodeId, base: &ComputedStyle) -> Option<ComputedStyle> {
-        let (fl, declared) = self.first_letter.get(&id.index())?;
+        self.letter_style(id, base, false)
+    }
+    /// [`StyledDocument::first_letter_style`] for a letter on the first line, where `base` is the
+    /// first-line style of its innermost inline ancestor: the `::first-letter` box inherits from
+    /// the first-line style, so relative values (`font-size: 200%`) resolve against it.
+    pub fn first_letter_style_in_first_line(
+        &self,
+        id: NodeId,
+        base: &ComputedStyle,
+    ) -> Option<ComputedStyle> {
+        self.letter_style(id, base, true)
+    }
+    fn letter_style(
+        &self,
+        id: NodeId,
+        base: &ComputedStyle,
+        in_line: bool,
+    ) -> Option<ComputedStyle> {
+        let entry = self.first_letter.get(&id.index())?;
+        let declared = &entry.declared;
+        let (fl, reference) = match (&entry.in_first_line, in_line) {
+            (Some(f), true) => (f, self.first_line(id)),
+            _ => (&entry.style, self.get(id)),
+        };
         let mut s = ComputedStyle::inherit_from(base);
         let mut decoration = false;
         let mut background = false;
@@ -1872,7 +2000,7 @@ impl StyledDocument {
             s.text_underline_offset = fl.text_underline_offset;
             s.text_underline_position = fl.text_underline_position;
             // The decorations of the block come first in `fl`: keep the letter's own.
-            let inherited = self.get(id).map_or(0, |b| b.text_decorations.len());
+            let inherited = reference.map_or(0, |b| b.text_decorations.len());
             s.text_decorations
                 .extend(fl.text_decorations.iter().skip(inherited).cloned());
         }

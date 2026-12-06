@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2037 passed,
-  0 failed, 0 ignored. Per crate: lode-css 434, lode-dom 9, lode-fuzz 19, lode-html 84,
-  lode-layout 698, lode-paint 329, lode-text 13, lodestone 438, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2156 passed,
+  0 failed, 0 ignored. Per crate: lode-css 464, lode-dom 9, lode-fuzz 20, lode-html 95,
+  lode-layout 719, lode-paint 329, lode-text 13, lodestone 494, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -85,9 +85,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
   `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from
   `indexes.json`, regeneration command in its header) with the standard decoders; `file:` loads use it and
-  `View::document_encoding()` reports the result. **Not supported:** the multi-byte encodings
-  (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR), `x-user-defined`, encoders (a
-  label of these is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
+  `View::document_encoding()` reports the result. The multi-byte decoders follow the Encoding
+  standard's algorithms (gb18030 and GBK, Big5 incl. the two-code-point pointers, EUC-JP, ISO-2022-JP
+  with its state machine and output flag, Shift_JIS, EUC-KR, `replacement`, `x-user-defined`; a meta
+  result of `x-user-defined` becomes windows-1252); their index tables and all labels are generated into
+  `src/multi_byte_tables.rs` by `tools/gen_multi_byte.py` from `indexes.json` and `encodings.json`.
+  **Not supported:** encoders, HTTP `Content-Type` charsets (no
   networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
   defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
@@ -149,8 +152,32 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     items); the allowed properties are font, color, line-height, text-transform, letter/word-spacing,
     text-decoration, text-shadow, vertical-align, background, margin, padding, border and
     border-radius; no `float` drop caps, and punctuation of scripts beyond Latin, General Punctuation, CJK
-    and fullwidth forms is not recognised. Not supported: `::first-line`, `::selection` and
-    `::placeholder`.
+    and fullwidth forms is not recognised.
+    `::first-line` (also `:first-line`; CSS Pseudo 4 §2.1, CSS 2.1 §5.12.1) styles the first
+    formatted line of a block container (`block`, `list-item`, `flow-root`, `inline-block`,
+    `table-cell`, `table-caption`; not inline) and of its first in-flow plain block child,
+    recursively (floats, empty and white-space-only children skipped; tables, flex/grid, list items
+    and `flow-root` children end the search); not the text inside inline-blocks, tables, floats
+    or out-of-flow boxes. **Partial:** the allowed properties are the font properties, `color`,
+    `background-color`, `line-height`, `text-transform`, letter/word-spacing, `text-decoration*`
+    and `text-shadow` (other background properties, `vertical-align` and everything else are
+    ignored; custom properties are used by the rule's own `var()`s but not inherited by the
+    line's elements). Elements on the line inherit from the first-line style, their own
+    declarations win (a second cascade for the subtrees of blocks with rules); the nearest
+    block with rules is used (it does not combine with the rules of outer blocks). Layout lays
+    the first line out with the first-line styles (a bigger font moves the break), finds where it
+    ends and lays the rest out with the normal ones; the first line's strut has the first-line
+    `font-size` and `line-height`; the line is justified like any wrapped line; its
+    `background-color` is one box behind the content of the line (font-ascent to descent of the
+    first-line font). Approximations: `min-content` / `max-content` sizing ignores first-line
+    styles; when the first line ends inside a word (`overflow-wrap`), `text-transform:
+    capitalize` starts a new word at the cut; a marker with `::marker` rules and the text of
+    flex/grid items keep their own style on the first line; `::first-letter` on the same block
+    inherits from the first-line style (its relative sizes resolve against it).
+    Caps: at most 1024 first-line styles per block with rules and 16 384 per document (later
+    elements keep their normal style on the line; later blocks with rules get none); the search
+    for the block of the first line visits at most 100 000 boxes and items.
+    Not supported: `::selection` and `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
   in total.
@@ -499,6 +526,27 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
+  Multi-column layout, part 1 (`lode_layout::multicol`, CSS Multicol 1): **partial**. `column-count` (integer >= 1, clamped
+  to 1000), `column-width` (positive length), `columns`, `column-gap` (shared with flex / grid; `normal` is 1em here),
+  `column-rule-width / -style / -color` and `column-rule` (painted by the border painter between two columns that both have
+  content, centred in the gap) and `column-fill: balance | auto`. A block container with a `column-count` or `column-width`
+  other than `auto` is a multicol container and establishes a block formatting context. The used count and width follow the
+  §3.4 pseudo-algorithm. There is no fragmentation engine: the content is laid out once as one column of the used width, then
+  cut between sibling blocks and between line boxes (never inside a line; tables, flex / grid containers, boxes with
+  `overflow` other than `visible`, transformed / filtered boxes, floats, out-of-flow boxes and inner multicol containers are
+  monolithic and move whole, and may overflow and be clipped at the column's bottom) and each slice is translated into its
+  column, which clips it vertically. `balance` (and `auto` with an auto height) bisects for the smallest column height that
+  fits `column-count` columns; with a `height` (or `max-height`) the columns are at most that tall: `auto` fills
+  sequentially, `balance` balances within it, and what does not fit goes into overflow columns to the inline end (1000
+  columns in all; the rest stays in the last one and is clipped). A box cut across a break is sliced like
+  `box-decoration-break: slice`: the cut edge loses its border, padding, margin and rounded corners; the margin at a break
+  and the last margin of the content are truncated; a list marker stays with the first fragment. Hit testing follows the
+  painted slices. Not supported: `column-span`, `break-before / after / inside`, `orphans` / `widows` (unknown properties,
+  dropped), fragmentation inside an inner multicol container, a table, a flex or grid container (they are not cut), a
+  box-shadow or outline per fragment (they use the fragment's box), and the static position of an absolutely positioned child
+  with auto offsets (computed against the single column). Percentage `height`s inside a container with an auto height
+  resolve as `auto`; an `inline-block` / float / flex item multicol container with an auto width is sized from the single-column
+  content widths times `column-count` (approximate). `min-height` does not widen the columns.
   `overflow` clips of ancestors apply to the layered descendants. A flex or grid item (a child of a `flex`, `inline-flex`, `grid` or
   `inline-grid` container, in order-modified document order) with an integer `z-index` starts a stacking context even with
   `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
@@ -630,6 +678,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `border-radius`; not painted for inline (non-atomic) elements; `hidden` and `invert` are invalid;
   it follows the same style painting rules as borders (so `groove` etc. are solid) and is not
   clipped by ancestors beyond their own `overflow` clips.
+- Colour functions beyond `rgb()`/`hsl()` (CSS Color 4/5): **Implemented** (partial). `hwb()`, `lab()`,
+  `lch()`, `oklab()`, `oklch()` in the modern space-separated syntax (`none`, percentages with the
+  spec's reference ranges, hue units deg/rad/grad/turn, `/ alpha`) and `color-mix(in <space>, ...)`
+  for srgb, srgb-linear, lab, lch, oklab, oklch, hsl and hwb (percentage normalisation, alpha
+  premultiplication, `shorter|longer|increasing|decreasing hue`, nesting up to 8 levels). They go
+  through the shared colour parser, so they work in every colour property, gradient stops and
+  shadows. Lab/LCH use D50 with Bradford adaptation, OKLab goes through LMS (CSS Color 4 sample code).
+  **Deviations:** an out-of-gamut colour is simply clipped per channel to [0, 1] (the spec's CSS gamut
+  mapping is not implemented); colours are stored as 8-bit sRGB after parsing; in `color-mix()` a
+  `none` component carries over only when the operand is already in the mixing space (otherwise it
+  reads as 0). **Not supported (invalid):** `currentcolor` inside `color-mix()` (the colour value
+  cannot defer it), the `color()` function, relative colour syntax (`from`), the legacy comma syntax
+  for the new functions, `color-mix()` in other spaces (xyz, display-p3, ...), `calc()` inside them.
 - `box-shadow` (`none | <shadow>#`: offsets, optional blur and spread, `inset`, colour defaulting to
   `currentcolor`, several layers, `calc()` and all supported units): **Implemented**. Outer shadows
   paint below the background (last layer first) and are clipped to outside the border box; inset
@@ -649,8 +710,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   transform bounds include the offset and the blur reach. **Limits:** blur radius capped at 100 px,
   at most 16 layers (extra ones dropped), a layer needing more than 2^26 mask pixels is not
   painted; negative blur, spread, `inset`, percentages and unitless numbers are invalid.
-  **Deviations:** the box blur is an approximation; `::first-line` does not exist
-  here.
+  **Deviations:** the box blur is an approximation; `text-shadow` is a first-line property too
+  (see `::first-line`).
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
   most 8 decorations; metrics come from the font. `text-decoration-style` (`solid`, `double`,

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Colour functions, :has() and small caps</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:15px;line-height:1.4}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.row{display:flex;gap:6px;width:600px}
+.row div{flex:1;height:44px;border-radius:6px;color:#fff;font-size:11px;padding:4px 6px}
+.l1{background:oklch(70% 0.15 0)}.l2{background:oklch(70% 0.15 60)}.l3{background:oklch(70% 0.15 120)}
+.l4{background:oklch(70% 0.15 180)}.l5{background:oklch(70% 0.15 240)}.l6{background:oklch(70% 0.15 300)}
+.h1{background:hwb(210 10% 20%)}.h2{background:hwb(210 30% 20%)}.h3{background:hwb(210 50% 20%)}
+.h4{background:lab(50% 40 -60)}.h5{background:lch(60% 70 40)}.h6{background:oklab(0.6 -0.12 0.08)}
+.m1{background:color-mix(in srgb, #e63946, #457b9d)}.m2{background:color-mix(in oklab, #e63946, #457b9d)}
+.m3{background:color-mix(in oklch, #e63946, #457b9d)}.m4{background:color-mix(in srgb, #e63946 25%, #457b9d)}
+.m5{background:color-mix(in oklab, #2a9d8f 60%, transparent)}.m6{background:color-mix(in hsl longer hue, #e63946, #457b9d)}
+.grad{width:600px;height:36px;border-radius:6px;background:linear-gradient(90deg, oklch(65% 0.2 30), oklch(65% 0.2 150), oklch(65% 0.2 270))}
+.cards{display:flex;gap:8px;width:600px}
+.card{flex:1;background:#fff;border-radius:8px;padding:8px 10px;border:3px solid #dfe6ee}
+.card:has(> .hot){border-color:#e63946;background:color-mix(in srgb, #e63946 10%, white)}
+.card:has(img, .warn){border-color:#f1a208}
+.card p{margin:0}
+.sc{font-size:22px;margin:0}
+.sc .a{font-variant-caps:small-caps}.sc .b{font-variant-caps:all-small-caps}
+table{border-collapse:separate;border-spacing:4px;background:#fff;border-radius:6px}
+td{background:#a8dadc;padding:4px 10px}
+tr.gone{visibility:collapse}
+</style></head><body>
+<h1>Colour functions, :has() and small caps</h1>
+<p class="cap">oklch(), hwb(), lab(), lch(), oklab() and color-mix(), a :has() parent selector, font-variant-caps and visibility: collapse, rendered by Lodestone.</p>
+<h2>oklch() at the same lightness and chroma, six hues</h2>
+<div class="row"><div class="l1">0</div><div class="l2">60</div><div class="l3">120</div><div class="l4">180</div><div class="l5">240</div><div class="l6">300</div></div>
+<h2>hwb(), lab(), lch() and oklab()</h2>
+<div class="row"><div class="h1">hwb 10%</div><div class="h2">hwb 30%</div><div class="h3">hwb 50%</div><div class="h4">lab</div><div class="h5">lch</div><div class="h6">oklab</div></div>
+<h2>color-mix(): srgb, oklab, oklch, 25%, transparent, longer hue</h2>
+<div class="row"><div class="m1">srgb</div><div class="m2">oklab</div><div class="m3">oklch</div><div class="m4">25%</div><div class="m5">alpha</div><div class="m6">longer</div></div>
+<h2>A gradient between oklch() stops</h2>
+<div class="grad"></div>
+<h2>:has(): cards with a .hot child are red, cards with a .warn are amber</h2>
+<div class="cards"><div class="card"><p>Plain card</p></div><div class="card"><p class="hot">Has a .hot child</p></div><div class="card"><p>Nested <span class="warn">warning</span></p></div></div>
+<h2>font-variant-caps: normal, small-caps, all-small-caps</h2>
+<p class="sc">Lodestone Engine · <span class="a">Lodestone Engine</span> · <span class="b">Lodestone Engine</span></p>
+<h2>visibility: collapse on the middle table row</h2>
+<table><tr><td>row one</td><td>a</td></tr><tr class="gone"><td>collapsed row with a much wider cell</td><td>b</td></tr><tr><td>row three</td><td>c</td></tr></table>
+</body></html>

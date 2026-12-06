@@ -266,6 +266,7 @@ pub(crate) enum Flow {
 }
 
 /// The box model of one block, resolved before its content is laid out.
+#[derive(Clone)]
 struct Geometry {
     h: Horizontal,
     pt: f32,
@@ -316,6 +317,7 @@ fn establishes_bfc(style: &ComputedStyle) -> bool {
         || style.float != Float::None
         || scrolls(style.overflow_x)
         || scrolls(style.overflow_y)
+        || style.is_multicol()
 }
 
 #[inline(never)]
@@ -594,6 +596,7 @@ pub(crate) fn resolve_size(v: LengthPercentageAuto, base: Option<f32>) -> Option
 
 /// Horizontal box model (CSS 2.1 §10.3.3): returns content x, width and the
 /// horizontal edges (padding, border, margin) as (left, right) pairs.
+#[derive(Clone, Copy)]
 struct Horizontal {
     content_x: f32,
     width: f32,
@@ -975,6 +978,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         match &b.content {
             BoxContent::Blocks(boxes) if g.is_grid => self.flow_grid(b, boxes, g, y, st),
             BoxContent::Blocks(boxes) if g.is_flex => self.flow_flex(b, boxes, g, y, st),
+            _ if b.style.is_multicol() && !g.is_table => self.flow_multicol(b, g, y, top_set, st),
             BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, g, st),
             BoxContent::Inline(items) => self.flow_inline(b, items, g, y, top_set, st),
         }
@@ -1046,6 +1050,60 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.cursor = finite(start + out.height);
         st.pending = CollapsedMargin::default();
         // The container is never collapsed through: its height is final.
+        st.has_content = true;
+    }
+
+    /// The content of the multicol container `b`: laid out as one column of the used column
+    /// width, then distributed over the columns (see [`crate::multicol`]).
+    #[inline(never)]
+    fn flow_multicol<'b>(
+        &self,
+        b: &'b BoxNode,
+        g: &Geometry,
+        y: f32,
+        top_set: CollapsedMargin,
+        st: &mut Flowed<'b>,
+    ) {
+        let style = &b.style;
+        let gap = match style.column_gap {
+            lode_css::Gap::Normal => non_negative(finite(style.font_size)),
+            lode_css::Gap::Size(lp) => non_negative(resolve_lp(lp, g.h.width)),
+        };
+        let columns = crate::multicol::resolve_columns(
+            g.h.width,
+            style.column_count,
+            style.column_width,
+            gap,
+        );
+        let mut one = g.clone();
+        one.h.width = columns.width;
+        match &b.content {
+            BoxContent::Blocks(boxes) => self.flow_blocks(b, boxes, &one, st),
+            BoxContent::Inline(items) => self.flow_inline(b, items, &one, y, top_set, st),
+        }
+        let Some(top) = st.content_y else {
+            return;
+        };
+        if st.children.is_empty() && st.lines.is_empty() {
+            return;
+        }
+        let out = crate::multicol::layout_columns(
+            style,
+            crate::multicol::Input {
+                children: std::mem::take(&mut st.children),
+                lines: std::mem::take(&mut st.lines),
+                x: g.h.content_x,
+                top,
+                bottom: st.cursor,
+                columns,
+                gap,
+                height: g.specified_height.or(g.max_h),
+            },
+        );
+        st.children = out.children;
+        st.cursor = finite(top + out.height);
+        // The margin after the last content is truncated, and the box is never collapsed through.
+        st.pending = CollapsedMargin::default();
         st.has_content = true;
     }
 
@@ -1140,6 +1198,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         st.lines = layout_inline(
             items,
             style,
+            b.first_line.as_deref(),
             ellipsis,
             self,
             (g.h.content_x, start, g.h.width),

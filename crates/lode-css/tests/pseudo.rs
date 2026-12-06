@@ -217,9 +217,8 @@ fn pseudo_element_selectors_do_not_style_elements() {
 
 #[test]
 fn unsupported_pseudo_element_rules_are_dropped() {
-    let s = author(
-        "p::first-line { color: red } p::before b { color: red } p::before { content: 'a' }",
-    );
+    let s =
+        author("p::selection { color: red } p::before b { color: red } p::before { content: 'a' }");
     assert_eq!(s.rule_count(), 1);
     assert_eq!(s.diagnostics().len(), 2, "{:?}", s.diagnostics());
 }
@@ -268,7 +267,7 @@ fn supports_selector_accepts_the_generated_content_pseudo_elements() {
         "@supports selector(::before) { p { width: 1px } } \
          @supports selector(a::after) { p { height: 2px } } \
          @supports selector(p:before) { p { margin-top: 3px } } \
-         @supports selector(::first-line) { p { margin-left: 9px } } \
+         @supports selector(::selection) { p { margin-left: 9px } } \
          @supports selector(a::before b) { p { margin-right: 9px } }",
     );
     let (mut d, body) = skeleton();
