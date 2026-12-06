@@ -863,3 +863,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   fragment). Today the outline is always rectangular and inline elements have none. Pixel tests.
 - [ ] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
   synthesized bold, oblique and small capitals. Tests that `font-synthesis: none` turns each off.
+
+## CSS, layout and paint, part 9
+
+- [ ] (claimed: claude) `@property` (CSS Properties and Values API 1): `syntax`, `inherits` and
+  `initial-value`, typed computed values (lengths absolutized before inheritance), invalid values
+  falling back to the initial value, `inherits: false`. Capped registrations and syntax length.
+- [ ] (claimed: claude) Size container queries (CSS Containment 3): `container-type`,
+  `container-name`, the `container` shorthand, `@container` with size features and range syntax,
+  size containment in intrinsic sizing, and a bounded re-cascade after layout. Documents without
+  `@container` pay nothing extra.
+- [ ] (claimed: claude) `text-align: match-parent | justify-all | start | end`, and
+  `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)` with complex selectors in S, bounded on
+  large sibling lists.
