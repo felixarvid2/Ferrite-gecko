@@ -366,8 +366,7 @@ impl TrackSize {
 }
 
 /// One side of a grid item's placement (`grid-column-start` and friends, CSS Grid 1 §8.3).
-/// Named lines and `<integer> <ident>` are not supported (invalid).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum GridLine {
     #[default]
     Auto,
@@ -376,21 +375,95 @@ pub enum GridLine {
     Line(i32),
     /// `span <n>`: `1..=MAX_GRID_SPAN`.
     Span(u32),
+    /// A bare `<custom-ident>`: the `<name>-start` / `<name>-end` line of a named area, else
+    /// the first line with that name.
+    Ident(Arc<str>),
+    /// `<integer> <custom-ident>`: the `n`th line with that name (`n` is never 0, clamped to
+    /// `-MAX_GRID_LINE..=MAX_GRID_LINE`; negative counts from the end).
+    Named { name: Arc<str>, n: i32 },
+    /// `span <custom-ident>` / `span <integer> <custom-ident>`: a span to the `n`th line with
+    /// that name (`1..=MAX_GRID_SPAN`).
+    SpanNamed { name: Arc<str>, n: u32 },
 }
 
 /// `grid-column` / `grid-row`: the start and end side.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct GridPlacement {
     pub start: GridLine,
     pub end: GridLine,
 }
 
-/// `grid-auto-flow`. Only `row` (sparse) is supported; `column` and `dense` are invalid.
+/// `grid-auto-flow` (CSS Grid 1 §8.5): the placement direction and whether the search for a
+/// free slot restarts at the start for every item (`dense`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum GridAutoFlow {
     #[default]
     Row,
+    Column,
+    RowDense,
+    ColumnDense,
 }
+
+impl GridAutoFlow {
+    /// Items are placed column by column.
+    pub fn is_column(self) -> bool {
+        matches!(self, GridAutoFlow::Column | GridAutoFlow::ColumnDense)
+    }
+
+    /// The search for a free slot restarts at the start for every item.
+    pub fn is_dense(self) -> bool {
+        matches!(self, GridAutoFlow::RowDense | GridAutoFlow::ColumnDense)
+    }
+}
+
+/// The `repeat(auto-fill | auto-fit, <fixed track list>)` of a `grid-template-columns` / `-rows`
+/// value (CSS Grid 1 §7.2.3.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoRepeat {
+    /// `auto-fit`: repeated tracks without items collapse.
+    pub fit: bool,
+    /// The number of tracks of the template that come before the repeat.
+    pub at: usize,
+    /// The repeated tracks (fixed sizes, at least one).
+    pub tracks: Vec<TrackSize>,
+    /// Line names inside the repeat: (line `0..=tracks.len()` within one repetition, name).
+    pub names: Vec<(usize, Arc<str>)>,
+}
+
+/// What a `grid-template-columns` / `-rows` value has besides its plain tracks (those are in
+/// [`ComputedStyle::grid_template_columns`]): line names and an auto repeat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TemplateExtra {
+    /// Names of the lines between the plain tracks: (line `0..=tracks.len()` in the list
+    /// without the repeat, name, written after the auto repeat). The flag only matters for
+    /// the line at the repeat's position.
+    pub names: Vec<(usize, Arc<str>, bool)>,
+    pub repeat: Option<AutoRepeat>,
+}
+
+/// One named area of `grid-template-areas`, in 0-based grid lines (`row_start..row_end`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedArea {
+    pub name: Arc<str>,
+    pub row_start: usize,
+    pub row_end: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+}
+
+/// `grid-template-areas`: the size of the string matrix and its named rectangles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GridTemplateAreas {
+    pub rows: usize,
+    pub cols: usize,
+    pub areas: Vec<NamedArea>,
+}
+
+/// Most named areas a `grid-template-areas` value keeps (more makes it invalid).
+pub const MAX_GRID_AREAS: usize = 1000;
+/// Most line names one `grid-template-columns` / `-rows` value keeps (further names are dropped)
+/// and most names inside one auto repeat.
+pub const MAX_GRID_LINE_NAMES: usize = 1000;
 
 /// Most explicit tracks one `grid-template-columns` / `grid-template-rows` value keeps (the
 /// tracks of `repeat()` included; further tracks are dropped).
@@ -402,13 +475,16 @@ pub const MAX_GRID_LINE: i32 = 10_000;
 /// `span <n>` is clamped to this.
 pub const MAX_GRID_SPAN: u32 = 1000;
 
-/// `justify-content` (the CSS Box Alignment 3 values that apply to flex containers). `normal`
-/// computes to `FlexStart`; `left`, `right`, `stretch` and the `safe` / `unsafe` keywords are
-/// not supported (invalid). `Start` / `End` are the start and end of the main axis in the
+/// `justify-content` (the CSS Box Alignment 3 values that apply to flex and grid containers).
+/// `left`, `right` and the `safe` / `unsafe` keywords are not supported (invalid). `Start` / `End` are the start and end of the main axis in the
 /// writing direction (they differ from `FlexStart` / `FlexEnd` in the `-reverse` directions).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum JustifyContent {
+    /// `normal` (the initial value): `flex-start` in flex containers, `stretch` in grids.
     #[default]
+    Normal,
+    /// Like `flex-start` in flex containers; stretches the `auto` tracks of a grid.
+    Stretch,
     FlexStart,
     FlexEnd,
     Center,
@@ -1297,6 +1373,11 @@ pub struct ComputedStyle {
     /// with `repeat()` expanded; empty for `none`; at most [`MAX_GRID_TEMPLATE_TRACKS`].
     pub grid_template_columns: Vec<TrackSize>,
     pub grid_template_rows: Vec<TrackSize>,
+    /// Line names and the auto repeat of the two templates (`None` when there are none).
+    pub grid_columns_extra: Option<Arc<TemplateExtra>>,
+    pub grid_rows_extra: Option<Arc<TemplateExtra>>,
+    /// `grid-template-areas` (`None` is `none`).
+    pub grid_template_areas: Option<Arc<GridTemplateAreas>>,
     /// `grid-auto-columns` / `grid-auto-rows`: the sizes the implicit tracks cycle through;
     /// empty is the initial `auto`; at most [`MAX_GRID_AUTO_TRACKS`].
     pub grid_auto_columns: Vec<TrackSize>,
@@ -1437,6 +1518,9 @@ impl Default for ComputedStyle {
             column_gap: Gap::Normal,
             grid_template_columns: Vec::new(),
             grid_template_rows: Vec::new(),
+            grid_columns_extra: None,
+            grid_rows_extra: None,
+            grid_template_areas: None,
             grid_auto_columns: Vec::new(),
             grid_auto_rows: Vec::new(),
             grid_auto_flow: GridAutoFlow::Row,
@@ -1445,7 +1529,7 @@ impl Default for ComputedStyle {
             justify_items: AlignItems::Stretch,
             justify_self: None,
             order: 0,
-            justify_content: JustifyContent::FlexStart,
+            justify_content: JustifyContent::Normal,
             align_items: AlignItems::Stretch,
             align_self: None,
             overflow_x: Overflow::Visible,

@@ -408,9 +408,24 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `GridPlacement`, `GridAutoFlow` types and `ComputedStyle` fields), `@supports (display: grid)` is
   now true (`display: table` is the false example). Caps: 1000 template/auto tracks, lines clamped to
   ±10 000, spans to 1000, 10 000 tracks per axis, shared work budget; see SECURITY_MODEL.md.
-- [ ] (claimed: claude) Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
-  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid, baseline
-  alignment.
+- [x] Grid, part 2: named lines and `grid-template-areas`, `repeat(auto-fill | auto-fit, ...)`,
+  `grid-auto-flow: column | dense`, `justify-content` / `align-content` for the grid (baseline
+  alignment is split off below). Done: `grid-auto-flow: row | column` with `dense` (column flow is
+  the row algorithm with the axes swapped, dense restarts the search for every item, bounded by
+  the existing work budget); `justify-content` / `align-content` distribute the free space between
+  the tracks on top of the gaps (`JustifyContent` gained `Normal` and `Stretch`; `normal` /
+  `stretch` stretch `auto` tracks, flex containers treat them as `flex-start`);
+  `repeat(auto-fill | auto-fit, <fixed sizes>)` (count from the definite size, else max size, else
+  a definite min size, else 1; `auto-fit` removes empty repetitions and their gutters after
+  placement; only one auto repeat and only fixed sizes); `grid-template-areas` (rectangles, equal
+  rows, `.` cells; invalid strings drop the declaration) with `grid-area` and the implicit
+  `<area>-start` / `-end` lines; named lines `[name]` in track lists (also inside repeats) and
+  `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
+  side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
+  expanded names; see SECURITY_MODEL.md.
+- [ ] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+  `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
+  `start`.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |
@@ -564,3 +579,32 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   verified to do nothing when separated. Not done: `min-width` / `max-width` on cells,
   percentages on cells that span columns (act as `auto`), `visibility: collapse` on columns;
   row backgrounds cover the spacing inside the row.
+
+## CSS, layout and paint, part 5
+
+- [ ] (claimed: claude) `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
+  `text-decoration-thickness` (`auto`, `from-font`, lengths, percentages of 1em), plus the style
+  and thickness in the `text-decoration` shorthand. Today every style paints solid. Pixel tests per
+  style; cap the wavy segment count per decoration and document it in `docs/SECURITY_MODEL.md`.
+- [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
+  `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
+  values (invalid) and inheritance.
+- [ ] (claimed: claude) `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
+  (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
+  `text-align: justify` and `letter-spacing`.
+- [ ] (claimed: claude) `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
+  than `auto` even when `position: static` (CSS Flexbox §4.3, Grid §9.5). Pixel tests with
+  overlapping items, negative values and `order`.
+- [ ] (claimed: claude) `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
+  list markers; other properties are ignored as the spec lists. Tests for `outside` and `inside`
+  markers and `content: none`.
+- [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+  inline-level boxes only, the properties the spec allows), one generated inline box per block.
+  Tests with punctuation, `::before` content, nested blocks and an empty block.
+- [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
+  windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
+  WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
+  access). Round-trip tests per encoding and label alias tests.
+- [ ] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+  fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
+  the maximum and that percentages keep working.

@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1779 passed,
-  0 failed, 0 ignored. Per crate: lode-css 384, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 591, lode-paint 328, lode-text 13, lodestone 343, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1815 passed,
+  0 failed, 0 ignored. Per crate: lode-css 392, lode-dom 9, lode-fuzz 19, lode-html 79,
+  lode-layout 613, lode-paint 328, lode-text 13, lodestone 349, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -343,7 +343,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   grown item is laid out a second time at its final size, at most 1024 such re-layouts per layout
   pass (then only the box's content height is set, so descendants with percentage heights do not
   see it); `space-around` / `space-evenly` act as `center` and `space-between` as `flex-start`
-  when the free space is negative; `justify-content: left | right | stretch` and
+  when the free space is negative (`justify-content: stretch` / `normal` act as `flex-start`); `justify-content: left | right` and
   `align-items: self-start | self-end | last baseline` are invalid.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with the start of the container's content box as static position;
@@ -403,15 +403,21 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   positioned counts as layer 0; its `z-index` is ignored, like on any non-positioned box). A
   relative or absolute box with `z-index: auto` paints in the layer 0 step with its own layered descendants
   joining the enclosing context. Keyed off `position != static`, so out-of-flow positioning slots in.
-  Grid (`lode_layout::grid`, part 1): `display: grid | inline-grid`, `grid-template-columns/rows`
-  (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`),
-  `grid-column` / `grid-row` (line numbers, negative lines, `span`), row-major sparse auto-placement,
-  `grid-auto-rows/columns`, `gap`, `justify-items/self` and `align-items/self`, `order`. Track sizing
+  Grid (`lode_layout::grid`, parts 1 and 2): `display: grid | inline-grid`, `grid-template-columns/rows`
+  (lengths, percentages, `fr`, `auto`, `min-content`, `max-content`, `minmax()`, `repeat(<integer>, ...)`,
+  `repeat(auto-fill | auto-fit, <fixed sizes>)` with `auto-fit` collapsing empty repetitions, line names in `[...]`),
+  `grid-template-areas`, `grid-column` / `grid-row` / `grid-area` (line numbers, negative lines, `span`, area
+  names, `<area>-start` / `-end`, `name`, `name N`, `span name`), auto-placement with `grid-auto-flow: row | column`
+  and `dense`, `grid-auto-rows/columns`, `gap`, `justify-content` / `align-content` (`start`, `end`, `center`,
+  `space-between | around | evenly`; `normal` / `stretch` stretch `auto` tracks), `justify-items/self` and
+  `align-items/self`, `order`. Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`,
-  line names, areas, `auto-fill/fit`, `dense`, `justify-content` / `align-content`). Caps: 1000 template
-  tracks, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units, see SECURITY_MODEL.md.
+  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`, no `grid` /
+  `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
+  `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
+  1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
+  see SECURITY_MODEL.md.
   `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
   grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.

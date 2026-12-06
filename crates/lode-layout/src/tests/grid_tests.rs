@@ -9,7 +9,7 @@ use lode_css::{
     TrackBreadth, TrackSize,
 };
 
-fn gd(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+pub(super) fn gd(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     let mut s = ComputedStyle {
         display: Display::Grid,
         ..ComputedStyle::default()
@@ -18,74 +18,77 @@ fn gd(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     s
 }
 
-fn it(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
+pub(super) fn it(f: impl FnOnce(&mut ComputedStyle)) -> ComputedStyle {
     let mut s = block();
     f(&mut s);
     s
 }
 
 /// A block of `w` x `h` px.
-fn item(w: f32, h: f32) -> ComputedStyle {
+pub(super) fn item(w: f32, h: f32) -> ComputedStyle {
     it(|s| {
         s.width = LPA::Px(w);
         s.height = LPA::Px(h);
     })
 }
 
-fn len(v: f32) -> TrackBreadth {
+pub(super) fn len(v: f32) -> TrackBreadth {
     TrackBreadth::Length(LengthPercentage::Px(v))
 }
 
-fn px(v: f32) -> TrackSize {
+pub(super) fn px(v: f32) -> TrackSize {
     TrackSize {
         min: len(v),
         max: len(v),
     }
 }
 
-fn pct(v: f32) -> TrackSize {
+pub(super) fn pct(v: f32) -> TrackSize {
     let b = TrackBreadth::Length(LengthPercentage::Percent(v));
     TrackSize { min: b, max: b }
 }
 
-fn fr(v: f32) -> TrackSize {
+pub(super) fn fr(v: f32) -> TrackSize {
     TrackSize {
         min: TrackBreadth::Auto,
         max: TrackBreadth::Fr(v),
     }
 }
 
-fn auto() -> TrackSize {
+pub(super) fn auto() -> TrackSize {
     TrackSize::AUTO
 }
 
-fn min_content() -> TrackSize {
+pub(super) fn min_content() -> TrackSize {
     TrackSize {
         min: TrackBreadth::MinContent,
         max: TrackBreadth::MinContent,
     }
 }
 
-fn max_content() -> TrackSize {
+pub(super) fn max_content() -> TrackSize {
     TrackSize {
         min: TrackBreadth::MaxContent,
         max: TrackBreadth::MaxContent,
     }
 }
 
-fn minmax(min: TrackBreadth, max: TrackBreadth) -> TrackSize {
+pub(super) fn minmax(min: TrackBreadth, max: TrackBreadth) -> TrackSize {
     TrackSize { min, max }
 }
 
-fn line(n: i32) -> GridLine {
+pub(super) fn line(n: i32) -> GridLine {
     GridLine::Line(n)
 }
 
-fn span(n: u32) -> GridLine {
+pub(super) fn span(n: u32) -> GridLine {
     GridLine::Span(n)
 }
 
-fn place(col: (GridLine, GridLine), row: (GridLine, GridLine)) -> impl FnOnce(&mut ComputedStyle) {
+pub(super) fn place(
+    col: (GridLine, GridLine),
+    row: (GridLine, GridLine),
+) -> impl FnOnce(&mut ComputedStyle) {
     move |s| {
         s.grid_column = GridPlacement {
             start: col.0,
@@ -98,16 +101,16 @@ fn place(col: (GridLine, GridLine), row: (GridLine, GridLine)) -> impl FnOnce(&m
     }
 }
 
-fn bb(t: &LayoutTree, n: NodeId) -> Rect {
+pub(super) fn bb(t: &LayoutTree, n: NodeId) -> Rect {
     get_any(t, n).dimensions.border_box()
 }
 
-fn rect(t: &LayoutTree, n: NodeId) -> (f32, f32, f32, f32) {
+pub(super) fn rect(t: &LayoutTree, n: NodeId) -> (f32, f32, f32, f32) {
     let r = bb(t, n);
     (r.x, r.y, r.width, r.height)
 }
 
-fn near(got: (f32, f32, f32, f32), want: (f32, f32, f32, f32)) {
+pub(super) fn near(got: (f32, f32, f32, f32), want: (f32, f32, f32, f32)) {
     assert!(
         approx(got.0, want.0)
             && approx(got.1, want.1)
@@ -118,7 +121,10 @@ fn near(got: (f32, f32, f32, f32), want: (f32, f32, f32, f32)) {
 }
 
 /// A grid container in the body with items styled by `styles`.
-fn grid_of(container: ComputedStyle, styles: Vec<ComputedStyle>) -> (Doc, NodeId, Vec<NodeId>) {
+pub(super) fn grid_of(
+    container: ComputedStyle,
+    styles: Vec<ComputedStyle>,
+) -> (Doc, NodeId, Vec<NodeId>) {
     let mut d = Doc::new();
     let (_, body) = d.html_body();
     let c = d.el(body, "div", container);
@@ -126,7 +132,7 @@ fn grid_of(container: ComputedStyle, styles: Vec<ComputedStyle>) -> (Doc, NodeId
     (d, c, items)
 }
 
-fn tracks(v: Vec<TrackSize>) -> impl FnOnce(&mut ComputedStyle) {
+pub(super) fn tracks(v: Vec<TrackSize>) -> impl FnOnce(&mut ComputedStyle) {
     move |s| s.grid_template_columns = v
 }
 
@@ -1486,10 +1492,16 @@ fn place_items_clamps_the_implicit_grid() {
         (GridLine::Auto, GridLine::Auto),
     ]
     .iter()
-    .map(|&(a, b)| {
+    .map(|(a, b)| {
         it(|s| {
-            s.grid_column = GridPlacement { start: a, end: b };
-            s.grid_row = GridPlacement { start: a, end: b };
+            s.grid_column = GridPlacement {
+                start: a.clone(),
+                end: b.clone(),
+            };
+            s.grid_row = GridPlacement {
+                start: a.clone(),
+                end: b.clone(),
+            };
         })
     })
     .collect();

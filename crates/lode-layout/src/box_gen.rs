@@ -372,7 +372,7 @@ impl Builder<'_> {
         flush_anonymous(run, items, style, self.doc);
         let ps = self.styles.pseudo(el, which);
         let ps_order = ps.map_or(0, |ps| ps.order);
-        let ps_place = ps.map(|ps| (ps.grid_column, ps.grid_row));
+        let ps_place = ps.map(|ps| (ps.grid_column.clone(), ps.grid_row.clone()));
         for c in out {
             match c {
                 Child::Inline(i @ InlineItem::Text { .. }) => run.push(i),
@@ -400,9 +400,9 @@ impl Builder<'_> {
         // its `order` and its grid placement.
         for it in &mut items[before_flush..] {
             it.style.order = ps_order;
-            if let Some((column, row)) = ps_place {
-                it.style.grid_column = column;
-                it.style.grid_row = row;
+            if let Some((column, row)) = &ps_place {
+                it.style.grid_column = column.clone();
+                it.style.grid_row = row.clone();
             }
         }
     }
