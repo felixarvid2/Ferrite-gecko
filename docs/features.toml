@@ -186,6 +186,11 @@ name = "`@font-face`"
 status = "unsupported"
 
 [[category.feature]]
+name = "CSS Nesting"
+status = "supported"
+note = "Nested style rules with `&` in any position, relative selectors (`.b`, `> .b`, `+ .b`, `~ .b`), selector lists, declarations after nested rules in cascade order, and nested `@media`, `@supports`, `@container`, `@layer {}`; `&` is `:is(parent list)`; other nested at-rules are dropped; capped at 16 levels, 512 compounds and 8 `:is()` levels per selector; no nested `@scope` / `@starting-style`"
+
+[[category.feature]]
 name = "`@container` size queries"
 status = "partial"
 note = "`container-type: inline-size | size`, `container-name`, `container`, `@container [name] (width/height/inline-size/block-size/aspect-ratio/orientation, range syntax, and/or/not)`, nearest-container lookup, inline-size and size containment (also for flex and grid items and containers); `cqw`/`cqh`/`cqi`/`cqb`/`cqmin`/`cqmax` units (viewport fallback without an eligible container); re-cascades after layout (at most 4 passes); no `style()` or `scroll-state()`"

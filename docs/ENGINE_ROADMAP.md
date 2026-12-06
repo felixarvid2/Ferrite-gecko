@@ -313,6 +313,24 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   (`CSSScopeRule`). Caps: 64 `@scope` blocks per sheet (256 tracked per document), 8 nested
   levels, 8 roots remembered per scope and element, and a match/evaluation budget (see
   `SECURITY_MODEL.md`).
+- CSS Nesting Module 1: **Implemented** (lode-css parser, no cascade changes: nested rules are
+  flattened into ordinary rules in source order). Style rules nest inside style rules
+  (`.a { & .b {} }`, the relative forms `.a { .b {} }` and `> .b`, `+ .b`, `~ .b`, `&` in any
+  position and any number of times: `.b &`, `&.c`, `& + &`), with selector lists on both levels.
+  `&` is `:is(<parent list>)` (specificity of the most specific parent selector; a single parent
+  selector is inlined, which has the same meaning); a top-level `&` is `:root`. Parent selectors
+  that end in a pseudo-element are not represented by `&` (it matches nothing for them);
+  `&::before` itself works. Declarations after nested rules (CSSNestedDeclarations) form their
+  own rule that applies like `& { ... }`, so they keep their place in the cascade relative to
+  the nested rules (`p { &.b { width: 2px } width: 3px }` gives 2px, as in the spec). `@media`,
+  `@supports`, `@container` and `@layer { }` blocks nest inside style rules (their declarations
+  apply to the parent selector, and they nest further); other at-rules (`@font-face`,
+  `@keyframes`, `@counter-style`, `@property`, `@layer` statements, unknown ones) are invalid
+  there and dropped with a diagnostic. An invalid nested selector drops only that nested rule.
+  Caps: 16 levels (shared with `@media`), `&` expansion limited to 512 compounds and 8 levels
+  of `:is()` per selector and 262144 added compounds per sheet (see `SECURITY_MODEL.md`).
+  Not supported: `@scope` and `@starting-style` inside style rules, the CSSOM
+  (`CSSNestedDeclarations` objects).
 - `@container` size queries and `container-type`, `container-name`, `container`: **Partial**
   (CSS Containment 3 §2, §3, §5). `container-type: normal | inline-size | size`,
   `container-name: none | <custom-ident>+` (at most 16 names) and the `container` shorthand

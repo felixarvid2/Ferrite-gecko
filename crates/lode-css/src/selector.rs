@@ -229,6 +229,10 @@ pub(crate) enum Pseudo {
     Logical(Logical, Vec<Complex>),
     /// `:has()` with its non-empty relative selector list (all arguments valid).
     Has(Vec<Relative>),
+    /// The nesting selector `&` (CSS Nesting 1). Only a parse-time marker: it is replaced by
+    /// `:is(<parent list>)` (nested rule) or `:root` (top level) before a [`Selector`] leaves
+    /// this module, so it never reaches matching.
+    Nesting,
 }
 
 /// One relative selector of `:has()`: `lead` relates the anchor to the first part (the
@@ -348,6 +352,10 @@ fn parse_compound(
                     return Err(format!("`#{value}` is not a valid id selector"));
                 }
                 c.ids.push(value.clone());
+                *pos += 1;
+            }
+            Some(Token::Delim('&')) => {
+                c.pseudos.push(Pseudo::Nesting);
                 *pos += 1;
             }
             Some(Token::Delim('.')) => match toks.get(*pos + 1) {
@@ -540,7 +548,7 @@ fn compound_contains_has(c: &Compound) -> bool {
         Pseudo::Has(_) => true,
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_contains_has(a)),
-        Pseudo::Nth(_) | Pseudo::Only { .. } => false,
+        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
     })
 }
 
@@ -870,6 +878,8 @@ fn compound_specificity(c: &Compound) -> Specificity {
     for p in &c.pseudos {
         let extra = match p {
             Pseudo::Nth(_) | Pseudo::Only { .. } => (0, 1, 0),
+            // Replaced before the selector is used (see `Pseudo::Nesting`).
+            Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
             Pseudo::NthOf { of, .. } => add_spec(
                 (0, 1, 0),
@@ -944,18 +954,41 @@ fn parse_complex_parts(
 }
 
 fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
+    parse_complex_counted(toks, None).map(|(s, _)| s)
+}
+
+/// Parses one complex selector. With `parent`, the selector is a nested one (CSS Nesting 1):
+/// a leading combinator or the absence of `&` makes it relative to `&`, and `&` becomes
+/// `:is(<parent>)`; without, `&` is `:root` (`:scope` of a stylesheet). Also returns the
+/// number of compounds the expansion of `&` added beyond the source.
+fn parse_complex_counted(
+    toks: &[Token],
+    parent: Option<&NestParent>,
+) -> Result<(Selector, usize), String> {
     let mut pos = 0;
     skip_ws(toks, &mut pos);
     let mut end = toks.len();
     while end > pos && matches!(toks[end - 1], Token::Whitespace) {
         end -= 1;
     }
-    let toks = &toks[pos..end];
+    let mut toks = &toks[pos..end];
     if toks.is_empty() {
         return Err("empty selector".into());
     }
+    let lead = match toks.first() {
+        Some(Token::Delim('>')) if parent.is_some() => Some(Combinator::Child),
+        Some(Token::Delim('+')) if parent.is_some() => Some(Combinator::NextSibling),
+        Some(Token::Delim('~')) if parent.is_some() => Some(Combinator::SubsequentSibling),
+        _ => None,
+    };
+    if lead.is_some() {
+        toks = trim_ws_slice(&toks[1..]);
+        if toks.is_empty() {
+            return Err("expected a selector after the combinator".into());
+        }
+    }
     let mut nodes = 0usize;
-    let (parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
+    let (mut parts, mut pos) = parse_complex_parts(toks, 0, &mut nodes)?;
     let mut pseudo_element = None;
     if toks.get(pos) == Some(&Token::Colon) {
         let Some((pe, len)) = pseudo_element_at(toks, pos) else {
@@ -967,17 +1000,264 @@ fn parse_complex(toks: &[Token]) -> Result<Selector, String> {
         }
         pseudo_element = Some(pe);
     }
+    let mut added = 0;
+    match parent {
+        None => resolve_complex(&mut parts, &Repl::Root),
+        Some(np) => {
+            if lead.is_some() || !parts.iter().any(|p| count_nesting(&p.compound) > 0) {
+                // Relative selector: `& ` (or `& <lead> `) in front.
+                parts[0].combinator = lead.unwrap_or(Combinator::Descendant);
+                parts.insert(
+                    0,
+                    Part {
+                        combinator: Combinator::Descendant,
+                        compound: Compound {
+                            pseudos: vec![Pseudo::Nesting],
+                            ..Compound::default()
+                        },
+                    },
+                );
+                nodes += 1;
+            }
+            let k: usize = parts.iter().map(|p| count_nesting(&p.compound)).sum();
+            added = k.saturating_mul(np.nodes);
+            if nodes.saturating_add(added) > MAX_SELECTOR_NODES || parts.len() > MAX_COMPOUNDS {
+                return Err("selector too complex".into());
+            }
+            let lone = |c: &Compound| {
+                c.pseudos == [Pseudo::Nesting]
+                    && c.tag.is_none()
+                    && c.ids.is_empty()
+                    && c.classes.is_empty()
+                    && c.attrs.is_empty()
+                    && !c.root
+            };
+            if let [single] = np.amp.as_slice()
+                && lone(&parts[0].compound)
+            {
+                // A leading lone `&` over a single parent selector is that selector itself
+                // (`:is(P) C` and `P C` match alike and have the same specificity), which
+                // keeps chains of nested rules flat.
+                if single.len() - 1 + parts.len() > MAX_COMPOUNDS {
+                    return Err("selector too complex".into());
+                }
+                added = added.saturating_sub(np.nodes);
+                let rest = parts.split_off(1);
+                parts = single.clone();
+                parts.extend(rest);
+                // The inlined parent has no `&` of its own left to resolve; the rest does.
+                let first = single.len();
+                resolve_complex(&mut parts[first..], &Repl::Parent(&np.amp));
+            } else {
+                resolve_complex(&mut parts, &Repl::Parent(&np.amp));
+            }
+        }
+    }
+    if complex_depth(&parts) > MAX_NESTING {
+        return Err(format!(
+            "`&` nested deeper than {MAX_NESTING} levels of `:is()`"
+        ));
+    }
     let mut specificity = specificity(&parts);
     if pseudo_element.is_some() {
         specificity = add_spec(specificity, (0, 0, 1));
     }
     let ancestor_hashes = ancestor_hashes(&parts);
-    Ok(Selector {
-        parts,
-        specificity,
-        pseudo_element,
-        ancestor_hashes,
-    })
+    Ok((
+        Selector {
+            parts,
+            specificity,
+            pseudo_element,
+            ancestor_hashes,
+        },
+        added,
+    ))
+}
+
+/// What `&` is replaced with.
+enum Repl<'a> {
+    /// A top-level rule: `:root`.
+    Root,
+    /// A nested rule: `:is(<list>)`.
+    Parent(&'a [Complex]),
+}
+
+/// Number of `&` in `c`, also inside its logical and `:has()` arguments.
+fn count_nesting(c: &Compound) -> usize {
+    let complex = |x: &Complex| x.iter().map(|p| count_nesting(&p.compound)).sum::<usize>();
+    c.pseudos
+        .iter()
+        .map(|p| match p {
+            Pseudo::Nesting => 1,
+            Pseudo::Logical(_, args) => args.iter().map(complex).sum(),
+            Pseudo::NthOf { of, .. } => of.iter().map(complex).sum(),
+            Pseudo::Has(rels) => rels.iter().map(|r| complex(&r.parts)).sum(),
+            Pseudo::Nth(_) | Pseudo::Only { .. } => 0,
+        })
+        .sum()
+}
+
+fn resolve_complex(parts: &mut [Part], repl: &Repl<'_>) {
+    for p in parts {
+        resolve_compound(&mut p.compound, repl);
+    }
+}
+
+fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
+    if c.pseudos.is_empty() {
+        return;
+    }
+    let old = std::mem::take(&mut c.pseudos);
+    for mut p in old {
+        match &mut p {
+            Pseudo::Nesting => {
+                match repl {
+                    Repl::Root => c.root = true,
+                    Repl::Parent(list) => {
+                        c.pseudos.push(Pseudo::Logical(Logical::Is, list.to_vec()));
+                    }
+                }
+                continue;
+            }
+            Pseudo::Logical(_, args) => args.iter_mut().for_each(|a| resolve_complex(a, repl)),
+            Pseudo::NthOf { of, .. } => of.iter_mut().for_each(|a| resolve_complex(a, repl)),
+            Pseudo::Has(rels) => rels
+                .iter_mut()
+                .for_each(|r| resolve_complex(&mut r.parts, repl)),
+            Pseudo::Nth(_) | Pseudo::Only { .. } => {}
+        }
+        c.pseudos.push(p);
+    }
+}
+
+/// Logical-pseudo nesting depth of a complex selector (0 without any).
+fn complex_depth(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .flat_map(|p| p.compound.pseudos.iter())
+        .map(|p| match p {
+            Pseudo::Logical(_, args) => {
+                1 + args.iter().map(|x| complex_depth(x)).max().unwrap_or(0)
+            }
+            Pseudo::NthOf { of, .. } => 1 + of.iter().map(|x| complex_depth(x)).max().unwrap_or(0),
+            Pseudo::Has(rels) => {
+                1 + rels
+                    .iter()
+                    .map(|r| complex_depth(&r.parts))
+                    .max()
+                    .unwrap_or(0)
+            }
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Compounds in `parts`, counting those inside pseudo-class arguments.
+fn complex_nodes(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .map(|p| {
+            1 + p
+                .compound
+                .pseudos
+                .iter()
+                .map(|q| match q {
+                    Pseudo::Logical(_, args) => args.iter().map(|x| complex_nodes(x)).sum(),
+                    Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
+                    Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
+                    Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => 0,
+                })
+                .sum::<usize>()
+        })
+        .sum()
+}
+
+/// The parent of a nested rule (CSS Nesting 1 §3): what `&` stands for, `:is(<parent list>)`.
+/// Parent selectors that end in a pseudo-element cannot be represented by `&` (it matches
+/// nothing for them), so they are left out of the list.
+#[derive(Debug)]
+pub(crate) struct NestParent {
+    /// The complex selectors of the parent that `&` can match.
+    amp: Vec<Complex>,
+    /// Compounds of `amp` (the cost of one `&`).
+    nodes: usize,
+    /// The parent's own selectors.
+    own: Vec<Selector>,
+}
+
+impl NestParent {
+    pub(crate) fn new(own: &[Selector]) -> Self {
+        let amp: Vec<Complex> = own
+            .iter()
+            .filter(|s| s.pseudo_element.is_none())
+            .map(|s| s.parts.clone())
+            .collect();
+        let nodes = amp.iter().map(|c| complex_nodes(c)).sum();
+        NestParent {
+            amp,
+            nodes,
+            own: own.to_vec(),
+        }
+    }
+
+    /// Parses the selector list of a nested rule (relative forms and `&` allowed; one invalid
+    /// selector invalidates the list). Also returns the compounds the expansion of `&` added
+    /// beyond the source, for the stylesheet's budget.
+    pub(crate) fn parse_list(&self, prelude: &[Token]) -> Result<(Vec<Selector>, usize), String> {
+        let mut out = Vec::new();
+        let mut added = 0usize;
+        for piece in split_commas(prelude) {
+            let (s, a) = parse_complex_counted(piece, Some(self))?;
+            added = added.saturating_add(a);
+            out.push(s);
+        }
+        Ok((out, added))
+    }
+
+    /// The selectors for declarations that follow nested rules (CSSNestedDeclarations): as
+    /// `& { ... }`, i.e. `:is(<parent list>)` with the specificity of its most specific
+    /// selector. A parent with a pseudo-element selector cannot be matched by `&`, so its own
+    /// selectors are used as they are.
+    pub(crate) fn declaration_selectors(&self) -> Vec<Selector> {
+        if self.own.len() == 1 || self.own.iter().any(|s| s.pseudo_element.is_some()) {
+            return self.own.clone();
+        }
+        let parts = vec![Part {
+            combinator: Combinator::Descendant,
+            compound: Compound {
+                pseudos: vec![Pseudo::Logical(Logical::Is, self.amp.clone())],
+                ..Compound::default()
+            },
+        }];
+        let specificity = specificity(&parts);
+        vec![Selector {
+            parts,
+            specificity,
+            pseudo_element: None,
+            ancestor_hashes: Vec::new(),
+        }]
+    }
+}
+
+/// Splits `prelude` at the commas outside parentheses and brackets.
+fn split_commas(prelude: &[Token]) -> Vec<&[Token]> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (i, t) in prelude.iter().enumerate() {
+        match t {
+            Token::LParen | Token::Function(_) | Token::LBracket => depth += 1,
+            Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                out.push(&prelude[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&prelude[start..]);
+    out
 }
 
 /// Bloom-filter hashes required of the ancestors by `parts`. A compound is a guaranteed
@@ -1022,7 +1302,7 @@ fn compound_contains_scope(c: &Compound) -> bool {
                 args.iter().any(|a| complex_contains_scope(a))
             }
             Pseudo::Has(rels) => rels.iter().any(|r| complex_contains_scope(&r.parts)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } => false,
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
         })
 }
 
@@ -1083,23 +1363,10 @@ pub(crate) fn parse_relative_selector_list(prelude: &[Token]) -> Result<Vec<Sele
 
 /// Parses a selector list. Any invalid selector invalidates the whole list.
 pub(crate) fn parse_selector_list(prelude: &[Token]) -> Result<Vec<Selector>, String> {
-    // Split at the commas outside parentheses and brackets.
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (i, t) in prelude.iter().enumerate() {
-        match t {
-            Token::LParen | Token::Function(_) | Token::LBracket => depth += 1,
-            Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
-            Token::Comma if depth == 0 => {
-                out.push(parse_complex(&prelude[start..i])?);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(parse_complex(&prelude[start..])?);
-    Ok(out)
+    split_commas(prelude)
+        .into_iter()
+        .map(parse_complex)
+        .collect()
 }
 
 /// Kinds of element features recorded in the ancestor Bloom filter.
@@ -1400,6 +1667,8 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         Pseudo::Has(rels) => rels
             .iter()
             .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, el, m)),
+        // Always resolved at parse time; matches nothing if one ever slipped through.
+        Pseudo::Nesting => false,
     }
 }
 

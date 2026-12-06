@@ -177,6 +177,16 @@ In place or being built:
     spends from the `MatchBudget`, and root and limit tests also spend from a document-wide
     budget of 65536 + 64 per node, after which no element becomes a root or limit. Work per
     element is therefore at most (tracked scopes x 8 roots) selector tests, all budgeted.
+    ones false. Style + layout runs at most `MAX_STYLE_LAYOUT_PASSES` = 4 times (once for a
+    document without `@container` rules), so the work is at most four times that of one pass.
+  - CSS Nesting: style rules nest at most 16 levels (the `@media` / `@supports` / `@layer`
+    counter is shared). Expanding `&` (it becomes `:is(<parent list>)`, a copy of the parent
+    selectors) is bounded per selector (512 compounds, counting copies, and 8 levels of `:is()`,
+    checked before copying; a longer or deeper selector invalidates its nested rule) and per
+    sheet (262144 compounds added by `&`; later nested rules are dropped with one diagnostic),
+    and nested selectors count against the 65536 selectors per sheet, so `.a, .b { & &, & & { ...`
+    cannot grow exponentially. Parsing is iterative per block (recursion only per nesting
+    level, at most 16 deep).
   - `@supports`: 4096 prelude tokens (longer drops the rule), 32 parenthesis levels (deeper blocks
     evaluate to false); nested `@supports` / `@media` share the 16-level nesting cap.
   - `@layer`: nesting shares the 16-level cap; 1024 layers per stylesheet and, merged over the
