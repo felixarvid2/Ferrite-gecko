@@ -261,13 +261,21 @@ Steps 1 to 3 pay off in phase 6 already. Step 5 must precede step 7.
 - **Boa performance or missing interrupt** could force QuickJS, which brings C and `unsafe`.
 - **The resize hypothesis may be wrong**; step 0 exists so effort goes where the time is.
 
-## Open questions for the project owner
+## Answered questions (2026-12-06)
 
-1. Is an 8-byte `NodeId` acceptable (memory of layout fragments and side tables grows)?
-2. Is Boa the phase 7 engine subject to the evaluation, and is QuickJS (C, `unsafe` in a separate
-   crate) an acceptable fallback, or must the engine stay pure Rust?
-3. Are the resize targets (540 KB under 100 ms, 5.4 MB under 1 s) the right bar?
-4. May `View::render()` become `&mut self` so it can flush pending updates?
-5. Should synchronous `alert`/`confirm`/`prompt` be supported (they need a nested event loop or a
-   blocking embedder call) or be non-blocking stubs?
-6. Should detached-node collection run in phase 6 already (engine pins only) or wait for phase 7?
+The owner left the JavaScript engine and the process model to the lead (D11 and D12 in
+[../DECISIONS.md](../DECISIONS.md)). The former open questions are settled as follows. The owner
+can still change a policy answer.
+
+1. An 8-byte `NodeId { index, gen }` is accepted. Detecting a stale handle is worth 4 bytes per id.
+2. Boa is the phase 7 engine, subject to the evaluation gate. QuickJS through rquickjs is the
+   fallback, in a separate crate that is exempt from `forbid(unsafe_code)` (D11).
+3. The resize targets stand: 540 KB under 100 ms, 5.4 MB under 1 s. After step 3 the generated
+   540 KB page takes 175 ms (ENGINE_TESTING, "Resize timings"), so the targets are not met yet.
+4. `View::render()` may become `&mut self` when step 2 lands. The API is pre-1.0 and has no
+   external users besides the shell.
+5. `alert`, `confirm` and `prompt` become queued embedder requests in phase 7. The script waits
+   for the answer at the next task boundary instead of blocking the engine thread. The exact
+   shape is decided with the event loop.
+6. Detached-node collection waits for phase 7. In phase 6 only the parser and the embedder
+   mutate the tree, so there is little to collect, and a navigation drops the whole document.
