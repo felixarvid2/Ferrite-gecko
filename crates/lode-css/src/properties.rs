@@ -22,13 +22,14 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Clear, Direction, Display, EmptyCells, FlexDirection,
-    FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine,
-    GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
-    MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
-    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
-    TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
-    TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    BorderStyle, BoxSizing, CaptionSide, Clear, Cursor, Direction, Display, EmptyCells,
+    FlexDirection, FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow,
+    GridLine, GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType,
+    MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
+    MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, PointerEvents, Position,
+    TableLayout, TextAlign, TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow,
+    TextTransform, TextWrapMode, TextWrapStyle, UnicodeBidi, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -128,6 +129,8 @@ pub(crate) enum Prop {
     TabSize,
     TextIndent,
     Visibility,
+    PointerEvents,
+    Cursor,
     BoxShadow,
     WordBreak,
     OverflowWrap,
@@ -292,6 +295,8 @@ impl Prop {
                 | Prop::ListStyleType
                 | Prop::ListStylePosition
                 | Prop::Visibility
+                | Prop::PointerEvents
+                | Prop::Cursor
                 | Prop::WordBreak
                 | Prop::OverflowWrap
                 | Prop::Hyphens
@@ -413,6 +418,8 @@ pub(crate) enum Value {
     /// `display: -webkit-box` (true) or any other `display` (false); `-webkit-box-orient: vertical`.
     Flag(bool),
     Visibility(Visibility),
+    PointerEvents(PointerEvents),
+    Cursor(Cursor),
     ListStyleType(ListStyleType),
     ListStylePosition(ListStylePosition),
     BoxSizing(BoxSizing),
@@ -820,6 +827,8 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "line-clamp" | "-webkit-line-clamp" => vec![Prop::LineClamp],
         "-webkit-box-orient" => vec![Prop::WebkitBoxOrient],
         "visibility" => vec![Prop::Visibility],
+        "pointer-events" => vec![Prop::PointerEvents],
+        "cursor" => vec![Prop::Cursor],
         "box-shadow" => vec![Prop::BoxShadow],
         "text-shadow" => vec![Prop::TextShadow],
         "text-transform" => vec![Prop::TextTransform],
@@ -3243,6 +3252,19 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));
+        }
+        "pointer-events" => {
+            let v = match kw(one()?)?.as_str() {
+                "auto" => PointerEvents::Auto,
+                "none" => PointerEvents::None,
+                _ => return None,
+            };
+            spec(out, Prop::PointerEvents, Value::PointerEvents(v));
+        }
+        "cursor" => {
+            // Keywords only: a `url()` image list is not supported, so it is invalid.
+            let v = Cursor::from_keyword(&kw(one()?)?)?;
+            spec(out, Prop::Cursor, Value::Cursor(v));
         }
         "text-transform" => {
             let t = match kw(one()?)?.as_str() {

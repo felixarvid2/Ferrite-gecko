@@ -143,7 +143,7 @@ closures.
 These are open problems. They are not decisions.
 
 - `navigation_request` is synchronous.
-- Inline element boxes are flattened. Links and focus rings need inline fragments for hit testing.
+- Inline element boxes are flattened. Hit testing finds inline elements through the paint-order hit map (per-line text and background fragments); focus rings (M3.10) would need `InlineFragment`s.
 - The display list uses absolute document coordinates with no scroll or clip nodes.
 - Any `load_html` base URL, including `file:`, becomes the document origin. Subresource `file:`
   access must therefore be gated by configuration and the delegate, not by the document's scheme.

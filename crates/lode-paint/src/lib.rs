@@ -1334,7 +1334,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                 }
             }
             Work::Text(f, line) => {
-                if f.visible && f.width > 0.0 {
+                if f.visible && f.hittable && f.width > 0.0 {
                     let rect = Rect {
                         x: f.origin.x,
                         y: line.y,
@@ -1390,12 +1390,16 @@ fn paint_head<'a>(out: &mut ListBuilder, stack: &mut Vec<Work<'a>>, b: &'a lode_
     // but keeps its layers and clips, so visible descendants still paint inside them.
     let visible = b.style.visibility == lode_css::Visibility::Visible;
     let has_area = visible && rect.width > 0.0 && rect.height > 0.0;
+    let hittable = b.style.pointer_events == lode_css::PointerEvents::Auto;
     let radii = if has_area {
         CornerRadii::resolve(&b.style.border_radius, rect.width, rect.height)
     } else {
         CornerRadii::ZERO
     };
-    if has_area && let Some(node) = b.node {
+    if has_area
+        && hittable
+        && let Some(node) = b.node
+    {
         out.hit_region(rect, radii, node);
     }
     if has_area {
@@ -1974,7 +1978,9 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     if !f.visible || opacity <= 0.0 || !(rect.width > 0.0 && rect.height > 0.0) {
         return;
     }
-    out.hit_region(rect, CornerRadii::ZERO, f.node);
+    if f.hittable {
+        out.hit_region(rect, CornerRadii::ZERO, f.node);
+    }
     let background = fade(f.background_color, opacity);
     if !background.is_transparent() {
         out.push(
@@ -5754,6 +5760,7 @@ mod tests {
             decorations: vec![],
             opacity: 1.0,
             visible: true,
+            hittable: true,
             skew: 0.0,
         }
     }
@@ -8877,6 +8884,7 @@ mod tests {
             border_style: Edges::all(BorderStyle::Solid),
             opacity: 1.0,
             visible: true,
+            hittable: true,
             outline: None,
         }
     }

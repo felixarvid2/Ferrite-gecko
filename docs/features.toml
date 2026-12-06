@@ -89,8 +89,8 @@ demo = "color"
 
 [[category.feature]]
 name = "`:hover`, `:focus` and other dynamic pseudo-classes"
-status = "unsupported"
-note = "No input handling yet"
+status = "partial"
+note = "`:hover` and `:active` (the element under the pointer or being pressed, and its ancestors; driven by View pointer events, restyled through the mutation log; a page without such rules is not restyled when the pointer moves), `:link` / `:any-link` (a/area with href); no `:focus`, `:visited` or other state pseudo-classes"
 
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`, `::first-letter`, `::first-line`)"
@@ -584,12 +584,17 @@ note = "Phase 6. Documents load through an embedder Fetcher on a worker pool (as
 [[category.feature]]
 name = "Hit testing"
 status = "partial"
-note = "View::hit_test: topmost element by paint order, clips, visibility, scroll, border-radius and 2D transforms; no pointer-events or opacity:0 subtrees"
+note = "View::hit_test: topmost element by paint order, inline elements and links per line fragment, clips, visibility, pointer-events (auto | none), scroll, border-radius and 2D transforms; reports whether the point is over text and the nearest a[href] as a resolved URL; no opacity:0 subtrees"
 
 [[category.feature]]
 name = "Mouse and keyboard input, event dispatch, links"
-status = "planned"
-note = "Phase 6"
+status = "partial"
+note = "Pointer move/leave/down/up (CSS px, scroll aware, modifiers, buttons) with cursor, hovered-link and new-view events; a primary click on an http(s)/file link navigates with cause LinkClick through the delegate, Ctrl/Meta/middle click or target=_blank asks for a new view, javascript:/data:/about: links are ignored; window shell wired. Not done: keyboard input, focus and Tab (M3.10), fragment-only navigation, <base>, target names other than _blank, drag, touch, selection, scripts"
+
+[[category.feature]]
+name = "`cursor` and `pointer-events`"
+status = "partial"
+note = "`cursor` keywords (inherited; auto resolves to text over text, the arrow elsewhere; UA gives links pointer); no url() cursor images. `pointer-events: auto | none` (inherited) for hit testing and pointer input; the SVG keywords are invalid"
 
 [[category.feature]]
 name = "Scrolling"

@@ -154,8 +154,13 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
+  - `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
+    keeps that state in the document and a change goes through the mutation log like a DOM edit,
+    so it restyles through the dirty-tracking path; a document whose author sheets mention neither
+    is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`; no
+    history, so no `:visited`). Each counts `(0,1,0)`. **Implemented**.
   - Not supported: other
-    pseudo-classes and pseudo-elements besides the two below.
+    pseudo-classes (`:focus`, `:visited`, `:checked`, ...) and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
     no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
@@ -1269,8 +1274,25 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
   misses return `<html>`. Follows 2D transforms (nested, with clips inside and outside groups; the
-  returned point is in the element's local coordinates). No `pointer-events` or `opacity: 0` subtrees.
-- Pointer and keyboard input, event dispatch: **Planned** (phase 6)
+  returned point is in the element's local coordinates). Inline elements are targets through the
+  text and the background/border fragments they have on each line, so a link wrapping across lines
+  or nested spans hit per line fragment (M3.8; the design's `InlineFragment` table was not needed:
+  the paint-order hit map already has per-line fragments). `pointer-events: auto | none` (inherited;
+  the other SVG keywords are invalid); `HitTestResult` also carries `text` and the nearest `<a href>`
+  as a resolved URL (`link`). No `opacity: 0` subtrees.
+- Pointer input (M3.9): **Implemented** (partial). `InputEvent::PointerMove | PointerLeave |
+  PointerDown | PointerUp` (CSS px in the viewport, scroll added by the view; `Modifiers`,
+  `PointerButton`). Events: `CursorChanged` (computed `cursor` keyword, `auto` resolved to text over
+  text and the arrow elsewhere; the UA sheet gives `a[href]` `cursor: pointer`; `cursor` keywords
+  only, a `url()` list is invalid), `HoveredLinkChanged`, `OpenInNewViewRequested` (Ctrl or Meta
+  click, middle click, `target=_blank`). A primary press and release on the same link navigates with
+  `NavigationCause::LinkClick` through the delegate's `navigation_request` (which may deny); a press
+  and release on different links, or the secondary button, does nothing. Only `http`, `https` and
+  `file` links are followed; `javascript:`, `data:` (D10), `about:` and other schemes are ignored
+  (no click, no hovered link). The window shell sets the window cursor and navigates on click.
+  Not done: keyboard input, focus and Tab (M3.10), `target` names other than `_blank`, `<base>`,
+  `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
+  drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,
   M3.0). Since M3.2, `http(s)` documents load asynchronously on the worker pool through an
   embedder `Fetcher` (`create_view_with`, `ViewServices`), `stop()`, a new navigation and dropping

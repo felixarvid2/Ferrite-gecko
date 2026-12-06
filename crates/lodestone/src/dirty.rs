@@ -129,6 +129,13 @@ impl DirtySet {
                         self.mark(doc, *node, STYLE_SUBTREE);
                     }
                 }
+                Mutation::State { node } => {
+                    // `:hover` / `:active` rules can restyle the element and anything a
+                    // combinator reaches from it.
+                    if connected(doc, *node) {
+                        self.mark(doc, *node, STYLE_SUBTREE);
+                    }
+                }
                 Mutation::Text { node } => {
                     if !connected(doc, *node) {
                         continue;

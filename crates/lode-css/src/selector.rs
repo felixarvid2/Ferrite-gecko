@@ -210,6 +210,16 @@ pub(crate) enum Logical {
     Where,
 }
 
+/// `:hover` and `:active` read the interaction state the page keeps in the document
+/// ([`Document::hover`], [`Document::active`]); `:link` and `:any-link` match `a` and `area`
+/// elements with an `href` (no history, so nothing is `:visited`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    Hover,
+    Active,
+    Link,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pseudo {
     Nth(Nth),
@@ -229,6 +239,8 @@ pub(crate) enum Pseudo {
     Logical(Logical, Vec<Complex>),
     /// `:has()` with its non-empty relative selector list (all arguments valid).
     Has(Vec<Relative>),
+    /// A state pseudo-class: `:hover`, `:active`, `:link` / `:any-link`.
+    State(State),
     /// The nesting selector `&` (CSS Nesting 1). Only a parse-time marker: it is replaced by
     /// `:is(<parent list>)` (nested rule) or `:root` (top level) before a [`Selector`] leaves
     /// this module, so it never reaches matching.
@@ -397,6 +409,9 @@ fn parse_compound(
                         "first-of-type" => Some(Pseudo::Nth(Nth::single(false, true))),
                         "last-of-type" => Some(Pseudo::Nth(Nth::single(true, true))),
                         "only-of-type" => Some(Pseudo::Only { of_type: true }),
+                        "hover" => Some(Pseudo::State(State::Hover)),
+                        "active" => Some(Pseudo::State(State::Active)),
+                        "link" | "any-link" => Some(Pseudo::State(State::Link)),
                         other => return Err(format!("unsupported pseudo-class `:{other}`")),
                     };
                     c.pseudos.extend(pseudo);
@@ -548,12 +563,37 @@ fn compound_contains_has(c: &Compound) -> bool {
         Pseudo::Has(_) => true,
         Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
         Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_contains_has(a)),
-        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
+        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => false,
     })
 }
 
 fn complex_contains_has(parts: &[Part]) -> bool {
     parts.iter().any(|p| compound_contains_has(&p.compound))
+}
+
+/// Whether the compound mentions `:hover` or `:active` anywhere, also inside arguments.
+fn compound_uses_pointer_state(c: &Compound) -> bool {
+    c.pseudos.iter().any(|p| match p {
+        Pseudo::State(State::Hover | State::Active) => true,
+        Pseudo::State(State::Link) => false,
+        Pseudo::Has(rels) => rels.iter().any(|r| complex_uses_pointer_state(&r.parts)),
+        Pseudo::Logical(_, args) => args.iter().any(|a| complex_uses_pointer_state(a)),
+        Pseudo::NthOf { of, .. } => of.iter().any(|a| complex_uses_pointer_state(a)),
+        Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
+    })
+}
+
+fn complex_uses_pointer_state(parts: &[Part]) -> bool {
+    parts
+        .iter()
+        .any(|p| compound_uses_pointer_state(&p.compound))
+}
+
+impl Selector {
+    /// Whether matching depends on the pointer (`:hover` or `:active`).
+    pub(crate) fn uses_pointer_state(&self) -> bool {
+        complex_uses_pointer_state(&self.parts)
+    }
 }
 
 /// Parses the relative selector list of `:has()`; `pos` is just after the `(`. Consumes the
@@ -877,7 +917,7 @@ fn compound_specificity(c: &Compound) -> Specificity {
     );
     for p in &c.pseudos {
         let extra = match p {
-            Pseudo::Nth(_) | Pseudo::Only { .. } => (0, 1, 0),
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => (0, 1, 0),
             // Replaced before the selector is used (see `Pseudo::Nesting`).
             Pseudo::Nesting => (0, 0, 0),
             // The pseudo-class itself plus the most specific selector of S (Selectors 4).
@@ -1092,7 +1132,7 @@ fn count_nesting(c: &Compound) -> usize {
             Pseudo::Logical(_, args) => args.iter().map(complex).sum(),
             Pseudo::NthOf { of, .. } => of.iter().map(complex).sum(),
             Pseudo::Has(rels) => rels.iter().map(|r| complex(&r.parts)).sum(),
-            Pseudo::Nth(_) | Pseudo::Only { .. } => 0,
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => 0,
         })
         .sum()
 }
@@ -1124,7 +1164,7 @@ fn resolve_compound(c: &mut Compound, repl: &Repl<'_>) {
             Pseudo::Has(rels) => rels
                 .iter_mut()
                 .for_each(|r| resolve_complex(&mut r.parts, repl)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } => {}
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) => {}
         }
         c.pseudos.push(p);
     }
@@ -1147,7 +1187,7 @@ fn complex_depth(parts: &[Part]) -> usize {
                     .max()
                     .unwrap_or(0)
             }
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => 0,
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
         })
         .max()
         .unwrap_or(0)
@@ -1166,7 +1206,7 @@ fn complex_nodes(parts: &[Part]) -> usize {
                     Pseudo::Logical(_, args) => args.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::NthOf { of, .. } => of.iter().map(|x| complex_nodes(x)).sum(),
                     Pseudo::Has(rels) => rels.iter().map(|r| complex_nodes(&r.parts)).sum(),
-                    Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => 0,
+                    Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => 0,
                 })
                 .sum::<usize>()
         })
@@ -1302,7 +1342,7 @@ fn compound_contains_scope(c: &Compound) -> bool {
                 args.iter().any(|a| complex_contains_scope(a))
             }
             Pseudo::Has(rels) => rels.iter().any(|r| complex_contains_scope(&r.parts)),
-            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::Nesting => false,
+            Pseudo::Nth(_) | Pseudo::Only { .. } | Pseudo::State(_) | Pseudo::Nesting => false,
         })
 }
 
@@ -1661,6 +1701,11 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
             } else {
                 e[0] == 1 && e[1] == 1
             }
+        }
+        Pseudo::State(State::Hover) => el.doc.in_chain_of(el.node, el.doc.hover()),
+        Pseudo::State(State::Active) => el.doc.in_chain_of(el.node, el.doc.active()),
+        Pseudo::State(State::Link) => {
+            (el.data.name == "a" || el.data.name == "area") && el.data.attr("href").is_some()
         }
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
@@ -2835,7 +2880,7 @@ mod tests {
             ":not(a",
             ":is(a b",
             ":not(::before)",
-            ":not(:hover)",
+            ":not(:focus)",
             ":is(::before)",
             ":has(:has(a))",
             ":not(a) :bogus",
@@ -3140,7 +3185,7 @@ mod tests {
             ":nth-of-type(2n+1 of .x)",
             ":nth-last-of-type(1 of p)",
             ":nth-child(2n+1 of ::before)",
-            ":nth-child(2n+1 of :hover)",
+            ":nth-child(2n+1 of :focus)",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
@@ -3427,8 +3472,8 @@ mod tests {
         assert_eq!(logical_args(":is(a,)"), 1);
         assert_eq!(logical_args(":where(,a)"), 1);
         assert_eq!(logical_args(":is(a,,b)"), 2);
-        assert_eq!(logical_args(":is(:hover)"), 0);
-        assert_eq!(logical_args(":is(:hover, a)"), 1);
+        assert_eq!(logical_args(":is(:focus)"), 0);
+        assert_eq!(logical_args(":is(:focus, a)"), 1);
         assert_eq!(logical_args(":is(a:unknown, b c)"), 1);
         assert_eq!(logical_args(":is(a >, > b, a > > b, 1, #1)"), 0);
         assert_eq!(logical_args(":where(a:nth-child(), b)"), 1);
@@ -3449,19 +3494,19 @@ mod tests {
             ":not(,a)",
             ":not(a >)",
             ":not(> a)",
-            ":not(a b, :hover)",
-            ":not(:hover, a)",
+            ":not(a b, :focus)",
+            ":not(:focus, a)",
             ":not(a b:unknown)",
             ":not(a b",
             ":not(a > > b)",
             ":not(1)",
-            "x:not(a, :hover)",
+            "x:not(a, :focus)",
         ] {
             assert!(parse(s).is_err(), "{s}");
         }
         // A `:not()` inside a forgiving `:is()`: the invalid `:not()` argument is dropped.
-        assert!(parse(":is(:not(a, :hover) b)").is_ok());
-        assert_eq!(logical_args(":is(:not(a, :hover) b)"), 0);
+        assert!(parse(":is(:not(a, :focus) b)").is_ok());
+        assert_eq!(logical_args(":is(:not(a, :focus) b)"), 0);
     }
 
     #[test]
@@ -3608,9 +3653,9 @@ mod tests {
         assert_eq!(tree_hits(&d, &e, "ul :is(:is(.a .b) em, .b)"), NONE);
         // Empty and fully dropped lists match nothing.
         assert_eq!(tree_hits(&d, &e, ":is()"), NONE);
-        assert_eq!(tree_hits(&d, &e, ":where(:hover)"), NONE);
+        assert_eq!(tree_hits(&d, &e, ":where(:focus)"), NONE);
         assert_eq!(tree_hits(&d, &e, "li:not(:is())"), [6, 7, 9]);
-        assert_eq!(tree_hits(&d, &e, "li:is(:hover, .c)"), [6]);
+        assert_eq!(tree_hits(&d, &e, "li:is(:focus, .c)"), [6]);
     }
 
     #[test]
@@ -3802,7 +3847,7 @@ mod tests {
             ":has(a:before)",
             ":has(a::marker)",
             ":has(:unknown)",
-            ":has(a, :hover)",
+            ":has(a, :focus)",
             ":has(p",
             ":has(a b >)",
             "p:has(> a",

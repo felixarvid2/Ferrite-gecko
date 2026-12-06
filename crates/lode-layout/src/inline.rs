@@ -1312,6 +1312,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
             border_style: s.border_style,
             opacity: o.alpha.clamp(0.0, 1.0),
             visible: s.visibility == lode_css::Visibility::Visible,
+            hittable: s.pointer_events == lode_css::PointerEvents::Auto,
             outline,
         })
     }
@@ -1667,6 +1668,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                 shadows: style.text_shadow.clone(),
                 opacity: style.opacity.clamp(0.0, 1.0),
                 visible: style.visibility == lode_css::Visibility::Visible,
+                hittable: style.pointer_events == lode_css::PointerEvents::Auto,
                 skew: style.synthetic_skew(),
             });
             pen = finite(pen + width);
@@ -1748,6 +1750,7 @@ impl<T: TextSystem> InlineContext<'_, T> {
                     border_style: fl.style.border_style,
                     opacity: 1.0,
                     visible: fl.style.visibility == lode_css::Visibility::Visible,
+                    hittable: fl.style.pointer_events == lode_css::PointerEvents::Auto,
                     outline: None,
                 },
             );
