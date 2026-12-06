@@ -8963,9 +8963,10 @@ fn edited_text_and_restyled_fonts_never_use_stale_entries() {
     let cache = crate::LayoutCache::new();
     layout_cached_at(&d, 300.0, &cache);
     // Same node, different text.
-    if let lode_dom::NodeData::Text(t) = d.doc.data_mut(texts[0]) {
-        *t = "completely different words here and some more of them".into();
-    }
+    assert!(d.doc.set_text(
+        texts[0],
+        "completely different words here and some more of them"
+    ));
     // Same nodes, different font size and letter spacing.
     for el in els {
         let mut style = d.styles.get(el).cloned().unwrap();
