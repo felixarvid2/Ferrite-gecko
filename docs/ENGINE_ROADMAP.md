@@ -20,7 +20,7 @@ Last updated: 2026-12-06
 | 3 | CSS and style | **Implemented** (minimal scope) |
 | 4 | Layout | **Implemented** (minimal scope; block and inline layout) |
 | 5 | Paint and render (tiny-skia; wgpu evaluation later) | **Implemented** (minimal scope; CPU only) |
-| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
+| 6 | Resource loading, navigation, input, security boundaries | **In progress** (M3.0 done: `View::pump`, waker, `NavigationId`; M3.1, M3.3 and M3.4 done in `lode-net`: policy, origins, `data:`, `file:` loader, `Fetcher` trait, redirect driver, MIME sniffing subset, and the ureq `HttpFetcher` behind feature `http-client`; M3.2 done: worker pool and async navigation through an embedder `Fetcher`; M3.3 and M3.4 wired into `View` navigation (redirects, sniffing, `text/plain`, optional built-in error page) and the shell's `--allow-network`; M3.7 part 1 done: `<img>` from `data:` and `file:`; M3.7 part 2 done: asynchronous `http(s)` images, see [design/PHASE6_NETWORK_INPUT.md](design/PHASE6_NETWORK_INPUT.md)) |
 | 7 | JavaScript (evaluate Boa; DOM bindings) | **Planned** |
 | 8 | Ferrite integration (opt-in engine after M3, see D14) | **Planned** |
 
@@ -928,7 +928,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
-- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7 without network loading); other
+- Replaced elements: `<img>` is **Implemented** (phase 6, M3.7, `http(s)` images asynchronous); other
   replaced elements (`video`, `canvas`, `iframe`, `svg`) are **Planned**.
   - An `<img>` generates one replaced box without children or `::before` / `::after`, whatever its
     `display`: atomic inline by default (baseline on the bottom margin edge, laid out by the
@@ -1336,7 +1336,19 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   URLs next to a `file:` document (when file access is enabled), through `lode_net::policy`
   (destination `Image`), synchronously while the page is built, with a per-page resource map keyed by
   URL (one decode per URL) and page caps (1024 URLs, 128 MiB encoded, 512 MiB decoded). `http(s)`
-  images are not loaded until `HttpFetcher` is wired into `View` and show as broken images.
+  images: see part 2b below.
+  Part 2b, `http(s)` images: **Implemented**. Images and background images that need the network
+  are fetched on the engine's worker pool through the view's `Fetcher` (redirects through
+  `fetch_with_redirects`, mixed content upgraded to https, the embedder `ResourcePolicy` asked for
+  the URL and every hop, `ResourceBlocked` events with destination `Image`) and decoded on the
+  worker. Until `View::pump` applies the result the image is broken (specified size only); an
+  arrival relayouts the page and invalidates the frame. One fetch per URL, at most 6 in flight per
+  view (the pool has 4 threads), the rest queued; the page caps and the 16 MiB per image limit
+  apply. A new document or `View::stop` cancels the page's fetches; late results are ignored by a
+  per-page generation. `LoadFinished` waits until the page's images arrived, failed or were
+  blocked; `View::pending_subresources()` tells how many are pending. No fetcher: they stay
+  broken. Not done: no retry, no per-host connection limit, no `srcset`, no lazy loading, no
+  `Content-Type` check (the type is sniffed), `<link>` sheets are still fetched synchronously.
   Part 2a, `background-image: url()`: **Implemented**. `url()` (unquoted, quoted, with escapes; at
   most 8192 bytes, no modifiers) is a `background-image` layer value next to gradients and `none`,
   in several layers and in the `background` shorthand (computed as `ComputedStyle::background_urls`,

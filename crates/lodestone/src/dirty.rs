@@ -102,6 +102,12 @@ impl DirtySet {
         }
     }
 
+    /// Requests a layout pass (no restyle) although no mutation happened, for an image that
+    /// arrived: the page's [`crate::images`] map changed under the existing styles.
+    pub(crate) fn relayout(&mut self, doc: &Document) {
+        self.mark(doc, doc.root(), LAYOUT_SELF);
+    }
+
     fn everything(&mut self) {
         self.everything = true;
         self.sheets = true;
