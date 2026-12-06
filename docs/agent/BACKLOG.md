@@ -423,9 +423,15 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
   side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
   expanded names; see SECURITY_MODEL.md.
-- [ ] (claimed: claude) Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
-  `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
-  `start`.
+- [x] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+  `justify-*` where it applies, first-baseline sharing groups per row). Done: `align-items` /
+  `align-self: baseline` (`first baseline`) forms one first-baseline sharing group per start row;
+  spanning items join the group of their start row; items with an auto top or bottom margin are
+  not members. Members are shifted down by (largest baseline offset - own offset) using the flex
+  baseline rules (own first baseline, else the bottom of the border box); the shift is added to
+  the item's row contributions so the row grows and nothing is clipped (not a separate §11.5
+  pass). Linear in items, no new caps. Not done: `last baseline` (invalid at parse time) and
+  `justify-*: baseline` (needs vertical writing modes; invalid for `justify-items` / `-self`).
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
   `repeating-radial-gradient()` and `conic-gradient()` backgrounds (CSS Images 3/4), with the same
   colour-stop rules as `linear-gradient()`. Done: also `repeating-conic-gradient()`. Radial: `circle |

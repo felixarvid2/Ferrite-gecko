@@ -440,7 +440,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `align-items/self`, `order`. Track sizing
   follows CSS Grid 1 §11 (spanning items by span, flexible tracks, fr expansion, stretch of `auto`
   tracks); percentage tracks of an indefinite size behave as `auto`. Simplifications are listed in the
-  module doc (baseline alignment acts as start, overflow alignment is unsafe, no `fit-content()`, no `grid` /
+  module doc (`align-items: baseline` shares first baselines per start row, `last baseline` and `justify-*: baseline` are invalid, overflow alignment is unsafe, no `fit-content()`, no `grid` /
   `grid-template` shorthands, subgrid or masonry; auto repeats need fixed sizes and count once without a definite size;
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
