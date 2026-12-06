@@ -65,6 +65,9 @@ In place or being built:
     before it in that block, so one block spends at most 128 x 128 placement steps; a move down
     skips at least one of them, which bounds the retries. Float widths, heights and margins are
     clamped finite like all layout coordinates.
+  - `clear`: a cleared box scans the floats of its own flow once (at most 128) for the lowest
+    bottom it must clear, so one box spends at most 128 steps; a cleared float is still placed by
+    the bounded float scan. Clearances are clamped finite like all layout coordinates.
   - Flexbox: at most 1024 flex item re-layouts per layout pass (`lode_layout::flex`,
     `MAX_FLEX_RELAYOUTS`); further items keep their first layout with the final size set, so
     nested flex containers cannot make layout exponential. The freeze loop runs at most once per

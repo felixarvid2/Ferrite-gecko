@@ -35,8 +35,8 @@ use crate::{
     AlignContent, AlignItems, AutoRepeat, BackgroundBox, BackgroundLayerStyle, BackgroundRepeat,
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderImage, BorderImageOutset, BorderImageSlice, BorderImageWidth, BorderStyle, BoxShadow,
-    BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius, Direction, Display, Edges,
-    EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
+    BoxSizing, Calc, CaptionSide, Clear, Color, ComputedStyle, CornerRadius, Direction, Display,
+    Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float, FontStyle,
     FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
     JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, MaskComposite,
     MaskLayerStyle, MaskMode, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword,
@@ -1286,6 +1286,12 @@ fn compute_element(
         Act::Initial => Float::None,
         Act::Value(Value::Float(v)) => *v,
         Act::Value(_) => Float::None,
+    };
+    s.clear = match act(cascaded, Prop::Clear) {
+        Act::Inherit => parent.clear,
+        Act::Initial => Clear::None,
+        Act::Value(Value::Clear(v)) => *v,
+        Act::Value(_) => Clear::None,
     };
     // CSS 2.1 §9.7: an out-of-flow or floated box is blockified (a `float` has no effect
     // on an absolutely positioned box, which blockifies it anyway).
