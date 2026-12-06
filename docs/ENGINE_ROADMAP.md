@@ -118,10 +118,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     also under `:not()`). **Implemented**.
   - Caps: nesting 8; 512 compounds per selector; 512 sibling steps per match. Consequence: `a ~ b`
     does not match when the nearest `a` is more than 512 siblings back (documented deviation).
-  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of compound selectors (as
-    in `:is()`); a complex selector in S invalidates the rule. Specificity: the pseudo-class plus
-    the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
-    as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
+  - `:nth-child(An+B of S)` and `:nth-last-child(An+B of S)`: S is a list of complex selectors
+    (descendant, `>`, `+`, `~`, nested up to the usual depth 8; matched like the arguments of
+    `:not()`); the list is unforgiving (one invalid selector invalidates the rule). Specificity:
+    the pseudo-class plus the most specific selector of S. The sibling walk spends the same 512
+    sibling steps per match as `+`/`~` (and, for combinators inside S, the 8192 complex-argument
+    steps and the global budget); when exhausted the whole match fails, even under `:not()`, so
+    a 2000-sibling list with a complex S stays linear (tested). Elements further than 512
+    siblings from the counting end do not match `of S` (documented deviation).
     **Implemented** (partial: no `of S` on `*-of-type`).
   - `:has()` (Selectors 4): relative selector lists (`:has(p)`, `:has(> p)`, `:has(+ p)`,
     `:has(~ p)`, compound and complex arguments such as `:has(> ul li.active)`, comma lists),
@@ -131,7 +135,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
-  - Not supported: complex selectors in `of S`, other
+  - Not supported: other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
@@ -237,8 +241,11 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     ends at a soft hyphen. Under `none` it is dropped. Deviations: no hyphen is added by
     `overflow-wrap` emergency breaks.
   - `text-align: justify` stretches U+0020 / U+00A0 separators of soft-wrapped lines (hanging spaces
-    excluded); the last line and lines before a forced break use `text-align-last`. Not supported:
-    `justify-all`, `match-parent`, other word-separator characters, inter-character justification.
+    excluded); the last line and lines before a forced break use `text-align-last`. `start`/`end`
+    resolve to left/right (ltr only). `match-parent` computes to the parent's computed value.
+    `justify-all` is `justify` plus `text-align-last: justify` (the two longhands are set together,
+    so a later `text-align-last` declaration wins). Not supported: `<string>` alignment (invalid),
+    other word-separator characters, inter-character justification.
   - Border styles: see "Border styles" below (`groove`, `ridge`, `inset`, `outset` are drawn solid).
   - Font families map to three generics: serif, sans-serif, monospace.
 - UA stylesheet from the HTML Rendering section. **Implemented** (minimal scope)

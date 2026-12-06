@@ -97,7 +97,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
   `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
   `:has()` with relative selector lists (descendant, `>`, `+`, `~`; budgeted).
-  Not supported: complex selectors in the `of S` clause, other pseudo-classes and pseudo-elements (only `::before` and
+  `:nth-child(An+B of S)` takes a complex selector list. Not supported: other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, `::marker`,
   `::first-letter` and `::first-line` are supported).
   `@import`,

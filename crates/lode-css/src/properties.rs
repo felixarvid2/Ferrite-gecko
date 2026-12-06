@@ -379,6 +379,8 @@ pub(crate) enum Value {
     FontFamily(GenericFamily),
     LineHeight(LineHeightValue),
     TextAlign(TextAlign),
+    /// `text-align: match-parent` (CSS Text 3 §6.1): computes to the parent's computed value.
+    TextAlignMatchParent,
     TextAlignLast(TextAlignLast),
     WhiteSpace(WhiteSpace),
     Visibility(Visibility),
@@ -2719,11 +2721,30 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::LineHeight(parse_line_height(toks)?),
         ),
         "text-align" => {
+            // Only ltr exists, so `start`/`end` are `left`/`right` at parse time (and so is
+            // `match-parent`'s resolution of them against the parent). `<string>` alignment
+            // is not supported and stays invalid.
             let a = match kw(one()?)?.as_str() {
                 "left" | "start" => TextAlign::Left,
                 "right" | "end" => TextAlign::Right,
                 "center" => TextAlign::Center,
                 "justify" => TextAlign::Justify,
+                "match-parent" => {
+                    spec(out, Prop::TextAlign, Value::TextAlignMatchParent);
+                    return Some(());
+                }
+                "justify-all" => {
+                    // CSS Text 3 §6.1: `text-align` is a shorthand of `text-align-all` and
+                    // `text-align-last`; `justify-all` sets both to `justify`, so a later
+                    // `text-align-last` declaration wins over the implied value.
+                    spec(out, Prop::TextAlign, Value::TextAlign(TextAlign::Justify));
+                    spec(
+                        out,
+                        Prop::TextAlignLast,
+                        Value::TextAlignLast(TextAlignLast::Justify),
+                    );
+                    return Some(());
+                }
                 _ => return None,
             };
             spec(out, Prop::TextAlign, Value::TextAlign(a));

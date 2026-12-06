@@ -348,7 +348,8 @@ fn invalid_selector_drops_whole_rule() {
         "a:not(p >) { color: red }",
         "a:not(p q, :hover) { color: red }",
         "a:not() { color: red }",
-        "li:nth-child(2 of .x > p) { color: red }",
+        "li:nth-child(2 of .x >) { color: red }",
+        "li:nth-child(2 of .x > p, :hover) { color: red }",
         "li:nth-child(2n+) { color: red }",
         "a:has(:has(b)) { color: red }",
         "p, { color: red }",
@@ -367,6 +368,10 @@ fn invalid_selector_drops_whole_rule() {
     assert_eq!(author("a:not(p q) { color: red }").rule_count(), 1);
     assert_eq!(author("a:is(p q, :hover) { color: red }").rule_count(), 1);
     assert_eq!(author("a:has(> b) { color: red }").rule_count(), 1);
+    assert_eq!(
+        author("li:nth-child(2 of .x > p) { color: red }").rule_count(),
+        1
+    );
 }
 
 #[test]
@@ -1557,7 +1562,7 @@ fn font_properties() {
     assert_eq!(one("text-align: end").text_align, TextAlign::Right);
     assert_eq!(one("text-align: start").text_align, TextAlign::Left);
     assert_eq!(one("text-align: justify").text_align, TextAlign::Justify);
-    assert_eq!(one("text-align: justify-all").text_align, TextAlign::Left);
+    // `match-parent` on a root-level element matches the initial value of the parent.
     assert_eq!(one("text-align: match-parent").text_align, TextAlign::Left);
     assert_eq!(
         one("text-align-last: auto").text_align_last,
@@ -6486,4 +6491,88 @@ fn mask_properties_are_true_in_supports_except_urls() {
     assert!(red("(mask-clip: no-clip)"));
     assert!(!red("(mask-image: url(a.png))"));
     assert!(!red("(mask-composite: xor)"));
+}
+
+/// Computed style of a div nested in `outer > mid > inner` with the given inline styles.
+fn nested_align(outer: &str, mid: &str, inner: &str) -> ComputedStyle {
+    let (mut d, _, _, body) = skeleton("");
+    let a = el(&mut d, body, "div", &[("style", outer)]);
+    let b = el(&mut d, a, "div", &[("style", mid)]);
+    let c = el(&mut d, b, "div", &[("style", inner)]);
+    compute_styles(&d, &[]).get(c).unwrap().clone()
+}
+
+#[test]
+fn text_align_match_parent_takes_the_parents_computed_value() {
+    // The parent's `end` / `start` are resolved (ltr only) to right / left.
+    for (parent, want) in [
+        ("end", TextAlign::Right),
+        ("start", TextAlign::Left),
+        ("right", TextAlign::Right),
+        ("center", TextAlign::Center),
+        ("justify", TextAlign::Justify),
+    ] {
+        let s = nested_align(
+            "text-align: center",
+            &format!("text-align: {parent}"),
+            "text-align: match-parent",
+        );
+        assert_eq!(s.text_align, want, "parent {parent}");
+    }
+    // Through a chain of match-parent and plain inheritance.
+    let s = nested_align("text-align: end", "text-align: match-parent", "");
+    assert_eq!(s.text_align, TextAlign::Right);
+    let s = nested_align(
+        "text-align: end",
+        "text-align: match-parent",
+        "text-align: match-parent",
+    );
+    assert_eq!(s.text_align, TextAlign::Right);
+    let s = nested_align(
+        "text-align: right",
+        "",
+        "text-align: MATCH-PARENT !important",
+    );
+    assert_eq!(s.text_align, TextAlign::Right);
+}
+
+#[test]
+fn text_align_justify_all_sets_both_text_align_and_last() {
+    let s = nested_align("", "", "text-align: justify-all");
+    assert_eq!(s.text_align, TextAlign::Justify);
+    assert_eq!(s.text_align_last, TextAlignLast::Justify);
+    // Inherited by descendants (both properties are inherited).
+    let s = nested_align("text-align: justify-all", "", "");
+    assert_eq!(s.text_align, TextAlign::Justify);
+    assert_eq!(s.text_align_last, TextAlignLast::Justify);
+    // An explicit `text-align-last` declared after wins over the implied value.
+    let s = nested_align("", "", "text-align: justify-all; text-align-last: right");
+    assert_eq!(s.text_align, TextAlign::Justify);
+    assert_eq!(s.text_align_last, TextAlignLast::Right);
+    // A plain `justify` leaves text-align-last alone.
+    let s = nested_align("", "", "text-align: justify");
+    assert_eq!(s.text_align_last, TextAlignLast::Auto);
+    // match-parent of a justify-all parent is justify.
+    let s = nested_align("", "text-align: justify-all", "text-align: match-parent");
+    assert_eq!(s.text_align, TextAlign::Justify);
+}
+
+#[test]
+fn text_align_start_end_and_invalid_values() {
+    assert_eq!(one("text-align: start").text_align, TextAlign::Left);
+    assert_eq!(one("text-align: end").text_align, TextAlign::Right);
+    // Invalid values (including <string> alignment, which is not supported) drop the
+    // declaration: the value stays the inherited one.
+    for bad in [
+        "text-align: 'x'",
+        "text-align: \"-\"",
+        "text-align: justify-all match-parent",
+        "text-align: left right",
+        "text-align: justify-last",
+        "text-align: match-parent 1",
+        "text-align: 5",
+    ] {
+        let s = nested_align("text-align: center", bad, "");
+        assert_eq!(s.text_align, TextAlign::Center, "{bad}");
+    }
 }
