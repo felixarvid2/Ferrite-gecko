@@ -106,6 +106,8 @@ In place or being built:
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
+    Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
+    the global ancestor budget below; exhaustion fails the match, also under `:not()`).
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.

@@ -72,7 +72,7 @@ demo = "selectors"
 [[category.feature]]
 name = "`:not()`, `:is()`, `:where()`"
 status = "partial"
-note = "Compound-selector arguments; complex selectors inside them are not supported"
+note = "Complex-selector arguments (descendant, >, +, ~, nested up to 8); forgiving lists for :is()/:where(), unforgiving :not(); Selectors 4 specificity; ancestor steps in arguments are budgeted (8192 per match plus the global ancestor budget)"
 demo = "selectors"
 
 [[category.feature]]
