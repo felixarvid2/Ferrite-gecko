@@ -45,7 +45,7 @@ use crate::{
     TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
     TextUnderlineOffset, TextUnderlinePosition, TextWrapMode, TextWrapStyle, TrackBreadth,
     TrackSize, TransformFunction, TransformOrigin, UnicodeBidi, VerticalAlign, Viewport,
-    Visibility, WordBreak, accumulate_decorations,
+    Visibility, WhiteSpaceCollapse, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -1134,11 +1134,11 @@ fn compute_element(
         Act::Value(Value::Cursor(v)) => *v,
         Act::Value(_) => parent.cursor,
     };
-    s.white_space = match act(cascaded, Prop::WhiteSpace) {
-        Act::Inherit => parent.white_space,
-        Act::Initial => ComputedStyle::default().white_space,
-        Act::Value(Value::WhiteSpace(v)) => *v,
-        Act::Value(_) => parent.white_space,
+    s.white_space_collapse = match act(cascaded, Prop::WhiteSpaceCollapse) {
+        Act::Inherit => parent.white_space_collapse,
+        Act::Initial => WhiteSpaceCollapse::Collapse,
+        Act::Value(Value::WhiteSpaceCollapse(v)) => *v,
+        Act::Value(_) => parent.white_space_collapse,
     };
     s.text_wrap_mode = match act(cascaded, Prop::TextWrapMode) {
         Act::Inherit => parent.text_wrap_mode,
@@ -2100,7 +2100,7 @@ const MARKER_PROPS: [Prop; 15] = [
     Prop::FontSynthesisStyle,
     Prop::FontSynthesisSmallCaps,
     Prop::FontFamily,
-    Prop::WhiteSpace,
+    Prop::WhiteSpaceCollapse,
     Prop::TextWrapMode,
     Prop::TextTransform,
     Prop::LetterSpacing,

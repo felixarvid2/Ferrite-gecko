@@ -129,34 +129,38 @@ fn white_space_shorthand_sets_text_wrap_mode() {
         ("break-spaces", BreakSpaces, TextWrapMode::Wrap),
     ] {
         let s = one(&format!("white-space: {v}"));
-        assert_eq!((s.white_space, s.text_wrap_mode), (ws, mode), "{v}");
+        assert_eq!(
+            (s.white_space_collapse, s.text_wrap_mode),
+            (ws.collapse(), mode),
+            "{v}"
+        );
     }
     // Declaration order decides between the shorthand and the longhand.
     let s = one("white-space: nowrap; text-wrap-mode: wrap");
-    assert_eq!(s.white_space, Nowrap);
+    assert_eq!(s.white_space_collapse, Nowrap.collapse());
     assert_eq!(s.text_wrap_mode, TextWrapMode::Wrap);
     let s = one("text-wrap-mode: nowrap; white-space: pre-wrap");
-    assert_eq!(s.white_space, PreWrap);
+    assert_eq!(s.white_space_collapse, PreWrap.collapse());
     assert_eq!(s.text_wrap_mode, TextWrapMode::Wrap);
     let s = one("text-wrap: nowrap; white-space: normal");
     assert_eq!(s.text_wrap_mode, TextWrapMode::Wrap);
     // The `text-wrap` shorthand leaves `white-space` alone.
     let s = one("white-space: pre-line; text-wrap: nowrap");
-    assert_eq!(s.white_space, PreLine);
+    assert_eq!(s.white_space_collapse, PreLine.collapse());
     assert_eq!(s.text_wrap_mode, TextWrapMode::Nowrap);
     // Inherited together; `inherit` takes both.
     let (_, c) = pair("white-space: pre", "");
     assert_eq!(
-        (c.white_space, c.text_wrap_mode),
-        (Pre, TextWrapMode::Nowrap)
+        (c.white_space_collapse, c.text_wrap_mode),
+        (Pre.collapse(), TextWrapMode::Nowrap)
     );
     let (_, c) = pair(
         "white-space: pre",
         "white-space: normal; white-space: inherit",
     );
     assert_eq!(
-        (c.white_space, c.text_wrap_mode),
-        (Pre, TextWrapMode::Nowrap)
+        (c.white_space_collapse, c.text_wrap_mode),
+        (Pre.collapse(), TextWrapMode::Nowrap)
     );
     // The UA stylesheet's `pre` does not wrap.
     let (mut d, body) = page();
@@ -266,4 +270,129 @@ fn effective_line_clamp_rules() {
         one("-webkit-line-clamp: 2; line-clamp: 3").effective_line_clamp(),
         Some(3)
     );
+}
+
+#[test]
+fn white_space_collapse_keywords_inherit_and_reject_invalid() {
+    use WhiteSpaceCollapse::*;
+    for (v, want) in [
+        ("collapse", Collapse),
+        ("preserve", Preserve),
+        ("preserve-breaks", PreserveBreaks),
+        ("preserve-spaces", PreserveSpaces),
+        ("break-spaces", BreakSpaces),
+        ("PRESERVE", Preserve),
+    ] {
+        let (p, c) = pair(&format!("white-space-collapse: {v}"), "");
+        assert_eq!(p.white_space_collapse, want, "{v}");
+        assert_eq!(c.white_space_collapse, want, "{v} inherits");
+        // The longhand leaves text-wrap-mode alone.
+        assert_eq!(p.text_wrap_mode, TextWrapMode::Wrap, "{v}");
+    }
+    assert_eq!(one("").white_space_collapse, Collapse);
+    // Invalid values are dropped; the previous declaration stays.
+    for bad in [
+        "pre",
+        "normal",
+        "nowrap",
+        "preserve preserve",
+        "preserve collapse",
+        "1",
+        "\"preserve\"",
+        "",
+    ] {
+        let s = one(&format!(
+            "white-space-collapse: preserve; white-space-collapse: {bad}"
+        ));
+        assert_eq!(s.white_space_collapse, Preserve, "{bad:?}");
+    }
+    let (_, c) = pair(
+        "white-space-collapse: preserve-spaces",
+        "white-space-collapse: initial",
+    );
+    assert_eq!(c.white_space_collapse, Collapse);
+    let (_, c) = pair(
+        "white-space-collapse: preserve-spaces",
+        "white-space-collapse: collapse; white-space-collapse: inherit",
+    );
+    assert_eq!(c.white_space_collapse, PreserveSpaces);
+}
+
+#[test]
+fn white_space_shorthand_takes_the_longhand_combinations() {
+    use TextWrapMode::*;
+    use WhiteSpaceCollapse::*;
+    for (v, want) in [
+        ("normal", (Collapse, Wrap)),
+        ("pre", (Preserve, Nowrap)),
+        ("pre-wrap", (Preserve, Wrap)),
+        ("pre-line", (PreserveBreaks, Wrap)),
+        ("nowrap", (Collapse, Nowrap)),
+        ("wrap", (Collapse, Wrap)),
+        ("collapse", (Collapse, Wrap)),
+        ("preserve", (Preserve, Wrap)),
+        ("preserve-breaks", (PreserveBreaks, Wrap)),
+        ("preserve-spaces", (PreserveSpaces, Wrap)),
+        ("break-spaces", (BreakSpaces, Wrap)),
+        ("nowrap preserve", (Preserve, Nowrap)),
+        ("preserve nowrap", (Preserve, Nowrap)),
+        ("preserve wrap", (Preserve, Wrap)),
+        ("wrap preserve-spaces", (PreserveSpaces, Wrap)),
+        ("preserve-spaces nowrap", (PreserveSpaces, Nowrap)),
+        ("nowrap break-spaces", (BreakSpaces, Nowrap)),
+        ("collapse nowrap", (Collapse, Nowrap)),
+        ("PRESERVE-BREAKS NoWrap", (PreserveBreaks, Nowrap)),
+    ] {
+        let s = one(&format!("white-space: {v}"));
+        assert_eq!((s.white_space_collapse, s.text_wrap_mode), want, "{v}");
+    }
+    // Invalid: legacy keywords cannot be combined, nothing is repeated, no extras.
+    for bad in [
+        "pre nowrap",
+        "normal nowrap",
+        "pre-wrap wrap",
+        "pre-line preserve",
+        "nowrap nowrap",
+        "wrap nowrap",
+        "preserve break-spaces",
+        "preserve preserve-spaces",
+        "preserve nowrap wrap",
+        "preserve, nowrap",
+        "auto",
+        "1",
+        "",
+    ] {
+        let s = one(&format!("white-space: pre; white-space: {bad}"));
+        assert_eq!(
+            (s.white_space_collapse, s.text_wrap_mode),
+            (Preserve, Nowrap),
+            "{bad:?} is invalid"
+        );
+    }
+    // The shorthand resets both longhands; a later longhand overrides one of them and an
+    // earlier longhand is overridden by the shorthand.
+    let s = one("white-space: preserve nowrap; white-space-collapse: collapse");
+    assert_eq!(
+        (s.white_space_collapse, s.text_wrap_mode),
+        (Collapse, Nowrap)
+    );
+    let s = one("white-space: preserve nowrap; text-wrap-mode: wrap");
+    assert_eq!((s.white_space_collapse, s.text_wrap_mode), (Preserve, Wrap));
+    let s =
+        one("white-space-collapse: preserve-spaces; text-wrap-mode: nowrap; white-space: pre-line");
+    assert_eq!(
+        (s.white_space_collapse, s.text_wrap_mode),
+        (PreserveBreaks, Wrap)
+    );
+    // `inherit` / `initial` apply to both longhands.
+    let (_, c) = pair(
+        "white-space: preserve-spaces nowrap",
+        "white-space: inherit",
+    );
+    assert_eq!(
+        (c.white_space_collapse, c.text_wrap_mode),
+        (PreserveSpaces, Nowrap)
+    );
+    let (_, c) = pair("white-space: pre", "white-space: initial");
+    assert_eq!((c.white_space_collapse, c.text_wrap_mode), (Collapse, Wrap));
 }

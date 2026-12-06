@@ -236,7 +236,7 @@ fn small_caps_count_in_intrinsic_width() {
 fn small_caps_in_pre_and_with_letter_spacing() {
     assert_eq!(
         fragments_of("a b", FontVariantCaps::SmallCaps, |s| {
-            s.white_space = WhiteSpace::Pre;
+            s.white_space_collapse = WhiteSpace::Pre.collapse();
         }),
         [frag("A", SMALL), frag(" ", FULL), frag("B", SMALL)]
     );
