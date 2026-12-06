@@ -1023,11 +1023,16 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `overflow: clip` rectangle starts at the chosen box and grows by the margin on each clipped
   axis, and rounded corners grow with it. Ignored for `hidden`/`scroll`/`auto`. Percentages and
   `calc()` are invalid.
-- [ ] `text-emphasis-style` (`none`, `filled | open` × `dot | circle | double-circle | triangle |
+- [x] `text-emphasis-style` (`none`, `filled | open` × `dot | circle | double-circle | triangle |
   sesame`, or a `<string>`), `text-emphasis-color`, `text-emphasis-position` (`over | under` with
   `right | left`) and the `text-emphasis` shorthand, inherited. Marks are drawn centred above or
   below each typographic character (not spaces or control characters), and over marks raise the line
   box as the spec says. Pixel tests for over and under marks.
+  Done: the four properties in lode-css (`emphasis.rs`, string marks up to 8 characters); layout
+  shapes one mark per non-space, non-punctuation cluster at half size (at most 4096 per fragment)
+  and grows the line box when the leading has no room; paint draws them as text. Horizontal text
+  only (`left`/`right` parsed, no effect); sesame has no glyph in the bundled faces and draws
+  nothing; marks have no `text-shadow`; a ligature gets one mark.
 - [x] `font-feature-settings` (`normal` or `"tag" <integer>|on|off` list, capped at 32
   features), `font-variant-ligatures` and `font-variant-numeric`, passed to harfrust as OpenType
   features. Values the bundled faces lack are accepted and have no effect, as in browsers. The
