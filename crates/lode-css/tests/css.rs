@@ -4677,3 +4677,69 @@ fn filter_hostile_numbers_stay_finite() {
         }
     }
 }
+
+// ---------- aspect-ratio ----------
+
+#[test]
+fn aspect_ratio_parses_auto_and_ratios_in_either_order() {
+    let ar = |v: &str| one(&format!("aspect-ratio: {v}")).aspect_ratio;
+    assert_eq!(ar("auto"), None);
+    assert_eq!(ar("2"), Some(2.0));
+    assert_eq!(ar("1.5"), Some(1.5));
+    assert_eq!(ar("2/1"), Some(2.0));
+    assert_eq!(ar("16 / 9"), Some((16.0f64 / 9.0) as f32));
+    assert_eq!(ar("4/3"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("auto 4/3"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("4 / 3 auto"), Some((4.0f64 / 3.0) as f32));
+    assert_eq!(ar("AUTO 2"), Some(2.0));
+    assert_eq!(ar("0 / 0"), None, "degenerate: auto");
+    assert_eq!(ar("0/0 auto"), None);
+}
+
+#[test]
+fn aspect_ratio_rejects_invalid_values() {
+    // An invalid declaration is dropped, so the earlier valid one stays.
+    let ar = |v: &str| one(&format!("aspect-ratio: 3; aspect-ratio: {v}")).aspect_ratio;
+    for bad in [
+        "-1",
+        "1 / -2",
+        "0",
+        "0 / 1",
+        "1 / 0",
+        "1px",
+        "50%",
+        "1 / 2 / 3",
+        "/ 2",
+        "2 /",
+        "auto auto",
+        "auto 2 auto",
+        "none",
+        "calc(1 + 1)",
+        "1 2",
+        "auto /",
+    ] {
+        assert_eq!(ar(bad), Some(3.0), "{bad}");
+    }
+}
+
+#[test]
+fn aspect_ratio_clamps_hostile_values_and_is_not_inherited() {
+    let ar = |v: &str| one(&format!("aspect-ratio: {v}")).aspect_ratio;
+    assert_eq!(ar("1e30 / 1e-30"), Some(lode_css::MAX_ASPECT_RATIO));
+    assert_eq!(ar("1e-30 / 1e30"), Some(lode_css::MIN_ASPECT_RATIO));
+    assert_eq!(ar("1e300"), Some(lode_css::MAX_ASPECT_RATIO));
+    let (mut d, _, _, body) =
+        skeleton("div { aspect-ratio: 2 } p { aspect-ratio: inherit } q { aspect-ratio: unset }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let q = el(&mut d, div, "q", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(span).unwrap().aspect_ratio, None, "not inherited");
+    assert_eq!(
+        st.get(p).unwrap().aspect_ratio,
+        Some(2.0),
+        "inherit keyword"
+    );
+    assert_eq!(st.get(q).unwrap().aspect_ratio, None, "unset");
+}

@@ -56,6 +56,7 @@
 //! elements are ignored; `inline-block` boxes are painted), bidi and vertical writing modes. `min-*` / `max-*`
 //! sizes and `box-sizing` apply to block and inline-block boxes.
 
+mod aspect;
 mod block;
 mod box_gen;
 mod counters;

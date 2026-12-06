@@ -135,9 +135,10 @@ pub(crate) enum Prop {
     BackgroundPositionX,
     BackgroundPositionY,
     Filter,
+    AspectRatio,
 }
 
-pub(crate) const PROP_COUNT: usize = Prop::Filter as usize + 1;
+pub(crate) const PROP_COUNT: usize = Prop::AspectRatio as usize + 1;
 
 /// Corners in `border-radius` shorthand order.
 pub(crate) const CORNER_PROPS: [Prop; 4] = [
@@ -330,6 +331,8 @@ pub(crate) enum Value {
     TransformOrigin(Lp, Lp),
     /// `filter`: empty for `none`.
     Filter(Vec<SpecFilter>),
+    /// `aspect-ratio`: `None` for `auto` (and the degenerate `0 / 0`), else width / height.
+    AspectRatio(Option<f32>),
 }
 
 /// One specified `box-shadow` layer.
@@ -528,6 +531,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "transform" => vec![Prop::Transform],
         "transform-origin" => vec![Prop::TransformOrigin],
         "filter" => vec![Prop::Filter],
+        "aspect-ratio" => vec![Prop::AspectRatio],
         "position" => vec![Prop::Position],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
@@ -1735,6 +1739,11 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::Transform(parse_transform(toks)?),
         ),
         "filter" => spec(out, Prop::Filter, Value::Filter(parse_filter(toks)?)),
+        "aspect-ratio" => spec(
+            out,
+            Prop::AspectRatio,
+            Value::AspectRatio(crate::aspect::parse_aspect_ratio(toks)?),
+        ),
         "transform-origin" => {
             let (x, y) = parse_transform_origin(toks)?;
             spec(out, Prop::TransformOrigin, Value::TransformOrigin(x, y));

@@ -244,7 +244,7 @@ fn layout_atomic<T: TextSystem>(
     cbw: f32,
     cb_height: Option<f32>,
 ) -> Box<PlacedAtomic> {
-    let width = atomic_width(engine, a, cbw);
+    let width = atomic_width(engine, a, cbw, cb_height);
     let cb = ContainingBlock {
         x: 0.0,
         width: cbw,
@@ -263,11 +263,20 @@ fn layout_atomic<T: TextSystem>(
 /// The used content width of an atomic inline in a line of width `cbw`. Out of line so that
 /// its locals stay off the recursive frame of [`layout_atomic`].
 #[inline(never)]
-fn atomic_width<T: TextSystem>(engine: &BlockLayout<'_, T>, a: &AtomicItem, cbw: f32) -> f32 {
+fn atomic_width<T: TextSystem>(
+    engine: &BlockLayout<'_, T>,
+    a: &AtomicItem,
+    cbw: f32,
+    cb_height: Option<f32>,
+) -> f32 {
     let style = &a.node.style;
     let edges = horizontal_edges(style, cbw);
     let limits = size_limits(style, style.min_width, style.max_width, Some(cbw), edges);
-    let width = match content_size(style.width, Some(cbw), edges, style.box_sizing) {
+    // With `aspect-ratio` and a definite height an auto width follows from the height (CSS Box
+    // Sizing 4 §7).
+    let definite = content_size(style.width, Some(cbw), edges, style.box_sizing)
+        .or_else(|| crate::aspect::atomic_width_from_height(style, cbw, cb_height));
+    let width = match definite {
         Some(w) => w,
         None => {
             // Shrink-to-fit (CSS 2.1 §10.3.5); auto margins are 0.

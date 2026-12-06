@@ -6,6 +6,7 @@
 //! `author_stylesheets` and `compute_styles` must not change without the architect's
 //! agreement. Everything else in this crate is internal and may be organised freely.
 
+mod aspect;
 mod background;
 mod calc;
 mod cascade;
@@ -26,6 +27,7 @@ mod values;
 mod var_tests;
 mod varmap;
 
+pub use aspect::{MAX_ASPECT_RATIO, MIN_ASPECT_RATIO};
 pub use content::{
     ContentItem, CounterOp, MAX_CONTENT_ITEMS, MAX_COUNTER_ENTRIES, MAX_QUOTE_BYTES,
     MAX_QUOTE_PAIRS, Quotes,
@@ -1083,6 +1085,11 @@ pub struct ComputedStyle {
     /// `filter` (Filter Effects 1) as a list of functions applied in order; empty for `none`
     /// (not inherited). At most [`MAX_FILTER_FUNCTIONS`] entries.
     pub filter: Vec<FilterFunction>,
+    /// `aspect-ratio` (CSS Box Sizing 4 §7) as width / height, `None` for `auto` and for the
+    /// degenerate `0 / 0` (not inherited). `auto && <ratio>` is stored as `<ratio>`: the `auto`
+    /// part only prefers a replaced element's natural ratio, and no replaced element has one yet.
+    /// Clamped to [`MIN_ASPECT_RATIO`]..=[`MAX_ASPECT_RATIO`].
+    pub aspect_ratio: Option<f32>,
     /// `content` (not inherited): the items of the generated content of a `::before` /
     /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
     /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
@@ -1188,6 +1195,7 @@ impl Default for ComputedStyle {
             transform: Vec::new(),
             transform_origin: TransformOrigin::CENTER,
             filter: Vec::new(),
+            aspect_ratio: None,
             content: None,
             counter_reset: Vec::new(),
             counter_increment: Vec::new(),

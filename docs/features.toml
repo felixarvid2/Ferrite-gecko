@@ -366,6 +366,11 @@ status = "supported"
 note = "blur, brightness, contrast, grayscale, hue-rotate, invert, opacity, saturate, sepia, drop-shadow; painted through an offscreen group; creates a stacking context and a containing block for absolute/fixed boxes; no url() (SVG) filters, blur capped at 100 px"
 
 [[category.feature]]
+name = "`aspect-ratio`"
+status = "partial"
+note = "`auto`, `<ratio>`, `auto && <ratio>` for block and inline-block boxes: derives the height from the width (or the inline-block width from its height), box-sizing aware, min/max clamped, and the box grows to fit taller content unless overflow is not visible. Flex items, tables and out-of-flow boxes ignore it; no replaced elements, so `auto` adds nothing; no content-based minimum width"
+
+[[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
 note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"

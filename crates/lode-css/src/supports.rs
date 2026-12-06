@@ -197,6 +197,11 @@ mod tests {
         assert!(t("(display: table-cell)"));
         assert!(t("(display: inline-table)"));
         assert!(t("(border-spacing: 2px 3px)"));
+        assert!(t("(aspect-ratio: 1)"));
+        assert!(t("(aspect-ratio: 16 / 9)"));
+        assert!(t("(aspect-ratio: auto 4/3)"));
+        assert!(f("(aspect-ratio: -1)"));
+        assert!(f("(aspect-ratio: 1px)"));
         assert!(f("(border-spacing: -1px)"));
         assert!(f("(border-spacing: 5%)"));
         assert!(t("(position: absolute)"));

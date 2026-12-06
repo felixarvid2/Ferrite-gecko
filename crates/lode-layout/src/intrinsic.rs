@@ -106,7 +106,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
 
     /// Outer min-/max-content contributions of an `inline-block`.
     fn atomic_outer(&self, a: &AtomicItem) -> Intrinsic {
-        outer(&a.node.style, || self.atomic_content(a))
+        let style = &a.node.style;
+        outer(style, || {
+            // `aspect-ratio` with a definite height gives the width (CSS Box Sizing 4 §7).
+            match crate::aspect::atomic_width_from_height(style, 0.0, None) {
+                Some(w) => Intrinsic::new(w, w),
+                None => self.atomic_content(a),
+            }
+        })
     }
 
     /// Min-/max-content widths of the content box of an out-of-flow box (shrink-to-fit, CSS 2.1

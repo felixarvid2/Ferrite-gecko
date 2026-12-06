@@ -172,6 +172,9 @@ struct Geometry {
     /// A table box: its `height` is a minimum applied by the table module (CSS 2.1 §17.5.3).
     is_table: bool,
     table_height: Option<f32>,
+    /// `specified_height` came from `aspect-ratio` and `min-height: auto` is the automatic
+    /// minimum size: the box grows to fit its content (see [`ratio_grown_height`]).
+    ratio_grow: bool,
     separated_top: bool,
     separated_bottom: bool,
     /// Whether this box is the containing block of the out-of-flow boxes inside it.
@@ -237,6 +240,7 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         is_flex: matches!(style.display, Display::Flex | Display::InlineFlex),
         is_table: style.display.is_table(),
         table_height: None,
+        ratio_grow: false,
         separated_top: false,
         separated_bottom: false,
         claims: false,
@@ -255,6 +259,12 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
         Flow::Abs(a) => a.height,
         _ => hsize(style.height).map(|h| g.clamp_h(h)),
     };
+    if let Some(r) = style.aspect_ratio
+        && g.specified_height.is_none()
+        && matches!(flow, Flow::Normal | Flow::Atomic { .. })
+    {
+        apply_ratio_height(style, &mut g, r);
+    }
     // A box that establishes a block formatting context does not collapse its margins with its
     // children's (CSS 2.1 §8.3.1), nor is it collapsed through.
     let bfc = is_root || g.is_flex || g.is_table || establishes_bfc(style);
@@ -272,6 +282,33 @@ fn geometry(style: &ComputedStyle, cb: ContainingBlock, flow: Flow) -> Geometry 
     };
     g.takes_fixed = transformed && !matches!(flow, Flow::Root);
     g
+}
+
+/// `aspect-ratio` with an auto height (CSS Box Sizing 4 §7, see [`crate::aspect`]): the height
+/// follows from the used width, clamped by `min-height` / `max-height`.
+#[inline(never)]
+fn apply_ratio_height(style: &ComputedStyle, g: &mut Geometry, ratio: f32) {
+    let hedges = g.h.padding.0 + g.h.padding.1 + g.h.border.0 + g.h.border.1;
+    let h = crate::aspect::height_from_width(
+        ratio,
+        g.h.width,
+        hedges,
+        g.pt + g.pb + g.bt + g.bb,
+        style.box_sizing,
+    );
+    g.specified_height = Some(g.clamp_h(h));
+    g.ratio_grow = matches!(style.min_height, LengthPercentageAuto::Auto)
+        && style.overflow_y == Overflow::Visible;
+}
+
+/// The automatic minimum size of a box whose height came from `aspect-ratio` (§7.2): at least
+/// the height of its content (`content_h`), but never beyond `max-height`.
+fn ratio_grown_height(g: &Geometry, height: f32, content_h: f32) -> f32 {
+    if !g.ratio_grow {
+        return height;
+    }
+    let content = g.max_h.map_or(content_h, |m| content_h.min(m));
+    finite(height.max(content))
 }
 
 /// What the layout of a box's content has produced so far.
@@ -822,7 +859,10 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         };
         let (cursor, pending) = (st.cursor, st.pending);
         let (height, margin_out) = match g.specified_height {
-            Some(hgt) => (hgt, CollapsedMargin::new(g.mb)),
+            Some(hgt) => (
+                ratio_grown_height(g, hgt, cursor + pending.resolve() - content_y),
+                CollapsedMargin::new(g.mb),
+            ),
             None if !g.separated_bottom && g.clamp_h(cursor - content_y) == cursor - content_y => {
                 // The last child's bottom margin collapses with ours.
                 (
