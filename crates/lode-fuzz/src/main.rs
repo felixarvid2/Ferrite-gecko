@@ -1,6 +1,6 @@
 //! Stable-toolchain fuzz driver.
 //!
-//! `lode-fuzz <html|css|style_attr|pipeline|all> [--iterations N] [--seed S] [--max-len L]
+//! `lode-fuzz <html|css|style_attr|pipeline|decode|all> [--iterations N] [--seed S] [--max-len L]
 //! [--slow-ms MS] [--artifacts DIR]`
 //!
 //! Runs generated and byte-mutated inputs; on a panic or a slow input it writes the input to
@@ -117,6 +117,22 @@ fn generated(target: &str, rng: &mut Rng, max_len: usize) -> Vec<u8> {
     match target {
         "css" => generate::css(rng, max_len),
         "style_attr" => generate::declarations(rng, 12),
+        "decode" => {
+            // Raw bytes, optionally behind a BOM or a meta, or generated HTML.
+            let mut v: Vec<u8> = match rng.below(4) {
+                0 => b"\xEF\xBB\xBF".to_vec(),
+                1 => b"\xFF\xFE".to_vec(),
+                2 => b"<meta charset=latin1 ".to_vec(),
+                _ => Vec::new(),
+            };
+            if rng.chance(50) {
+                v.extend(generate::html(rng, max_len));
+            } else {
+                let n = rng.below(max_len.min(4096) as u32 + 1);
+                v.extend((0..n).map(|_| rng.next_u32() as u8));
+            }
+            v
+        }
         "pipeline" => {
             let mut v: Vec<u8> = (0..6).map(|_| rng.next_u32() as u8).collect();
             v.extend(generate::html(rng, max_len));

@@ -40,3 +40,10 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false

@@ -78,7 +78,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   foreign elements as `<svg name>` / `<math name>`. **Not implemented:** SVG scripting (the end
   tag just pops), SVG/MathML layout and rendering (they are laid out as ordinary boxes).
 - Scripting: not planned for M1
-- Encoding sniffing: not implemented (input is UTF-8; invalid bytes become U+FFFD)
+- Encoding sniffing: **partial.** `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
+  `<meta charset>` / `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG HTML
+  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and windows-1252 (all their
+  Encoding-standard labels) with the standard decoders; `file:` loads use it and
+  `View::document_encoding()` reports the result. **Not supported:** every other encoding (its
+  label is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
+  networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
+  defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
 - html5lib-tests with a pass-count floor: the upstream tree-construction files (55 `.dat` files from
   web-platform-tests) are vendored in `crates/lode-html/tests/html5lib/`, alongside 48 hand-written
