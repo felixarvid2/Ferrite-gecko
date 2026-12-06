@@ -8,9 +8,9 @@
 //!   removed here; white space at the end of a line is removed during line
 //!   breaking.
 //! - `pre`: spaces are preserved, a line feed forces a line break, a carriage
-//!   return is dropped, and a tab advances to the next multiple of 8 characters
-//!   counted from the start of the line (a character-count approximation of
-//!   `tab-size: 8`, exact for monospace text).
+//!   return is dropped, and a tab stays a tab character in the text: inline layout gives it the
+//!   width up to the next tab stop of `tab-size` (CSS Text 3 §4.2), which depends on where it
+//!   falls on the line.
 //! - `pre-wrap`: as `pre`, but soft wrapping is allowed after preserved spaces, and preserved
 //!   spaces at the end of a line hang (they take no part in fitting or alignment; CSS Text 3
 //!   §4.1.3). Hanging is unconditional here, also before a forced break.
@@ -46,8 +46,6 @@ use crate::box_gen::InlineItem;
 pub(crate) fn is_collapsible_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')
 }
-
-const TAB_SIZE: usize = 8;
 
 /// A run of processed text from one inline item.
 #[derive(Debug, Clone, PartialEq)]
@@ -133,7 +131,7 @@ impl Paragraph {
         let bytes = self.text.as_bytes();
         let mut at = end;
         while at > start
-            && bytes.get(at - 1) == Some(&b' ')
+            && matches!(bytes.get(at - 1), Some(b' ' | b'\t'))
             && self.run_at(at - 1).is_some_and(|r| r.collapsible || r.hang)
         {
             at -= 1;
@@ -153,8 +151,6 @@ struct Builder {
     current: Paragraph,
     /// The previous character was a collapsible space (or we are at a paragraph start).
     prev_space: bool,
-    /// Characters since the paragraph start (for tab stops).
-    column: usize,
     /// The next non-white-space character starts a word (for `text-transform: capitalize`).
     word_start: bool,
     /// Indices into `current.marks` of the `Open` marks without a `Close` yet in this paragraph.
@@ -220,7 +216,6 @@ impl Builder {
                 overflow_wrap: self.overflow_wrap,
             }),
         }
-        self.column += 1;
     }
 
     fn mark(&mut self, item: usize, open: bool) {
@@ -277,7 +272,6 @@ impl Builder {
         for m in &mut p.marks {
             m.offset = m.offset.min(new_len);
         }
-        self.column = self.column.saturating_sub(1);
     }
 
     fn forced_break(&mut self) {
@@ -286,7 +280,6 @@ impl Builder {
         self.paragraphs.push(p);
         self.open_marks.clear();
         self.prev_space = true;
-        self.column = 0;
         self.word_start = true;
     }
 }
@@ -297,7 +290,6 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
         paragraphs: Vec::new(),
         current: Paragraph::default(),
         prev_space: true,
-        column: 0,
         word_start: true,
         open_marks: Vec::new(),
         hang: false,
@@ -361,13 +353,6 @@ pub(crate) fn process(items: &[InlineItem], doc: &Document) -> Vec<Paragraph> {
                             match c {
                                 '\n' => b.forced_break(),
                                 '\r' => {}
-                                '\t' => {
-                                    let n = TAB_SIZE - b.column % TAB_SIZE;
-                                    for _ in 0..n {
-                                        b.push_text(' ', index, wrap, false, t);
-                                    }
-                                    b.prev_space = false;
-                                }
                                 c => {
                                     b.push_text(c, index, wrap, false, t);
                                     b.prev_space = false;
@@ -471,7 +456,7 @@ mod tests {
         let mut d = Document::new();
         let it = items(&mut d, &[("a  b\n\nc\td\r\n", WhiteSpace::Pre)]);
         let ps = process(&it, &d);
-        assert_eq!(texts(&ps), ["a  b", "", "c       d"]);
+        assert_eq!(texts(&ps), ["a  b", "", "c\td"]);
         assert!(ps.iter().all(|p| p.forced_end));
         assert!(!ps[0].runs[0].wrap && !ps[0].runs[0].collapsible);
     }

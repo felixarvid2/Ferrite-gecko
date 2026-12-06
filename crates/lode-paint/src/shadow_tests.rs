@@ -866,6 +866,7 @@ mod text_shadow {
         let line = DecorationLine {
             kind: DecorationKind::Underline,
             color: Color::BLACK,
+            style: lode_css::TextDecorationStyle::Solid,
             y: 66.0,
             thickness: 2.0,
         };

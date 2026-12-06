@@ -2837,6 +2837,123 @@ fn letter_spacing_values() {
 }
 
 #[test]
+fn word_spacing_values() {
+    assert_eq!(one("").word_spacing, 0.0);
+    assert_eq!(one("word-spacing: normal").word_spacing, 0.0);
+    assert_eq!(one("word-spacing: 4px").word_spacing, 4.0);
+    assert_eq!(one("word-spacing: -3.5px").word_spacing, -3.5);
+    assert_eq!(one("word-spacing: 0").word_spacing, 0.0);
+    assert_eq!(
+        one("font-size: 20px; word-spacing: 0.25em").word_spacing,
+        5.0
+    );
+    assert_eq!(one("word-spacing: calc(1px + 2px)").word_spacing, 3.0);
+    // Hostile lengths are clamped finite.
+    let big = one("word-spacing: 1e30px").word_spacing;
+    assert!(big.is_finite() && big > 0.0 && big < 1e10, "{big}");
+    let small = one("word-spacing: -1e30px").word_spacing;
+    assert!(small.is_finite() && small < 0.0 && small > -1e10, "{small}");
+    // Computed as an absolute length and inherited; `initial` resets.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "font-size: 10px; word-spacing: 1em")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    let reset = el(&mut d, outer, "p", &[("style", "word-spacing: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().word_spacing, 10.0);
+    assert_eq!(st.get(reset).unwrap().word_spacing, 0.0);
+    // Percentages are not implemented, so they are invalid, like every other bad value.
+    for bad in ["5%", "calc(10% + 1px)", "red", "1px 2px", "1", "auto", "-"] {
+        assert_eq!(
+            one(&format!("word-spacing: 7px; word-spacing: {bad}")).word_spacing,
+            7.0,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn tab_size_values() {
+    assert_eq!(one("").tab_size, TabSize::Count(8.0));
+    assert_eq!(one("tab-size: 4").tab_size, TabSize::Count(4.0));
+    assert_eq!(one("tab-size: 0").tab_size, TabSize::Count(0.0));
+    assert_eq!(one("tab-size: 2.5").tab_size, TabSize::Count(2.5));
+    assert_eq!(one("tab-size: 20px").tab_size, TabSize::Length(20.0));
+    assert_eq!(one("tab-size: 0px").tab_size, TabSize::Length(0.0));
+    assert_eq!(
+        one("font-size: 10px; tab-size: 3em").tab_size,
+        TabSize::Length(30.0)
+    );
+    assert_eq!(
+        one("tab-size: calc(1px + 2px)").tab_size,
+        TabSize::Length(3.0)
+    );
+    assert_eq!(one("tab-size: calc(2 + 2)").tab_size, TabSize::Count(4.0));
+    // A negative calc clamps at computed-value time.
+    assert_eq!(
+        one("tab-size: calc(1px - 5px)").tab_size,
+        TabSize::Length(0.0)
+    );
+    // Absurd values are clamped, never infinite.
+    assert_eq!(
+        one("tab-size: 1e30px").tab_size,
+        TabSize::Length(10_000_000.0)
+    );
+    assert_eq!(one("tab-size: 1e30").tab_size, TabSize::Count(10_000_000.0));
+    assert_eq!(one("tab-size: initial").tab_size, TabSize::Count(8.0));
+    for bad in [
+        "-1",
+        "-4px",
+        "10%",
+        "red",
+        "1px 2px",
+        "auto",
+        "calc(10% + 1px)",
+    ] {
+        assert_eq!(
+            one(&format!("tab-size: 3; tab-size: {bad}")).tab_size,
+            TabSize::Count(3.0),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn tab_size_inherits() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "tab-size: 4; font-size: 10px")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    let own = el(&mut d, outer, "p", &[("style", "tab-size: 2em")]);
+    let reset = el(&mut d, outer, "p", &[("style", "tab-size: initial")]);
+    let st = styled_only_style(&d);
+    assert_eq!(st.get(inner).unwrap().tab_size, TabSize::Count(4.0));
+    assert_eq!(st.get(own).unwrap().tab_size, TabSize::Length(20.0));
+    assert_eq!(st.get(reset).unwrap().tab_size, TabSize::Count(8.0));
+    // A length is inherited as px, not re-resolved against the child's font size.
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "tab-size: 1em; font-size: 10px")],
+    );
+    let inner = el(&mut d, outer, "p", &[("style", "font-size: 30px")]);
+    assert_eq!(
+        styled_only_style(&d).get(inner).unwrap().tab_size,
+        TabSize::Length(10.0)
+    );
+}
+
+#[test]
 fn text_indent_values() {
     assert_eq!(one("").text_indent, LengthPercentage::Px(0.0));
     assert_eq!(
@@ -5699,5 +5816,153 @@ fn justify_content_for_grids_parses() {
     assert_eq!(
         one("justify-content: left").justify_content,
         JustifyContent::Normal
+    );
+}
+
+// ---------- text-decoration-style / -thickness ----------
+
+#[test]
+fn decoration_style_and_thickness_parse_and_compute() {
+    use TextDecorationStyle as S;
+    use TextDecorationThickness as T;
+    let d = one("text-decoration-line: underline");
+    assert_eq!(d.text_decoration_style, S::Solid);
+    assert_eq!(d.text_decoration_thickness, T::Auto);
+    for (v, s) in [
+        ("solid", S::Solid),
+        ("double", S::Double),
+        ("dotted", S::Dotted),
+        ("dashed", S::Dashed),
+        ("WAVY", S::Wavy),
+    ] {
+        assert_eq!(
+            one(&format!("text-decoration-style: {v}")).text_decoration_style,
+            s
+        );
+    }
+    let cases = [
+        ("auto", T::Auto),
+        ("from-font", T::FromFont),
+        ("3px", T::Px(3.0)),
+        ("0", T::Px(0.0)),
+        ("0.25em", T::Px(4.0)),
+        ("50%", T::Em(0.5)),
+        ("calc(1px + 2px)", T::Px(3.0)),
+    ];
+    for (v, t) in cases {
+        assert_eq!(
+            one(&format!("text-decoration-thickness: {v}")).text_decoration_thickness,
+            t,
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn invalid_decoration_style_and_thickness_drop_the_declaration() {
+    for v in ["squiggly", "solid double", "1px", "", "wavy dotted"] {
+        let s = one(&format!(
+            "text-decoration-style: dashed; text-decoration-style: {v}"
+        ));
+        assert_eq!(
+            s.text_decoration_style,
+            TextDecorationStyle::Dashed,
+            "{v:?}"
+        );
+    }
+    for v in [
+        "-1px",
+        "-5%",
+        "wide",
+        "2",
+        "1px 2px",
+        "auto auto",
+        "calc(1px + 1)",
+    ] {
+        let s = one(&format!(
+            "text-decoration-thickness: 2px; text-decoration-thickness: {v}"
+        ));
+        assert_eq!(
+            s.text_decoration_thickness,
+            TextDecorationThickness::Px(2.0),
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn text_decoration_shorthand_takes_style_and_thickness() {
+    use TextDecorationStyle as S;
+    use TextDecorationThickness as T;
+    let s = one("text-decoration: underline wavy red 3px");
+    assert!(s.text_decoration_line.underline);
+    assert_eq!(s.text_decoration_style, S::Wavy);
+    assert_eq!(s.text_decoration_thickness, T::Px(3.0));
+    let s = one("text-decoration: dotted line-through from-font");
+    assert_eq!(s.text_decoration_style, S::Dotted);
+    assert_eq!(s.text_decoration_thickness, T::FromFont);
+    let s = one("text-decoration: 20% dotted line-through");
+    assert_eq!(s.text_decoration_thickness, T::Em(0.2));
+    // The shorthand resets what it omits.
+    let s = one(
+        "text-decoration-style: double; text-decoration-thickness: 4px; \
+         text-decoration: underline",
+    );
+    assert_eq!(s.text_decoration_style, S::Solid);
+    assert_eq!(s.text_decoration_thickness, T::Auto);
+    // Invalid: duplicate style, negative thickness, two thicknesses, unknown keyword.
+    for v in [
+        "underline dotted dashed",
+        "underline -2px",
+        "underline 1px 2px",
+        "underline squiggly",
+        "underline auto from-font",
+    ] {
+        let s = one(&format!("text-decoration: overline; text-decoration: {v}"));
+        assert!(
+            s.text_decoration_line.overline && !s.text_decoration_line.underline,
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn decoration_style_is_not_inherited_but_decorations_keep_theirs() {
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-decoration: underline wavy 4px")],
+    );
+    let inner = el(
+        &mut d,
+        outer,
+        "span",
+        &[("style", "text-decoration: overline double")],
+    );
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(inner).unwrap().text_decoration_style,
+        TextDecorationStyle::Double
+    );
+    // Both decorations propagate to the inner text and keep their own style and thickness.
+    let ds = &st.get(inner).unwrap().text_decorations;
+    assert_eq!(ds.len(), 2, "{ds:?}");
+    assert_eq!(ds[0].style, TextDecorationStyle::Wavy);
+    assert_eq!(ds[0].thickness, TextDecorationThickness::Px(4.0));
+    assert_eq!(ds[1].style, TextDecorationStyle::Double);
+    let (mut d, _, _, body) = skeleton("");
+    let outer = el(
+        &mut d,
+        body,
+        "div",
+        &[("style", "text-decoration-style: wavy")],
+    );
+    let inner = el(&mut d, outer, "span", &[]);
+    let st = styled_only_style(&d);
+    assert_eq!(
+        st.get(inner).unwrap().text_decoration_style,
+        TextDecorationStyle::Solid
     );
 }

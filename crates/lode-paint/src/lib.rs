@@ -875,8 +875,10 @@ impl ListBuilder {
 /// that context in z-order rather than where it sits in the tree.
 struct Entry<'a> {
     b: &'a lode_layout::LayoutBox,
-    /// The z layer: the `z-index` of a positioned box, else 0.
+    /// The z layer: the `z-index` of a positioned box or flex / grid item, else 0.
     z: i32,
+    /// Whether the box starts a stacking context (or is a flex / grid item with a `z-index`).
+    stacking: bool,
     /// The padding-box clips of the `overflow` ancestors between the context's root and the box
     /// (outermost first); they still apply to it.
     clips: Vec<Rect>,
@@ -923,6 +925,24 @@ fn is_stacking_context(b: &lode_layout::LayoutBox) -> bool {
             lode_css::Position::Sticky | lode_css::Position::Fixed
         )
         || (b.style.position != lode_css::Position::Static && b.style.z_index.is_some())
+}
+
+/// Whether `c`, a child of `parent`, is a flex or grid item that `z-index` makes a stacking
+/// context although it is not positioned (CSS Flexbox 1 §4.3, CSS Grid 1 §9.5). Out-of-flow
+/// children are not items; a positioned item is covered by the ordinary rule.
+fn is_item_context(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
+    use lode_css::Display;
+    c.style.z_index.is_some()
+        && c.style.position == lode_css::Position::Static
+        && matches!(
+            parent.style.display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        )
+}
+
+/// [`is_layered`], also true for a flex or grid item of `parent` with a `z-index`.
+fn is_layered_in(parent: &lode_layout::LayoutBox, c: &lode_layout::LayoutBox) -> bool {
+    is_layered(c) || is_item_context(parent, c)
 }
 
 /// The box's `filter` chain with `currentcolor` drop shadows resolved to the box's `color`.
@@ -981,11 +1001,15 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
     // (padding box, parent index).
     let mut arena: Vec<(Rect, Option<usize>)> = Vec::new();
     let mut entries = Vec::new();
-    let mut stack: Vec<(&lode_layout::LayoutBox, Option<usize>)> =
-        content_boxes(root).map(|c| (c, None)).collect();
+    let mut stack: Vec<(
+        &lode_layout::LayoutBox,
+        Option<usize>,
+        &lode_layout::LayoutBox,
+    )> = content_boxes(root).map(|c| (c, None, root)).collect();
     stack.reverse();
-    while let Some((b, chain)) = stack.pop() {
-        if is_layered(b) {
+    while let Some((b, chain, parent)) = stack.pop() {
+        let item = is_item_context(parent, b);
+        if item || is_layered(b) {
             let mut clips = Vec::new();
             let mut at = chain;
             while let Some(i) = at {
@@ -995,10 +1019,15 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             clips.reverse();
             entries.push(Entry {
                 b,
-                z: z_layer(b),
+                z: if item {
+                    b.style.z_index.unwrap_or(0)
+                } else {
+                    z_layer(b)
+                },
+                stacking: item || is_stacking_context(b),
                 clips,
             });
-            if is_stacking_context(b) {
+            if item || is_stacking_context(b) {
                 continue;
             }
         }
@@ -1008,7 +1037,7 @@ fn collect_entries(root: &lode_layout::LayoutBox) -> Vec<Entry<'_>> {
             below = Some(arena.len() - 1);
         }
         let at = stack.len();
-        stack.extend(content_boxes(b).map(|c| (c, below)));
+        stack.extend(content_boxes(b).map(|c| (c, below, b)));
         stack[at..].reverse();
     }
     entries
@@ -1162,7 +1191,7 @@ fn build_lists(tree: &lode_layout::LayoutTree, record_hits: bool) -> (DisplayLis
                     stack.push(Work::PopClip);
                 }
                 // The clips pop after the box: the box runs first (it is on top).
-                stack.push(if is_stacking_context(e.b) {
+                stack.push(if e.stacking {
                     Work::Context(e.b)
                 } else {
                     Work::Box(e.b)
@@ -1372,7 +1401,7 @@ fn push_content<'a>(stack: &mut Vec<Work<'a>>, b: &'a lode_layout::LayoutBox) {
         b.children
             .iter()
             .rev()
-            .filter(|c| !is_layered(c))
+            .filter(|c| !is_layered_in(b, c))
             .map(Work::Box),
     );
     for line in b.lines.iter().rev() {
@@ -1610,6 +1639,77 @@ fn push_inline_box(out: &mut ListBuilder, f: &lode_layout::InlineBoxFragment) {
     }
 }
 
+/// At most this many rectangles are emitted for one dotted, dashed or wavy decoration line;
+/// a longer line gets proportionally longer dots, dashes and wave steps instead.
+pub const MAX_DECORATION_SEGMENTS: usize = 512;
+
+/// The rectangles that draw one decoration line of stroke thickness `t` over `x..x + width`
+/// with its top edge at `y`, for `style`. Solid is one rectangle; double two (`t` apart);
+/// dotted square dots (period `2t`); dashed dashes of `3t` with `t` gaps; wavy one column per
+/// step of `t`, moved up and down in a triangle wave of period four steps and peak `2 * h`
+/// where `h` is `t / 2` (at least 1 px), so a wavy line covers rows `y ..= y + 2h + t`.
+/// Never more than [`MAX_DECORATION_SEGMENTS`] rectangles.
+fn decoration_strokes(
+    x: f32,
+    width: f32,
+    y: f32,
+    t: f32,
+    style: lode_css::TextDecorationStyle,
+) -> Vec<Rect> {
+    use lode_css::TextDecorationStyle as S;
+    let rect = |x0: f32, w: f32, y0: f32| Rect {
+        x: x0,
+        y: y0,
+        width: w,
+        height: t,
+    };
+    let end = x + width;
+    // Factor by which a repeating `period` is stretched so the line has at most
+    // MAX_DECORATION_SEGMENTS of them.
+    let scale = |period: f32| {
+        let n = (width / period).ceil();
+        if n > MAX_DECORATION_SEGMENTS as f32 {
+            n / MAX_DECORATION_SEGMENTS as f32
+        } else {
+            1.0
+        }
+    };
+    match style {
+        S::Solid => vec![rect(x, width, y)],
+        S::Double => vec![rect(x, width, y), rect(x, width, y + 2.0 * t)],
+        S::Dotted | S::Dashed => {
+            let (piece, period) = if style == S::Dotted {
+                (t, 2.0 * t)
+            } else {
+                (3.0 * t, 4.0 * t)
+            };
+            let k = scale(period);
+            let (piece, period) = (piece * k, period * k);
+            let mut out = Vec::new();
+            let mut sx = x;
+            while sx < end && out.len() < MAX_DECORATION_SEGMENTS {
+                out.push(rect(sx, piece.min(end - sx), y));
+                sx += period;
+            }
+            out
+        }
+        S::Wavy => {
+            let step = t * scale(t);
+            let h = (t / 2.0).round().max(1.0);
+            let mut out = Vec::new();
+            let mut sx = x;
+            let mut i = 0usize;
+            while sx < end && out.len() < MAX_DECORATION_SEGMENTS {
+                let phase = [0.0, 1.0, 2.0, 1.0][i % 4];
+                out.push(rect(sx, step.min(end - sx), y + phase * h));
+                sx += step;
+                i += 1;
+            }
+            out
+        }
+    }
+}
+
 fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     let opacity = sane_opacity(f.opacity);
     if !f.visible || f.glyphs.is_empty() || opacity <= 0.0 {
@@ -1617,13 +1717,11 @@ fn push_fragment(out: &mut ListBuilder, f: &lode_layout::TextFragment) {
     }
     let decoration = |out: &mut ListBuilder, d: &lode_layout::DecorationLine| {
         let color = fade(d.color, opacity);
-        let rect = Rect {
-            x: f.origin.x,
-            y: d.y,
-            width: f.width,
-            height: d.thickness,
-        };
-        if !color.is_transparent() && rect.width > 0.0 && rect.height > 0.0 {
+        let positive = |v: f32| v.is_finite() && v > 0.0;
+        if color.is_transparent() || !positive(f.width) || !positive(d.thickness) {
+            return;
+        }
+        for rect in decoration_strokes(f.origin.x, f.width, d.y, d.thickness, d.style) {
             out.push(
                 DisplayItem::Decoration {
                     kind: d.kind,
@@ -6416,9 +6514,36 @@ mod tests {
         DecorationLine {
             kind,
             color,
+            style: lode_css::TextDecorationStyle::Solid,
             y,
             thickness: 2.0,
         }
+    }
+
+    #[test]
+    fn decoration_strokes_per_style_and_the_segment_cap() {
+        use lode_css::TextDecorationStyle as S;
+        let strokes = |w: f32, t: f32, st| decoration_strokes(10.0, w, 20.0, t, st);
+        assert_eq!(strokes(100.0, 2.0, S::Solid).len(), 1);
+        let d = strokes(100.0, 2.0, S::Double);
+        assert_eq!((d[0].y, d[1].y), (20.0, 24.0));
+        // Dots: 2px every 4px; the last one is cut at the end of the line.
+        let dots = strokes(30.0, 2.0, S::Dotted);
+        assert_eq!(dots.len(), 8);
+        assert_eq!(dots[7].x + dots[7].width, 40.0);
+        let dashes = strokes(30.0, 2.0, S::Dashed);
+        assert_eq!((dashes[0].width, dashes[1].x - dashes[0].x), (6.0, 8.0));
+        // Wavy moves up and down in a four step period.
+        let wave = strokes(40.0, 2.0, S::Wavy);
+        let ys: Vec<f32> = wave.iter().take(5).map(|r| r.y).collect();
+        assert_eq!(ys, vec![20.0, 21.0, 22.0, 21.0, 20.0]);
+        // Hostile widths and thicknesses never exceed the cap and always cover the line.
+        for st in [S::Dotted, S::Dashed, S::Wavy] {
+            let r = strokes(1.0e6, 1.0, st);
+            assert!(r.len() <= MAX_DECORATION_SEGMENTS, "{st:?} {}", r.len());
+            assert!(r.len() > MAX_DECORATION_SEGMENTS / 2);
+        }
+        assert!(strokes(f32::MAX, 1.0, S::Wavy).len() <= MAX_DECORATION_SEGMENTS);
     }
 
     fn with_opacity(mut b: LayoutBox, o: f32) -> LayoutBox {

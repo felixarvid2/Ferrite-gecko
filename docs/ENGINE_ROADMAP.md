@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1815 passed,
-  0 failed, 0 ignored. Per crate: lode-css 392, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 613, lode-paint 328, lode-text 13, lodestone 349, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1881 passed,
+  0 failed, 0 ignored. Per crate: lode-css 407, lode-dom 9, lode-fuzz 19, lode-html 79,
+  lode-layout 629, lode-paint 329, lode-text 13, lodestone 383, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -131,7 +131,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `image-set()` etc. make the declaration invalid; `content` has no effect on elements. Not
     generated for `<br>`. Caps: 64 KiB of text per pseudo-element (`MAX_CONTENT_BYTES`, longer
     strings are cut), 64 items per `content`, and 4 MiB of generated text per document (later
-    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::marker`, `::first-line`, `::first-letter`, `::selection` and
+    pseudo-elements generate no box; computed items are charged 32 bytes each there). Not supported: `::first-line`, `::first-letter`, `::selection` and
     `::placeholder`.
 - Cascade: origins, `!important`, specificity, source order, `style` attribute. **Implemented**.
   Budgets: 65 536 selectors per stylesheet (extra rules are dropped with a diagnostic) and 131 072
@@ -152,14 +152,23 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `align-self` are computed (see Layout, Flexbox), as are `flex-wrap` (also in `flex-flow`),
     `align-content`, `order`, `gap`, `row-gap` and `column-gap`.
   - `white-space` supports `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line` and `break-spaces`
-    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (tab stops every 8 characters) and line
+    (CSS Text 3 §3, §4): `pre-wrap` preserves spaces, tabs (`tab-size`, see below) and line
     feeds but wraps after spaces, and preserved spaces at the end of a line hang (they do not
     cause a wrap, count in neither fitting, alignment nor min-content, and also hang before a
     forced break); `pre-line` collapses spaces and tabs like `normal`, removes the spaces around a
     line feed and breaks lines at line feeds; `break-spaces` is `pre-wrap` without hanging, with a
     wrap opportunity after every preserved space. Deviations: hanging before a forced break is
-    unconditional (spec: conditional), tab stops are counted in characters, and `tab-size` is not
-    supported.
+    unconditional (spec: conditional).
+  - `tab-size` (CSS Text 3 §4.2; `<number>` or `<length>`, non-negative, inherited, initial 8)
+    applies to every mode that preserves tabs (`pre`, `pre-wrap`, `break-spaces`). A tab stays a
+    tab character in the text and is laid out as a piece of its own: a number is that many
+    advances of U+0020 including `letter-spacing` and `word-spacing` (fractions allowed), a length is used as is, and
+    `0` gives tabs no width; stops are measured from the content edge, the first line's
+    `text-indent` counting, and a segment that wraps to a new line is shaped again from the new
+    origin. Also used for inline-block intrinsic widths. Negative values, percentages and `auto`
+    are invalid; computed values are clamped to 1e7. Limits: `overflow-wrap` emergency breaks measure a tab as the
+    font's tab glyph, not its stop; with `text-align: center/right/justify` stops are still
+    measured from the unaligned line start; a tab at the end of a `pre-wrap` line hangs.
   - `word-break` (`normal`, `break-all`, `keep-all`, `break-word`) and `overflow-wrap` /
     `word-wrap` (`normal`, `break-word`, `anywhere`), both inherited (CSS Text 3 §5.2, §5.5).
     `break-word` and `anywhere` break a word that does not fit a line of its own between shaped
@@ -229,6 +238,12 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   without percentages; computed as an absolute px length; negative values are allowed. The spacing
   is added after every cluster (including the last one of a run) in layout widths, intrinsic
   widths and the painted glyph advances. Deviation: ligatures are not disabled for non-zero spacing.
+- `word-spacing`: **Implemented** (inherited). `normal` (0) or a length, also in `calc()` without
+  percentages; computed as an absolute px length; negative values are allowed. Added after every
+  word-separator cluster (U+0020, U+00A0, U+1361, U+10100, U+10101, U+1039F, U+1091F) in line
+  breaking, intrinsic widths and painted glyph advances, also for preserved spaces in `pre`;
+  collapsed-away spaces get none. `text-align: justify` adds on top. Percentages are invalid
+  (not implemented).
 - `text-indent`: **Implemented** (inherited). A length or percentage (of the block container's
   content width), also in `calc()`; negative values are allowed. It indents the first line of each
   block container's inline formatting context only (not lines after a forced break), and is
@@ -298,6 +313,18 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   list-item`, `counter()` / `counters()` on `list-item` and `ol start` / `reversed` / `li value`
   interact as in CSS Lists 3; the one non-unified part is that a `display: list-item` generated
   by `::before` / `::after` increments the counter but has no marker.
+  `::marker` (CSS Pseudo 4 §4.4, CSS Lists 3 §3.1): **Implemented** (partial). `li::marker` /
+  `::marker` (double colon only, last in the selector) match the marker of a `display: list-item`
+  element (any element, not just `li`); only `color`, `font-*` and the `font` shorthand,
+  `white-space`, `text-transform`, `letter-spacing`, `word-spacing`, `content` and custom properties apply (all
+  others are ignored (`text-shadow` is only inherited from the item; `direction` and
+  `unicode-bidi` are not supported properties), inherited from the list item. `content`: `normal` keeps the
+  `list-style-type` marker, `none` removes the marker, strings, `counter()`, `counters()`,
+  `attr()` and quotes replace its text as is (no added `". "`), also with `list-style-type: none`;
+  evaluated at the item, before its children. Works for `outside` and `inside`. Limits: an outside
+  marker is one unwrapped run in the marker's font and colour (`white-space`, `text-transform`
+  and `letter-spacing` only take effect for `inside` markers); bullets scale with the marker's
+  `font-size`; `::marker` has no pseudo-classes and no box properties.
 - CSS counters and quotes (CSS Lists 3 §4, CSS Content 3 §2): **Implemented** (partial).
   `counter-reset`, `counter-increment` and `counter-set` (`none | [<name> <integer>?]+`, at most
   64 entries, integers saturate at the `i32` range, applied in that order), `counter()` /
@@ -348,8 +375,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `position: absolute | fixed` children of a flex container are not items (§4.1): they use the
   absolute machinery with the start of the container's content box as static position;
   `::before` / `::after` generate items (generated text an anonymous one); `vertical-align` has
-  no effect on items. Not supported: a `z-index` on a `position: static` flex item does not
-  create a stacking context (only positioned boxes take part in z-ordering).
+  no effect on items. A flex item with a `z-index` other than `auto` creates a stacking context
+  even when it is `position: static` (§4.3; see the `z-index` entry below).
 - `ComputedStyle` is boxed in the layout tree, so recursion frames stay small. **Implemented**.
 - Intrinsic sizing memoizes each box's content measure for the layout pass (`content_intrinsic`,
   by box address), so nested flex containers and inline-blocks are measured once per layout
@@ -418,8 +445,10 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   `span <name>` without a definite other side counts plain tracks). Caps: 1000 template tracks and line names,
   1000 area rows / columns / names, line numbers clamped to ±10 000, 10 000 tracks per axis, 4 000 000 work units,
   see SECURITY_MODEL.md.
-  `overflow` clips of ancestors apply to the layered descendants. Not supported: `z-index` on flex or
-  grid items, stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
+  `overflow` clips of ancestors apply to the layered descendants. A flex or grid item (a child of a `flex`, `inline-flex`, `grid` or
+  `inline-grid` container, in order-modified document order) with an integer `z-index` starts a stacking context even with
+  `position: static` (Flexbox §4.3, Grid §9.5); `z-index: auto` items paint in flow like inline-blocks, and
+  `position: absolute | fixed` children are not items. Hit testing follows the same display list. Not supported: stacking contexts from `will-change` etc. (not implemented; `transform` and `filter` do start one),
   floats' paint step.
 - Tables (CSS 2.1 §17): **Partial**. `display: table | inline-table | table-row-group |
   table-header-group | table-footer-group | table-row | table-column-group | table-column |
@@ -564,8 +593,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   here.
 - `text-decoration-line` underline, overline and line-through, `text-decoration-color`, and the
   `text-decoration` shorthand: **Implemented**. Decorations propagate per CSS Text Decoration 3, at
-  most 8 decorations; metrics come from the font. Decoration styles other than solid are painted
-  solid. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
+  most 8 decorations; metrics come from the font. `text-decoration-style` (`solid`, `double`,
+  `dotted`, `dashed`, `wavy`) and `text-decoration-thickness` (`auto`, `from-font` (the same as
+  `auto`), non-negative lengths, percentages of 1em, `calc()`; at most 1000 px) are
+  **Implemented**, also in the shorthand (there thickness is a single length or percentage token, no
+  `calc()`). Limits: dots are squares, the wave is a stepped triangle wave, a `double` line
+  always extends downward (also for `overline`), at most 512 rectangles per dotted, dashed or
+  wavy line (longer lines get longer dots and steps), and the `text-shadow` of a decorated text
+  shadows non-solid lines as solid bars. Invalid values drop the declaration. The UA sheet underlines `a[href]`, `u` and `ins`, and strikes through `s`, `strike` and
   `del`.
 - `opacity`: **Implemented**. Group compositing with offscreen layers. At most 32 nested layers;
   deeper layers are flattened by multiplying alpha. Layer budget 2^27 pixels. Documented deviation:

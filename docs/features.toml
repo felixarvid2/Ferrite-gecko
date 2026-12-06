@@ -89,7 +89,7 @@ note = "No input handling yet"
 [[category.feature]]
 name = "Pseudo-elements (`::before`, `::after`, `::marker`)"
 status = "partial"
-note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); no `::marker`, `::first-line`, `::first-letter`"
+note = "`::before` and `::after` with `content` of strings, counters, `attr()` and quotes (no images); `::marker` (color, font, white-space, text-transform, letter-spacing, content, custom properties; outside and inside); no `::first-line`, `::first-letter`"
 
 [[category]]
 name = "CSS cascade and values"
@@ -232,7 +232,7 @@ note = "Laid out in flow, moved at the current scroll offset within the viewport
 [[category.feature]]
 name = "`z-index` and stacking contexts"
 status = "partial"
-note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Not supported: z-index on flex/grid items, other stacking-context triggers (will-change, ...), paint order of floats (none exist)"
+note = "CSS 2.1 Appendix E paint order for positioned boxes (relative, absolute and fixed) and `opacity < 1` contexts (layer 0); z-index is `auto | <integer>` (clamped to i32), ignored on non-positioned boxes, ties in tree order; `position: fixed`/`sticky`, `transform` and `filter` always create a stacking context. Flex and grid items with an integer `z-index` create a context even when static (Flexbox 4.3, Grid 9.5). Not supported: other stacking-context triggers (will-change, ...), paint order of floats (none exist)"
 demo = "layout"
 
 [[category.feature]]
@@ -307,7 +307,13 @@ demo = "paint"
 [[category.feature]]
 name = "`white-space`"
 status = "supported"
-note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; tab stops fixed at 8 characters, hanging before a forced break is unconditional"
+note = "`normal`, `pre`, `nowrap`, `pre-wrap` (hanging trailing spaces), `pre-line`, `break-spaces`; hanging before a forced break is unconditional"
+demo = "text"
+
+[[category.feature]]
+name = "`tab-size`"
+status = "supported"
+note = "number of spaces (fractions allowed, includes letter-spacing) or length, non-negative, inherited; `word-spacing` not added yet"
 demo = "text"
 
 [[category.feature]]
@@ -322,9 +328,15 @@ status = "supported"
 demo = "text"
 
 [[category.feature]]
-name = "`text-decoration` (underline, overline, line-through, color)"
+name = "`word-spacing`"
 status = "supported"
-note = "Styles other than solid are painted solid"
+note = "`normal` or a length (negative allowed, also `calc()`); added to every word separator in breaking, intrinsic widths and painted advances; percentages are invalid"
+demo = "text"
+
+[[category.feature]]
+name = "`text-decoration` (line, color, style, thickness)"
+status = "supported"
+note = "Styles solid, double, dotted, dashed and wavy (squares for dots, stepped wave, capped at 512 segments per line); thickness auto, from-font, lengths, percentages"
 demo = "text"
 
 [[category.feature]]

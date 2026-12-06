@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1815 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1881 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -27,11 +27,11 @@ Last updated: 2026-12-06
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
 | `lode-html` | HTML tokenizer and tree builder | **Implemented** (79 tests: 39 unit, 39 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 392 tests) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 407 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
-| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 613 tests) |
-| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 328 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 349 tests) |
+| `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 629 tests) |
+| `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 329 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 383 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
@@ -115,7 +115,7 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
   discovery, italics are a synthetic oblique of the upright faces, no bidi.
 - Rendering: CPU only. GPU rendering (wgpu) is **Planned**. `dashed`, `dotted` and `double` borders
   and `outline` are painted (on rounded corners and for `groove`/`ridge`/`inset`/`outset` borders
-  they are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, 2D transforms, text decorations and `overflow: hidden` clipping (to the
+  they are painted solid). Rounded corners, opacity, `filter`, `clip-path` basic shapes, 2D transforms, text decorations (with `text-decoration-style` and `-thickness`) and `overflow: hidden` clipping (to the
   padding box, rectangular) and `box-shadow` (outer and inset, blur capped at 100 px) and `text-shadow` are implemented; gradients and images are not supported. `overflow-x`/`-y`
   clip per axis; `scroll`/`auto` clip like `hidden` (no scrolling).
 - No standards compliance is claimed. Parser behaviour is checked against a small set of

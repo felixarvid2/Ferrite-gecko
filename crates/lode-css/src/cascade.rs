@@ -15,7 +15,7 @@ use crate::parser::{MAX_LAYERS, parse_declarations};
 use crate::properties::{
     CORNER_PROPS, DeclKind, DeclValue, Declaration, FontSizeValue, FontWeightValue,
     LineHeightValue, PROP_COUNT, Prop, SIDES, Side, SpecBreadth, SpecSize, SpecTemplate, SpecTrack,
-    Value,
+    ThicknessValue, Value,
 };
 use crate::selector::{
     AncestorFilter, ElementInfo, MatchBudget, Selector, SiblingIndex, Specificity, matches,
@@ -31,9 +31,10 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TemplateExtra,
-    TextDecoration, TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth,
-    TrackSize, TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize, TableLayout,
+    TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
+    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
+    TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
     accumulate_decorations,
 };
 use lode_dom::Document;
@@ -96,10 +97,11 @@ struct Entry {
 /// Every selector is in exactly one bucket.
 struct RuleIndex<'a> {
     sheets: &'a [&'a Stylesheet],
-    /// Selectors without a pseudo-element, and those ending in `::before` / `::after`.
+    /// Selectors without a pseudo-element, and those ending in `::before` / `::after` / `::marker`.
     normal: Buckets<'a>,
     before: Buckets<'a>,
     after: Buckets<'a>,
+    marker: Buckets<'a>,
     /// Per sheet, per layer of the sheet: the cascade keys of the layer, or `None` when it was
     /// dropped (layer cap) or never established.
     layer_keys: LayerKeys,
@@ -243,6 +245,7 @@ impl<'a> RuleIndex<'a> {
             normal: Buckets::default(),
             before: Buckets::default(),
             after: Buckets::default(),
+            marker: Buckets::default(),
             layer_keys: layer_keys(sheets, viewport),
         };
         let mut indexed = 0usize;
@@ -275,6 +278,7 @@ impl<'a> RuleIndex<'a> {
                         None => &mut ix.normal,
                         Some(PseudoElement::Before) => &mut ix.before,
                         Some(PseudoElement::After) => &mut ix.after,
+                        Some(PseudoElement::Marker) => &mut ix.marker,
                     };
                     buckets.insert(sel.rightmost(), e);
                 }
@@ -301,6 +305,7 @@ impl<'a> RuleIndex<'a> {
             None => &self.normal,
             Some(PseudoElement::Before) => &self.before,
             Some(PseudoElement::After) => &self.after,
+            Some(PseudoElement::Marker) => &self.marker,
         };
         let Some(el) = path.last() else {
             return Vec::new();
@@ -785,6 +790,23 @@ fn compute_element(
         Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
         Act::Value(_) => parent.letter_spacing,
     };
+    s.word_spacing = match act(cascaded, Prop::WordSpacing) {
+        Act::Inherit => parent.word_spacing,
+        Act::Initial => 0.0,
+        Act::Value(Value::Lp(Lp::Len(l))) => clamp_length(l.resolve(&ctx)),
+        Act::Value(Value::Lp(Lp::Calc(c))) => clamp_length(calc_px(c, &ctx, 0.0)),
+        Act::Value(_) => parent.word_spacing,
+    };
+    s.tab_size = match act(cascaded, Prop::TabSize) {
+        Act::Inherit => parent.tab_size,
+        Act::Initial => TabSize::Count(8.0),
+        Act::Value(Value::Number(n)) => TabSize::Count(clamp_non_negative(*n)),
+        Act::Value(Value::Lp(Lp::Len(l))) => TabSize::Length(clamp_non_negative(l.resolve(&ctx))),
+        Act::Value(Value::Lp(Lp::Calc(c))) => {
+            TabSize::Length(clamp_non_negative(calc_px(c, &ctx, 0.0)))
+        }
+        Act::Value(_) => parent.tab_size,
+    };
     s.border_spacing = match act(cascaded, Prop::BorderSpacing) {
         Act::Inherit => parent.border_spacing,
         Act::Initial => (0.0, 0.0),
@@ -860,11 +882,35 @@ fn compute_element(
         Act::Value(Value::Color(ColorValue::Color(c))) => *c,
         Act::Value(_) => s.color,
     };
+    s.text_decoration_style = match act(cascaded, Prop::TextDecorationStyle) {
+        Act::Inherit => parent.text_decoration_style,
+        Act::Value(Value::TextDecorationStyle(v)) => *v,
+        Act::Initial | Act::Value(_) => TextDecorationStyle::Solid,
+    };
+    s.text_decoration_thickness = match act(cascaded, Prop::TextDecorationThickness) {
+        Act::Inherit => parent.text_decoration_thickness,
+        Act::Value(Value::TextDecorationThickness(v)) => match v {
+            ThicknessValue::Auto => TextDecorationThickness::Auto,
+            ThicknessValue::FromFont => TextDecorationThickness::FromFont,
+            ThicknessValue::Lp(Lp::Len(l)) => {
+                TextDecorationThickness::Px(clamp_non_negative(l.resolve(&ctx)))
+            }
+            ThicknessValue::Lp(Lp::Percent(p)) => {
+                TextDecorationThickness::Em(clamp_non_negative(*p / 100.0))
+            }
+            ThicknessValue::Lp(Lp::Calc(c)) => {
+                TextDecorationThickness::Px(clamp_non_negative(calc_px(c, &ctx, s.font_size)))
+            }
+        },
+        Act::Initial | Act::Value(_) => TextDecorationThickness::Auto,
+    };
     s.text_decorations = accumulate_decorations(
         &parent.text_decorations,
         TextDecoration {
             line: s.text_decoration_line,
             color: s.text_decoration_color,
+            style: s.text_decoration_style,
+            thickness: s.text_decoration_thickness,
         },
     );
     s.opacity = match act(cascaded, Prop::Opacity) {
@@ -1480,6 +1526,32 @@ pub(crate) const MAX_GENERATED_BYTES: usize = 4 << 20;
 /// [`MAX_GENERATED_BYTES`].
 const DYNAMIC_ITEM_COST: usize = 32;
 
+/// The charge of one `content` item against [`MAX_GENERATED_BYTES`]: static text by its
+/// length, every computed item (counter, attribute, quote) a flat amount, as its text is only
+/// known at box generation.
+fn content_cost(i: &crate::ContentItem) -> usize {
+    match i {
+        crate::ContentItem::Text(t) => t.len(),
+        _ => DYNAMIC_ITEM_COST,
+    }
+}
+
+/// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
+/// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
+/// properties. Custom properties always apply.
+const MARKER_PROPS: [Prop; 10] = [
+    Prop::Color,
+    Prop::FontSize,
+    Prop::FontWeight,
+    Prop::FontStyle,
+    Prop::FontFamily,
+    Prop::WhiteSpace,
+    Prop::TextTransform,
+    Prop::LetterSpacing,
+    Prop::WordSpacing,
+    Prop::Content,
+];
+
 /// Sorts the declarations that apply to one element (or generated box) by cascade order and
 /// returns the winning value of every longhand plus the computed custom properties.
 fn cascade_declarations(
@@ -1675,16 +1747,13 @@ fn run_with_budget(
                 &mut var_budget,
             );
             let (ps, _) = compute_element(&pc, &style, &extra, rem, vp);
-            let Some(items) = &ps.content else { continue };
+            // `content: none` (an empty list) generates no box either.
+            let Some(items) = ps.content.as_ref().filter(|i| !i.is_empty()) else {
+                continue;
+            };
             // Static text counts by its length; every computed item (counter, attribute,
             // quote) is charged a flat amount, as its text is only known at box generation.
-            let cost: usize = items
-                .iter()
-                .map(|i| match i {
-                    crate::ContentItem::Text(t) => t.len(),
-                    _ => DYNAMIC_ITEM_COST,
-                })
-                .sum();
+            let cost: usize = items.iter().map(content_cost).sum();
             if ps.display == Display::None
                 || generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES
             {
@@ -1692,6 +1761,41 @@ fn run_with_budget(
             }
             generated_bytes += cost;
             out.set_pseudo(el, which, ps);
+        }
+        // The marker of a list item (CSS Lists 3 §3.1): only the properties that apply to
+        // `::marker` are cascaded; it inherits from the list item.
+        if style.display == Display::ListItem {
+            let matched =
+                index.matching_rules(&path, &filter, &mut budget, Some(PseudoElement::Marker));
+            if !matched.is_empty() {
+                let (mut pc, _) = cascade_declarations(
+                    sheets,
+                    &matched,
+                    &index.layer_keys,
+                    &[],
+                    &vars,
+                    &hasher,
+                    &mut var_budget,
+                );
+                let mut allowed: [Option<DeclValue>; PROP_COUNT] = std::array::from_fn(|_| None);
+                for p in MARKER_PROPS {
+                    allowed[p as usize] = pc[p as usize].take();
+                }
+                let (mut ps, _) = compute_element(&allowed, &style, &extra, rem, vp);
+                let cost: usize = ps
+                    .content
+                    .iter()
+                    .flat_map(|i| i.iter())
+                    .map(content_cost)
+                    .sum();
+                if generated_bytes.saturating_add(cost) > MAX_GENERATED_BYTES {
+                    // Over the document cap: the marker falls back to its default content.
+                    ps.content = None;
+                } else {
+                    generated_bytes += cost;
+                }
+                out.set_pseudo(el, PseudoElement::Marker, ps);
+            }
         }
         extras[el.index()] = extra;
         out.set(el, style);

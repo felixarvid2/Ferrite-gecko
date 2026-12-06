@@ -94,3 +94,50 @@ fn inline_background_covers_the_stretched_space() {
     }
     assert!(hi - lo > 50, "span is wider than its text: {lo}..{hi}");
 }
+
+/// Rightmost ink column of the first line for a paragraph with the given style.
+fn first_line_right(style: &str) -> u32 {
+    let f = render(&page(style, "HH HH HH"), 300, 60);
+    right_ink(&f, 0, 24).unwrap()
+}
+
+#[test]
+fn word_spacing_moves_glyphs_and_justify_adds_on_top() {
+    let base = first_line_right("width:280px");
+    let wide = first_line_right("width:280px;word-spacing:10px");
+    let tight = first_line_right("width:280px;word-spacing:-3px");
+    // Two separators: the last word ends 20px further right / 6px further left.
+    assert_eq!(wide, base + 20, "positive spacing");
+    assert_eq!(tight, base - 6, "negative spacing");
+    // A single-line paragraph is not justified (last line), so spacing is unchanged by it.
+    assert_eq!(
+        first_line_right("width:280px;text-align:justify;word-spacing:10px"),
+        wide
+    );
+    // On a wrapped paragraph the justified first line still reaches the right edge with
+    // word spacing in play (justification adds on top of it).
+    let f = render(&page("word-spacing:6px;text-align:justify", WORDS), 200, 80);
+    let r = right_ink(&f, 0, 24).unwrap();
+    assert!((140..150).contains(&r), "justified edge: {r}");
+}
+
+#[test]
+fn word_spacing_ignored_for_collapsed_spaces_and_inherited() {
+    let one = first_line_right("width:280px;word-spacing:10px");
+    let f = render(
+        &page("width:280px;word-spacing:10px", "HH   HH   HH"),
+        300,
+        60,
+    );
+    assert_eq!(
+        right_ink(&f, 0, 24).unwrap(),
+        one,
+        "collapsed runs get one separator each"
+    );
+    let child = render(
+        "<!DOCTYPE html><style>body{margin:0}p{margin:0;font-size:20px;word-spacing:10px}</style><p><span>HH HH HH</span></p>",
+        300,
+        60,
+    );
+    assert_eq!(right_ink(&child, 0, 24).unwrap(), one);
+}

@@ -114,7 +114,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 - [x] `text-decoration-line: underline | overline | line-through` (color and thickness from font
   metrics). Done: underline, overline, line-through, `text-decoration-color` and the shorthand;
-  decorations propagate per CSS Text Decoration 3; other styles are painted solid.
+  decorations propagate per CSS Text Decoration 3; style and thickness came later (see below).
 - [x] `overflow: hidden` clipping (a clip stack in the display list). Done: PushClip/PopClip, MAX_CLIP_DEPTH 256; overflow-x/-y and scrolling remain open.
 - [x] `opacity` (layer compositing in tiny-skia). Done: offscreen layers, 32-layer nesting cap and
   2^27-pixel budget; inline opacity is applied per text fragment (documented deviation).
@@ -423,7 +423,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `name`, `name N`, `span name [N]` references. Not done: `span <name>` with no definite opposite
   side counts plain tracks. Caps: 1000 line names, 1000 area rows / columns / names, 10 000
   expanded names; see SECURITY_MODEL.md.
-- [ ] Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
+- [ ] (claimed: claude) Grid baseline alignment (`align-items: baseline` / `align-self: baseline` and
   `justify-*` where it applies, first-baseline sharing groups per row): it still behaves as
   `start`.
 - [x] `radial-gradient()`, `repeating-linear-gradient()`,
@@ -582,29 +582,58 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## CSS, layout and paint, part 5
 
-- [ ] (claimed: claude) `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
+- [x] `text-decoration-style` (`solid`, `double`, `dotted`, `dashed`, `wavy`) and
   `text-decoration-thickness` (`auto`, `from-font`, lengths, percentages of 1em), plus the style
   and thickness in the `text-decoration` shorthand. Today every style paints solid. Pixel tests per
   style; cap the wavy segment count per decoration and document it in `docs/SECURITY_MODEL.md`.
-- [ ] (claimed: claude) `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
+  Done: all five styles and `auto | from-font | <length> | <percentage>` thickness, longhands and
+  shorthand (thickness there is one length/percentage token); style and thickness are per
+  decoration (merged only when colour, style and thickness are equal); at most 512 rectangles per
+  dotted/dashed/wavy line (`MAX_DECORATION_SEGMENTS`), thickness capped at 1000 px; `from-font` is
+  the same as `auto`; dots are squares; text-shadow of non-solid lines is solid.
+- [x] `tab-size` (`<integer>` and `<length>`, non-negative) for `pre`, `pre-wrap`,
   `break-spaces`; replace the fixed 8-character tab stops. Tests for both forms, `0`, negative
   values (invalid) and inheritance.
-- [ ] (claimed: claude) `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
+  Done: `ComputedStyle::tab_size: TabSize { Count, Length }` (inherited, initial 8; `<number>` per
+  CSS Text 3, so fractions work; calc supported; clamped to 1e7). Tabs are no longer expanded to
+  spaces in `whitespace.rs`; `inline.rs` `TabContext` makes each tab its own piece with the width
+  to the next stop (O(1) via remainder), re-shaping a segment that wraps; `intrinsic.rs` uses
+  `tabbed_width`. The space advance includes `word-spacing`. Limits: emergency `overflow-wrap` breaks approximate tab
+  widths. Cap documented in `docs/SECURITY_MODEL.md`.
+- [x] `word-spacing` (`normal`, `<length>`, negative allowed) added to every word separator
   (U+0020, U+00A0) in line breaking, intrinsic widths and painting, interacting correctly with
   `text-align: justify` and `letter-spacing`.
-- [ ] (claimed: claude) `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
+  Done: `word-spacing` (`normal` | length | `calc()`, negative allowed, inherited, percentages
+  invalid) added to every cluster of U+0020, U+00A0 and the other CSS Text 3 §8.1 separators in
+  line breaking, intrinsic widths and painted advances; preserved `pre` spaces get it, collapsed ones
+  do not; justification adds on top.
+- [x] `z-index` on flex and grid items: they create stacking contexts with a `z-index` other
   than `auto` even when `position: static` (CSS Flexbox §4.3, Grid §9.5). Pixel tests with
-  overlapping items, negative values and `order`.
-- [ ] (claimed: claude) `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
+  overlapping items, negative values and `order`. Done: in lode-paint `collect_entries` treats a
+  static child of a flex/grid container with an integer `z-index` as a stacking-context entry
+  (layer = its `z-index`; `auto` stays in flow like an inline-block; absolute/fixed children are not
+  items); `order` is already applied in the layout tree. Hit testing shares the display list so it
+  agrees. Pixel tests (negative margins, same grid cell, negative/positive z, `order`, non-item
+  static box ignores z-index) and hit tests. No new caps.
+- [x] `::marker` pseudo-element: `color`, `font-*` and `content` (string or `counter()`) apply to
   list markers; other properties are ignored as the spec lists. Tests for `outside` and `inside`
   markers and `content: none`.
-- [ ] `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
+  Done: `PseudoElement::Marker` (selector `::marker`, double colon only; `:marker`, `::marker::before`
+  and pseudo-classes on it are invalid), cascaded for `display: list-item` elements with only
+  `color`, `font-*`, `white-space`, `text-transform`, `letter-spacing`, `content` and custom
+  properties (`cascade::MARKER_PROPS`). `content: none` now computes to an empty list (no box for
+  `::before` / `::after`, no marker for `::marker`); `box_gen::marker_for` renders string and
+  counter content at the item, before its children. Outside markers honour colour and font only
+  (no `white-space` / `text-transform` / `letter-spacing` / `word-spacing`); `direction` and
+  `unicode-bidi` do not exist yet. No new caps (see SECURITY_MODEL.md). Tests:
+  `crates/lode-css/tests/marker.rs`, selector unit tests, `crates/lodestone/tests/marker.rs`.
+- [ ] (claimed: claude) `::first-letter` for block containers (CSS Pseudo 4 §2.2: leading punctuation included,
   inline-level boxes only, the properties the spec allows), one generated inline box per block.
   Tests with punctuation, `::before` content, nested blocks and an empty block.
 - [ ] Encoding sniffing, part 2: the WHATWG single-byte encodings (the ISO-8859 family,
   windows-125x, KOI8-R/U, macintosh, IBM866) by label, with the index tables generated from the
   WHATWG `indexes.json` into a Rust source file (document how to regenerate it; no runtime file
   access). Round-trip tests per encoding and label alias tests.
-- [ ] Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
+- [ ] (claimed: claude) Tables: `min-width` / `max-width` on cells and `<col>` / `<colgroup>` in the auto and
   fixed algorithms (CSS 2.1 §17.5.2 and the CSS Tables 3 draft). Tests that the minimum wins over
   the maximum and that percentages keep working.

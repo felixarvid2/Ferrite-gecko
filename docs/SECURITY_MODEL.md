@@ -142,7 +142,8 @@ In place or being built:
   - Paint: stacking contexts are collected iteratively, once per box (no recursion, so nesting is
     bounded only by the layout depth cap); a layered box records the `overflow` clips between it
     and its context root (at most `MAX_DEPTH` = 256 per box). `z-index` is an `i32` (out-of-range
-    integers clamp).
+    integers clamp). Flex and grid items with a `z-index` add no new caps: they are entries in the
+    same single pass and count against the same context and layer limits.
   - Hit testing: the hit map holds one target per box, inline fragment and text fragment (bounded by
     the layout tree) plus the clip pairs of the display list; a query is `O(log n + k + c)`.
   - Paint: opacity layers nest at most 32 deep (deeper layers are flattened by multiplying alpha),
@@ -151,6 +152,10 @@ In place or being built:
     group's offscreen surface is limited to 2^25 pixels (larger groups paint nothing) and counts
     against the layer depth and pixel budget; matrices that are not finite, not invertible or have
     entries beyond 1e7 (translation 1e9) paint nothing for the box.
+  - `word-spacing` (like `letter-spacing`): the computed length is clamped to +-1e9 px
+    (`MAX_LENGTH`), and every shaped advance and run width is clamped to the layout coordinate
+    limit afterwards, so hostile values keep geometry finite. It adds one per-cluster check, no
+    loops beyond shaping and no allocation.
   - `aspect-ratio`: the computed ratio is clamped to 1e-6..1e6 (`lode_css::MIN_ASPECT_RATIO` /
     `MAX_ASPECT_RATIO`), so `1e30 / 1e-30` cannot overflow; layout does the arithmetic in f64 and
     clamps every derived size to the coordinate limit; it adds no loops or recursion.
@@ -179,6 +184,11 @@ In place or being built:
     never drop content. `isolate` on a box that already has a group adds no surface.
   - Numeric clamps: computed lengths to ±1e7 px, font-size to 0..=10 000 px, layout coordinates to
     ±1e9.
+  - `tab-size`: the computed value (a number of spaces or a length) is clamped to 0..=1e7 and a
+    non-finite value is 0; a tab stop distance in px (count times the advance of a space, or the
+    length) is clamped to 0..=1e7 again at layout. Placing a tab is one division and remainder
+    (O(1) per tab, the tab count is bounded by the text), so a huge value only makes a wide line,
+    never loops. A segment holding tabs is shaped again at most once when it moves to a new line.
   - Boxes deeper than 256 levels are dropped.
   - Frame size clamped to 1..=16384 px per side.
   - `lode-shell --bench`: N limited to 4..=1 000 000 elements and `--bench-iterations` to
@@ -221,12 +231,23 @@ In place or being built:
   bounded by `MAX_SHADOW_PIXELS` (2^26 pixels; a larger shadow is not painted), so the offscreen
   surface per text run is bounded whatever the text size. Non-finite offsets and blurs are treated
   as 0.
+- Text decoration styles: a dotted, dashed or wavy decoration line is drawn as at most 512
+  rectangles (`lode_paint::MAX_DECORATION_SEGMENTS`); a longer line gets proportionally longer
+  dots, dashes and wave steps, so the display list holds at most 512 items per decoration line
+  and fragment whatever the width or thickness. `text-decoration-thickness` is capped at
+  1000 px in layout and non-finite or negative values become 0 or 1 px. At most 8 decorations
+  (distinct colour, style and thickness) propagate to a text (`MAX_TEXT_DECORATIONS`).
 - Generated content: `content` strings are cut at 64 KiB per `::before` / `::after`
   (`lode_css::MAX_CONTENT_BYTES`, at a character boundary), and a document generates at most 4 MiB
   of such text in total (`cascade::MAX_GENERATED_BYTES`, in document order; later pseudo-elements
   generate no box), so text layout stays linear in the input however many elements a page
   styles. Pseudo-element rules are indexed apart from element rules and cost one extra selector
-  match per element and pseudo-element, charged to the same match budget.
+  match per element and pseudo-element, charged to the same match budget. `::marker` adds no new
+  cap: its `content` is the same value (64 items, 64 KiB per string, counters and `attr()` as
+  above), it is only cascaded for `display: list-item` elements (one more selector match each,
+  charged to the match budget), its content is charged to the same 4 MiB `MAX_GENERATED_BYTES`
+  budget (past it the marker keeps the default `list-style-type` marker) and only the allowed
+  properties are cascaded, so a marker can add no box, size or paint beyond one text run per item.
 - Counters, `attr()` and quotes in `content` (`lode-layout` `counters.rs`, evaluated in the single
   tree-order box generation pass): at most 64 `<name> <integer>` entries per `counter-reset` /
   `counter-increment` / `counter-set` and 64 items per `content` (`lode_css::MAX_COUNTER_ENTRIES`,

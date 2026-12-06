@@ -207,15 +207,18 @@ fn parse_function(toks: &[Token], i: usize) -> Option<(ContentItem, usize)> {
     Some((item, end))
 }
 
-/// `content` (CSS Generated Content 3 §2): `normal | none` (`Some(None)`) or one or more of
+/// `content` (CSS Generated Content 3 §2): `normal` (`Some(None)`), `none` (`Some` of an empty
+/// list: no box, and no marker for `::marker`) or one or more of
 /// strings, `counter()`, `counters()`, `attr()` (name only) and the quote keywords. `url()`,
 /// `attr()` with a type or fallback, `image-set()` and everything else make the declaration
 /// invalid.
 pub(crate) fn parse_content(toks: &[Token]) -> Option<Option<Arc<[ContentItem]>>> {
-    if let [Token::Ident(k)] = toks
-        && matches!(k.to_ascii_lowercase().as_str(), "normal" | "none")
-    {
-        return Some(None);
+    if let [Token::Ident(k)] = toks {
+        match k.to_ascii_lowercase().as_str() {
+            "normal" => return Some(None),
+            "none" => return Some(Some(Arc::from([]))),
+            _ => {}
+        }
     }
     let mut items: Vec<ContentItem> = Vec::new();
     let mut used = 0usize;

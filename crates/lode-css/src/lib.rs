@@ -844,6 +844,16 @@ pub enum Visibility {
     Hidden,
 }
 
+/// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
+/// and at most 1e7 (px or spaces); a calc that is negative computes to 0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TabSize {
+    /// A multiple of the advance of U+0020 (plus `letter-spacing`).
+    Count(f32),
+    /// A length in px.
+    Length(f32),
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WhiteSpace {
     Normal,
@@ -924,17 +934,45 @@ impl TextDecorationLine {
     }
 }
 
+/// `text-decoration-style`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TextDecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
+    Wavy,
+}
+
+/// A computed `text-decoration-thickness`. Percentages compute to [`Self::Em`] (a fraction of
+/// 1em of the font the line is drawn with); lengths compute to px.
+#[derive(Copy, Clone, Debug, PartialEq, Default)]
+pub enum TextDecorationThickness {
+    /// The UA default (the font's underline thickness).
+    #[default]
+    Auto,
+    /// The font's own thickness metric (the same as `auto` here).
+    FromFont,
+    Px(f32),
+    /// A fraction of 1em (`50%` is `Em(0.5)`).
+    Em(f32),
+}
+
 /// One decoration set by an element, with its colour resolved (`currentcolor` is the colour of
 /// the element that set it).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub line: TextDecorationLine,
     pub color: Color,
+    pub style: TextDecorationStyle,
+    pub thickness: TextDecorationThickness,
 }
 
 /// At most this many distinct decorations (distinct colours) are kept in
 /// [`ComputedStyle::text_decorations`]; further ones are dropped. Bounds memory on deeply
-/// nested decorated markup. Decorations of equal colour are merged and never count twice.
+/// nested decorated markup. Decorations of equal colour, style and thickness are merged and
+/// never count twice.
 pub const MAX_TEXT_DECORATIONS: usize = 8;
 
 /// One computed 2D transform function (CSS Transforms 1 §10); `translate*()` lengths may still
@@ -1273,6 +1311,10 @@ pub struct ComputedStyle {
     pub overflow_wrap: OverflowWrap,
     /// px; `normal` computes to 0. Added after every typographic character unit. May be negative.
     pub letter_spacing: f32,
+    /// `word-spacing` in px, added to every word separator (inherited; `normal` is 0).
+    pub word_spacing: f32,
+    /// `tab-size`; inherited. Initial 8 (spaces).
+    pub tab_size: TabSize,
     /// `border-spacing` (horizontal, vertical) in px; inherited, applies to tables.
     pub border_spacing: (f32, f32),
     /// Inherited; applies to tables.
@@ -1339,6 +1381,10 @@ pub struct ComputedStyle {
     pub text_decoration_line: TextDecorationLine,
     /// `text-decoration-color` with `currentcolor` resolved (not inherited).
     pub text_decoration_color: Color,
+    /// `text-decoration-style` of this element itself (not inherited).
+    pub text_decoration_style: TextDecorationStyle,
+    /// `text-decoration-thickness` of this element itself (not inherited).
+    pub text_decoration_thickness: TextDecorationThickness,
     /// The decorations in effect for this element's text: those of its ancestors (CSS Text
     /// Decoration 3 §2: they propagate and a descendant cannot remove them) followed by its
     /// own, at most [`MAX_TEXT_DECORATIONS`], merged by colour.
@@ -1419,8 +1465,9 @@ pub struct ComputedStyle {
     /// Clamped to [`MIN_ASPECT_RATIO`]..=[`MAX_ASPECT_RATIO`].
     pub aspect_ratio: Option<f32>,
     /// `content` (not inherited): the items of the generated content of a `::before` /
-    /// `::after`, `None` for `normal` and `none`. Only the pseudo-element styles of
-    /// [`StyledDocument::pseudo`] use it; on elements it is computed but has no effect.
+    /// `::after` / `::marker`, `None` for `normal` and `Some` of an empty list for `none` (which
+    /// generates no box). Only the pseudo-element styles of [`StyledDocument::pseudo`] use it;
+    /// on elements it is computed but has no effect.
     pub content: Option<Arc<[ContentItem]>>,
     /// `counter-reset`, `counter-increment` and `counter-set` (not inherited): applied in that
     /// order by box generation, which evaluates counters in document order.
@@ -1442,7 +1489,10 @@ pub(crate) fn accumulate_decorations(
     if own.line.is_none() {
         return v;
     }
-    if let Some(d) = v.iter_mut().find(|d| d.color == own.color) {
+    if let Some(d) = v
+        .iter_mut()
+        .find(|d| d.color == own.color && d.style == own.style && d.thickness == own.thickness)
+    {
         d.line = d.line.union(own.line);
     } else if v.len() < MAX_TEXT_DECORATIONS {
         v.push(own);
@@ -1468,6 +1518,8 @@ impl Default for ComputedStyle {
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
+            tab_size: TabSize::Count(8.0),
             border_spacing: (0.0, 0.0),
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
@@ -1503,6 +1555,8 @@ impl Default for ComputedStyle {
             box_sizing: BoxSizing::ContentBox,
             text_decoration_line: TextDecorationLine::NONE,
             text_decoration_color: Color::BLACK,
+            text_decoration_style: TextDecorationStyle::Solid,
+            text_decoration_thickness: TextDecorationThickness::Auto,
             text_decorations: Vec::new(),
             opacity: 1.0,
             position: Position::Static,
@@ -1570,6 +1624,8 @@ impl ComputedStyle {
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
+            tab_size: parent.tab_size,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_side: parent.caption_side,
@@ -1602,12 +1658,20 @@ pub struct StyledDocument {
     pseudo: HashMap<(usize, PseudoElement), ComputedStyle>,
 }
 
-/// The supported pseudo-elements (CSS Pseudo-Elements 4 §3.1): generated content before or
-/// after an element's children.
+/// The supported pseudo-elements: generated content before or after an element's children
+/// (CSS Pseudo-Elements 4 §3.1) and the marker box of a list item (CSS Lists 3 §3.1).
+///
+/// The style of a `Marker` only has the properties that apply to `::marker` (CSS Pseudo-Elements
+/// 4 §4.4: `color`, the font properties, `white-space`, `text-transform`, `letter-spacing`,
+/// `content` and custom properties, inherited from the list item); all others are ignored.
+/// Unlike `Before` / `After` it is present whenever a `::marker` rule matches a `list-item`
+/// element, and `content` is `None` for `normal` (the marker of `list-style-type`) and
+/// `Some` of an empty list for `none` (no marker).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
 }
 
 impl StyledDocument {
