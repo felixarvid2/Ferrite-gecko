@@ -810,3 +810,23 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 - [ ] `text-wrap: wrap | nowrap | balance` (and `text-wrap-mode`), where `balance` evens out the
   line lengths of blocks of up to a capped number of lines (document the cap). Tests that a
   balanced paragraph keeps its line count and that its last line is not much shorter.
+
+## CSS, layout and paint, part 8
+
+- [ ] (claimed: claude) Rounded corners, part 2: `dashed`, `dotted` and `double` borders along
+  rounded corners, and `overflow` clipping to the rounded padding box (nested rounded clips
+  intersect, hit testing follows them). Pixel tests at the corners.
+- [ ] (claimed: claude) `border-image` with gradient sources (`url()` is invalid): slice, width,
+  outset, repeat (`stretch | repeat | round | space`) and the shorthand, nine-slice drawing per
+  CSS Backgrounds 3 §6 with capped tiles. Pixel tests per repeat mode and for `fill`.
+- [ ] (claimed: claude) CSS Counter Styles 3: the counter style algorithms, `@counter-style` with
+  its descriptors (`extends`, `fallback`, `range`, `pad`, ...) and the simple predefined styles of
+  §6, used by `list-style-type`, `counter()` / `counters()` and `::marker`. Capped output.
+- [ ] (claimed: claude) `mask-image` with gradient sources and the `mask-*` longhands and `mask`
+  shorthand (layers like backgrounds, `mask-mode`, `mask-composite`), painted through an offscreen
+  layer with bounded size. Pixel tests for alpha and luminance masks and composite modes.
+- [ ] `outline` following `border-radius` (CSS UI 4: the outline curve is the border box's,
+  grown by `outline-offset`, incl. negative offsets) and outlines on inline elements (one ring per
+  fragment). Today the outline is always rectangular and inline elements have none. Pixel tests.
+- [ ] `font-synthesis` (`weight`, `style`, `small-caps`, `none`) controlling the existing
+  synthesized bold, oblique and small capitals. Tests that `font-synthesis: none` turns each off.
