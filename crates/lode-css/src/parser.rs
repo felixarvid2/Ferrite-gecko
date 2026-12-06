@@ -1,9 +1,10 @@
 //! Stylesheet and declaration-list parsing (CSS Syntax 3 §5, with the recovery rules).
 //!
 //! The parser is iterative: blocks are skipped with an explicit closer stack, and rule bodies
-//! are parsed as flat declaration lists (nested style rules are not supported), so arbitrarily
-//! deep `{[(` nesting cannot overflow the call stack. Only `@media`, `@container`, `@supports` and
-//! `@layer` nest rule lists, with recursion bounded by `MAX_MEDIA_DEPTH` (the three share one depth
+//! are parsed as flat declaration lists unless they contain a `{` block (CSS Nesting 1, see
+//! [`RuleParser::nested_body`]), so arbitrarily deep `{[(` nesting cannot overflow the call
+//! stack. `@media`, `@container`, `@supports` and `@layer` nest rule lists, and style rules nest
+//! style rules and those four, with recursion bounded by `MAX_MEDIA_DEPTH` (they share one depth
 //! counter).
 
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use crate::media::{
 };
 use crate::properties::{DeclKind, Declaration, longhands_of, parse_property};
 use crate::registered::{MAX_PROPERTY_RULES, SheetProperty, parse_property_rule};
-use crate::selector::{Selector, parse_selector_list};
+use crate::selector::{NestParent, Selector, parse_selector_list};
 use crate::supports::evaluate_supports;
 use crate::tokenizer::{Token, tokenize};
 
@@ -36,6 +37,13 @@ pub(crate) struct Rule {
     /// Innermost enclosing `@layer` (index into the sheet's layer list); `None` is unlayered.
     pub layer: Option<usize>,
 }
+
+/// Compounds that expanding `&` in nested rules may add to one stylesheet (the sum, over all
+/// nested selectors, of the parent selector's size per `&`); a nested rule beyond it is dropped.
+/// A selector with `&` is also limited like any selector (`MAX_SELECTOR_NODES` compounds and
+/// `MAX_NESTING` levels of `:is()`), which together bound the memory a small source can expand
+/// to (`.a, .b { & &, & & { ... } }` repeated).
+pub(crate) const MAX_NESTING_NODES: usize = 1 << 18;
 
 /// Layers kept per stylesheet (and, merged, per document and origin); further ones are dropped
 /// together with their rules.
@@ -132,6 +140,20 @@ fn skip_at_rule(toks: &[Token], i: usize) -> usize {
         }
     }
     toks.len()
+}
+
+/// Whether `toks` holds a `{` block outside any other bracket (a nested rule, or a custom
+/// property value with braces).
+fn has_block(toks: &[Token]) -> bool {
+    let mut j = 0;
+    while j < toks.len() {
+        match &toks[j] {
+            Token::LBrace => return true,
+            t if opens_block(t) => j = skip_block(toks, j).0,
+            _ => j += 1,
+        }
+    }
+    false
 }
 
 /// Index of the next top-level `;` at or after `i` (or `toks.len()`).
@@ -301,6 +323,12 @@ struct RuleParser<'a> {
     /// The `@layer` the list being parsed sits in.
     layer: Option<usize>,
     selector_count: usize,
+    /// Compounds added by `&` expansion so far (see [`MAX_NESTING_NODES`]).
+    nesting_nodes: usize,
+    nesting_dropped: usize,
+    /// Enclosing style rules while their bodies are parsed; while non-empty, rule lists are
+    /// nested bodies.
+    nest: Vec<Arc<NestParent>>,
     over_budget: usize,
     media_dropped: usize,
     diags: &'a mut Vec<String>,
@@ -311,6 +339,12 @@ impl RuleParser<'_> {
     /// `parent` the innermost `@media` one. Recursion only happens for those two, so it is at
     /// most [`MAX_MEDIA_DEPTH`] deep.
     fn parse_list(&mut self, toks: &[Token], depth: usize, parent: Option<usize>) {
+        if !self.nest.is_empty() {
+            // The block of a conditional group rule inside a style rule: declarations apply to
+            // the style rule's selector.
+            self.nested_body(toks, depth, parent, None);
+            return;
+        }
         let mut i = 0;
         while i < toks.len() {
             match &toks[i] {
@@ -364,13 +398,7 @@ impl RuleParser<'_> {
                         }
                         Ok(selectors) => {
                             self.selector_count += selectors.len();
-                            let declarations = parse_declarations(body, self.diags);
-                            self.rules.push(Rule {
-                                selectors,
-                                declarations,
-                                media: parent,
-                                layer: self.layer,
-                            });
+                            self.add_style_rule(selectors, body, depth, parent);
                         }
                         Err(e) => self
                             .diags
@@ -380,6 +408,187 @@ impl RuleParser<'_> {
                 }
             }
         }
+    }
+
+    /// Adds a style rule with its parsed `selectors` and block `body`. A body without a `{`
+    /// block is a plain declaration list; otherwise it holds nested rules.
+    fn add_style_rule(
+        &mut self,
+        selectors: Vec<Selector>,
+        body: &[Token],
+        depth: usize,
+        media: Option<usize>,
+    ) {
+        if !has_block(body) {
+            let declarations = parse_declarations(body, self.diags);
+            self.rules.push(Rule {
+                selectors,
+                declarations,
+                media,
+                layer: self.layer,
+            });
+            return;
+        }
+        let frame = Arc::new(NestParent::new(&selectors));
+        let idx = self.rules.len();
+        self.rules.push(Rule {
+            selectors,
+            declarations: Vec::new(),
+            media,
+            layer: self.layer,
+        });
+        self.nest.push(frame);
+        self.nested_body(body, depth, media, Some(idx));
+        self.nest.pop();
+    }
+
+    /// Parses the contents of a style rule's block (CSS Nesting 1) or of a conditional group
+    /// rule inside one: declarations, nested style rules and nested `@media`, `@container`,
+    /// `@supports` and `@layer` blocks; any other at-rule is invalid there and dropped. The
+    /// innermost entry of `self.nest` is the style rule.
+    ///
+    /// Everything is flattened into `self.rules` in source order, so the cascade needs no
+    /// support: the declarations before the first nested rule go to the rule `first` (already
+    /// pushed); each run of declarations after a nested rule becomes its own rule (the
+    /// CSSNestedDeclarations of the spec) that applies like `& { ... }`, which keeps the order
+    /// of declarations and nested rules in the cascade. Declarations in a nested conditional
+    /// block form such rules too, with the block as their `media`.
+    fn nested_body(
+        &mut self,
+        toks: &[Token],
+        depth: usize,
+        media: Option<usize>,
+        mut first: Option<usize>,
+    ) {
+        let Some(frame) = self.nest.last().cloned() else {
+            return;
+        };
+        let mut cur: Vec<Declaration> = Vec::new();
+        let mut i = 0;
+        while i < toks.len() {
+            match &toks[i] {
+                Token::Whitespace | Token::Semicolon => i += 1,
+                Token::AtKeyword(name) => {
+                    let n = name.to_ascii_lowercase();
+                    if matches!(n.as_str(), "media" | "container" | "supports" | "layer") {
+                        self.flush_nested(&frame, &mut cur, &mut first, media);
+                        i = match n.as_str() {
+                            "media" => self.parse_media(toks, i, depth, media),
+                            "container" => self.parse_container(toks, i, depth, media),
+                            "supports" => self.parse_supports(toks, i, depth, media),
+                            _ => self.parse_layer(toks, i, depth, media),
+                        };
+                    } else {
+                        self.diags
+                            .push(format!("at-rule `@{name}` inside a style rule dropped"));
+                        i = skip_at_rule(toks, i);
+                    }
+                }
+                t => {
+                    // A `{` block before the next `;` makes it a rule, except for a custom
+                    // property, whose value may hold braces.
+                    let mut brace = None;
+                    if !matches!(t, Token::Ident(n) if n.starts_with("--")) {
+                        let mut j = i;
+                        while j < toks.len() {
+                            match &toks[j] {
+                                Token::Semicolon => break,
+                                Token::LBrace => {
+                                    brace = Some(j);
+                                    break;
+                                }
+                                t if opens_block(t) => j = skip_block(toks, j).0,
+                                _ => j += 1,
+                            }
+                        }
+                    }
+                    if let Some(j) = brace {
+                        self.flush_nested(&frame, &mut cur, &mut first, media);
+                        i = self.nested_style_rule(toks, i, j, depth, media, &frame);
+                    } else {
+                        let end = find_semicolon(toks, i);
+                        if matches!(t, Token::Ident(_)) {
+                            parse_one_declaration(&toks[i..end], self.diags, &mut cur);
+                        } else {
+                            self.diags.push("invalid declaration dropped".into());
+                        }
+                        i = end + 1;
+                    }
+                }
+            }
+        }
+        self.flush_nested(&frame, &mut cur, &mut first, media);
+    }
+
+    /// Ends a run of declarations of a nested body (see [`Self::nested_body`]).
+    fn flush_nested(
+        &mut self,
+        frame: &NestParent,
+        cur: &mut Vec<Declaration>,
+        first: &mut Option<usize>,
+        media: Option<usize>,
+    ) {
+        let declarations = std::mem::take(cur);
+        if let Some(idx) = first.take() {
+            self.rules[idx].declarations = declarations;
+            return;
+        }
+        if declarations.is_empty() {
+            return;
+        }
+        let selectors = frame.declaration_selectors();
+        if self.selector_count.saturating_add(selectors.len()) > MAX_SELECTORS_PER_SHEET {
+            self.over_budget += 1;
+            return;
+        }
+        self.selector_count += selectors.len();
+        self.rules.push(Rule {
+            selectors,
+            declarations,
+            media,
+            layer: self.layer,
+        });
+    }
+
+    /// A style rule nested in the one of `frame`: prelude `toks[i..brace]`, block from `brace`.
+    /// Returns the index after it. An invalid selector list drops only this rule.
+    fn nested_style_rule(
+        &mut self,
+        toks: &[Token],
+        i: usize,
+        brace: usize,
+        depth: usize,
+        media: Option<usize>,
+        frame: &NestParent,
+    ) -> usize {
+        let (end, closed) = skip_block(toks, brace);
+        if depth >= MAX_MEDIA_DEPTH {
+            self.diags.push(format!(
+                "style rule nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
+            ));
+            return end;
+        }
+        let body = &toks[brace + 1..if closed { end - 1 } else { end }];
+        match frame.parse_list(&toks[i..brace]) {
+            Ok((selectors, _))
+                if self.selector_count.saturating_add(selectors.len())
+                    > MAX_SELECTORS_PER_SHEET =>
+            {
+                self.over_budget += 1;
+            }
+            Ok((_, added)) if self.nesting_nodes.saturating_add(added) > MAX_NESTING_NODES => {
+                self.nesting_dropped += 1;
+            }
+            Ok((selectors, added)) => {
+                self.selector_count += selectors.len();
+                self.nesting_nodes += added;
+                self.add_style_rule(selectors, body, depth + 1, media);
+            }
+            Err(e) => self
+                .diags
+                .push(format!("nested rule dropped: invalid selector ({e})")),
+        }
+        end
     }
 
     /// Finds or creates the layer `name` under `parent`, recording an occurrence in `media`.
@@ -461,6 +670,11 @@ impl RuleParser<'_> {
             self.diags.push(format!(
                 "@layer nested deeper than {MAX_MEDIA_DEPTH} levels dropped"
             ));
+            return end;
+        }
+        if !is_block && !self.nest.is_empty() {
+            self.diags
+                .push("@layer statement inside a style rule dropped".into());
             return end;
         }
         let names = match parse_layer_names(prelude) {
@@ -763,6 +977,9 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         properties_dropped: 0,
         layer: None,
         selector_count: 0,
+        nesting_nodes: 0,
+        nesting_dropped: 0,
+        nest: Vec::new(),
         over_budget: 0,
         media_dropped: 0,
         diags,
@@ -772,6 +989,12 @@ pub(crate) fn parse_rules(source: &str, diags: &mut Vec<String>) -> ParsedRules 
         p.diags.push(format!(
             "{} rule(s) dropped: the stylesheet exceeds {MAX_SELECTORS_PER_SHEET} selectors",
             p.over_budget
+        ));
+    }
+    if p.nesting_dropped > 0 {
+        p.diags.push(format!(
+            "{} nested rule(s) dropped: their `&` expands beyond {MAX_NESTING_NODES} compounds",
+            p.nesting_dropped
         ));
     }
     if p.media_dropped > 0 {
@@ -841,4 +1064,148 @@ fn parse_layer_names(prelude: &[Token]) -> Result<Vec<Vec<Arc<str>>>, String> {
         out.push(path);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selector::{Logical, Pseudo};
+
+    fn parse(css: &str) -> (ParsedRules, Vec<String>) {
+        let mut diags = Vec::new();
+        let r = parse_rules(css, &mut diags);
+        (r, diags)
+    }
+
+    #[test]
+    fn plain_rules_are_unchanged() {
+        let (r, d) = parse("a { color: red } b, c { width: 1px }");
+        assert_eq!(r.rules.len(), 2);
+        assert_eq!(r.rules[1].selectors.len(), 2);
+        assert!(d.is_empty());
+    }
+
+    #[test]
+    fn nested_rules_are_flattened_in_source_order() {
+        let (r, d) =
+            parse(".a { width: 1px; .b { width: 2px } height: 3px; & > .c { width: 4px } }");
+        assert!(d.is_empty(), "{d:?}");
+        // The rule, the nested `.b`, the declarations after it, the nested `& > .c`.
+        let decls: Vec<usize> = r.rules.iter().map(|x| x.declarations.len()).collect();
+        assert_eq!(decls, [1, 1, 1, 1]);
+        assert_eq!(r.rules[1].selectors[0].parts.len(), 2);
+        assert_eq!(r.rules[3].selectors[0].parts.len(), 2);
+    }
+
+    #[test]
+    fn single_parent_is_inlined_and_keeps_hashes() {
+        let (r, _) = parse(".a .b { & > .c { width: 1px } }");
+        let s = &r.rules[1].selectors[0];
+        assert_eq!(s.parts.len(), 3);
+        assert_eq!(s.specificity, (0, 3, 0));
+        assert!(!s.ancestor_hashes.is_empty());
+    }
+
+    #[test]
+    fn list_parent_becomes_is() {
+        let (r, _) = parse("#x, .a { .c & { width: 1px } }");
+        let s = &r.rules[1].selectors[0];
+        assert_eq!(s.parts.len(), 2);
+        // `.c :is(#x, .a)`: the largest of the list, (1,0,0), plus `.c`.
+        assert_eq!(s.specificity, (1, 1, 0));
+        assert!(matches!(
+            s.parts[1].compound.pseudos.as_slice(),
+            [Pseudo::Logical(Logical::Is, l)] if l.len() == 2
+        ));
+    }
+
+    #[test]
+    fn ampersand_alone_over_a_list_is_is() {
+        let (r, _) = parse("a, #b { &.c { width: 1px } }");
+        let s = &r.rules[1].selectors[0];
+        assert_eq!(s.parts.len(), 1);
+        assert_eq!(s.specificity, (1, 1, 0));
+        assert_eq!(s.parts[0].compound.classes, ["c"]);
+    }
+
+    #[test]
+    fn pseudo_element_on_a_nested_selector() {
+        let (r, d) = parse(".a { &::before { width: 1px } }");
+        assert!(d.is_empty(), "{d:?}");
+        let s = &r.rules[1].selectors[0];
+        assert_eq!(s.pseudo_element, Some(crate::PseudoElement::Before));
+        assert_eq!(s.specificity, (0, 1, 1));
+    }
+
+    #[test]
+    fn nested_media_declarations_use_the_parent_selector() {
+        let (r, d) = parse(".a { @media (min-width: 10px) { width: 1px } }");
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(r.media.len(), 1);
+        assert_eq!(r.rules.len(), 2);
+        assert_eq!(r.rules[0].media, None);
+        assert_eq!(r.rules[1].media, Some(0));
+        assert_eq!(r.rules[1].selectors[0].specificity, (0, 1, 0));
+    }
+
+    #[test]
+    fn nested_container_and_layer_blocks() {
+        let (r, d) = parse(
+            ".a { @container (min-width: 10px) { .b { width: 1px } } @layer x { width: 2px } }",
+        );
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(r.media.len(), 1);
+        assert!(matches!(r.media[0].cond, BlockCond::Container(_)));
+        let nested = r.rules.iter().find(|x| x.media == Some(0)).unwrap();
+        assert_eq!(nested.selectors[0].parts.len(), 2);
+        assert_eq!(r.layers.len(), 1);
+        assert!(r.rules.iter().any(|x| x.layer == Some(0)));
+    }
+
+    #[test]
+    fn invalid_nested_selector_keeps_siblings() {
+        let (r, d) = parse(".a { &:nope { width: 1px } .b { width: 2px } }");
+        assert_eq!(r.rules.len(), 2);
+        assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn expansion_is_capped_per_selector() {
+        // 8 parent selectors of 20 compounds each, `&` repeated: beyond MAX_SELECTOR_NODES.
+        let parent = [".a .b .c .d .e .f .g .h .i .j .k .l .m .n .o .p .q .r .s .t"; 8].join(",");
+        let (r, d) = parse(&format!("{parent} {{ & & & & {{ width: 1px }} }}"));
+        assert_eq!(r.rules.len(), 1);
+        assert!(
+            d.iter().any(|m| m.contains("selector too complex")),
+            "{d:?}"
+        );
+    }
+
+    #[test]
+    fn expansion_depth_is_capped() {
+        // Each `.x &` over a one-selector parent adds a level of `:is()`.
+        let mut css = String::from("a { ");
+        for _ in 0..14 {
+            css.push_str(".x & { ");
+        }
+        css.push_str("width: 1px");
+        css.push_str(&"}".repeat(15));
+        let (_, d) = parse(&css);
+        assert!(d.iter().any(|m| m.contains("levels of `:is()`")), "{d:?}");
+    }
+
+    #[test]
+    fn unbalanced_input_does_not_panic() {
+        for css in [
+            ".a { .b {",
+            ".a { & ",
+            ".a { { } }",
+            ".a { > }",
+            ".a { @media { } }",
+            ".a { @media (min-width: 1px) { .b { ",
+            ".a { & { & { & { } } } }",
+        ] {
+            let _ = parse(css);
+        }
+    }
 }
