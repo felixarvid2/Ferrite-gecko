@@ -254,16 +254,32 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## HTML, part 3
 
-- [ ] (claimed: claude) Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
+- [x] Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
   `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG Encoding and HTML §13.2.3.2),
   with a decoder for UTF-8, UTF-16 and windows-1252 (the latter also for `iso-8859-1` and
   `us-ascii` labels). Other labels fall back to UTF-8 and are documented as unsupported. Expose the
-  chosen encoding in the API.
+  chosen encoding in the API. Done: `lode_html::encoding` (`decode(bytes) -> (String, Encoding)`):
+  BOM (UTF-8/16LE/16BE, stripped, wins), the 13.2.3.2 prescan of the first 1024 bytes (comments,
+  attribute parsing, `got pragma` / `need pragma`, "extracting a character encoding from a meta
+  element"; a UTF-16 label means UTF-8), the Encoding "get an encoding" label lists for the four
+  encodings, and hand-written WHATWG decoders (UTF-8 maximal subpart, UTF-16 surrogates and odd
+  byte, windows-1252 C1 table). `file:` loads use it; `View::document_encoding()` reports the
+  result (strings report UTF-8). Unsupported and documented: other encodings (their labels act
+  like invalid ones, so UTF-8), HTTP `Content-Type` charsets (no networking), the late "change
+  the encoding" algorithm, locale default or detection (default is UTF-8). `decode` fuzz target.
 
 ## CSS, part 3
 
-- [ ] (claimed: claude) Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
-  forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4.
+- [x] Complex selectors inside `:is()`, `:where()` and `:not()` (combinators in the arguments,
+  forgiving selector lists for `:is()`/`:where()`), with specificity per Selectors 4. Done: arguments
+  are complex selectors (descendant, `>`, `+`, `~`, nested logical pseudo-classes up to the existing
+  nesting 8), matched against the element on its own (combinators walk the DOM around it, not the
+  cascade path). `:is()`/`:where()` lists are forgiving (invalid arguments dropped, an empty list
+  matches nothing); `:not()` is not; pseudo-elements and the nesting/size caps stay hard errors
+  everywhere. Specificity: most specific argument for `:is()`/`:not()`, 0 for `:where()`. Ancestor
+  steps of argument walks spend the global ancestor budget and a new 8192-step per-match cap, so
+  nested arguments on a deep DOM stay bounded (regression test with 400 nested divs); the Bloom
+  filter hashes never come from arguments. Fuzz corpus extended.
 - [x] `::before` and `::after` with `content: <string>+ | none | normal` (strings only; `counter()`,
   `attr()` and images stay unsupported and make the declaration invalid). Generated boxes take part
   in layout and painting like an inline (or block, per `display`) child. Done: selector parser

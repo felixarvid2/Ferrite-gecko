@@ -38,7 +38,10 @@
 //!
 //! # Not supported (yet)
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
-//!   as ordinary boxes), encoding sniffing.
+//!   as ordinary boxes).
+//! * Encoding sniffing is partial, see [`encoding`]: BOM and `<meta>` prescan for UTF-8, UTF-16
+//!   and windows-1252 only; other encodings, HTTP charsets and the late "change the encoding"
+//!   algorithm are not supported.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -54,6 +57,7 @@
 //! spec's 8/3 loop limits, at most 512 attributes are kept per tag, and at
 //! most 1000 parse errors are recorded. No algorithm recurses on input depth.
 
+pub mod encoding;
 mod entities;
 mod entities_table;
 mod selectedcontent;
@@ -61,6 +65,7 @@ mod serialize;
 mod tokenizer;
 mod tree_builder;
 
+pub use encoding::{Encoding, decode};
 pub use lode_dom::Document;
 pub use serialize::{serialize_html5lib, serialize_html5lib_fragment};
 pub use tokenizer::{TextState, Token, Tokenizer};

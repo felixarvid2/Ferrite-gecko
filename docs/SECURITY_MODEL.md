@@ -51,6 +51,10 @@ In place or being built:
 - No `unsafe` code in the workspace (`unsafe_code = "forbid"`). **Implemented**
 - Parsers do not panic on malformed input (random and malformed input tests). **Implemented** for
   the tested inputs. Fuzzing (`lode-fuzz` and cargo-fuzz targets) **Implemented**.
+- Encoding sniffing (`lode_html::encoding`): the `<meta>` prescan reads at most 1024 bytes in one
+  forward pass (no backtracking beyond the bounded `charset` search in one attribute value), the
+  decoders are linear and the output is at most 3 bytes per input byte; a file is still capped by
+  `max_document_bytes` before decoding.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and
@@ -102,6 +106,8 @@ In place or being built:
     and heights are clamped finite like all layout coordinates.
   - Selectors: 65 536 per stylesheet (extra rules dropped with a diagnostic) and 131 072 in total.
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
+    Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
+    the global ancestor budget below; exhaustion fails the match, also under `:not()`).
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.

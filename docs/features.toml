@@ -41,8 +41,8 @@ note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name 
 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
-status = "unsupported"
-note = "Input is decoded as UTF-8; invalid bytes become U+FFFD"
+status = "partial"
+note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and windows-1252 with the standard decoders; other encodings are unsupported (decoded as UTF-8), no HTTP charset, no late meta re-decoding, default UTF-8"
 
 [[category]]
 name = "CSS selectors"
@@ -72,7 +72,7 @@ demo = "selectors"
 [[category.feature]]
 name = "`:not()`, `:is()`, `:where()`"
 status = "partial"
-note = "Compound-selector arguments; complex selectors inside them are not supported"
+note = "Complex-selector arguments (descendant, >, +, ~, nested up to 8); forgiving lists for :is()/:where(), unforgiving :not(); Selectors 4 specificity; ancestor steps in arguments are budgeted (8192 per match plus the global ancestor budget)"
 demo = "selectors"
 
 [[category.feature]]

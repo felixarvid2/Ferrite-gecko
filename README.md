@@ -18,7 +18,7 @@ Last updated: 2026-12-06
   roadmap for what is not included)
 - A standalone program loads a local HTML file, parses it, computes styles, lays it out and renders
   a frame with Lodestone's own pipeline (CPU rasterization with tiny-skia).
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1749 passed,
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1779 passed,
   0 failed, 0 ignored. `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo deny check bans licenses sources` pass.
 - Detailed status and verified results: [docs/ENGINE_ROADMAP.md](docs/ENGINE_ROADMAP.md)
@@ -26,12 +26,12 @@ Last updated: 2026-12-06
 | Crate | Purpose | Status |
 |---|---|---|
 | `lode-dom` | Arena DOM (`Document`, `NodeId`) | **Implemented** (9 unit tests) |
-| `lode-html` | HTML tokenizer and tree builder | **Implemented** (67 tests: 27 unit, 39 robustness, 1 html5lib conformance harness) |
-| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 372 tests) |
+| `lode-html` | HTML tokenizer and tree builder | **Implemented** (79 tests: 39 unit, 39 robustness, 1 html5lib conformance harness) |
+| `lode-css` | CSS tokenizer, parser, cascade, computed values | **Implemented** (minimal scope; 384 tests) |
 | `lode-text` | Bundled fonts, shaping, metrics, line breaking | **Implemented** (minimal scope; 13 tests) |
 | `lode-layout` | Box generation, CSS 2.1 block and inline layout, inline-block, list markers, inline element boxes, `position: relative | absolute | fixed | sticky`, flexbox, grid, tables | **Implemented** (minimal scope; 591 tests) |
 | `lode-paint` | Display list and CPU rasterization (tiny-skia), PNG | **Implemented** (minimal scope; 328 tests) |
-| `lodestone` | Public embedding API | **Implemented** (minimal scope; 337 tests) |
+| `lodestone` | Public embedding API | **Implemented** (minimal scope; 343 tests) |
 | `lode-shell` | Test host (render a file to PNG, or show it in a window) | **Implemented** (minimal scope; 13 tests) |
 
 ## Pipeline
@@ -89,14 +89,14 @@ exercised. On Linux, window mode needs `libxkbcommon-x11` at runtime.
 - No subresources: images and external stylesheets are not loaded.
 - HTML: SVG and MathML foreign content is parsed (namespaces, name adjustments, breakout tags,
   integration points, `<![CDATA[`), but not rendered: the elements are laid out and painted as
-  ordinary boxes. No encoding sniffing (input is UTF-8, invalid bytes become U+FFFD). Fragment
+  ordinary boxes. Encoding sniffing is partial (BOM and `<meta>` prescan for UTF-8, UTF-16 and windows-1252 only; other encodings and HTTP charsets are not supported, the default is UTF-8). Fragment
   parsing (section 13.4) is implemented for HTML and foreign context elements, including their
   attributes (an `annotation-xml` context with an `encoding` attribute is an HTML integration
   point). A `template` element's contents are an arena node in the document tree, not a fragment
   with its own owner document.
 - CSS: selectors include `+`, `~`, the structural and `:nth-*` pseudo-classes, and `:not()`,
-  `:is()`, `:where()` with compound arguments. Not supported: the `of S` clause, complex selectors
-  inside those functions, `:has`, other pseudo-classes and pseudo-elements (only `::before` and
+  `:is()`, `:where()` with complex arguments (combinators, forgiving lists for `:is()`/`:where()`).
+  Not supported: complex selectors in the `of S` clause, `:has`, other pseudo-classes and pseudo-elements (only `::before` and
   `::after` with `content` made of strings, counters, `attr()` and quotes, no images, are supported).
   `@import`,
   `@font-face`, `@property`, `url()` background images (only gradient backgrounds exist),
