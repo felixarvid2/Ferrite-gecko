@@ -55,6 +55,9 @@ In place or being built:
   forward pass (no backtracking beyond the bounded `charset` search in one attribute value), the
   decoders (single-byte and multi-byte, whose "prepend" steps re-read at most two bytes per error) are linear and the output is at most 3 bytes per input byte (no new caps); a file is still capped by
   `max_document_bytes` before decoding.
+- Keyboard focus (`keyboard.rs`): one Tab press considers at most 10 000 focusable elements
+  (`MAX_FOCUSABLE`, later ones are ignored) and walks the layout tree once; ancestor walks are bounded by
+  the 512 open-element depth.
 - Bounded parsing: open-element stack cap (512), attribute cap (512 per tag), recorded-error cap
   (1000), a stack of template insertion modes bounded by the open-element stack, foreign end tags
   that walk the stack once per token (so at most 512 steps), non-recursive CSS block parsing, and

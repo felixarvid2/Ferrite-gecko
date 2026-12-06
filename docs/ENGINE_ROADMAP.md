@@ -154,13 +154,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
     match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
     deviation). Styles are computed once, so there is no invalidation. **Implemented**.
-  - `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
+  - `:focus`, `:focus-visible` and `:focus-within` read the focused element the document keeps
+    (see keyboard input below). `:hover`, `:active` (the element under the pointer or being pressed, and its ancestors; the page
     keeps that state in the document and a change goes through the mutation log like a DOM edit,
     so it restyles through the dirty-tracking path; a document whose author sheets mention neither
     is not restyled when the pointer moves), `:link` and `:any-link` (`a` / `area` with `href`; no
     history, so no `:visited`). Each counts `(0,1,0)`. **Implemented**.
   - Not supported: other
-    pseudo-classes (`:focus`, `:visited`, `:checked`, ...) and pseudo-elements besides the two below.
+    pseudo-classes (`:visited`, `:target`, `:checked`, ...) and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
     no-open-quote | no-close-quote]+` (CSS Pseudo-Elements 4, CSS Generated Content 3).
@@ -1295,7 +1296,8 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - `EmbedderDelegate`: only `navigation_request` exists. **Implemented**. Resource and permission
   decisions are **Planned** with phase 6.
 - `lode-shell` PNG output: **Implemented**
-- Window mode in the shell (winit and softbuffer): **Implemented**; keyboard and wheel handling
+- Window mode in the shell (winit and softbuffer): **Implemented**; keys go to the engine (Tab, Enter, Space, arrows, Page, Home, End) next to the
+  shell shortcuts (Esc and Ctrl+Q quit, Ctrl+R / F5 reload, Alt+arrows history); wheel handling
   not exercised.
 - Hit testing (`View::hit_test`): **Implemented** (partial): topmost element by display-list paint
   order, overflow clips, `visibility`, scroll offset and `border-radius`; text resolves to its element,
@@ -1316,7 +1318,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   and release on different links, or the secondary button, does nothing. Only `http`, `https` and
   `file` links are followed; `javascript:`, `data:` (D10), `about:` and other schemes are ignored
   (no click, no hovered link). The window shell sets the window cursor and navigates on click.
-  Not done: keyboard input, focus and Tab (M3.10), `target` names other than `_blank`, `<base>`,
+  Keyboard (M3.10, `crates/lodestone/src/keyboard.rs`, `InputEvent::Key`): ArrowUp/Down scroll 40 CSS px,
+  PageUp/PageDown/Space/Shift+Space a viewport minus 10%, Home/End the ends (clamped). Focus: `a[href]` and
+  elements with an integer `tabindex` (negative: pointer-focusable only); Tab / Shift+Tab visit positive
+  `tabindex` first, then 0 and links in tree order, wrapping, skipping `display: none`, non-visible
+  `visibility` and box-less elements, and scroll the element into view. A press focuses the nearest
+  focusable element or clears focus. `:focus-visible` (keyboard only) gets a UA ring (`outline: 2px solid
+  #1A73E8`). Enter on a focused link activates it like a click (Ctrl/Meta+Enter: new view). No
+  `FocusChanged` event (`View::focused_id` instead). **Implemented** (partial). Not done: text input,
+  `accesskey`, `autofocus`, `target` names other than `_blank`, `<base>`,
   `rel=noopener`, downloads, same-document fragment navigation (a `#frag` link reloads the page),
   drag, touch, selection, context menus. Dynamic event dispatch to scripts needs phase 7.
 - `View::pump`, waker, `NavigationId` on navigation events, `LoadMode`: **Implemented** (phase 6,

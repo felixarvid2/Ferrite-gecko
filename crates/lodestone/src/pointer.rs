@@ -21,7 +21,8 @@
 //! decide whether the navigation runs). `javascript:`, `data:` (design D10: only the embedder may
 //! navigate to a `data:` URL), `about:` and everything else are ignored: no click, no
 //! `HoveredLinkChanged`. The `href` is resolved against the document URL (`<base>` is not
-//! supported). Not done: keyboard focus and activation (M3.10), `target` names other than
+//! supported). Keyboard focus and activation are in the `keyboard` module; a pointer press focuses
+//! the nearest focusable element or clears focus. Not done: `target` names other than
 //! `_blank`, `rel`, downloads, drag, touch, selection, scroll containers.
 
 use lode_dom::NodeId;
@@ -162,6 +163,7 @@ impl View {
     fn pointer_down(&mut self, x: f32, y: f32, button: PointerButton) {
         let target = self.pointer_target(x, y);
         self.set_hover(target.as_ref().map(|t| t.element));
+        self.focus_for_press(target.as_ref().map(|t| t.element));
         if button == PointerButton::Primary {
             self.set_active(target.as_ref().map(|t| t.element));
         }
@@ -193,7 +195,13 @@ impl View {
         }
     }
 
-    fn activate_link(&mut self, node: NodeId, url: Url, button: PointerButton, mods: Modifiers) {
+    pub(crate) fn activate_link(
+        &mut self,
+        node: NodeId,
+        url: Url,
+        button: PointerButton,
+        mods: Modifiers,
+    ) {
         if button == PointerButton::Secondary {
             return;
         }

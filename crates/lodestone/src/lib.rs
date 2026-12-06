@@ -53,11 +53,12 @@
 //! scrolling; rendering to an RGBA frame; hit testing ([`View::hit_test`]); `http(s)` documents through
 //! an embedder [`Fetcher`] (with redirects and MIME sniffing), an optional built-in error page
 //! ([`EngineConfig::error_pages`]), pointer input (hover, cursor, link clicks; see
-//! [`InputEvent`]). Not yet: keyboard input and event dispatch, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
+//! [`InputEvent`]). keyboard input (scroll keys, focus, Tab, Enter on links). Not yet: event dispatch, text input, JavaScript. Subresources: `<img>` (`data:`, `file:`) and external stylesheets
 //! (`<link rel=stylesheet>`, `@import`; `data:`, `file:` and the fetcher, loaded synchronously,
 //! see `docs/design/PHASE6_NETWORK_INPUT.md` M3.6).
 
 mod images;
+mod keyboard;
 mod pointer;
 mod stylesheets;
 
@@ -81,6 +82,7 @@ use lode_layout::Size;
 use lode_text::FontContext;
 
 pub use images::ImageStats;
+pub use keyboard::Key;
 pub use lode_html::Encoding;
 pub use lode_layout::LayoutTimings;
 pub use pointer::{Cursor, Modifiers, OpenDisposition, PointerButton};
@@ -589,7 +591,7 @@ pub enum ViewEvent {
 
 /// Input events. Pointer positions are CSS pixels relative to the top-left of the viewport (the
 /// space of [`View::hit_test`]; the scroll offset is added by the view). See the `pointer`
-/// module documentation for what they cause. Keyboard input is not handled yet.
+/// module documentation for what they cause; keyboard input is described in the `keyboard` module.
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum InputEvent {
@@ -613,6 +615,13 @@ pub enum InputEvent {
         y: f32,
         button: PointerButton,
         modifiers: Modifiers,
+    },
+    /// A key went down (`pressed`) or up: scrolling keys, Tab focus navigation and Enter on a
+    /// focused link; see the `keyboard` module documentation. Releases are ignored.
+    Key {
+        key: Key,
+        modifiers: Modifiers,
+        pressed: bool,
     },
 }
 
@@ -1210,6 +1219,11 @@ impl View {
                     self.invalidate_frame();
                 }
             }
+            InputEvent::Key {
+                key,
+                modifiers,
+                pressed,
+            } => self.key_input(key, modifiers, pressed),
             other => self.pointer_input(other),
         }
     }
