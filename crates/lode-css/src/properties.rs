@@ -22,9 +22,9 @@ use crate::values::{
 };
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
-    BorderStyle, BoxSizing, CaptionSide, Direction, Display, EmptyCells, FlexDirection, FlexWrap,
-    Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas,
-    Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
+    BorderStyle, BoxSizing, CaptionSide, Clear, Direction, Display, EmptyCells, FlexDirection,
+    FlexWrap, Float, FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine,
+    GridTemplateAreas, Hyphens, JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS,
     MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN,
     MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow, OverflowWrap, Position, TableLayout, TextAlign,
     TextAlignLast, TextDecorationLine, TextDecorationStyle, TextOverflow, TextTransform,
@@ -105,6 +105,7 @@ pub(crate) enum Prop {
     BorderBottomLeftRadius,
     Position,
     Float,
+    Clear,
     ZIndex,
     Top,
     Right,
@@ -412,6 +413,7 @@ pub(crate) enum Value {
     Opacity(f32),
     Position(Position),
     Float(Float),
+    Clear(Clear),
     /// `None` is `auto`.
     ZIndex(Option<i32>),
     Overflow(Overflow),
@@ -859,6 +861,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "container" => vec![Prop::ContainerName, Prop::ContainerType],
         "position" => vec![Prop::Position],
         "float" => vec![Prop::Float],
+        "clear" => vec![Prop::Clear],
         "z-index" => vec![Prop::ZIndex],
         "top" => vec![Prop::Top],
         "right" => vec![Prop::Right],
@@ -3232,6 +3235,16 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
                 _ => return None,
             };
             spec(out, Prop::Float, Value::Float(v));
+        }
+        "clear" => {
+            let v = match kw(one()?)?.as_str() {
+                "none" => Clear::None,
+                "left" => Clear::Left,
+                "right" => Clear::Right,
+                "both" => Clear::Both,
+                _ => return None,
+            };
+            spec(out, Prop::Clear, Value::Clear(v));
         }
         "top" | "right" | "bottom" | "left" => {
             let p = longhands_of(name)?[0];
