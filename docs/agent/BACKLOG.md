@@ -446,7 +446,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   `visible`, `min-height` is explicit, or `max-height` caps it. Simplified: transferred min/max implied, no
   content-based minimum width, `auto && <ratio>` = `<ratio>` (no replaced elements); flex items, tables and
   out-of-flow boxes ignore it.
-- [ ] `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
+- [ ] (claimed: claude) `width` / `height` / `min-*` / `max-*` keywords `min-content`, `max-content` and
   `fit-content` (and `fit-content(<length-percentage>)` where allowed) for block and inline-block
   boxes, using the existing intrinsic sizing.
 - [x] `list-style-position: inside` (the marker as the first inline box of the first line).
@@ -499,7 +499,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   it) and composites onto the surface below with the mode. Past the layer caps the group is painted
   with normal blending into the surface below. Tests: parser, stacking order, pixels (multiply,
   screen, difference, isolation, opacity group), e2e, nesting and sibling robustness.
-- [ ] `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
+- [ ] (claimed: claude) `clip-path` with basic shapes (`inset()`, `circle()`, `ellipse()`, `polygon()`) and a
   reference box, applied at paint time and in hit testing.
 - [x] Block formatting contexts for margin collapsing: boxes with `overflow`
   other than `visible`/`clip`, `display: flow-root` (new value), inline-blocks, flex and table
@@ -511,5 +511,5 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   inline-blocks, flex items and containers, table cells and out-of-flow boxes; separated boxes are
   also never collapsed through. `contain` does not exist yet; floats must add `float` to
   `establishes_bfc` (Floats, part 2).
-- [ ] Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
+- [ ] (claimed: claude) Tables, part 3: `table-layout: fixed`, percentage column widths, `<col>`/`<colgroup>`
   widths and backgrounds, borders and padding on rows and row groups.
