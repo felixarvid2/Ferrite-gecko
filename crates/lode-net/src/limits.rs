@@ -8,6 +8,10 @@ use std::time::Duration;
 pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 /// One stylesheet body, bytes.
 pub const MAX_STYLESHEET_BYTES: u64 = 4 * 1024 * 1024;
+/// One web font (`@font-face`) body, bytes.
+pub const MAX_FONT_BYTES: u64 = 16 * 1024 * 1024;
+/// Encoded web font bytes one page loads in total.
+pub const MAX_FONTS_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// One encoded image body, bytes.
 pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// All subresource bodies of one document together, bytes.

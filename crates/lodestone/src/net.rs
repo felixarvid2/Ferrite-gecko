@@ -230,6 +230,8 @@ pub(crate) struct NetState {
     image_rx: Receiver<crate::images::ImageResult>,
     sheet_tx: Sender<crate::stylesheets::SheetResult>,
     sheet_rx: Receiver<crate::stylesheets::SheetResult>,
+    font_tx: Sender<crate::fonts::FontResult>,
+    font_rx: Receiver<crate::fonts::FontResult>,
 }
 
 impl NetState {
@@ -241,6 +243,7 @@ impl NetState {
         let (results_tx, results_rx) = mpsc::channel();
         let (image_tx, image_rx) = mpsc::channel();
         let (sheet_tx, sheet_rx) = mpsc::channel();
+        let (font_tx, font_rx) = mpsc::channel();
         NetState {
             pool,
             fetcher,
@@ -252,6 +255,8 @@ impl NetState {
             image_rx,
             sheet_tx,
             sheet_rx,
+            font_tx,
+            font_rx,
         }
     }
 
@@ -280,6 +285,22 @@ impl NetState {
     /// The next stylesheet result a worker queued, if any.
     pub(crate) fn try_recv_sheet(&self) -> Option<crate::stylesheets::SheetResult> {
         self.sheet_rx.try_recv().ok()
+    }
+
+    /// The handle a page's font loader uses to fetch on the pool.
+    pub(crate) fn font_net(&self) -> crate::fonts::FontNet {
+        crate::fonts::FontNet {
+            pool: Arc::clone(&self.pool),
+            fetcher: self.fetcher.clone(),
+            policy: self.policy.clone(),
+            hub: Arc::clone(&self.hub),
+            tx: self.font_tx.clone(),
+        }
+    }
+
+    /// The next font result a worker queued, if any.
+    pub(crate) fn try_recv_font(&self) -> Option<crate::fonts::FontResult> {
+        self.font_rx.try_recv().ok()
     }
 
     /// The next image result a worker queued, if any.
