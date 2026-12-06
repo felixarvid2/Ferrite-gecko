@@ -826,6 +826,19 @@ pub enum TextTransform {
     Capitalize,
 }
 
+/// `font-variant-caps` (CSS Fonts 4 §6.5): `normal | small-caps | all-small-caps`. There is no
+/// OpenType `smcp` / `c2sc` support, so the capitals are always synthesized by layout (lowercase
+/// letters are uppercased and drawn at 0.7x the font size; `AllSmallCaps` also shrinks the
+/// uppercase letters). `petite-caps`, `all-petite-caps`, `unicase` and `titling-caps` are
+/// rejected by the parser.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum FontVariantCaps {
+    #[default]
+    Normal,
+    SmallCaps,
+    AllSmallCaps,
+}
+
 /// `word-break` (CSS Text 3 §5.2). `break-word` is the deprecated value that behaves as `normal`
 /// with `overflow-wrap: anywhere`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -857,13 +870,15 @@ pub enum Hyphens {
     None,
 }
 
-/// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
-/// and flex items, which do not exist here.
+/// `visibility` (CSS 2.1 §11.2). `Collapse` removes table rows, row groups, columns and column
+/// groups from the table (CSS 2.1 §17.5.5, CSS Tables 3 §4.4); everywhere else it paints like
+/// `Hidden`, so painting code compares with `Visible` only. It is inherited as `collapse`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Visibility {
     #[default]
     Visible,
     Hidden,
+    Collapse,
 }
 
 /// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative
@@ -1353,6 +1368,8 @@ pub struct ComputedStyle {
     /// Inherited. A hidden box keeps its layout but paints nothing of its own.
     pub visibility: Visibility,
     pub text_transform: TextTransform,
+    /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
+    pub font_variant_caps: FontVariantCaps,
     /// Inherited.
     pub word_break: WordBreak,
     /// Inherited.
@@ -1575,6 +1592,7 @@ impl Default for ComputedStyle {
             white_space: WhiteSpace::Normal,
             visibility: Visibility::Visible,
             text_transform: TextTransform::None,
+            font_variant_caps: FontVariantCaps::Normal,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             hyphens: Hyphens::Manual,
@@ -1685,6 +1703,7 @@ impl ComputedStyle {
             white_space: parent.white_space,
             visibility: parent.visibility,
             text_transform: parent.text_transform,
+            font_variant_caps: parent.font_variant_caps,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             hyphens: parent.hyphens,
@@ -1785,6 +1804,7 @@ impl StyledDocument {
                 Prop::FontFamily => s.font_family = fl.font_family,
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
+                Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
                 Prop::LetterSpacing => s.letter_spacing = fl.letter_spacing,
                 Prop::WordSpacing => s.word_spacing = fl.word_spacing,
                 Prop::TextUnderlineOffset => s.text_underline_offset = fl.text_underline_offset,

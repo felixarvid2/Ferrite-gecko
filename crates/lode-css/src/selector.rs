@@ -108,6 +108,14 @@
 //! combinators in the arguments a logical pseudo-class costs at most [`MAX_SELECTOR_NODES`]
 //! compound tests per selector.
 
+//! `:has()` (Selectors 4 §4.2): the relative selector list is matched forward from the anchor
+//! element (descendants, children, following siblings), not right to left. Every node visited
+//! spends one unit of the per-document `MatchBudget::has_remaining` (see
+//! [`MatchBudget::with_has_budget`]) and one of [`MAX_HAS_VISITS`] per match call; running out
+//! of either fails the whole match (also under `:not()`), so `:has()` stops matching on a
+//! hostile tree instead of going quadratic. Styles are computed once, so there is no
+//! invalidation to bound.
+
 use crate::PseudoElement;
 use crate::tokenizer::Token;
 use lode_dom::{Document, ElementData, NodeId};
@@ -131,6 +139,13 @@ pub(crate) const MAX_SIBLING_STEPS: u32 = 512;
 /// Ancestor steps one selector may spend inside complex arguments of `:is()` / `:where()` /
 /// `:not()` per match call. Reaching it fails the match; see the module docs.
 pub(crate) const MAX_COMPLEX_ARG_STEPS: u32 = 8192;
+
+/// Nodes one match call may visit while testing `:has()` arguments. Reaching it fails the match.
+pub(crate) const MAX_HAS_VISITS: u32 = 1 << 18;
+
+/// Default per-document budget of `:has()` node visits for [`MatchBudget::new`]; the cascade
+/// uses [`MatchBudget::with_has_budget`] with a size that scales with the document.
+pub(crate) const DEFAULT_HAS_BUDGET: u64 = 1 << 22;
 
 /// At most this many ancestor feature hashes are kept per selector for the Bloom filter.
 const MAX_ANCESTOR_HASHES: usize = 8;
@@ -202,6 +217,17 @@ pub(crate) enum Pseudo {
     /// `:not()`, `:is()`, `:where()` with their complex arguments (for `:is()`/`:where()` only
     /// the valid ones; the list may be empty, which matches nothing).
     Logical(Logical, Vec<Complex>),
+    /// `:has()` with its non-empty relative selector list (all arguments valid).
+    Has(Vec<Relative>),
+}
+
+/// One relative selector of `:has()`: `lead` relates the anchor to the first part (the
+/// descendant combinator when none is written); `parts[i].combinator` for `i > 0` relate the
+/// parts to each other, left to right. `parts[0].combinator` is unused.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Relative {
+    pub lead: Combinator,
+    pub parts: Complex,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,6 +401,14 @@ fn parse_compound(
                                 parse_logical_list(toks, pos, depth + 1, nodes, forgiving)?,
                             )
                         }
+                        "has" => {
+                            if depth >= MAX_NESTING {
+                                return Err(format!(
+                                    "`:has()` nested deeper than {MAX_NESTING} levels"
+                                ));
+                            }
+                            Pseudo::Has(parse_has_list(toks, pos, depth + 1, nodes)?)
+                        }
                         other => return Err(format!("unsupported pseudo-class `:{other}()`")),
                     };
                     c.pseudos.push(pseudo);
@@ -474,6 +508,74 @@ fn parse_logical_list(
             Err(e) if forgiving && !is_unforgivable(&e) => {}
             Err(e) => return Err(e),
         }
+    }
+    *pos = end + 1;
+    Ok(out)
+}
+
+/// Whether a `:has()` occurs anywhere in `c`, also inside `:is()` / `:where()` / `:not()` /
+/// `of S` arguments (`:has()` may not be nested at all, Selectors 4 §4.2).
+fn compound_contains_has(c: &Compound) -> bool {
+    c.pseudos.iter().any(|p| match p {
+        Pseudo::Has(_) => true,
+        Pseudo::Logical(_, args) => args.iter().any(|a| complex_contains_has(a)),
+        Pseudo::NthOf { of, .. } => of.iter().any(compound_contains_has),
+        Pseudo::Nth(_) | Pseudo::Only { .. } => false,
+    })
+}
+
+fn complex_contains_has(parts: &[Part]) -> bool {
+    parts.iter().any(|p| compound_contains_has(&p.compound))
+}
+
+/// Parses the relative selector list of `:has()`; `pos` is just after the `(`. Consumes the
+/// closing `)`. Not forgiving: one invalid argument (empty, `:has(>)`, a pseudo-element, a
+/// nested `:has()`, ...) invalidates the whole pseudo-class.
+fn parse_has_list(
+    toks: &[Token],
+    pos: &mut usize,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<Vec<Relative>, String> {
+    let end = closing_paren(toks, *pos).ok_or_else(|| String::from("unclosed `(`"))?;
+    let inner = &toks[*pos..end];
+    let mut pieces: Vec<&[Token]> = Vec::new();
+    let (mut paren, mut start) = (0usize, 0usize);
+    for (i, t) in inner.iter().enumerate() {
+        match t {
+            Token::LParen | Token::Function(_) => paren += 1,
+            Token::RParen => paren = paren.saturating_sub(1),
+            Token::Comma if paren == 0 => {
+                pieces.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&inner[start..]);
+    let mut out = Vec::new();
+    for piece in pieces {
+        let mut piece = trim_ws_slice(piece);
+        let lead = match piece.first() {
+            Some(Token::Delim('>')) => Some(Combinator::Child),
+            Some(Token::Delim('+')) => Some(Combinator::NextSibling),
+            Some(Token::Delim('~')) => Some(Combinator::SubsequentSibling),
+            _ => None,
+        };
+        if lead.is_some() {
+            piece = trim_ws_slice(&piece[1..]);
+        }
+        if piece.is_empty() {
+            return Err("expected a selector".into());
+        }
+        let (parts, _) = parse_complex_parts(piece, depth, nodes)?;
+        if complex_contains_has(&parts) {
+            return Err("`:has()` cannot be nested inside `:has()`".into());
+        }
+        out.push(Relative {
+            lead: lead.unwrap_or(Combinator::Descendant),
+            parts,
+        });
     }
     *pos = end + 1;
     Ok(out)
@@ -787,6 +889,12 @@ fn compound_specificity(c: &Compound) -> Specificity {
             Pseudo::Logical(_, args) => args
                 .iter()
                 .map(|c| specificity(c))
+                .max()
+                .unwrap_or((0, 0, 0)),
+            // The most specific argument, like `:is()` (the leading combinator adds nothing).
+            Pseudo::Has(rels) => rels
+                .iter()
+                .map(|r| specificity(&r.parts))
                 .max()
                 .unwrap_or((0, 0, 0)),
         };
@@ -1190,11 +1298,22 @@ impl<'a> ElementInfo<'a> {
 #[derive(Debug)]
 pub(crate) struct MatchBudget {
     remaining: u64,
+    /// Node visits left for `:has()` walks, shared by all elements of the document.
+    has_remaining: u64,
 }
 
 impl MatchBudget {
     pub(crate) fn new(steps: u64) -> Self {
-        MatchBudget { remaining: steps }
+        MatchBudget {
+            remaining: steps,
+            has_remaining: DEFAULT_HAS_BUDGET,
+        }
+    }
+
+    /// Sets the per-document budget of `:has()` node visits.
+    pub(crate) fn with_has_budget(mut self, visits: u64) -> Self {
+        self.has_remaining = visits;
+        self
     }
 }
 
@@ -1221,6 +1340,91 @@ fn matches_pseudo(p: &Pseudo, el: &ElementInfo<'_>, m: &Meter) -> bool {
         }
         Pseudo::Logical(Logical::Not, args) => !args.iter().any(|c| matches_complex(c, el, m)),
         Pseudo::Logical(_, args) => args.iter().any(|c| matches_complex(c, el, m)),
+        Pseudo::Has(rels) => rels
+            .iter()
+            .any(|r| !m.exhausted.get() && has_step(&r.parts, 0, r.lead, el, m)),
+    }
+}
+
+/// Visits the nodes reachable from `from` through `comb` (children, descendants in document
+/// order, the next or all following element siblings) and returns whether one of them matches
+/// `parts[idx]` with the rest of `parts` matching forward from it. Every node visited spends
+/// one `:has()` budget unit; running out sets [`Meter::exhausted`] and ends the walk.
+fn has_step(
+    parts: &[Part],
+    idx: usize,
+    comb: Combinator,
+    from: &ElementInfo<'_>,
+    m: &Meter,
+) -> bool {
+    let doc = from.doc;
+    let candidate = |n: NodeId| -> bool {
+        let Some(data) = doc.element(n) else {
+            return false;
+        };
+        let cand = from.light(n, data);
+        matches_compound(&parts[idx].compound, &cand, m)
+            && (idx + 1 == parts.len()
+                || has_step(parts, idx + 1, parts[idx + 1].combinator, &cand, m))
+    };
+    match comb {
+        Combinator::NextSibling => {
+            let Some((n, _)) = from.next_sibling() else {
+                return false;
+            };
+            m.spend_has() && candidate(n)
+        }
+        Combinator::Child | Combinator::SubsequentSibling => {
+            let mut at = if comb == Combinator::Child {
+                doc.node(from.node).first_child()
+            } else {
+                doc.node(from.node).next_sibling()
+            };
+            while let Some(n) = at {
+                if !m.spend_has() {
+                    return false;
+                }
+                if candidate(n) {
+                    return true;
+                }
+                if m.exhausted.get() {
+                    return false;
+                }
+                at = doc.node(n).next_sibling();
+            }
+            false
+        }
+        Combinator::Descendant => {
+            // Iterative pre-order walk of the subtree: the depth of the DOM costs no stack.
+            let mut at = doc.node(from.node).first_child();
+            while let Some(n) = at {
+                if !m.spend_has() {
+                    return false;
+                }
+                if candidate(n) {
+                    return true;
+                }
+                if m.exhausted.get() {
+                    return false;
+                }
+                at = match doc.node(n).first_child() {
+                    Some(c) => Some(c),
+                    None => {
+                        let mut up = n;
+                        loop {
+                            if let Some(s) = doc.node(up).next_sibling() {
+                                break Some(s);
+                            }
+                            match doc.node(up).parent() {
+                                Some(p) if p != from.node => up = p,
+                                _ => break None,
+                            }
+                        }
+                    }
+                };
+            }
+            false
+        }
     }
 }
 
@@ -1454,9 +1658,31 @@ struct Meter {
     exhausted: Cell<bool>,
     /// Ancestor steps still allowed inside complex arguments ([`MAX_COMPLEX_ARG_STEPS`]).
     complex_steps: Cell<u32>,
+    /// Remaining per-document `:has()` visits (a copy of `MatchBudget::has_remaining`).
+    has_global: Cell<u64>,
+    /// `:has()` visits still allowed for this match call ([`MAX_HAS_VISITS`] at the start).
+    has_call: Cell<u32>,
 }
 
 impl Meter {
+    /// Spends one `:has()` node visit; running out of the call or document budget fails the
+    /// match as a whole.
+    fn spend_has(&self) -> bool {
+        match (
+            self.has_call.get().checked_sub(1),
+            self.has_global.get().checked_sub(1),
+        ) {
+            (Some(c), Some(g)) => {
+                self.has_call.set(c);
+                self.has_global.set(g);
+                true
+            }
+            _ => {
+                self.exhausted.set(true);
+                false
+            }
+        }
+    }
     /// Spends one unit of the global budget.
     fn spend(&self) -> bool {
         match self.global.get().checked_sub(1) {
@@ -1589,9 +1815,12 @@ pub(crate) fn matches(
         sibling_steps: Cell::new(MAX_SIBLING_STEPS),
         exhausted: Cell::new(false),
         complex_steps: Cell::new(MAX_COMPLEX_ARG_STEPS),
+        has_global: Cell::new(budget.has_remaining),
+        has_call: Cell::new(MAX_HAS_VISITS),
     };
     let result = matches_with(sel, path, filter, &meter, pos, last);
     budget.remaining = meter.global.get();
+    budget.has_remaining = meter.has_global.get();
     result && !meter.exhausted.get()
 }
 
@@ -2233,7 +2462,7 @@ mod tests {
             ":not(::before)",
             ":not(:hover)",
             ":is(::before)",
-            ":has(a)",
+            ":has(:has(a))",
             ":not(a) :bogus",
             ":not(1)",
         ] {
@@ -3035,5 +3264,167 @@ mod tests {
         let mut b = MatchBudget::new(u64::MAX);
         assert!(!matches(&sel("a:not(.nope a)"), &p, &f, &mut b));
         assert!(!matches(&sel("a:is(.nope a)"), &p, &f, &mut b));
+    }
+
+    /// div[0] > p[1], section[2] > ul[3] > li.active[4], span[5], em[6].
+    fn has_tree() -> (Document, Vec<NodeId>) {
+        tree(&[
+            (0, "div", ""),
+            (1, "p", ""),
+            (1, "section", ""),
+            (2, "ul", ""),
+            (3, "li", "active"),
+            (1, "span", ""),
+            (1, "em", ""),
+        ])
+    }
+
+    #[test]
+    fn has_combinators() {
+        let (d, ids) = has_tree();
+        // Descendants.
+        assert_eq!(tree_hits(&d, &ids, ":has(li)"), [0, 2, 3]);
+        assert_eq!(tree_hits(&d, &ids, ":has(p)"), [0]);
+        assert_eq!(tree_hits(&d, &ids, ":has(ul li)"), [0, 2]);
+        // Children only.
+        assert_eq!(tree_hits(&d, &ids, ":has(> li)"), [3]);
+        assert_eq!(tree_hits(&d, &ids, ":has(> p)"), [0]);
+        assert_eq!(tree_hits(&d, &ids, ":has(> ul li)"), [2]);
+        assert_eq!(tree_hits(&d, &ids, ":has(> ul > li.active)"), [2]);
+        // Next sibling: only the immediately following element.
+        assert_eq!(tree_hits(&d, &ids, ":has(+ section)"), [1]);
+        assert_eq!(tree_hits(&d, &ids, ":has(+ span)"), [2]);
+        assert_eq!(tree_hits(&d, &ids, ":has(+ em)"), [5]);
+        // Subsequent siblings.
+        assert_eq!(tree_hits(&d, &ids, ":has(~ em)"), [1, 2, 5]);
+        // Siblings that come before never match.
+        assert_eq!(tree_hits(&d, &ids, ":has(~ p)"), Vec::<usize>::new());
+        assert_eq!(tree_hits(&d, &ids, ":has(+ p)"), Vec::<usize>::new());
+        // Sibling then descendant, and a compound argument.
+        assert_eq!(tree_hits(&d, &ids, ":has(+ section ul)"), [1]);
+        assert_eq!(tree_hits(&d, &ids, ":has(> ul li.active)"), [2]);
+        assert_eq!(tree_hits(&d, &ids, ":has(li.nope)"), Vec::<usize>::new());
+        // Comma lists.
+        assert_eq!(tree_hits(&d, &ids, ":has(> section, + span)"), [0, 2]);
+        assert_eq!(
+            tree_hits(&d, &ids, ":has(> nope, > nada)"),
+            Vec::<usize>::new()
+        );
+        // Combined with other compound parts and surrounding combinators.
+        assert_eq!(tree_hits(&d, &ids, "div:has(> p):has(> span)"), [0]);
+        assert_eq!(tree_hits(&d, &ids, "div > section:has(li)"), [2]);
+        assert_eq!(tree_hits(&d, &ids, "p:has(~ em) + section"), [2]);
+    }
+
+    #[test]
+    fn has_inside_logical_pseudo_classes() {
+        let (d, ids) = has_tree();
+        assert_eq!(tree_hits(&d, &ids, "section:not(:has(> li))"), [2]);
+        assert_eq!(
+            tree_hits(&d, &ids, "ul:not(:has(> li))"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(tree_hits(&d, &ids, ":is(div, section):has(ul)"), [0, 2]);
+        assert_eq!(tree_hits(&d, &ids, ":where(:has(> li.active))"), [3]);
+        assert_eq!(tree_hits(&d, &ids, "p:is(:has(+ section))"), [1]);
+    }
+
+    #[test]
+    fn has_specificity_is_that_of_the_most_specific_argument() {
+        assert_eq!(spec(":has(p)"), (0, 0, 1));
+        assert_eq!(spec("div:has(p, .a, #b span)"), (1, 0, 2));
+        assert_eq!(spec(":has(> .x span)"), (0, 1, 1));
+        assert_eq!(spec(":has(+ a, ~ b.c)"), (0, 1, 1));
+        assert_eq!(spec(".k:has(> p)"), (0, 1, 1));
+        assert_eq!(spec(":is(:has(> #i))"), (1, 0, 0));
+        assert_eq!(spec(":where(:has(#i))"), (0, 0, 0));
+        assert!(spec(":has(.a)") > spec(":has(p)"));
+    }
+
+    #[test]
+    fn has_invalid_forms() {
+        for s in [
+            ":has()",
+            ":has( )",
+            ":has(>)",
+            ":has(+ )",
+            ":has(> > p)",
+            ":has(a,)",
+            ":has(, a)",
+            ":has(a,,b)",
+            ":has(:has(a))",
+            ":has(a :has(b))",
+            ":has(:is(:has(a)))",
+            ":has(:not(:has(a)))",
+            ":has(:where(b, :has(a)))",
+            ":has(:nth-child(1 of :has(a)))",
+            ":has(a::before)",
+            ":has(::before)",
+            ":has(a:before)",
+            ":has(a::marker)",
+            ":has(:unknown)",
+            ":has(a, :hover)",
+            ":has(p",
+            ":has(a b >)",
+            "p:has(> a",
+        ] {
+            assert!(parse(s).is_err(), "{s} should be invalid");
+        }
+        // Valid neighbours.
+        for s in [
+            ":has(p)",
+            ":has(> p)",
+            ":has(+p)",
+            ":has(~ p)",
+            ":has(> a, + b)",
+            ":is(:has(a))",
+            ":not(:has(a))",
+            ":is(a):has(b):has(c)",
+            ":has(:is(a, b) > c)",
+            ":has(:not(.x))",
+            "p:has(a)::before",
+        ] {
+            assert!(parse(s).is_ok(), "{s} should be valid");
+        }
+        // Not forgiving: an invalid argument invalidates the pseudo-class; inside a forgiving
+        // `:is()` the whole `:has()` argument is dropped, but the rule stays valid.
+        assert!(parse(":is(:has(), b)").is_ok());
+        assert!(parse(":is(:has(::before))").is_err());
+    }
+
+    #[test]
+    fn has_nesting_is_capped() {
+        let mut s = String::new();
+        for _ in 0..=MAX_NESTING {
+            s.push_str(":is(");
+        }
+        s.push_str(":has(a)");
+        for _ in 0..=MAX_NESTING {
+            s.push(')');
+        }
+        assert!(parse(&s).is_err());
+    }
+
+    #[test]
+    fn has_budget_exhaustion_fails_the_match_also_under_not() {
+        let (d, ids) = has_tree();
+        let ix = SiblingIndex::build(&d);
+        let p = path(&d, &chain_to(&d, ids[0]), &ix);
+        let f = exact_filter(&p);
+        let ok = |s: &str, visits: u64| {
+            let mut b = MatchBudget::new(u64::MAX).with_has_budget(visits);
+            matches(&sel(s), &p, &f, &mut b)
+        };
+        // `li` is the fourth node of the pre-order walk below the div.
+        assert!(ok("div:has(li)", 100));
+        assert!(!ok("div:has(li)", 3));
+        // Running out is not "no match": `:not()` must not turn it into a match.
+        assert!(!ok("div:not(:has(nope))", 3));
+        assert!(ok("div:not(:has(nope))", 100));
+        // The budget is per document: it is consumed across calls.
+        let mut b = MatchBudget::new(u64::MAX).with_has_budget(6);
+        let s = sel("div:has(li)");
+        assert!(matches(&s, &p, &f, &mut b));
+        assert!(!matches(&s, &p, &f, &mut b));
     }
 }

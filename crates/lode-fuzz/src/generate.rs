@@ -319,7 +319,17 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
         " colspan=2 style=\"vertical-align:baseline;border:1e9px solid blue;padding:1e9px\"",
         " style=\"vertical-align:middle;border-left:2px dashed red;empty-cells:hide\"",
         " style=\"position:absolute;left:1px\"",
+        " colspan=3 rowspan=3 style=\"visibility:collapse\"",
     ]);
+    // Collapsed rows, row groups and columns (`visibility: collapse`).
+    let row_style = *rng.pick(&[
+        "",
+        "",
+        " style=\"visibility:collapse\"",
+        " style=\"visibility:collapse;height:1e30px\"",
+        " style=\"visibility:visible\"",
+    ]);
+    let group_style = *rng.pick(&["", "", " style=\"visibility:collapse\""]);
     let cols = *rng.pick(&[1u32, 4, 30, 1100]);
     // Keep the document small: many columns only with one row per group.
     let rows = if cols > 30 {
@@ -343,6 +353,8 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
             "<col style=\"width:1e30%\"><col style=\"width:calc(1px + 5%)\">",
             "<colgroup><col span=1000><col span=1000></colgroup><col span=abc>",
             "<col style=\"border:1e9px solid red;background:red;visibility:collapse\">",
+            "<colgroup style=\"visibility:collapse\"><col style=\"visibility:visible\"><col span=2></colgroup>",
+            "<col span=3 style=\"visibility:collapse;width:40%\"><col>",
         ]);
         out.push_str(cols);
     }
@@ -353,10 +365,13 @@ fn gen_table(rng: &mut Rng, out: &mut String) {
         if !part.is_empty() {
             out.push('<');
             out.push_str(part);
+            out.push_str(group_style);
             out.push('>');
         }
         for _ in 0..rows {
-            out.push_str("<tr>");
+            out.push_str("<tr");
+            out.push_str(row_style);
+            out.push('>');
             for c in 0..cols {
                 out.push_str("<td");
                 out.push_str(cell);
@@ -507,6 +522,18 @@ const SELECTORS: &[&str] = &[
     "a:where(nav > *)",
     ":is(:is(:is(a b) c + d) e ~ f)",
     ":is(a >, > b, :hover, c d)",
+    ":has(p)",
+    ":has(> p)",
+    ":has(+ p, ~ q)",
+    "div:has(> ul li.active)",
+    "a:not(:has(> b))",
+    ":is(a, b):has(c d)",
+    ":has(:has(a))",
+    ":has(a::before)",
+    ":has()",
+    ":has(>)",
+    ":has(> > a)",
+    ":has(a,",
     ":not()",
     ":is()",
     ":not(,)",
@@ -553,6 +580,7 @@ const PROPS: &[&str] = &[
     "aspect-ratio",
     "clip-path",
     "border-collapse",
+    "visibility",
     "table-layout",
     "caption-side",
     "empty-cells",
@@ -604,6 +632,8 @@ const PROPS: &[&str] = &[
     "word-spacing",
     "tab-size",
     "hyphens",
+    "font-variant",
+    "font-variant-caps",
     "text-underline-offset",
     "text-underline-position",
     "text-decoration-style",
@@ -817,6 +847,10 @@ const VALUES: &[&str] = &[
     "bold 12px/1.5 serif",
     "italic small-caps 700 1e30px/1e30 'x', serif",
     "uppercase",
+    "small-caps",
+    "all-small-caps",
+    "petite-caps",
+    "normal small-caps",
     "capitalize",
     "1em",
     "-1e30px",

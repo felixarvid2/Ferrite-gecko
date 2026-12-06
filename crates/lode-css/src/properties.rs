@@ -20,10 +20,10 @@ use crate::values::{
 use crate::{
     AlignContent, AlignItems, BackgroundBox, BackgroundRepeat, BlendMode, BorderCollapse,
     BorderStyle, BoxSizing, CaptionSide, Display, EmptyCells, FlexDirection, FlexWrap, Float,
-    FontStyle, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens, JustifyContent,
-    ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS, MAX_GRID_LINE,
-    MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea, Overflow,
-    OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
+    FontStyle, FontVariantCaps, GenericFamily, GridAutoFlow, GridLine, GridTemplateAreas, Hyphens,
+    JustifyContent, ListStylePosition, ListStyleType, MAX_GRID_AREAS, MAX_GRID_AUTO_TRACKS,
+    MAX_GRID_LINE, MAX_GRID_LINE_NAMES, MAX_GRID_SPAN, MAX_GRID_TEMPLATE_TRACKS, NamedArea,
+    Overflow, OverflowWrap, Position, TableLayout, TextAlign, TextAlignLast, TextDecorationLine,
     TextDecorationStyle, TextOverflow, TextTransform, VerticalAlign, Visibility, WhiteSpace,
     WordBreak,
 };
@@ -104,6 +104,7 @@ pub(crate) enum Prop {
     OverflowX,
     OverflowY,
     TextTransform,
+    FontVariantCaps,
     LetterSpacing,
     WordSpacing,
     TabSize,
@@ -233,6 +234,7 @@ impl Prop {
                 | Prop::TextAlignLast
                 | Prop::WhiteSpace
                 | Prop::TextTransform
+                | Prop::FontVariantCaps
                 | Prop::LetterSpacing
                 | Prop::WordSpacing
                 | Prop::TabSize
@@ -379,6 +381,7 @@ pub(crate) enum Value {
     EmptyCells(EmptyCells),
     OverflowWrap(OverflowWrap),
     Hyphens(Hyphens),
+    FontVariantCaps(FontVariantCaps),
     FlexDirection(FlexDirection),
     /// `flex-grow` / `flex-shrink`: finite and >= 0.
     Number(f32),
@@ -616,6 +619,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
             Prop::FontSize,
             Prop::LineHeight,
             Prop::FontFamily,
+            Prop::FontVariantCaps,
         ],
         "min-width" => vec![Prop::MinWidth],
         "max-width" => vec![Prop::MaxWidth],
@@ -625,6 +629,7 @@ pub(crate) fn longhands_of(name: &str) -> Option<Vec<Prop>> {
         "font-size" => vec![Prop::FontSize],
         "font-weight" => vec![Prop::FontWeight],
         "font-style" => vec![Prop::FontStyle],
+        "font-variant" | "font-variant-caps" => vec![Prop::FontVariantCaps],
         "font-family" => vec![Prop::FontFamily],
         "line-height" => vec![Prop::LineHeight],
         "text-align" => vec![Prop::TextAlign],
@@ -1115,8 +1120,8 @@ fn oblique_angle(tok: &Token) -> Option<f32> {
 
 /// `font` (CSS Fonts 4): `[ <style> || <variant> || <weight> || <stretch> ]? <size>
 /// [ / <line-height> ]? <family>`. The optional prefix items may come in any order, each at
-/// most once; `normal` stands for any of them. `font-variant` (`small-caps`) and
-/// `font-stretch` are parsed and ignored. System font keywords (`caption`, `menu`, ...) are
+/// most once; `normal` stands for any of them. `small-caps` (the only `font-variant` value the
+/// shorthand accepts) sets `font-variant-caps`; `font-stretch` keywords are parsed and ignored. System font keywords (`caption`, `menu`, ...) are
 /// not font sizes, so they make the declaration invalid. Longhands not set explicitly reset
 /// to their initial values.
 fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
@@ -1200,6 +1205,15 @@ fn parse_font_shorthand(toks: &[Token], out: &mut Out) -> Option<()> {
         Value::FontWeight(weight.unwrap_or(FontWeightValue::Absolute(400))),
     );
     spec(out, Prop::FontSize, Value::FontSize(size));
+    spec(
+        out,
+        Prop::FontVariantCaps,
+        Value::FontVariantCaps(if variant {
+            FontVariantCaps::SmallCaps
+        } else {
+            FontVariantCaps::Normal
+        }),
+    );
     spec(out, Prop::LineHeight, Value::LineHeight(line_height));
     spec(out, Prop::FontFamily, Value::FontFamily(family));
     Some(())
@@ -2410,6 +2424,18 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             spec(out, Prop::BoxSizing, Value::BoxSizing(b));
         }
         "font" => parse_font_shorthand(toks, out)?,
+        // `font-variant` only takes the caps keywords the engine implements; its other
+        // sub-properties (ligatures, numerics, ...) are not supported, so every other value
+        // (`none`, `petite-caps`, `unicase`, ...) is invalid.
+        "font-variant" | "font-variant-caps" => {
+            let c = match kw(one()?)?.as_str() {
+                "normal" => FontVariantCaps::Normal,
+                "small-caps" => FontVariantCaps::SmallCaps,
+                "all-small-caps" => FontVariantCaps::AllSmallCaps,
+                _ => return None,
+            };
+            spec(out, Prop::FontVariantCaps, Value::FontVariantCaps(c));
+        }
         "font-size" => spec(out, Prop::FontSize, Value::FontSize(parse_font_size(toks)?)),
         "font-weight" => spec(
             out,
@@ -2507,10 +2533,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::TextShadow(parse_text_shadow(toks)?),
         ),
         "visibility" => {
-            // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
+            // `collapse` only differs from `hidden` on table rows, row groups, columns and
+            // column groups (the table layout); flex items are not supported.
             let v = match kw(one()?)?.as_str() {
                 "visible" => Visibility::Visible,
-                "hidden" | "collapse" => Visibility::Hidden,
+                "hidden" => Visibility::Hidden,
+                "collapse" => Visibility::Collapse,
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));

@@ -42,7 +42,7 @@ note = "Parsed per WHATWG HTML 13.2.6.5: namespaces in the DOM, SVG/MathML name 
 [[category.feature]]
 name = "Encoding sniffing (`<meta charset>`, BOM)"
 status = "partial"
-note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and windows-1252 with the standard decoders; other encodings are unsupported (decoded as UTF-8), no HTTP charset, no late meta re-decoding, default UTF-8"
+note = "BOM and the `<meta>` prescan of the first 1024 bytes (WHATWG 13.2.3.2) for UTF-8, UTF-16 and the 27 WHATWG single-byte encodings (ISO-8859-2..16, windows-874/1250..1258, KOI8-R/U, macintosh, x-mac-cyrillic, IBM866; all WHATWG labels; tables generated from indexes.json) with the standard decoders; multi-byte encodings (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, Big5, EUC-KR) are unsupported (decoded as UTF-8), no HTTP charset, no late meta re-decoding, default UTF-8"
 
 [[category]]
 name = "CSS selectors"
@@ -82,7 +82,13 @@ note = "`:nth-child()` and `:nth-last-child()` with a list of compound selectors
 demo = "selectors"
 
 [[category.feature]]
-name = "`:has()`, `:hover`, `:focus` and other dynamic pseudo-classes"
+name = "`:has()`"
+status = "supported"
+note = "Relative selector lists (descendant, >, +, ~, compound/complex arguments, comma lists); not forgiving, no nested :has(); specificity of the most specific argument; node visits are budgeted (2^22 + 32 per node per document, 2^18 per match), beyond that :has() stops matching"
+demo = "selectors"
+
+[[category.feature]]
+name = "`:hover`, `:focus` and other dynamic pseudo-classes"
 status = "unsupported"
 note = "No input handling yet"
 
@@ -332,6 +338,12 @@ note = "`manual` (initial) and `none`, inherited; U+00AD is a wrap opportunity u
 demo = "typography"
 
 [[category.feature]]
+name = "`font-variant-caps`, `font-variant`, `small-caps` in `font`"
+status = "partial"
+note = "`normal`, `small-caps` and `all-small-caps`, inherited; always synthesized (no OpenType `smcp`): after `text-transform`, lowercase letters are uppercased and drawn at 0.7x the size on one baseline, `all-small-caps` also shrinks capitals, no break inside a word; `petite-caps`, `unicase`, `titling-caps` and other `font-variant` values are invalid"
+demo = "typography"
+
+[[category.feature]]
 name = "`text-transform`, `letter-spacing`, `text-indent`"
 status = "supported"
 demo = "text"
@@ -418,7 +430,7 @@ note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percenta
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
-note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"
+note = "`collapse` acts as `hidden` outside tables; on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
 
 [[category.feature]]
 name = "Canvas background propagation"

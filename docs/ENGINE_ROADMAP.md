@@ -5,9 +5,9 @@
 Last updated: 2026-12-06
 
 - Current milestone: **M1 (minimal pipeline)**: **Functionally complete** (minimal scope)
-- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 1972 passed,
-  0 failed, 0 ignored. Per crate: lode-css 418, lode-dom 9, lode-fuzz 19, lode-html 79,
-  lode-layout 674, lode-paint 329, lode-text 13, lodestone 418, lode-shell 13.
+- Test results (2026-12-06, Linux x86_64, Rust 1.97, `cargo test --workspace`): 2037 passed,
+  0 failed, 0 ignored. Per crate: lode-css 434, lode-dom 9, lode-fuzz 19, lode-html 84,
+  lode-layout 698, lode-paint 329, lode-text 13, lodestone 438, lode-shell 13.
 - A status is changed to **Implemented** only after the relevant tests have actually run and
   passed. Update this section with the date and the command used.
 
@@ -80,10 +80,14 @@ Milestone 1 covers phases 1 to 5 in minimal form.
 - Scripting: not planned for M1
 - Encoding sniffing: **partial.** `lode_html::decode` handles a BOM (UTF-8, UTF-16LE/BE), the
   `<meta charset>` / `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG HTML
-  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and windows-1252 (all their
-  Encoding-standard labels) with the standard decoders; `file:` loads use it and
-  `View::document_encoding()` reports the result. **Not supported:** every other encoding (its
-  label is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
+  13.2.3.2; a UTF-16 label means UTF-8) and decodes UTF-8, UTF-16 and the WHATWG single-byte encodings
+  (IBM866, ISO-8859-2..8/8-I/10/13..16, KOI8-R/U, macintosh, windows-874 and 1250..1258,
+  x-mac-cyrillic, with all their Encoding-standard labels; index tables generated into
+  `crates/lode-html/src/single_byte_tables.rs` by `crates/lode-html/tools/gen_single_byte.py` from
+  `indexes.json`, regeneration command in its header) with the standard decoders; `file:` loads use it and
+  `View::document_encoding()` reports the result. **Not supported:** the multi-byte encodings
+  (Shift_JIS, EUC-JP, ISO-2022-JP, GBK, gb18030, Big5, EUC-KR), `x-user-defined`, encoders (a
+  label of these is treated as invalid, so the page is decoded as UTF-8), HTTP `Content-Type` charsets (no
   networking), the "change the encoding" algorithm for a late `<meta>`, and locale or detected
   defaults (the default is UTF-8)
 - Named character references: all 2231 defined by the standard. **Implemented**
@@ -116,7 +120,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     the most specific compound of S. The sibling walk spends the same 512 sibling steps per match
     as `+`/`~` (and the global budget); when exhausted the whole match fails, even under `:not()`.
     **Implemented** (partial: no `of S` on `*-of-type`).
-  - Not supported: complex selectors in `of S`, `:has`, other
+  - `:has()` (Selectors 4): relative selector lists (`:has(p)`, `:has(> p)`, `:has(+ p)`,
+    `:has(~ p)`, compound and complex arguments such as `:has(> ul li.active)`, comma lists),
+    matched forward from the anchor. Specificity of the most specific argument; allowed inside
+    `:is()`/`:where()`/`:not()`; not forgiving (any invalid argument invalidates the rule);
+    nested `:has()` and pseudo-elements inside are invalid. Cap: each node visited spends a
+    per-document budget of 2^22 + 32 per node and a per-match cap of 2^18; running out fails the
+    match (also under `:not()`), so on hostile or huge pages `:has()` stops matching (documented
+    deviation). Styles are computed once, so there is no invalidation. **Implemented**.
+  - Not supported: complex selectors in `of S`, other
     pseudo-classes and pseudo-elements besides the two below.
   - Pseudo-elements `::before` and `::after` (and the legacy `:before` / `:after`) with
     `content: normal | none | [<string> | counter() | counters() | attr() | open-quote | close-quote |
@@ -239,9 +251,22 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   statements in a non-matching `@media` establish nothing. Not supported: `@import ... layer()`,
   `revert-layer` (the declaration is invalid; for custom properties it acts as `unset`). Capped
   at 1024 layers (see `SECURITY_MODEL.md`).
-- `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; variant is ignored),
-  weight, stretch (ignored), size with optional `/line-height`, and family. It resets the unset
-  subproperties. System font keywords are not supported.
+- `font` shorthand: **Implemented**. Style, variant (`normal` and `small-caps`; `small-caps` sets
+  `font-variant-caps`), weight, stretch (ignored), size with optional `/line-height`, and family.
+  It resets the unset subproperties (including `font-variant-caps`). System font keywords are not
+  supported.
+- `font-variant-caps` and `font-variant`: **Partial** (inherited). `font-variant-caps: normal |
+  small-caps | all-small-caps`, and the `font-variant` shorthand with exactly those values (it
+  resets `font-variant-caps`; `none`, ligature, numeric and other sub-properties are invalid).
+  Lodestone's text system has no OpenType `smcp` / `c2sc` support, so small capitals are always
+  synthesized: after `text-transform` (so `lowercase` + `small-caps` makes everything small
+  capitals), lowercase letters are uppercased and drawn at 0.7x the font size on the same
+  baseline; `all-small-caps` also shrinks uppercase letters. Digits, punctuation, spaces and
+  caseless letters keep the full size. The small and full size parts of a word are one text, so
+  there is no break opportunity between them; widths (also min/max-content) use the small size.
+  Not supported: `petite-caps`, `all-petite-caps`, `unicase`, `titling-caps` (invalid), real
+  small-cap glyphs, bold/italic synthesis adjustments, and an outside `::marker` (inside markers
+  and `::first-letter` take it).
 - `text-transform`: **Implemented** (inherited). `none`, `uppercase`, `lowercase` and `capitalize`,
   applied after white-space processing and before shaping with Rust's full Unicode case mappings
   (the text may change length: `ß` becomes `SS`). `capitalize` uppercases the first letter or digit
@@ -580,8 +605,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
       keywords there act as `auto` (`width: <percentage>` works as before). Extra table width can
       still stretch an auto column past its `max-width`; the `min-width` of an `auto`-width
       first-row cell is ignored in the fixed algorithm.
-    - Not supported: `visibility: collapse` on
-      columns, the percentage-of-table-border-box nuances above, a row group without rows
+    - Not supported: the percentage-of-table-border-box nuances above, a row group without rows
       generates no box, and the table wrapper box (one box carries the table's border and
       padding and also contains the captions; anonymous tables inherit `border-spacing` and
       `border-collapse` from their parent).
@@ -736,8 +760,15 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   available space is unknown. **Not supported:** grid items, table boxes and cells, and absolutely
   positioned boxes treat the keywords as `auto` / `0` / `none`; flex items honour them on `width`,
   `min-width` and `max-width` (row main size, column cross size) but not on `flex-basis`.
-- `visibility: visible | hidden | collapse`: **Implemented**. Inherited; `collapse` computes to
-  `hidden` (no tables or flex items). A hidden box keeps its layout but paints none of its own
+- `visibility: visible | hidden | collapse`: **Implemented** (flex items: not supported). Inherited;
+  `collapse` computes to `collapse`, paints like `hidden` and, on table rows, row groups, columns
+  and column groups, removes the track (CSS 2.1 §17.5.5): it is sized like the others, then takes
+  no height / width and no `border-spacing`, so the table shrinks; its cells are not shown (even
+  `visibility: visible` ones), cells that span into it start at their first track and are clipped
+  to the tracks that remain; a collapsed row group / column group collapses all its rows / columns.
+  Deviations: a table that itself computes to `collapse` (inherited) collapses nothing; collapsed
+  borders are not re-resolved around a collapsed track (its two border lines overlap, its own
+  segments are not painted); the table's intrinsic widths still count collapsed columns. A hidden box keeps its layout but paints none of its own
   items: background, border, outline, list marker, text, decorations and inline box fragments. Its
   opacity layer and `overflow` clip stay, so a descendant with `visibility: visible` still paints
   (faded and clipped as usual).

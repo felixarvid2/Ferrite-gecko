@@ -913,11 +913,13 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         // need the content measure for a keyword (memoized, see `content_intrinsic`).
         let intr = (b.style.size_keywords.any() && matches!(flow, Flow::Normal | Flow::Root))
             .then(|| self.content_intrinsic(b));
-        let g = geometry(&b.style, cb, flow, intr);
+        let mut g = geometry(&b.style, cb, flow, intr);
         let top_set = incoming.join(g.mt);
         let mut st = Flowed::new(&g, y, top_set);
         match &b.content {
-            BoxContent::Blocks(boxes) if g.is_table => self.flow_table(b, boxes, &g, y, &mut st),
+            BoxContent::Blocks(boxes) if g.is_table => {
+                self.flow_table(b, boxes, &mut g, y, &mut st)
+            }
             _ => self.flow_content(b, &g, y, top_set, &mut st),
         }
         self.close_block(b, &g, y, top_set, st)
@@ -930,7 +932,7 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         &self,
         b: &'b BoxNode,
         boxes: &'b [BoxNode],
-        g: &Geometry,
+        g: &mut Geometry,
         y: f32,
         st: &mut Flowed<'b>,
     ) {
@@ -946,6 +948,8 @@ impl<T: TextSystem> BlockLayout<'_, T> {
                 height: g.table_height,
             },
         );
+        // Collapsed columns (`visibility: collapse`) make the table narrower.
+        g.h.width = non_negative(finite(g.h.width - out.narrow));
         st.abs.extend(out.abs);
         st.children = out.children;
         st.first_baseline = out.first_baseline;

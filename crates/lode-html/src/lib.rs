@@ -40,8 +40,8 @@
 //! * SVG and MathML layout and rendering (the elements are parsed but laid out
 //!   as ordinary boxes).
 //! * Encoding sniffing is partial, see [`encoding`]: BOM and `<meta>` prescan for UTF-8, UTF-16
-//!   and windows-1252 only; other encodings, HTTP charsets and the late "change the encoding"
-//!   algorithm are not supported.
+//!   and the WHATWG single-byte encodings; multi-byte encodings, HTTP charsets and the late
+//!   "change the encoding" algorithm are not supported.
 //! * Template contents are a [`lode_dom::NodeData::TemplateContents`] node in
 //!   the arena, the template element's only child, rather than a fragment with
 //!   its own owner document.
@@ -62,6 +62,7 @@ mod entities;
 mod entities_table;
 mod selectedcontent;
 mod serialize;
+mod single_byte_tables;
 mod tokenizer;
 mod tree_builder;
 

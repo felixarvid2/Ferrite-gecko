@@ -122,6 +122,13 @@ In place or being built:
     Nesting 8 (`:not()`, `:is()`, `:where()`), 512 compounds per selector, 512 sibling steps per match.
     Complex arguments of `:not()`/`:is()`/`:where()`: 8192 ancestor steps per match call (on top of
     the global ancestor budget below; exhaustion fails the match, also under `:not()`).
+  - `:has()`: every node visited while matching a relative selector (descendants, children,
+    following siblings) spends one unit of a per-document budget of 2^22 + 32 × node-count visits
+    and one of 2^18 per match call. Running out fails the whole match, also under `:not()`, so
+    on a hostile tree (say 10 000 nested divs with `div:has(span)`) `:has()` stops matching after
+    the budget instead of going quadratic. Nested `:has()` is invalid at parse time and the walk
+    is iterative. Styles are computed once per load, so there is no invalidation to bound. This
+    is a deliberate deviation that affects only adversarial or very large pages.
   - Ancestor tests: 2^25 + 256 × node-count per document. After this budget, selectors that still
     need an ancestor walk stop matching. This is a deliberate deviation that affects only
     adversarial pages.
@@ -310,6 +317,10 @@ Known limits of these controls:
   infinite bounds are well-defined. Per frame the cost is `O(log n + k)` plus the number of
   layer and clip push/pop items, which are always visited.
 - An adversarial page can exhaust its own ancestor budget and lose matching on some selectors.
+- A page can exhaust its `:has()` visit budget (2^22 + 32 per node; 2^18 per match call): `:has()`
+  then stops matching for the rest of the document. A legitimate `:has()` on a huge flat page
+  (more than about 260 000 nodes below the anchor) may be cut off too. This is a deliberate
+  deviation.
 - The sibling budget (512 steps per `~` match) makes `a ~ b` fail when the nearest `a` is more than
   512 siblings back. This is a deliberate deviation.
 - Memory use is not bounded per document beyond the input size and the caps above. The tokenizer

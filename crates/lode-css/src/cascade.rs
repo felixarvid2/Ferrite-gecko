@@ -29,13 +29,13 @@ use crate::{
     BackgroundRepeatStyle, BackgroundSize, BackgroundSizeDim, BlendMode, BorderCollapse,
     BorderStyle, BoxShadow, BoxSizing, Calc, CaptionSide, Color, ComputedStyle, CornerRadius,
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, Float,
-    FontStyle, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, Hyphens,
-    JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow,
-    OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TabSize,
-    TableLayout, TemplateExtra, TextDecoration, TextDecorationLine, TextDecorationStyle,
-    TextDecorationThickness, TextOverflow, TextShadow, TextTransform, TextUnderlineOffset,
-    TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction, TransformOrigin,
-    VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
+    FontStyle, FontVariantCaps, Gap, Gradient, GradientPoint, GridAutoFlow, GridLine,
+    GridPlacement, Hyphens, JustifyContent, LengthPercentage, LengthPercentageAuto, LineHeight,
+    Linear, Origin, Overflow, OverflowWrap, Position, PseudoElement, SizeKeyword, StyledDocument,
+    Stylesheet, TabSize, TableLayout, TemplateExtra, TextDecoration, TextDecorationLine,
+    TextDecorationStyle, TextDecorationThickness, TextOverflow, TextShadow, TextTransform,
+    TextUnderlineOffset, TextUnderlinePosition, TrackBreadth, TrackSize, TransformFunction,
+    TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak, accumulate_decorations,
 };
 use lode_dom::Document;
 
@@ -84,6 +84,9 @@ const MAX_INDEXED_SELECTORS: usize = 1 << 17;
 /// when it is spent.
 const MATCH_BUDGET_BASE: u64 = 1 << 25;
 const MATCH_BUDGET_PER_NODE: u64 = 256;
+/// Per-document budget of `:has()` node visits: this base plus `HAS_BUDGET_PER_NODE` per node.
+const HAS_BUDGET_BASE: u64 = 1 << 22;
+const HAS_BUDGET_PER_NODE: u64 = 32;
 
 /// Location of one selector of one rule.
 #[derive(Copy, Clone)]
@@ -737,6 +740,12 @@ fn compute_element(
         Act::Initial => FontStyle::Normal,
         Act::Value(Value::FontStyle(v)) => *v,
         Act::Value(_) => parent.font_style,
+    };
+    s.font_variant_caps = match act(cascaded, Prop::FontVariantCaps) {
+        Act::Inherit => parent.font_variant_caps,
+        Act::Initial => FontVariantCaps::Normal,
+        Act::Value(Value::FontVariantCaps(v)) => *v,
+        Act::Value(_) => parent.font_variant_caps,
     };
     s.font_family = match act(cascaded, Prop::FontFamily) {
         Act::Inherit => parent.font_family,
@@ -1577,11 +1586,12 @@ fn content_cost(i: &crate::ContentItem) -> usize {
 /// The properties that apply to `::marker` (CSS Pseudo-Elements 4 §4.4, CSS Lists 3 §3.1) among
 /// the supported ones. `direction`, `unicode-bidi` and `text-combine-upright` are not supported
 /// properties. Custom properties always apply.
-const MARKER_PROPS: [Prop; 10] = [
+const MARKER_PROPS: [Prop; 11] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
+    Prop::FontVariantCaps,
     Prop::FontFamily,
     Prop::WhiteSpace,
     Prop::TextTransform,
@@ -1594,11 +1604,12 @@ const MARKER_PROPS: [Prop; 10] = [
 /// ones: the font properties, `color`, the background, margin, padding and border properties,
 /// `text-decoration`, `text-shadow`, `vertical-align`, `text-transform`, `line-height`,
 /// `letter-spacing` and `word-spacing`. (`float` and `initial-letter` are not supported.)
-pub(crate) const FIRST_LETTER_PROPS: [Prop; 49] = [
+pub(crate) const FIRST_LETTER_PROPS: [Prop; 50] = [
     Prop::Color,
     Prop::FontSize,
     Prop::FontWeight,
     Prop::FontStyle,
+    Prop::FontVariantCaps,
     Prop::FontFamily,
     Prop::LineHeight,
     Prop::TextTransform,
@@ -1759,6 +1770,9 @@ fn run_with_budget(
 
     let mut budget = MatchBudget::new(
         MATCH_BUDGET_BASE.saturating_add(MATCH_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
+    )
+    .with_has_budget(
+        HAS_BUDGET_BASE.saturating_add(HAS_BUDGET_PER_NODE.saturating_mul(doc.len() as u64)),
     );
     // Custom properties: one random hash key per computation (see `varmap.rs`), and the
     // substitution budgets (see `custom.rs`).
