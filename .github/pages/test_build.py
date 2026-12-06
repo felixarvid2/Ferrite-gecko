@@ -108,7 +108,10 @@ class Rendering(unittest.TestCase):
         self.assertIn("html5lib-format conformance: 1325 passed, 0 failed, 546 skipped", page)
         self.assertIn("run in progress", page)
         self.assertIn('role="progressbar"', page)
-        self.assertEqual(len(d["backlog"]["next"]), 5)
+        with open(os.path.join(REPO, "docs/agent/BACKLOG.md"), encoding="utf-8") as f:
+            sections = build.parse_backlog(f.read())
+        open_tasks = sum(not t["done"] for tasks in sections.values() for t in tasks)
+        self.assertEqual(len(d["backlog"]["next"]), min(5, open_tasks))  # capped at 5
         self.assertEqual(len(d["prs"]["merged"]), 2)  # the unmerged PR is dropped
         self.assertNotIn("<script", page.lower())
         self.assertNotIn("http://", page.replace("http://www.w3.org", ""))
