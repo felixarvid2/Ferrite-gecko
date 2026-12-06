@@ -114,7 +114,7 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   beside, takes no flow space, does not advance the parent's height, adds nothing to its intrinsic
   widths, does not collapse margins (`MAX_FLOATS` 128 per block, then in flow) and paints in tree
   order; 12 layout tests and 6 CSS tests. Text paints over a float until part 1b shortens lines.
-- [ ] Floats, part 1b: lines shortened around floats: a line starts after the left floats and
+- [ ] Floats, part 1b (claimed: claude): lines shortened around floats: a line starts after the left floats and
   ends before the right floats whose margin box contains its top edge, floats reach the nested
   blocks that do not establish a block formatting context, and a word that does not fit beside a
   float moves the line below it.
