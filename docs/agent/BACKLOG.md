@@ -254,11 +254,19 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
 
 ## HTML, part 3
 
-- [ ] (claimed: claude) Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
+- [x] Encoding sniffing, part 1: BOM detection (UTF-8, UTF-16LE/BE) and the `<meta charset>` /
   `<meta http-equiv content>` prescan of the first 1024 bytes (WHATWG Encoding and HTML §13.2.3.2),
   with a decoder for UTF-8, UTF-16 and windows-1252 (the latter also for `iso-8859-1` and
   `us-ascii` labels). Other labels fall back to UTF-8 and are documented as unsupported. Expose the
-  chosen encoding in the API.
+  chosen encoding in the API. Done: `lode_html::encoding` (`decode(bytes) -> (String, Encoding)`):
+  BOM (UTF-8/16LE/16BE, stripped, wins), the 13.2.3.2 prescan of the first 1024 bytes (comments,
+  attribute parsing, `got pragma` / `need pragma`, "extracting a character encoding from a meta
+  element"; a UTF-16 label means UTF-8), the Encoding "get an encoding" label lists for the four
+  encodings, and hand-written WHATWG decoders (UTF-8 maximal subpart, UTF-16 surrogates and odd
+  byte, windows-1252 C1 table). `file:` loads use it; `View::document_encoding()` reports the
+  result (strings report UTF-8). Unsupported and documented: other encodings (their labels act
+  like invalid ones, so UTF-8), HTTP `Content-Type` charsets (no networking), the late "change
+  the encoding" algorithm, locale default or detection (default is UTF-8). `decode` fuzz target.
 
 ## CSS, part 3
 

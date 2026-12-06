@@ -33,6 +33,7 @@ use std::sync::Arc;
 use lode_layout::Size;
 use lode_text::FontContext;
 
+pub use lode_html::Encoding;
 pub use url::Url;
 
 /// Engine-wide configuration.
@@ -359,6 +360,8 @@ impl Frame {
 struct Page {
     url: Url,
     html: Rc<str>,
+    /// The encoding the source was decoded with.
+    encoding: Encoding,
     document: lode_dom::Document,
     /// The document's `<style>` sheets, kept to recompute styles when the viewport changes
     /// (viewport units depend on its size).
@@ -658,6 +661,14 @@ impl View {
         self.page.as_ref().and_then(|p| p.document.title())
     }
 
+    /// The encoding the current document was decoded with. `file:` documents are sniffed (BOM,
+    /// then `<meta>` prescan of the first 1024 bytes, default UTF-8; see
+    /// [`lode_html::encoding`] for the supported encodings and limits); documents loaded from a
+    /// string (`load_html`, `about:blank`) are already text and report UTF-8.
+    pub fn document_encoding(&self) -> Option<Encoding> {
+        self.page.as_ref().map(|p| p.encoding)
+    }
+
     pub fn viewport(&self) -> ViewConfig {
         self.viewport
     }
@@ -741,6 +752,8 @@ impl View {
             });
             false
         };
+        // Strings are already text: UTF-8. Files are decoded below.
+        let mut encoding = Encoding::Utf8;
         let html: Rc<str> = match &entry.source {
             Source::Html(h) => Rc::clone(h),
             Source::Url => match url.scheme() {
@@ -763,7 +776,10 @@ impl View {
             .push_back(ViewEvent::NavigationStarted { url: url.clone() });
         let html = if matches!(entry.source, Source::Url) && url.scheme() == "file" {
             match read_file(&url, self.engine_config.max_document_bytes) {
-                Ok(text) => Rc::from(text),
+                Ok((text, enc)) => {
+                    encoding = enc;
+                    Rc::from(text)
+                }
                 Err(e) => return fail(self, e),
             }
         } else {
@@ -771,7 +787,7 @@ impl View {
         };
 
         let old_title = self.title();
-        let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html);
+        let (page, mut html_errors, css_errors) = self.build_page(url.clone(), html, encoding);
         // Browsers create about:blank without running the HTML parser, so the
         // parser's missing-doctype error for the empty source is not reported.
         if url.scheme() == "about" && url.path() == "blank" {
@@ -797,7 +813,7 @@ impl View {
     }
 
     /// Builds the page; also returns the (HTML, CSS) diagnostic counts.
-    fn build_page(&mut self, url: Url, html: Rc<str>) -> (Page, usize, usize) {
+    fn build_page(&mut self, url: Url, html: Rc<str>, encoding: Encoding) -> (Page, usize, usize) {
         let parsed = lode_html::parse_document(&html);
         let document = parsed.document;
         let author = lode_css::author_stylesheets(&document);
@@ -815,6 +831,7 @@ impl View {
         let mut page = Page {
             url,
             html,
+            encoding,
             document,
             author,
             styles,
@@ -832,9 +849,9 @@ impl View {
     }
 }
 
-/// Reads a `file:` URL with a size limit. Bytes are decoded as UTF-8 (invalid
-/// sequences become U+FFFD); there is no encoding sniffing yet.
-fn read_file(url: &Url, limit: u64) -> Result<String, LoadError> {
+/// Reads a `file:` URL with a size limit and decodes it with [`lode_html::decode`] (BOM, then
+/// the `<meta>` prescan, then UTF-8; invalid sequences become U+FFFD).
+fn read_file(url: &Url, limit: u64) -> Result<(String, Encoding), LoadError> {
     let path = url
         .to_file_path()
         .map_err(|()| LoadError::InvalidUrl(url.to_string()))?;
@@ -850,5 +867,5 @@ fn read_file(url: &Url, limit: u64) -> Result<String, LoadError> {
     if bytes.len() as u64 > limit {
         return Err(LoadError::TooLarge { limit });
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(lode_html::decode(&bytes))
 }

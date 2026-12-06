@@ -18,6 +18,7 @@ pub const TARGETS: &[(&str, FuzzFn)] = &[
     ("css", fuzz_css),
     ("style_attr", fuzz_style_attr),
     ("pipeline", fuzz_pipeline),
+    ("decode", fuzz_decode),
 ];
 
 /// Looks a target up by name.
@@ -31,6 +32,21 @@ pub fn fuzz_html(data: &[u8]) {
     // The scripting flag changes how `noscript` is parsed: fuzz that path too.
     let _ =
         lode_html::parse_document_with_options(&text, lode_html::ParserOptions { scripting: true });
+}
+
+/// Encoding sniffing and decoding: arbitrary bytes, with the prescan and the three decoders
+/// also run directly so each is exercised whatever the first bytes say.
+pub fn fuzz_decode(data: &[u8]) {
+    let (text, _) = lode_html::decode(data);
+    // Output is at most 3 bytes per input byte (U+FFFD for a bad byte).
+    assert!(text.len() <= data.len().saturating_mul(3));
+    let _ =
+        lode_html::encoding::prescan(&data[..data.len().min(lode_html::encoding::PRESCAN_LIMIT)]);
+    let _ = lode_html::encoding::decode_utf8(data);
+    let _ = lode_html::encoding::decode_utf16(data, false);
+    let _ = lode_html::encoding::decode_utf16(data, true);
+    let _ = lode_html::encoding::decode_windows_1252(data);
+    let _ = lode_html::Encoding::from_label(&String::from_utf8_lossy(data));
 }
 
 pub fn fuzz_css(data: &[u8]) {
