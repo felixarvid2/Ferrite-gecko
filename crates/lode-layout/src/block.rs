@@ -1229,13 +1229,14 @@ impl<T: TextSystem> BlockLayout<'_, T> {
         dims: &Dimensions,
         first_baseline: Option<f32>,
     ) -> Option<ListMarker> {
-        let Some(BoxExtra::Marker(spec)) = b.extra.as_deref() else {
+        let Some(BoxExtra::Marker(spec, ms)) = b.extra.as_deref() else {
             return None;
         };
         let baseline = first_baseline.unwrap_or_else(|| {
             finite(dims.content.y + vertical_metrics(self.text, &b.style).above)
         });
-        place_marker(self.text, b.node, &b.style, spec, dims.content.x, baseline)
+        let style = ms.as_deref().unwrap_or(&b.style);
+        place_marker(self.text, b.node, style, spec, dims.content.x, baseline)
     }
 }
 

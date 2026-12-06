@@ -50,7 +50,7 @@
 //! unsupported.
 //!
 //! Pseudo-elements: `::before` and `::after` (and the legacy single-colon `:before` /
-//! `:after`), only at the very end of a complex selector (so not inside `:not()`, `:is()` or
+//! `:after`) and `::marker` (double colon only), only at the very end of a complex selector (so not inside `:not()`, `:is()` or
 //! `:where()`, not followed by a pseudo-class or a combinator). The selector then matches the
 //! generated box of the element its other parts select; see [`Selector::pseudo_element`].
 //! Specificity: the pseudo-element counts like a type selector `(0,0,1)`.
@@ -403,6 +403,8 @@ fn pseudo_element_at(toks: &[Token], pos: usize) -> Option<(PseudoElement, usize
     match name.to_ascii_lowercase().as_str() {
         "before" => Some((PseudoElement::Before, len)),
         "after" => Some((PseudoElement::After, len)),
+        // New pseudo-elements have no legacy single-colon form.
+        "marker" if len == 3 => Some((PseudoElement::Marker, len)),
         _ => None,
     }
 }
@@ -2133,6 +2135,10 @@ mod tests {
             Some(PseudoElement::After)
         );
         assert_eq!(pe("a ::before"), Some(PseudoElement::Before));
+        assert_eq!(pe("li::marker"), Some(PseudoElement::Marker));
+        assert_eq!(pe("::marker"), Some(PseudoElement::Marker));
+        assert_eq!(pe("LI::MARKER"), Some(PseudoElement::Marker));
+        assert_eq!(pe("ul > li.x::marker"), Some(PseudoElement::Marker));
         assert_eq!(pe("p"), None);
         // The rest of the selector is kept: `a ::before` is `a *::before`.
         assert_eq!(parse("a ::before").unwrap()[0].parts.len(), 2);
@@ -2154,7 +2160,14 @@ mod tests {
             "p::first-line",
             "p::first-letter",
             "p::selection",
-            "p::marker",
+            "p:marker",
+            "li::marker::before",
+            "li::before::marker",
+            "li::marker:hover",
+            "li::marker b",
+            "li::marker.x",
+            ":not(::marker)",
+            ":is(li::marker)",
             "p::backdrop",
             "p::after(1)",
             "p::",
@@ -2178,6 +2191,8 @@ mod tests {
         assert_eq!(spec(".a::after"), (0, 1, 1));
         assert_eq!(spec("#a > p.b:first-child:before"), (1, 2, 2));
         assert_eq!(spec("a ::after"), (0, 0, 2));
+        assert_eq!(spec("li::marker"), (0, 0, 2));
+        assert_eq!(spec("#a li.b::marker"), (1, 1, 2));
     }
 
     #[test]
