@@ -30,7 +30,7 @@ use crate::{
     Display, Edges, EmptyCells, FilterFunction, FlexBasis, FlexDirection, FlexWrap, FontStyle, Gap,
     Gradient, GradientPoint, GridAutoFlow, GridLine, GridPlacement, JustifyContent,
     LengthPercentage, LengthPercentageAuto, LineHeight, Linear, Origin, Overflow, OverflowWrap,
-    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TextDecoration,
+    Position, PseudoElement, SizeKeyword, StyledDocument, Stylesheet, TableLayout, TextDecoration,
     TextDecorationLine, TextOverflow, TextShadow, TextTransform, TrackBreadth, TrackSize,
     TransformFunction, TransformOrigin, VerticalAlign, Viewport, Visibility, WordBreak,
     accumulate_decorations,
@@ -776,6 +776,12 @@ fn compute_element(
         Act::Initial => CaptionSide::Top,
         Act::Value(Value::CaptionSide(v)) => *v,
         Act::Value(_) => parent.caption_side,
+    };
+    s.table_layout = match act(cascaded, Prop::TableLayout) {
+        Act::Inherit => parent.table_layout,
+        Act::Initial => TableLayout::Auto,
+        Act::Value(Value::TableLayout(v)) => *v,
+        Act::Value(_) => TableLayout::Auto,
     };
     s.empty_cells = match act(cascaded, Prop::EmptyCells) {
         Act::Inherit => parent.empty_cells,

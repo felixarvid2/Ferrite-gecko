@@ -17,10 +17,20 @@
 //! whole pixels; at the table's outer edges the part that would lie outside the table box spills
 //! into the margin (it is painted but takes no space).
 //!
-//! Caps (docs/SECURITY_MODEL.md): [`MAX_TABLE_COLUMNS`] columns, [`MAX_TABLE_ROWS`] rows and
-//! [`MAX_TABLE_SLOTS`] slots (rows x columns, and the summed area of the cells) per table.
+//! `<col>` and `<colgroup>` (`display: table-column(-group)`) are modelled by [`ColDef`]: one
+//! entry per grid column, naming the column element and the column group that cover it. A `col`'s
+//! `span` attribute (HTML: 1..=1000, invalid or 0 is 1) makes it cover several columns; a
+//! `colgroup` with `col` children is covered by them (its own `span` is ignored), one without
+//! stands for `span` columns itself. Columns the cells do not reach still make columns of the
+//! grid when the table has rows.
+//!
+//! Caps (docs/SECURITY_MODEL.md): [`MAX_TABLE_COLUMNS`] columns (cells, column elements and the
+//! sum of their `span`s), [`MAX_TABLE_ROWS`] rows and [`MAX_TABLE_SLOTS`] slots (rows x columns,
+//! and the summed area of the cells) per table.
 
-use lode_css::{BorderStyle, Color, ComputedStyle, Display, Edges, LengthPercentage};
+use lode_css::{
+    BorderStyle, Color, ComputedStyle, Display, Edges, LengthPercentage, LengthPercentageAuto,
+};
 use lode_dom::Document;
 
 use crate::box_gen::{BoxContent, BoxExtra, BoxNode};
@@ -63,9 +73,50 @@ pub(crate) struct GroupRef<'b> {
     pub rows: Vec<RowRef<'b>>,
 }
 
+/// The column elements that cover one grid column: the `col` and the `colgroup`, each with an
+/// id that is the same for all the columns the element covers (so that a `span` of 3 is one
+/// element, not three).
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ColDef<'b> {
+    pub col: Option<(&'b BoxNode, usize)>,
+    pub group: Option<(&'b BoxNode, usize)>,
+}
+
+/// A `width` as a column sees it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum SizeSpec {
+    Auto,
+    /// px, never negative or NaN.
+    Px(f32),
+    /// Percent of the table's column space, never negative or NaN (may exceed 100).
+    Pct(f32),
+}
+
+impl SizeSpec {
+    /// A `calc()` mixing px and a percentage cannot be resolved without the table's width: it is
+    /// treated as `auto`.
+    pub(crate) fn of(v: LengthPercentageAuto) -> SizeSpec {
+        let pos = |x: f32| if x.is_finite() && x > 0.0 { x } else { 0.0 };
+        match v {
+            LengthPercentageAuto::Auto => SizeSpec::Auto,
+            LengthPercentageAuto::Px(px) => SizeSpec::Px(pos(px)),
+            LengthPercentageAuto::Percent(p) => SizeSpec::Pct(pos(p)),
+            LengthPercentageAuto::Calc(c) => {
+                if c.resolve(0.0) == c.resolve(100.0) {
+                    SizeSpec::Px(pos(c.resolve(0.0)))
+                } else {
+                    SizeSpec::Auto
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Grid<'b> {
     pub captions: Vec<&'b BoxNode>,
+    /// One per column of the grid (columns beyond the column elements have none).
+    pub col_defs: Vec<ColDef<'b>>,
     pub groups: Vec<GroupRef<'b>>,
     pub rows: usize,
     pub columns: usize,
@@ -92,6 +143,68 @@ fn spans_of(cell: &BoxNode, doc: &Document) -> (usize, usize) {
     (cs, rs)
 }
 
+/// `span` of the `col` / `colgroup` box `b`: 1..=[`MAX_TABLE_COLUMNS`] (HTML §4.9.4: invalid or 0
+/// is 1, larger values are clamped).
+fn column_span(b: &BoxNode, doc: &Document) -> usize {
+    let Some(el) = b.node.and_then(|n| doc.element(n)) else {
+        return 1;
+    };
+    if el.name != "col" && el.name != "colgroup" {
+        return 1;
+    }
+    match el.attr("span").and_then(parse_uint) {
+        Some(n) if n > 0 => n.min(MAX_TABLE_COLUMNS),
+        _ => 1,
+    }
+}
+
+/// The column elements among a table's children, one [`ColDef`] per column they cover, at most
+/// [`MAX_TABLE_COLUMNS`] in total.
+fn col_defs_of<'b>(boxes: &'b [BoxNode], doc: &Document) -> Vec<ColDef<'b>> {
+    let mut defs: Vec<ColDef<'b>> = Vec::new();
+    let mut id = 0usize;
+    let push = |defs: &mut Vec<ColDef<'b>>, def: ColDef<'b>, n: usize| {
+        let room = MAX_TABLE_COLUMNS - defs.len();
+        defs.extend(std::iter::repeat_n(def, n.min(room)));
+    };
+    for b in boxes {
+        if defs.len() >= MAX_TABLE_COLUMNS {
+            break;
+        }
+        match b.style.display {
+            Display::TableColumn => {
+                id += 1;
+                let def = ColDef {
+                    col: Some((b, id)),
+                    group: None,
+                };
+                push(&mut defs, def, column_span(b, doc));
+            }
+            Display::TableColumnGroup => {
+                id += 1;
+                let group = Some((b, id));
+                let cols: &[BoxNode] = match &b.content {
+                    BoxContent::Blocks(c) => c,
+                    _ => &[],
+                };
+                if cols.is_empty() {
+                    push(&mut defs, ColDef { col: None, group }, column_span(b, doc));
+                }
+                for c in cols {
+                    id += 1;
+                    let def = ColDef {
+                        col: Some((c, id)),
+                        group,
+                    };
+                    push(&mut defs, def, column_span(c, doc));
+                }
+            }
+            _ => {}
+        }
+    }
+    defs
+}
+
 /// HTML "rules for parsing non-negative integers": leading white space, an optional `+`, then
 /// digits (anything after them is ignored). Huge values saturate.
 fn parse_uint(s: &str) -> Option<usize> {
@@ -115,6 +228,7 @@ fn parse_uint(s: &str) -> Option<usize> {
 pub(crate) fn grid_of<'b>(boxes: &'b [BoxNode], doc: &Document) -> Grid<'b> {
     let mut g = Grid {
         captions: Vec::new(),
+        col_defs: Vec::new(),
         groups: Vec::new(),
         rows: 0,
         columns: 0,
@@ -195,6 +309,10 @@ pub(crate) fn grid_of<'b>(boxes: &'b [BoxNode], doc: &Document) -> Grid<'b> {
             _ => {}
         }
     }
+    g.col_defs = col_defs_of(boxes, doc);
+    if g.rows > 0 {
+        g.columns = g.columns.max(g.col_defs.len());
+    }
     if g.rows * g.columns > MAX_TABLE_SLOTS {
         let rows = MAX_TABLE_SLOTS / g.columns;
         cut_rows(&mut g, rows);
@@ -258,10 +376,12 @@ fn side<T: Copy>(e: &Edges<T>, side: usize) -> T {
 }
 
 /// Where a border candidate comes from, weakest first (CSS 2.1 §17.6.2.1: cell, row, row group,
-/// column, table; columns do not generate boxes here).
+/// column, column group, table).
 #[derive(Copy, Clone, PartialEq, PartialOrd)]
 enum Origin {
     Table,
+    ColumnGroup,
+    Column,
     Group,
     Row,
     Cell,
@@ -340,6 +460,41 @@ impl Pick {
     }
 }
 
+/// Adds the borders of the column elements on the two sides of a vertical grid line: `before` is
+/// the column to its left, `after` the one to its right. An element's border counts once, at
+/// its own edges (a `col` with `span` 2 has a left border only left of its first column and a
+/// right border only right of its last).
+fn column_edges(p: &mut Pick, before: Option<&ColDef<'_>>, after: Option<&ColDef<'_>>) {
+    let id = |d: Option<&ColDef<'_>>, group: bool| {
+        d.and_then(|d| if group { d.group } else { d.col })
+            .map(|(_, i)| i)
+    };
+    if let Some(d) = before {
+        if let Some((col, i)) = d.col
+            && id(after, false) != Some(i)
+        {
+            p.add(&col.style, RIGHT, Origin::Column, 0);
+        }
+        if let Some((group, i)) = d.group
+            && id(after, true) != Some(i)
+        {
+            p.add(&group.style, RIGHT, Origin::ColumnGroup, 0);
+        }
+    }
+    if let Some(d) = after {
+        if let Some((col, i)) = d.col
+            && id(before, false) != Some(i)
+        {
+            p.add(&col.style, LEFT, Origin::Column, 1);
+        }
+        if let Some((group, i)) = d.group
+            && id(before, true) != Some(i)
+        {
+            p.add(&group.style, LEFT, Origin::ColumnGroup, 1);
+        }
+    }
+}
+
 /// The half of a line `w` wide that lies in the cell before it, and in the cell after it.
 pub(crate) fn half_before(w: f32) -> f32 {
     (w * 0.5).floor()
@@ -409,6 +564,11 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
             if let Some(k) = right {
                 p.add(&cells[k].node.style, LEFT, Origin::Cell, 1);
             }
+            if left.is_some() || right.is_some() {
+                let before = (i > 0).then(|| g.col_defs.get(i - 1)).flatten();
+                let after = (i < cols).then(|| g.col_defs.get(i)).flatten();
+                column_edges(&mut p, before, after);
+            }
             if i == 0 || i == cols {
                 let edge = if i == 0 { LEFT } else { RIGHT };
                 if let Some((row, gi)) = row_node[r] {
@@ -434,6 +594,17 @@ pub(crate) fn collapse_table(b: &mut BoxNode, doc: &Document) {
             }
             if let Some(k) = below {
                 p.add(&cells[k].node.style, TOP, Origin::Cell, 1);
+            }
+            if (j == 0 && below.is_some()) || (j == rows && above.is_some()) {
+                let edge = if j == 0 { TOP } else { BOTTOM };
+                if let Some(def) = g.col_defs.get(c) {
+                    if let Some((col, _)) = def.col {
+                        p.add(&col.style, edge, Origin::Column, 0);
+                    }
+                    if let Some((group, _)) = def.group {
+                        p.add(&group.style, edge, Origin::ColumnGroup, 0);
+                    }
+                }
             }
             if j > 0
                 && let Some((row, gi)) = row_node[j - 1]

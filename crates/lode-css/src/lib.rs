@@ -534,6 +534,14 @@ impl BlendMode {
     }
 }
 
+/// `table-layout` (CSS 2.1 §17.5.2); not inherited.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TableLayout {
+    #[default]
+    Auto,
+    Fixed,
+}
+
 /// `empty-cells` (CSS 2.1 §17.6.1.1).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum EmptyCells {
@@ -1195,6 +1203,7 @@ pub struct ComputedStyle {
     pub border_collapse: BorderCollapse,
     /// Inherited; applies to table captions.
     pub caption_side: CaptionSide,
+    pub table_layout: TableLayout,
     /// Inherited; applies to table cells.
     pub empty_cells: EmptyCells,
     /// First-line indent of a block container; percentages are of its content width. May be
@@ -1381,6 +1390,7 @@ impl Default for ComputedStyle {
             border_spacing: (0.0, 0.0),
             border_collapse: BorderCollapse::Separate,
             caption_side: CaptionSide::Top,
+            table_layout: TableLayout::Auto,
             empty_cells: EmptyCells::Show,
             text_indent: LengthPercentage::Px(0.0),
             vertical_align: VerticalAlign::Baseline,

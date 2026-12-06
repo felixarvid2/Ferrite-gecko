@@ -133,7 +133,7 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     `table-*` values (row groups, header / footer groups, row, column (group), cell, caption) are
     their own computed values (Layout, Tables); `border-spacing` (one or two non-negative lengths,
     inherited), `border-collapse: collapse | separate`, `caption-side: top | bottom` and
-    `empty-cells: show | hide` (all inherited) are computed. `border-style: hidden` is its own
+    `empty-cells: show | hide` (all inherited) and `table-layout: auto | fixed` (not inherited) are computed. `border-style: hidden` is its own
     value (no border, width 0; it wins conflicts in collapsed tables).
   - `flex-direction`, `flex-flow`, `flex-grow`, `flex-shrink`, `flex-basis`
     (`auto`, `content`, lengths, percentages), `flex`, `justify-content`, `align-items` and
@@ -435,15 +435,17 @@ Milestone 1 covers phases 1 to 5 in minimal form.
   - `border-collapse: collapse` (inherited; §17.6.2): `border-spacing` is ignored, the table has
     no padding of its own, and every grid line segment gets one border by §17.6.2.1: `hidden`
     removes it, then the widest wins, then style (`double`, `solid`, `dashed`, `dotted`,
-    `ridge`, `outset`, `groove`, `inset`), then the origin (cell, row, row group, table), then
-    the cell to the left / above. Borders of rows, row groups and the table take part (at the
-    table's edges / their own edges). A cell gets the half of each line inside it (the later cell
+    `ridge`, `outset`, `groove`, `inset`), then the origin (cell, row, row group, column, column
+    group, table), then
+    the cell to the left / above. Borders of rows, row groups, columns, column groups and the table take part (at the
+    table's edges / their own edges; a column's or column group's border counts at the grid lines
+    along its own edges, once for a `span`, and only where a cell is next to the line). A cell gets the half of each line inside it (the later cell
     `ceil(w / 2)`, the earlier one `floor(w / 2)`, so whole-pixel widths stay whole pixels; at the
     table's outer edges the part outside spills into the margin without taking space) and its own
     border is not painted: the table paints each run of equal segments along a grid line as one
     box (so dashed, dotted and double lines are drawn by the normal border code), horizontal
     lines over vertical ones, line ends reaching over the crossing line's half width. Limits:
-    `<col>` / `<colgroup>` borders (column elements generate no box); the table's `width` with
+    the table's `width` with
     `box-sizing: content-box` does not add the outer halves of the border; corners take the
     horizontal line's colour; the border box of the table is the grid (the half-borders are
     inside the cells), so a table `border` does not add space around it.
@@ -460,13 +462,46 @@ Milestone 1 covers phases 1 to 5 in minimal form.
     collapse`.
   - Caps: see SECURITY_MODEL.md (1000 columns, 65 534 rows, 262 144 slots; a table counts
     towards `MAX_DEPTH`).
-  - Not supported (part 3): `table-layout: fixed`, percentage column widths (percentage cell
-    widths act as `auto`), `<col>` / `<colgroup>` widths, backgrounds and borders (column
-    elements generate no box), `min-width` / `max-width` on cells, borders and padding on rows
-    and row groups in the separated model (ignored), a row group without rows generates no box,
-    and the table wrapper box (one box carries the table's border and padding and also contains
-    the captions; anonymous tables inherit `border-spacing` and `border-collapse` from their
-    parent).
+  - Tables, part 3 (CSS 2.1 §17.5.1, §17.5.2.1): **Implemented**.
+    - `table-layout: auto | fixed` (not inherited; other values are invalid). Fixed applies only
+      when the table's `width` is not `auto`: the column widths come from the `<col>` widths
+      (px or %), then the cells of the first row (`width` + padding + border, shared equally over
+      the columns a cell spans; percentages too); later rows and cell contents are never
+      measured. The columns without a width share the rest equally; when all have one the extra
+      width is spread over them in proportion; the table is at least as wide as the columns'
+      sum. Content wider than its column overflows. Intrinsic widths of a fixed table are that
+      sum (or its px `width`); captions do not count.
+    - Percentage column widths in automatic layout: a `width: N%` on a cell that spans one
+      column, or on its `<col>` / `<colgroup>`, makes the column `max(N% of the column space,
+      its minimum)` (the column space is the table's width minus the spacing); the other columns
+      share the rest. Percentages over 100% in total are cut in column order; with only
+      percentage columns they are scaled to fill the table. The table's maximum content width is
+      raised so that each percentage column has its percentage of its maximum width (so
+      shrink-to-fit tables are wide enough). Simplifications: a percentage on a cell that spans
+      columns, and `calc()` mixing px and % in a column or cell `width`, act as `auto`;
+      percentages are of the column space, not the table's border box.
+    - `<col>` / `<colgroup>` (`display: table-column(-group)`): a `col`'s `width` (px or %) sets
+      its column (a px width is the column's maximum, never below its minimum); `span` is 1..1000
+      (invalid or 0 is 1); a `colgroup` with `col` children is made of them (its own `span` is
+      ignored), one without stands for `span` columns and its `width` applies to them (it does
+      not apply to the `col`s of a group). Columns beyond the cells' make empty columns when the
+      table has rows. Columns outside a table, and in rows, generate nothing.
+    - Backgrounds paint in the CSS 2.1 §17.5.1 order: table, column groups, columns, row groups,
+      rows, cells. A column's or column group's background is painted over the cells of its
+      column(s) (not over spacing or slots without a cell; a cell that spans rows also covers the
+      spacing between its rows); row and row group backgrounds fill their boxes, so unlike column
+      backgrounds they also cover the `border-spacing` and empty slots inside the row.
+    - Borders and padding of rows and row groups do not apply in the separated model (no space,
+      nothing painted: §17.6.1, §17.5); in the collapsing model the borders of rows, row groups,
+      columns and column groups take part in the conflict resolution (cell > row > row group >
+      column > column group > table).
+    - Caps: see SECURITY_MODEL.md (`<col span>` counts towards the 1000 columns; column and
+      column group backgrounds are at most 10 000 boxes per table).
+    - Not supported: `min-width` / `max-width` on cells and columns, `visibility: collapse` on
+      columns, the percentage-of-table-border-box nuances above, a row group without rows
+      generates no box, and the table wrapper box (one box carries the table's border and
+      padding and also contains the captions; anonymous tables inherit `border-spacing` and
+      `border-collapse` from their parent).
 - Replaced elements (images): **Planned**
 
 ### Paint

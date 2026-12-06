@@ -4412,6 +4412,21 @@ fn table_properties_parse_inherit_and_reject_other_values() {
     for bad in ["none", "collapse", "hide show", "0"] {
         assert_eq!(empty(bad), EmptyCells::Show, "{bad}");
     }
+    let layout = |v: &str| one(&format!("table-layout: {v}")).table_layout;
+    assert_eq!(layout("fixed"), TableLayout::Fixed);
+    assert_eq!(layout("auto"), TableLayout::Auto);
+    for bad in ["inherit-not", "none", "fixed auto", "0", "10px"] {
+        assert_eq!(layout(bad), TableLayout::Auto, "{bad}");
+    }
+    // `table-layout` is not inherited.
+    let (mut d, _, _, body) = skeleton("div { table-layout: fixed } p { table-layout: inherit }");
+    let div = el(&mut d, body, "div", &[]);
+    let span = el(&mut d, div, "span", &[]);
+    let p = el(&mut d, div, "p", &[]);
+    let st = styled(&d);
+    assert_eq!(st.get(div).unwrap().table_layout, TableLayout::Fixed);
+    assert_eq!(st.get(span).unwrap().table_layout, TableLayout::Auto);
+    assert_eq!(st.get(p).unwrap().table_layout, TableLayout::Fixed);
     // All three are inherited.
     let (mut d, _, _, body) = skeleton(
         "div { border-collapse: collapse; caption-side: bottom; empty-cells: hide } \

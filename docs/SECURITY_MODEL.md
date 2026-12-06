@@ -82,14 +82,18 @@ In place or being built:
     memoized per box, so nested grids are measured once. Lengths, `fr` factors and gaps are clamped and
     NaN-guarded like other lengths.
   - Tables: at most 1000 columns (`lode_layout::table_grid::MAX_TABLE_COLUMNS`: also the most
-    cells taken from one row, and the cap of `colspan`) and 65 534 rows per table
+    cells taken from one row, the cap of `colspan` and of a `<col>` / `<colgroup>` `span`, and
+    the total of the columns that `<col>` elements make; a `<colgroup>` keeps at most that many
+    `<col>` children) and 65 534 rows per table
     (`MAX_TABLE_ROWS`, also the cap of `rowspan`); further cells and rows generate no layout box.
     The grid is at most 262 144 slots (`MAX_TABLE_SLOTS`, columns x rows): rows beyond
     `MAX_TABLE_SLOTS / columns` generate no box, and a cell whose `colspan` x `rowspan` would take
     the summed area of the table's cells over that total generates no box, so spanning and
     overlapping cells cost at most 262 144 slot visits (width and height distribution, the
     collapsed border resolution and its line segments are all bounded by it). `rowspan` never
-    leaves its row group. Collapsed borders add one line box per run of equal border segments
+    leaves its row group. Column and column group backgrounds add one box per run of cells in a column, at most
+    10 000 per table (`MAX_COLUMN_BACKGROUND_BOXES`); further runs are not painted. A fixed-layout
+    table measures no cell content. Collapsed borders add one line box per run of equal border segments
     along a grid line (at most two per slot). A table's
     column metrics are measured once (cached by box address), so nested tables cannot make
     intrinsic sizing exponential; each cell is laid out once (cells are stretched to the rows they span and moved
