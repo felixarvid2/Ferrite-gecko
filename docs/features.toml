@@ -418,7 +418,7 @@ note = "on `width`, `min-width`, `max-width` (also `fit-content(<length-percenta
 [[category.feature]]
 name = "`visibility` (`visible`, `hidden`, `collapse`)"
 status = "supported"
-note = "`collapse` acts as `hidden`; a visible descendant of a hidden box still paints"
+note = "`collapse` acts as `hidden` outside tables; on table rows, row groups, columns and column groups it removes the track (sized first, then 0 and no spacing; spanning cells clipped; collapsed borders not re-resolved); a visible descendant of a hidden box still paints"
 
 [[category.feature]]
 name = "Canvas background propagation"

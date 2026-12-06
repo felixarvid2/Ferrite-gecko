@@ -2507,10 +2507,12 @@ fn parse_specified(name: &str, toks: &[Token], out: &mut Out) -> Option<()> {
             Value::TextShadow(parse_text_shadow(toks)?),
         ),
         "visibility" => {
-            // `collapse` acts as `hidden` (there are no tables or flex items to collapse).
+            // `collapse` only differs from `hidden` on table rows, row groups, columns and
+            // column groups (the table layout); flex items are not supported.
             let v = match kw(one()?)?.as_str() {
                 "visible" => Visibility::Visible,
-                "hidden" | "collapse" => Visibility::Hidden,
+                "hidden" => Visibility::Hidden,
+                "collapse" => Visibility::Collapse,
                 _ => return None,
             };
             spec(out, Prop::Visibility, Value::Visibility(v));

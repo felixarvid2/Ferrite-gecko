@@ -76,9 +76,24 @@
 //!
 //! Deviations, all documented in `docs/ENGINE_ROADMAP.md`: a single box carries the table's
 //! border and padding and also contains the captions (the table wrapper box is not modelled);
-//! `min-width` / `max-width` of cells and columns are ignored, and so is `visibility: collapse`
-//! on columns; a row group without rows generates no box; a baseline-aligned cell that spans
-//! several rows is aligned to the top.
+//! a row group without rows generates no box; a baseline-aligned cell that spans several rows
+//! is aligned to the top.
+//!
+//! `visibility: collapse` (CSS 2.1 §17.5.5) on a row, row group, column or column group (never
+//! on a table that itself computes to `collapse`, which only hides it) removes the track after
+//! sizing: the columns and rows get the sizes they would have had, then a collapsed track
+//! becomes 0 wide / tall and takes no `border-spacing` either, so the table loses the track and
+//! one spacing (`TableOut::narrow` makes the table box itself narrower). A collapsed group
+//! collapses its rows / columns whatever their own `visibility`. A cell all of whose rows or
+//! columns are collapsed is not generated (even with `visibility: visible`). A cell that spans
+//! some collapsed tracks is laid out at the uncollapsed size, starts where its first track now
+//! is and is clipped (`overflow: hidden` on that axis) to the remaining tracks. Column and
+//! column group backgrounds of collapsed columns are not painted. In the collapsing borders model
+//! the resolved border lines are not re-resolved: the segments inside a collapsed row or column
+//! are not painted, the lines on both sides of it end up on top of each other, and the
+//! neighbouring cells keep the half borders they were given. The table's intrinsic widths
+//! (shrink-to-fit parents) still count the collapsed columns, and an auto-margin table is
+//! centred as if it were not narrowed.
 //!
 //! Caps (docs/SECURITY_MODEL.md): see [`crate::table_grid`]; the boxes painting column and column
 //! group backgrounds are limited to [`MAX_COLUMN_BACKGROUND_BOXES`] per table. Column metrics are computed once per
@@ -88,7 +103,7 @@ use std::rc::Rc;
 
 use lode_css::{
     BorderCollapse, BorderStyle, CaptionSide, Color, ComputedStyle, Display, Edges, EmptyCells,
-    LengthPercentageAuto, TableLayout, VerticalAlign,
+    LengthPercentageAuto, Overflow, TableLayout, VerticalAlign, Visibility,
 };
 
 use crate::block::{
@@ -127,6 +142,8 @@ pub(crate) struct TableOut<'b> {
     pub height: f32,
     pub abs: Vec<PendingAbs<'b>>,
     pub first_baseline: Option<f32>,
+    /// How much narrower than the area the table is because of collapsed columns.
+    pub narrow: f32,
 }
 
 /// Width bounds of one column.
@@ -637,6 +654,8 @@ struct LaidCell<'b> {
     abs: Vec<PendingAbs<'b>>,
     row: usize,
     rowspan: usize,
+    col: usize,
+    colspan: usize,
     /// Border-box height as laid out (at least the cell's `height`).
     height: f32,
     align: CellAlign,
@@ -700,6 +719,8 @@ impl<'b> Rows<'b> {
             abs: r.abs,
             row: cell.row,
             rowspan: cell.rowspan,
+            col: cell.col,
+            colspan: cell.colspan,
             height,
             align,
             base_off,
@@ -708,14 +729,94 @@ impl<'b> Rows<'b> {
     }
 }
 
+/// Which columns and rows of `g` (`columns` wide) `visibility: collapse` removes (CSS 2.1
+/// §17.5.5): a row whose own or whose row group's `visibility` is `collapse`, a column whose
+/// `<col>` or `<colgroup>` is (a collapsed group collapses its columns whatever they say). A
+/// table that itself computes to `collapse` (inherited from an ancestor, so that it only acts
+/// as `hidden`) collapses nothing.
+fn collapsed_tracks(b: &BoxNode, g: &Grid<'_>, columns: usize) -> (Vec<bool>, Vec<bool>) {
+    let mut colc = vec![false; columns];
+    let mut rowc = vec![false; g.rows];
+    if b.style.visibility == Visibility::Collapse {
+        return (colc, rowc);
+    }
+    let is = |n: &BoxNode| n.style.visibility == Visibility::Collapse;
+    for (i, d) in g.col_defs.iter().enumerate().take(columns) {
+        colc[i] = d.group.is_some_and(|(n, _)| is(n)) || d.col.is_some_and(|(n, _)| is(n));
+    }
+    for gr in &g.groups {
+        let group = is(gr.node);
+        for r in &gr.rows {
+            if let Some(f) = rowc.get_mut(r.index) {
+                *f = group || is(r.node);
+            }
+        }
+    }
+    (colc, rowc)
+}
+
+/// The widths and left edges of the columns after collapsing `colc`, and how much narrower than
+/// `area` the table gets: a collapsed column is 0 wide and takes no `border-spacing` (`sx`)
+/// either, the columns after it move left, and the table loses the width of the collapsed
+/// columns and their spacing (all of its width when every column is collapsed).
+fn collapse_columns(
+    colw: &[f32],
+    colc: &[bool],
+    grid_x: f32,
+    sx: f32,
+    area: TableArea,
+) -> (Vec<f32>, Vec<f32>, f32) {
+    let mut w = Vec::with_capacity(colw.len());
+    let mut xs = Vec::with_capacity(colw.len() + 1);
+    let mut x = grid_x;
+    for (&cw, &c) in colw.iter().zip(colc) {
+        xs.push(x);
+        if c {
+            w.push(0.0);
+        } else {
+            w.push(cw);
+            x = finite(x + cw + sx);
+        }
+    }
+    xs.push(finite(x - sx));
+    let collapsed = colc.iter().filter(|&&c| c).count();
+    let narrow = if collapsed == 0 {
+        0.0
+    } else if collapsed == colw.len() {
+        area.width
+    } else {
+        non_negative(finite(area.width - (xs[colw.len()] + sx - area.x)))
+    };
+    (w, xs, narrow)
+}
+
+/// How many of the `count` tracks from `first` are not collapsed.
+fn visible_tracks(flags: &[bool], first: usize, count: usize) -> usize {
+    (first..first + count)
+        .filter(|&i| !flags.get(i).copied().unwrap_or(false))
+        .count()
+}
+
 /// The measured and placed table, built once per layout (boxed: off the recursive frames).
 struct TableCtx<'b> {
     g: Grid<'b>,
     sy: f32,
     collapse: bool,
+    /// Horizontal `border-spacing`.
+    sx: f32,
+    /// Column widths and left edges as the cells are laid out: collapsed columns count (their
+    /// cells are laid out at the uncollapsed width). The last `colx` entry is the right edge of
+    /// the last column.
     colw: Vec<f32>,
-    /// Left edge of each column; the last entry is the right edge of the last column.
     colx: Vec<f32>,
+    /// The same after `visibility: collapse`: a collapsed column is 0 wide and has no spacing.
+    col_w: Vec<f32>,
+    col_x: Vec<f32>,
+    /// Which columns and rows are collapsed (`visibility: collapse`, CSS 2.1 §17.5.5).
+    colc: Vec<bool>,
+    rowc: Vec<bool>,
+    /// How much narrower than the area the table is because of the collapsed columns.
+    narrow: f32,
     grid_x: f32,
 }
 
@@ -875,12 +976,20 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             x = finite(x + w + sx);
         }
         colx.push(finite(x - sx));
+        let (colc, rowc) = collapsed_tracks(b, &g, columns);
+        let (col_w, col_x, narrow) = collapse_columns(&colw, &colc, grid_x, sx, area);
         TableCtx {
             g,
             sy,
             collapse: b.style.border_collapse == BorderCollapse::Collapse,
+            sx,
             colw,
             colx,
+            col_w,
+            col_x,
+            colc,
+            rowc,
+            narrow,
             grid_x,
         }
     }
@@ -902,9 +1011,15 @@ impl<T: TextSystem> BlockLayout<'_, T> {
             height: 0.0,
             abs: Vec::new(),
             first_baseline: None,
+            narrow: ctx.narrow,
         };
         let mut bottom = BottomCaptions::default();
-        let grid_top = self.table_captions(&ctx.g, area, &mut out, &mut bottom);
+        // The captions are as wide as the table is after collapsing columns.
+        let caption_area = TableArea {
+            width: non_negative(area.width - ctx.narrow),
+            ..area
+        };
+        let grid_top = self.table_captions(&ctx.g, caption_area, &mut out, &mut bottom);
         let laid = self.table_rows(&ctx, finite(grid_top + ctx.sy));
         table_assemble(b, &ctx, laid, area, grid_top, bottom, &mut out);
         out
@@ -1051,24 +1166,39 @@ fn table_assemble<'b>(
         let c = &cells[k];
         grow_rows(&mut rh[c.row..c.row + c.rowspan], c.height, sy);
     }
+    let collapsed_row = |i: usize| ctx.rowc.get(i).copied().unwrap_or(false);
+    // Collapsed rows were sized like the others (cells that span into them count) and now give
+    // their height back. Cells that start in or span only collapsed tracks are not shown.
+    for (i, h) in rh.iter_mut().enumerate() {
+        if collapsed_row(i) {
+            *h = 0.0;
+        }
+    }
+    cells.retain(|c| {
+        visible_tracks(&ctx.rowc, c.row, c.rowspan) > 0
+            && visible_tracks(&ctx.colc, c.col, c.colspan) > 0
+    });
+    let nv = (0..n).filter(|&i| !collapsed_row(i)).count();
     let rows_h: f32 = rh.iter().sum();
-    let grid_h = if n == 0 {
+    let grid_h = if nv == 0 {
         0.0
     } else {
-        finite(rows_h + sy * (n as f32 + 1.0))
+        finite(rows_h + sy * (nv as f32 + 1.0))
     };
     let used = finite(grid_top - area.y + grid_h + bottom.height);
-    let extra = if n == 0 {
+    let extra = if nv == 0 {
         0.0
     } else {
         non_negative(area.height.unwrap_or(0.0) - used)
     };
     if extra > 0.0 {
-        for h in &mut rh {
+        for (i, h) in rh.iter_mut().enumerate() {
             let share = if rows_h > 0.0 {
                 extra * *h / rows_h
+            } else if collapsed_row(i) {
+                0.0
             } else {
-                extra / n as f32
+                extra / nv as f32
             };
             *h = finite(*h + share);
         }
@@ -1076,22 +1206,37 @@ fn table_assemble<'b>(
     // Final row tops; `tops[n]` is the bottom of the grid with the spacing below the last row.
     let mut tops = Vec::with_capacity(n + 1);
     let mut y = finite(grid_top + sy);
-    for h in &rh {
+    for (i, h) in rh.iter().enumerate() {
         tops.push(y);
-        y = finite(y + h + sy);
+        if !collapsed_row(i) {
+            y = finite(y + h + sy);
+        }
     }
     tops.push(y);
-    let grid_bottom = if n == 0 { grid_top } else { tops[n] };
+    let grid_bottom = if nv == 0 { grid_top } else { tops[n] };
 
     for cell in &mut cells {
         let info = &infos[cell.row];
         let dy = finite(tops[cell.row] - info.top);
+        // The rows and columns the cell shows in: a cell that spans collapsed tracks keeps its
+        // layout at the uncollapsed size, starts where its first track now is and is clipped to
+        // the tracks that remain.
+        let vis_rows = visible_tracks(&ctx.rowc, cell.row, cell.rowspan);
+        let vis_cols = visible_tracks(&ctx.colc, cell.col, cell.colspan);
         let span_h = finite(
             rh[cell.row..cell.row + cell.rowspan].iter().sum::<f32>()
-                + sy * (cell.rowspan as f32 - 1.0),
+                + sy * (vis_rows as f32 - 1.0).max(0.0),
         );
+        let span_w = finite(
+            ctx.col_w[cell.col..cell.col + cell.colspan]
+                .iter()
+                .sum::<f32>()
+                + ctx.sx * (vis_cols as f32 - 1.0).max(0.0),
+        );
+        let dx = finite(ctx.col_x[cell.col] - ctx.colx[cell.col]);
         let content = cell.layout.dimensions.content;
-        let free = non_negative(span_h - cell.layout.dimensions.border_box().height);
+        let bb = cell.layout.dimensions.border_box();
+        let free = non_negative(span_h - bb.height);
         let v = match cell.align {
             CellAlign::Top => 0.0,
             CellAlign::Middle => free / 2.0,
@@ -1100,14 +1245,27 @@ fn table_assemble<'b>(
         };
         let shift = finite(dy + v);
         // The box stretches over its rows; its content moves by `v` within.
-        if shift != 0.0 {
-            translate(&mut cell.layout, 0.0, shift);
+        if shift != 0.0 || dx != 0.0 {
+            translate(&mut cell.layout, dx, shift);
         }
+        let clip_x = vis_cols < cell.colspan;
+        let clip_y = vis_rows < cell.rowspan;
         let d = &mut cell.layout.dimensions.content;
         d.y = finite(content.y + dy);
-        d.height = finite(content.height + free);
+        d.height = if clip_y {
+            non_negative(finite(content.height + span_h - bb.height))
+        } else {
+            finite(content.height + free)
+        };
+        if clip_x {
+            d.width = non_negative(finite(content.width + span_w - bb.width));
+            cell.layout.style.overflow_x = Overflow::Hidden;
+        }
+        if clip_y {
+            cell.layout.style.overflow_y = Overflow::Hidden;
+        }
         for p in &mut cell.abs {
-            p.shift(0.0, shift);
+            p.shift(dx, shift);
         }
         if out.first_baseline.is_none() {
             out.first_baseline = cell.baseline.map(|bl| finite(bl + shift));
@@ -1127,7 +1285,7 @@ fn table_assemble<'b>(
     let grid_w = if columns == 0 {
         0.0
     } else {
-        finite(ctx.colx[columns] - ctx.grid_x)
+        non_negative(finite(ctx.col_x[columns] - ctx.grid_x))
     };
     let cb = ContainingBlock {
         x: ctx.grid_x,
@@ -1192,7 +1350,7 @@ fn table_assemble<'b>(
         && c.rows == n
         && c.cols == columns
     {
-        collapsed_lines(c, &ctx.colx, &tops, &mut out.children);
+        collapsed_lines(c, ctx, &tops, &mut out.children);
     }
     out.height = finite(grid_bottom - area.y + bottom.height).max(area.height.unwrap_or(0.0));
 }
@@ -1263,7 +1421,7 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
             .map(|(b, _)| &*b.style)
             .filter(|s| paints_background(s))
             .collect();
-        if layers.is_empty() {
+        if layers.is_empty() || ctx.colc[ci] {
             continue;
         }
         let mut r = 0;
@@ -1282,9 +1440,9 @@ fn column_backgrounds(ctx: &TableCtx<'_>, tops: &[f32], rh: &[f32], out: &mut Ve
                 e += 1;
             }
             let rect = Rect {
-                x: ctx.colx[ci],
+                x: ctx.col_x[ci],
                 y: tops[r],
-                width: ctx.colw[ci],
+                width: ctx.col_w[ci],
                 height: finite(tops[e] + rh[e] - tops[r]),
             };
             for style in &layers {
@@ -1324,10 +1482,26 @@ fn hide_box_painting(style: &mut ComputedStyle) {
 /// positions of the vertical and horizontal grid lines. A segment ends at the middle of the line
 /// it meets; the ends reach over the crossing line's half width, so that corners are filled
 /// (horizontal lines are painted last and win the corner square).
-fn collapsed_lines(c: &CollapsedBorders, colx: &[f32], rowy: &[f32], out: &mut Vec<LayoutBox>) {
+fn collapsed_lines(
+    c: &CollapsedBorders,
+    ctx: &TableCtx<'_>,
+    rowy: &[f32],
+    out: &mut Vec<LayoutBox>,
+) {
     let (rows, cols) = (c.rows, c.cols);
-    let v = |i: usize, r: usize| c.vertical[i * rows + r];
-    let h = |j: usize, k: usize| c.horizontal[j * cols + k];
+    // A collapsed row or column paints none of its line segments; the lines around it stay as
+    // resolved (no re-resolution against the neighbours), so they sit on top of each other.
+    let gone = |flags: &[bool], i: usize| flags.get(i).copied().unwrap_or(false);
+    let none = |l: Line| Line { width: 0.0, ..l };
+    let v = |i: usize, r: usize| {
+        let l = c.vertical[i * rows + r];
+        if gone(&ctx.rowc, r) { none(l) } else { l }
+    };
+    let h = |j: usize, k: usize| {
+        let l = c.horizontal[j * cols + k];
+        if gone(&ctx.colc, k) { none(l) } else { l }
+    };
+    let colx = &ctx.col_x;
     for (i, &x) in colx.iter().enumerate().take(cols + 1) {
         // The widest horizontal line at the vertex of vertical line `i` and horizontal line `j`.
         let meet = |j: usize| {

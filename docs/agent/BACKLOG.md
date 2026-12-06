@@ -708,6 +708,13 @@ Networking, JavaScript, Ferrite integration and public API breaks are out of sco
   documented cap on matching work per element (and invalidation is not an issue: styles are
   computed once). Nested `:has()` is invalid as the spec says. Tests for each combinator,
   specificity, and a hostile deep tree within the cap.
-- [ ] `visibility: collapse` on table rows, row groups, columns and column groups (CSS 2.1
+- [x] `visibility: collapse` on table rows, row groups, columns and column groups (CSS 2.1
   §17.5.5): the row or column takes no space but still counts for column widths and spanning
   cells are clipped. Tests through layout and pixels.
+  Done: `Visibility::Collapse` in lode-css (inherited, paints like `hidden` everywhere else). In
+  `table.rs` the tracks are sized as before and then collapsed (0 size, no `border-spacing`, the
+  table box narrows by `TableOut::narrow`); cells in only collapsed tracks are dropped, cells that
+  span into one start at their first track and are clipped; collapsed columns paint no
+  background; collapsed-border segments of collapsed tracks are not painted (no re-resolution,
+  documented). A table that itself computes to `collapse` collapses nothing. Fuzz generator emits
+  collapsed rows, groups, columns and cells. No new caps.

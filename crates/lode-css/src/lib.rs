@@ -857,13 +857,15 @@ pub enum Hyphens {
     None,
 }
 
-/// `visibility` (CSS 2.1 §11.2). `collapse` computes to `Hidden`: it only differs for table rows
-/// and flex items, which do not exist here.
+/// `visibility` (CSS 2.1 §11.2). `Collapse` removes table rows, row groups, columns and column
+/// groups from the table (CSS 2.1 §17.5.5, CSS Tables 3 §4.4); everywhere else it paints like
+/// `Hidden`, so painting code compares with `Visible` only. It is inherited as `collapse`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Visibility {
     #[default]
     Visible,
     Hidden,
+    Collapse,
 }
 
 /// Computed `tab-size` (CSS Text 3 §4.2): a number of space advances or a length, never negative

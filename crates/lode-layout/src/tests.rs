@@ -25,6 +25,7 @@ mod grid_part2;
 mod grid_tests;
 mod size_keywords;
 mod table;
+mod table_collapse;
 mod table_minmax;
 mod table_part2;
 mod table_part3;
