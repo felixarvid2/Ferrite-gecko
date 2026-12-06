@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Multi-column layout</title>
+<style>
+body{margin:0;padding:24px;background:#f4f6fb;color:#22304a;font-family:sans-serif;font-size:14px;line-height:1.45}
+h1{margin:0 0 4px;font-size:30px;color:#1d3557}
+h2{margin:20px 0 8px;font-size:17px;color:#1d3557}
+.cap{margin:0 0 6px;font-size:13px;color:#6b7a90}
+.box{width:680px;background:#fff;border-radius:8px;padding:12px 14px}
+.three{column-count:3;column-gap:24px;column-rule:1px solid #c9d3e0}
+.three p{margin:0 0 8px}
+.wide{columns:150px;column-gap:16px;column-rule:2px dashed #e63946}
+.wide div{height:36px;margin-bottom:8px;border-radius:6px;background:#a8dadc}
+.wide div.t{height:90px;background:#457b9d}
+.fixed{column-count:2;column-fill:auto;height:110px;column-gap:20px;column-rule:3px dotted #2a9d8f}
+.fixed p{margin:0 0 6px}
+.slice{column-count:2;column-gap:20px}
+.slice div{border:3px solid #1d3557;border-radius:8px;padding:6px 10px;background:#f1faee}
+</style></head><body>
+<h1>Multi-column layout</h1>
+<p class="cap">column-count, column-width, column-gap, column-rule and column-fill, with balanced columns, rendered by Lodestone.</p>
+<h2>column-count: 3 with a solid rule (balanced)</h2>
+<div class="box three"><p>Lodestone lays out the content of a multi-column container once, at the used column width, and then cuts it between lines and between blocks.</p><p>The balancing search looks for the smallest column height at which everything fits into the requested number of columns.</p><p>Each column clips its slice, so a line never paints in two columns at once.</p><p>Column rules are drawn by the ordinary border painter, so every border style works.</p><p>Boxes that cannot be cut, such as tables, flex containers and inline-blocks, move whole to the next column.</p></div>
+<h2>columns: 150px (the count follows from the width) with a dashed rule; the tall box moves whole</h2>
+<div class="box wide"><div></div><div></div><div class="t"></div><div></div><div></div><div></div><div></div><div class="t"></div><div></div></div>
+<h2>column-fill: auto with a fixed height and a dotted rule</h2>
+<div class="box fixed"><p>column-fill: auto fills the first column to the container's height before starting the next one.</p><p>This paragraph continues in the first column until it is full.</p><p>And the rest flows into the second column.</p></div>
+<h2>A bordered box sliced across two columns</h2>
+<div class="box slice"><div>A single box with a border, a radius and padding, cut across the column break. The cut edges lose their border, padding and rounded corners, like box-decoration-break: slice. Lodestone balances the two halves so both columns end at about the same height, and the box continues at the top of the second column.</div></div>
+</body></html>
