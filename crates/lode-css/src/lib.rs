@@ -19,6 +19,7 @@ mod content;
 mod counter_style;
 mod custom;
 mod filter;
+mod font_features;
 mod gradient;
 mod logical;
 mod mask;
@@ -52,6 +53,10 @@ pub use counter_style::{
     builtin_rules as builtin_counter_style_rules,
 };
 pub use filter::MAX_FILTER_FUNCTIONS;
+pub use font_features::{
+    FontFeatureSetting, FontVariantLigatures, FontVariantNumeric, MAX_FONT_FEATURES, NumericFigure,
+    NumericFraction, NumericSpacing,
+};
 pub use properties::{Declaration, MAX_BOX_SHADOWS, MAX_CONTAINER_NAMES, MAX_CONTENT_BYTES};
 pub use registered::{MAX_INITIAL_TOKENS, MAX_PROPERTY_RULES, MAX_REGISTRATIONS, MAX_SYNTAX_BYTES};
 pub use transform::MAX_TRANSFORM_FUNCTIONS;
@@ -1885,6 +1890,13 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     /// Inherited. Synthesized small capitals (see [`FontVariantCaps`]).
     pub font_variant_caps: FontVariantCaps,
+    /// Inherited. `font-variant-ligatures` (see [`ComputedStyle::font_features`]).
+    pub font_variant_ligatures: FontVariantLigatures,
+    /// Inherited. `font-variant-numeric`.
+    pub font_variant_numeric: FontVariantNumeric,
+    /// Inherited. `font-feature-settings` (`normal` is the empty list); at most
+    /// [`MAX_FONT_FEATURES`] entries.
+    pub font_feature_settings: Vec<FontFeatureSetting>,
     /// Inherited. `font-synthesis-weight: auto` (the initial value) lets the engine embolden
     /// text whose family has no bold face.
     pub font_synthesis_weight: bool,
@@ -2167,6 +2179,9 @@ impl Default for ComputedStyle {
             cursor: Cursor::Auto,
             text_transform: TextTransform::None,
             font_variant_caps: FontVariantCaps::Normal,
+            font_variant_ligatures: FontVariantLigatures::default(),
+            font_variant_numeric: FontVariantNumeric::default(),
+            font_feature_settings: Vec::new(),
             font_synthesis_weight: true,
             font_synthesis_style: true,
             font_synthesis_small_caps: true,
@@ -2341,6 +2356,9 @@ impl ComputedStyle {
             cursor: parent.cursor,
             text_transform: parent.text_transform,
             font_variant_caps: parent.font_variant_caps,
+            font_variant_ligatures: parent.font_variant_ligatures,
+            font_variant_numeric: parent.font_variant_numeric,
+            font_feature_settings: parent.font_feature_settings.clone(),
             font_synthesis_weight: parent.font_synthesis_weight,
             font_synthesis_style: parent.font_synthesis_style,
             font_synthesis_small_caps: parent.font_synthesis_small_caps,
@@ -2552,6 +2570,11 @@ impl StyledDocument {
                 Prop::LineHeight => s.line_height = fl.line_height,
                 Prop::TextTransform => s.text_transform = fl.text_transform,
                 Prop::FontVariantCaps => s.font_variant_caps = fl.font_variant_caps,
+                Prop::FontVariantLigatures => s.font_variant_ligatures = fl.font_variant_ligatures,
+                Prop::FontVariantNumeric => s.font_variant_numeric = fl.font_variant_numeric,
+                Prop::FontFeatureSettings => {
+                    s.font_feature_settings = fl.font_feature_settings.clone()
+                }
                 Prop::FontSynthesisWeight => s.font_synthesis_weight = fl.font_synthesis_weight,
                 Prop::FontSynthesisStyle => s.font_synthesis_style = fl.font_synthesis_style,
                 Prop::FontSynthesisSmallCaps => {

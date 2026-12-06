@@ -332,6 +332,11 @@ In place or being built:
   one display item per box with a bounded extent. The outline rings of inline elements (one per
   line fragment) are capped at 4096 per display list (`lode_paint::MAX_INLINE_OUTLINES`); later
   fragments get no outline. The fragments themselves are bounded by the line count.
+- `font-feature-settings`: at most 32 settings per value (`lode_css::MAX_FONT_FEATURES`; a longer
+  list makes the declaration invalid, so no partial list is kept); the shaper takes at most 64
+  features per call (`lode_text::MAX_SHAPE_FEATURES`, the variants add at most 14 to the 32).
+  Tags are exactly four printable ASCII characters and values saturate at `u32::MAX`; the feature
+  list is cloned per style and per shaped run, so its cost is bounded by those caps.
 - Synthetic bold (`font-synthesis-weight`): the emboldened outline is computed per glyph from its
   outline in one pass over its points (linear, no new allocation beyond one copy of the points) and
   cached like any glyph path; the added advance is a constant fraction of the font size, so no

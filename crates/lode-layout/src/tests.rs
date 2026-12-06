@@ -20,6 +20,7 @@ mod aspect;
 mod bfc;
 mod float_lines;
 mod floats;
+mod font_features;
 mod generated;
 mod grid_baseline;
 mod grid_part2;

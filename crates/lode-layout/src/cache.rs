@@ -50,6 +50,21 @@ pub(crate) struct ShapeKey {
     pub letter_spacing_bits: u32,
     pub word_spacing_bits: u32,
     pub rtl: bool,
+    /// [`features_key`] of the OpenType features the text was shaped with.
+    pub features: u64,
+}
+
+/// A hash of an OpenType feature list (tag, value), for [`ShapeKey`]. Two lists that differ
+/// (including in order, which decides which of two values for one tag wins) get different keys
+/// except for a 64-bit hash collision; the empty list is 0.
+pub(crate) fn features_key(features: &[([u8; 4], u32)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if features.is_empty() {
+        return 0;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    features.hash(&mut h);
+    h.finish()
 }
 
 /// A glyph without offsets, `cluster` relative to the slice.
@@ -243,6 +258,7 @@ mod tests {
             letter_spacing_bits: 0,
             word_spacing_bits: 0,
             rtl: false,
+            features: 0,
         }
     }
 

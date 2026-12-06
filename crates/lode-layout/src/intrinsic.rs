@@ -356,7 +356,17 @@ impl<T: TextSystem> Measure<'_, '_, T> {
         };
         let (font, size) = self.font(item, style);
         let spacing = (style.letter_spacing, style.word_spacing);
-        finite(hyphen_run(self.engine.text, font, size, spacing).1.width)
+        finite(
+            hyphen_run(
+                self.engine.text,
+                font,
+                size,
+                spacing,
+                &style.font_features(),
+            )
+            .1
+            .width,
+        )
     }
 
     /// Mirrors `InlineContext::shape_segment`: the body (up to the trailing
@@ -410,12 +420,12 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                                 // Tabs depend on where they fall on the line.
                                 tabbed_width(
                                     self.engine.text,
-                                    font,
-                                    size,
+                                    (font, size),
                                     spacing,
                                     style.tab_size,
                                     slice,
                                     finite(origin + w.full_max),
+                                    &style.font_features(),
                                 )
                             }
                             None => 0.0,
@@ -427,8 +437,15 @@ impl<T: TextSystem> Measure<'_, '_, T> {
                             && (run.overflow_wrap == OverflowWrap::Anywhere
                                 || run.line_break == LineBreak::Anywhere)
                         {
-                            let info =
-                                |_| (font, size, (style.letter_spacing, style.word_spacing), None);
+                            let info = |_| {
+                                (
+                                    font,
+                                    size,
+                                    (style.letter_spacing, style.word_spacing),
+                                    None,
+                                    style.font_features(),
+                                )
+                            };
                             cluster_widths(self.engine.text, p, lo..hi, info)
                                 .iter()
                                 .fold(0.0f32, |m, c| m.max(c.1))
